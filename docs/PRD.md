@@ -1,0 +1,250 @@
+# MyVideoGen — Product Requirements Document
+
+Last updated: 2026-11-24
+
+## Overview
+
+MyVideoGen turns a topic, or a script you wrote, into a narrated, captioned 1080p YouTube video and uploads it as private for you to approve. It is built for one creator running one or more faceless explainer channels, and it pauses only where human judgement matters: approving the script, choosing visuals and making the video public.
+
+**Problem.** A faceless explainer normally means separate tools for research, writing, voice recording, footage search, editing, captions, thumbnails and upload. Each step costs time, and the riskiest ones (factual errors, unlicensed footage, AI-generated filler) can get a channel penalised.
+
+**What it does.** Claude writes the script and a shot list, a second Claude pass fact-checks it against web sources, ElevenLabs narrates it, licensed stock, archive or AI visuals fill each scene, FFmpeg renders it, and the YouTube APIs upload it and report how it performs.
+
+**Status.** A working single-user tool with a command line (`pipeline.py`, 3,443 lines) and a local web interface (`webui.py` plus `webui/`). The `improvements` branch holds 16 commits and 105 automated tests that run against fakes, so they cost nothing.
+
+## Goals and non-goals
+
+The product optimises for publishable, accurate videos at a low cost per video, with a human approving every upload.
+
+**Goals**
+
+1. **Topic to upload-ready video in one run.** One command or one click produces script, narration, visuals, render, captions, chapters and thumbnail. A failed run resumes where it stopped.
+2. **Accuracy before narration.** Every script is fact-checked against web sources, and the person reviews the issues before any narration is paid for.
+3. **A human in the loop where it counts.** Uploads are private or scheduled by default, which keeps the channel within YouTube's inauthentic-content policy.
+4. **No surprise spending.** Anything that costs money asks first and shows its price: ElevenLabs characters against the monthly allowance, fal.ai price per image or clip.
+5. **Rights-safe visuals.** Only licences that allow monetised use are offered, and every source is credited in the description.
+6. **Cheap iteration.** Editing a scene regenerates only that scene's narration and render; music and voice-tone changes re-mix without re-rendering.
+7. **One tool, many channels.** Each channel carries its own topic area, writing voice, accuracy rules, voice, music and language.
+8. **Learn from results.** Views, watch time and per-scene audience retention feed back into topic suggestions.
+
+**Non-goals (current scope)**
+
+- Hosting for several users or teams. The web interface runs locally and answers only on localhost today; hosting for a team or a single remote user is on the roadmap.
+- Publishing to public without review. Unattended runs still upload as private.
+- Presenter, avatar or talking-head video. Videos are narration over visuals.
+- Platforms other than YouTube for full-length videos. Shorts will also go to TikTok and Instagram Reels (see Roadmap).
+- A full editing timeline. Editing works at the level of scenes and shots.
+
+## Target users and use cases
+
+The primary user is a solo creator who runs faceless educational channels and is comfortable with API keys, a terminal and a Google Cloud project. The same person also acts as reviewer, editor and channel manager.
+
+| Use case | Entry point | Where the person steps in |
+| --- | --- | --- |
+| Topic to video, Claude writes the script | `pipeline.py "Why is Mars red?"` or Web: Claude writes the script | Reads `review.md`, applies or ignores fact-check fixes, approves |
+| Own script to video | `--script-file speech.txt --title …` or Web: I have the script | Words are never changed; reviews fact-check notes and visuals |
+| Scheduled batch from a topic queue | cron or Task Scheduler with `--topics-file topics.txt --yes` | Watches each private upload in YouTube Studio before making it public |
+| Rework a video | Web: Script, Visuals and Video tabs | Edits scenes, swaps visuals, re-renders only what changed |
+| Repurpose a video | Web: Short tab, Other languages | Approves the Short's scene range or the translated script before voicing |
+| Plan the next topics | Web: statistics, Where viewers leave, Suggest topics | Picks which ideas go into the queue |
+
+## Feature scope
+
+One run takes a video through nine steps; the person decides at two of them, and can step in at any other from the web interface.
+
+![Video pipeline: 9 steps, 2 human checkpoints](images/pipeline.png)
+
+Editing a scene later re-voices and re-renders only that scene, and topics suggested from results feed the next run. Each capability, with the setting that controls it, is listed under Functional requirements.
+
+## Functional requirements
+
+All 32 requirements below are shipped on the `improvements` branch; each names the setting that controls it, where there is one.
+
+### Script
+
+- **FR-1** Write a script from a topic and a target length (channel default 6 minutes): title of at most 90 characters, 2–3 paragraph description, 10–15 tags, thumbnail text, and scenes of 1–3 sentences, each with a visual source and a 2–5 word search query.
+- **FR-2** Avoid repeating the channel's earlier videos by passing up to 40 previous titles to the writer.
+- **FR-3** Accept the person's own script. A blank line or `Scene 3:` starts a scene; unbroken text splits into scenes of about two sentences; `Visual: …` lines set a scene's search. The narration is never changed.
+- **FR-4** Fact-check with a second model and up to `FACTCHECK_SEARCHES` web searches (default 8). Each issue carries the problem, a corrected narration and a source; claims to verify are listed separately.
+- **FR-5** Write `review.md` with the narration's character count, the issues and the claims, then pause for approval. `--yes` skips the pause and applies the fixes.
+- **FR-6** In the web editor, edit title, description, tags, narration and visual search; move, add, delete, split and join scenes. Narration clips and visuals follow their scene.
+
+### Narration and sound
+
+- **FR-7** Narrate each scene with ElevenLabs in the channel's voice, keeping word timings for captions. Only scenes whose text changed are re-voiced.
+- **FR-8** Apply ElevenLabs voice settings (stability, similarity, style, speaker boost, speed 0.7–1.2) to new narration, and a voice tone (`natural`, `soft`, `warm`) at mix time.
+- **FR-9** Mix music from one track or a library folder (each new video gets the least-used track), with a per-video override, a loudness-matched level (`MUSIC_VOLUME` 0.10 = 20 dB under the voice) and ducking of about 6 dB under speech.
+- **FR-10** Normalise narration to -14 LUFS, YouTube's reference level.
+
+### Visuals
+
+- **FR-11** Search visual providers in a configurable order: Pexels, Pixabay, Unsplash, Wikimedia Commons, Openverse, Smithsonian, NASA.
+- **FR-12** Offer only public-domain, CC0 and CC BY files (CC BY-SA when `ALLOW_SHARE_ALIKE` is on) and credit every one in the description.
+- **FR-13** Show a picker of about a dozen results with previews; download only the one chosen. Support next result, upload your own image or clip, and reject a result.
+- **FR-14** Let Claude rank up to 12 previews against the narration (`AUTO_PICK`: off, rank in the picker, or auto for every fetch).
+- **FR-15** Generate AI images or clips through fal.ai (`AI_VISUALS`), show the price first, keep results in the project's `ai` folder, and mark the upload as synthetic media.
+- **FR-16** Give long scenes extra shots, one about every `SHOT_SECONDS`, at most 3 per scene.
+- **FR-17** Show a per-scene callout timed to a chosen word, and suggest bar charts where narration compares amounts; a chart can become the scene's visual (`CALLOUTS`).
+
+### Render and outputs
+
+- **FR-18** Render 1920×1080 at 30 fps (H.264, CRF 20), with slow zooms on stills and cross-fades (`CROSSFADE`, default 0.5 s). Scenes render in parallel (`RENDER_JOBS`); a change re-renders only that scene and its fades.
+- **FR-19** Write word-accurate captions, at most 8 words or 42 characters per cue.
+- **FR-20** Suggest chapters (`AUTO_CHAPTERS`) and add them to the description only when they meet YouTube's rules: at least 3, the first at 0:00, each at least 10 seconds.
+- **FR-21** Make a thumbnail from a chosen frame and the thumbnail text.
+- **FR-22** Make a vertical Short from a run of scenes (default the opening scenes up to about 58 s, at most 180 s), with large captions and the title on top, at no extra cost.
+
+### Publishing and languages
+
+- **FR-23** Upload through the YouTube Data API as private (default), unlisted or public, with an optional schedule, captions, thumbnail, category and language.
+- **FR-24** Add translated captions, titles and descriptions for each `CAPTION_LANGUAGES` code, at upload or later.
+- **FR-25** Make a dubbed version: translated script for review, its own voiceover and upload, same visuals and music.
+- **FR-26** Upload the Short, linking the full video when it is already uploaded.
+
+### Channels, queue and insights
+
+- **FR-27** Keep channels in `channels.json`: topic area, writing voice, accuracy rules, visual tips, YouTube category, language, ElevenLabs voice, music and default length. "Science & space" is built in; `--channel` picks one.
+- **FR-28** Run a topic queue from `topics.txt`: take the top topic, move it to `topics_done.txt` on success, retry failures up to `MAX_ATTEMPTS` (default 3), then move it to `topics_failed.txt` with the error.
+- **FR-29** Show views, watch time, average view duration and likes per video, plus its Short's views.
+- **FR-30** Show the share of viewers still watching at each scene's start and end, and the three scenes that lose the most.
+- **FR-31** Suggest new topics from the channel's subject, past performance and the current queue.
+- **FR-32** Save settings from the web interface to `.env` so the command line uses them too, and show ElevenLabs characters left this month.
+
+## Non-functional requirements
+
+The tool must never lose work, never spend money silently, and never expose the person's keys or channel to other sites.
+
+| Area | Requirement | How it is met today |
+| --- | --- | --- |
+| Resumability | A failed or stopped run continues where it stopped | All state lives in the project folder; each step skips work whose output already exists |
+| Cost control | No paid call without a visible price | ElevenLabs character count shown against the monthly allowance; fal.ai price shown per generation; fact-check searches capped; unattended runs check the YouTube login before paying for narration |
+| Reliability | Transient API errors do not fail a run | Automatic retries on rate limits and server errors for ElevenLabs, Pexels, Pixabay and NASA |
+| Fail fast | Bad setup stops before anything is spent | Preflight checks FFmpeg, required keys, and settings out of range (music path, volume, voice values, providers, languages) |
+| Render speed | Small edits re-render in seconds | Scenes render in parallel (a quarter of CPU cores, 1 to 4); keyframes at fade points let the join copy scenes and encode only the 0.5 s fades |
+| Security | Only the local person can drive the web interface | Binds to 127.0.0.1; rejects any other Host header (DNS rebinding); every change needs an `X-Requested-By` header (cross-site requests); keys and tokens are git-ignored |
+| Compliance | Videos stay within YouTube and licence rules | Private by default, monetisation-safe licences only, automatic credits, synthetic-media disclosure when AI visuals are used |
+| Concurrency | No two jobs corrupt one project | The web interface runs one job at a time and refuses a new job on a busy project |
+| Observability | Every run can be traced afterwards | Each project keeps an `activity.log`; the web interface shows live job logs |
+| Testability | The suite costs nothing to run | 105 tests replace Claude, ElevenLabs, stock search and YouTube with fakes; FFmpeg tests skip when it is missing; a full run takes 1–2 minutes |
+| Portability | Runs on the creator's own machine | Python 3.10+, FFmpeg 4.3+ for cross-fades (older versions fall back to hard cuts); Linux, macOS, Windows and WSL |
+
+## System architecture
+
+MyVideoGen is a single Python codebase with no server or database of its own: the web interface imports `pipeline.py` and runs its functions as queued jobs, and all state lives in files on the creator's machine.
+
+![System architecture: 2 interfaces, 1 pipeline, local files and external APIs](images/architecture.png)
+
+The web interface adds a job queue, the visual picker and the editors; everything that touches a video happens in `pipeline.py`.
+
+| Service | Used for | Key needed | Cost |
+| --- | --- | --- | --- |
+| Anthropic Claude | Script (`claude-sonnet-5-5`), fact-check with web search (`claude-opus-5-5`), visual ranking, chapters, callouts, translations, topic ideas | Yes | A few cents per script and check, about 1 cent per web search |
+| ElevenLabs | Narration with word timings (`eleven_multilingual_v2`), remaining characters | Yes | Main cost: about 5,000–6,000 characters per 6-minute video |
+| Pexels, Pixabay | Stock video and photos | Yes (free) | Free |
+| Unsplash, Smithsonian Open Access | Photos and museum images | Yes (free) | Free |
+| Wikimedia Commons, Openverse, NASA Image Library | Archive images and footage | No | Free |
+| fal.ai | AI images (`fal-ai/flux/dev`) and clips (Kling 2.5 Turbo Pro) | Yes | Default prices $0.025 per image, $0.35 per 5-second clip |
+| YouTube Data API v3 | Upload, captions, thumbnails, views and likes | OAuth client | Free within the daily quota |
+| YouTube Analytics API | Watch time, average view duration, audience retention | OAuth client | Free; data lags 1–2 days |
+| FFmpeg (local) | Render, join, mix, loudness | No | Free |
+
+The Python dependencies are `anthropic`, `pydantic`, `requests`, `python-dotenv`, `Pillow`, the Google API client and OAuth libraries, and `flask`; tests add `pytest`.
+
+## Configuration, setup and operations
+
+Setup takes three keys at minimum (Anthropic, ElevenLabs key and voice ID) plus FFmpeg; everything else is optional and switchable in Settings. The README holds the full walkthrough and `.env.example` documents every setting.
+
+**Setup**
+
+1. Install Python 3.10+ and FFmpeg (4.3+ for cross-fades).
+2. Create a virtual environment and install `requirements.txt`.
+3. Copy `.env.example` to `.env` and add `ANTHROPIC_API_KEY`, `ELEVENLABS_API_KEY` and `ELEVENLABS_VOICE_ID`.
+4. Optionally add visual-source keys (Pixabay, Pexels, Unsplash, Smithsonian) and `FAL_KEY` for AI visuals.
+5. For upload, create a Google Cloud OAuth desktop client with YouTube Data API v3 (and YouTube Analytics API for watch time), save it as `client_secret.json`, then run `python pipeline.py --login`.
+
+**Ways to run it**
+
+| Mode | Command | Notes |
+| --- | --- | --- |
+| Build only | `python pipeline.py "Why is Mars red?" --no-upload` | Pauses for script review |
+| Build and upload | `python pipeline.py "How do auroras form?" --minutes 8` | Private by default; `--privacy`, `--publish-at`, `--synthetic` |
+| Own script | `python pipeline.py --script-file speech.txt --title "…"` | Narration used as written |
+| Unattended | `python pipeline.py --topics-file topics.txt --yes` | For cron or Task Scheduler; still uploads private |
+| Resume | `python pipeline.py --project projects/<folder>` | Picks up where the last run stopped |
+| Web interface | `python webui.py` then open http://localhost:8765 | Same project folders as the command line |
+
+**Project folder.** Each video lives in `projects/<slug>/`, which is the single source of truth for both interfaces.
+
+| File or folder | Holds |
+| --- | --- |
+| `project.json` | Topic, channel and per-video choices (music, Short range) |
+| `script.json`, `factcheck.json`, `factcheck_notes.md`, `review.md` | Script, fact-check result and review notes |
+| `.approved` | Marks the script as approved, so narration may start |
+| `audio/`, `timeline.json`, `narration.wav` | Per-scene narration clips, word timings and scene lengths |
+| `assets/`, `assets.json`, `rejected_assets.json`, `ai/`, `charts/` | Visuals, their credits, rejected results, AI generations and chart images |
+| `segments/`, `video_only.mp4`, `final.mp4` | Rendered scenes, the joined picture and the final mix |
+| `captions.srt`, `thumbnail.jpg`, `short/`, `translations/` | Captions, thumbnail, the Short and translated versions |
+| `youtube.json`, `stats.json`, `attempts.json`, `activity.log` | Upload record, statistics, failed-run count and job log |
+
+**Operations to know**
+
+- An OAuth app left in Testing mode loses its login about every 7 days; set it to In production, or re-run `--login`.
+- Videos uploaded from an unverified API project are locked to private until the YouTube API compliance audit passes.
+- Custom thumbnails need a verified channel; the default daily API quota allows a few uploads a day.
+- Inside WSL, cron fires only while the distro and the cron service are running.
+
+## Success metrics
+
+Five of the eight metrics are already measured by the product; operator time, total cost per video and post-publish corrections are not yet tracked. No numeric targets have been set.
+
+| Metric | Why it matters | Measured today |
+| --- | --- | --- |
+| Videos published per week | Throughput of the channel | Yes: `topics_done.txt` and each project's `youtube.json` |
+| Unattended success rate | Whether the queue runs without babysitting | Yes: `topics_done.txt` against `topics_failed.txt` |
+| Average view duration and watch time | The main signal YouTube rewards | Yes: YouTube Analytics in the web interface |
+| Retention at the weakest scene | Where scripts or visuals lose viewers | Yes: Where viewers leave, per scene |
+| Views per video and per Short | Which topics and formats work | Yes: statistics table |
+| Operator minutes per video | The time the tool is meant to save | No |
+| Cost per video | ElevenLabs, Claude, fal.ai and search spend together | Partly: ElevenLabs characters only |
+| Factual corrections after publishing | Whether the fact-check is good enough | No: only pre-publish issues in `factcheck.json` |
+
+Open question: what targets should these carry, for example a weekly publishing rate and a maximum cost per video?
+
+## Risks, open questions and roadmap
+
+The largest risks sit outside the code: YouTube policy and API access, and the stock providers the visuals depend on.
+
+| Risk | Impact | Mitigation today |
+| --- | --- | --- |
+| YouTube flags the channel as inauthentic or repetitive content | Demonetisation or strikes | Private by default, human review, fact-check, varied music, previous titles passed to the writer |
+| A factual error reaches a published video | Lost credibility, corrections | Two-model fact-check with web sources, claims-to-verify list, human review |
+| A visual's licence or credit is wrong | Copyright claims | Licence filter and automatic credits; NASA partner images (ESA, universities) still need a manual check |
+| Stock providers shrink | Fewer or weaker visuals | Pexels paused new API keys in 2026 and Pixabay serves stills at most 1280 px wide; seven providers plus AI visuals spread the risk |
+| YouTube API access breaks | Uploads fail or stay private | Preflight login check; unverified projects stay private until the compliance audit; Testing-mode logins expire about every 7 days |
+| Narration cost grows with length | Budget overrun | A 6-minute video is about 5,000–6,000 ElevenLabs characters, shown before committing; only changed scenes are re-voiced |
+| Three large files carry the product | Slower, riskier changes | `pipeline.py` 3,443 lines, `webui.py` 1,524, `webui/app.js` 1,522; covered by 105 tests; a split into modules is planned |
+
+**Open questions**
+
+- [ ] Should Shorts also go to other platforms, such as TikTok or Instagram Reels? Answer: yes
+- [ ] When should the Google Cloud project go through the YouTube API compliance audit, so approved videos can be published straight from the tool?
+- [ ] Should `pipeline.py` be split into modules (script, voice, visuals, render, YouTube) before the next round of features? Answer: yes
+
+**Roadmap**
+
+From the README's ideas for later:
+
+- NASA and ESA video clips, and maps for history and geography topics.
+- Claude writes the pinned comment and community posts.
+- Storyblocks as a paid stock library once there is an API contract. Coverr stays out because its terms exclude commercial use.
+
+Proposed from the gaps in this document:
+
+- Track total cost per video (Claude, ElevenLabs, fal.ai, web searches) next to the ElevenLabs count.
+- Log corrections made after publishing, to measure how well the fact-check works.
+- Hosted mode for a team or a single remote user: sign-in with per-user roles (creator, reviewer), each channel's YouTube login and API keys kept on the server, several jobs running at once, and project storage off the local disk. Real authentication would replace today's localhost-only safeguards.
+
+Decided in review of the open questions:
+
+- Publish Shorts to TikTok and Instagram Reels as well as YouTube.
+- Split `pipeline.py` into modules (script, voice, visuals, render, YouTube) before the next round of features.

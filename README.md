@@ -15,6 +15,8 @@ Turns a topic like "Why is Mars red?" into a finished, captioned 1080p YouTube v
 
 Each topic gets a folder in `projects/`. If anything fails, run the same command again and it resumes where it stopped.
 
+The product requirements (goals, requirements, architecture, metrics and roadmap) are in [docs/PRD.md](docs/PRD.md).
+
 ## 1. Install
 
 You need Python 3.10+ and FFmpeg. FFmpeg 4.3 or newer gives you cross-fades; older versions still work, with hard cuts.

@@ -52,6 +52,7 @@ class Job:
         self.id = uuid.uuid4().hex[:12]
         self.project, self.action, self.label, self.fn, self.params = project, action, label, fn, params
         self.retry = retry   # the request that started it, so a failure can offer "Try again" (also after a restart)
+        self.stage: dict | None = None   # a job with several steps reports {"name", "step", "of"}
         self.status = "queued"
         self.lines: list[str] = []
         self.error: str | None = None
@@ -60,7 +61,7 @@ class Job:
     def to_dict(self, since: int | None = None) -> dict:
         d = {"id": self.id, "project": self.project, "action": self.action, "label": self.label,
              "status": self.status, "error": self.error, "created": self.created, "started": self.started,
-             "finished": self.finished, "line_count": len(self.lines),
+             "finished": self.finished, "stage": self.stage, "line_count": len(self.lines),
              "last_line": self.lines[-1] if self.lines else ""}
         if since is not None:
             d["lines"] = self.lines[since:]
@@ -158,10 +159,15 @@ STAGES = {
     "render": ("Render", "video"), "thumbnail": ("Thumbnail", "video"), "preview": ("Sound preview", "video"),
     "chapters": ("Chapters", "video"), "translate": ("Translations", "video"), "dub": ("Dubbed version", "video"),
     "upload": ("Upload", "video"), "short": ("Short", "short"), "upload_short": ("Short upload", "short"),
+    "build": ("Build", "video"),
 }
 SCENE_VISUAL_ACTIONS = {"find_visual", "pick_visual", "generate_visual", "use_chart"}
-# A job that succeeds also settles earlier failures of these actions (a render fetches missing visuals, etc.)
-SETTLES = {"voiceover": {"revoice"}, "render": {"visuals"}}
+# A job that succeeds also settles earlier failures of these actions (a render fetches missing visuals and needs
+# the voiceover done, so it also completes a build; a build does all three)
+SETTLES = {"voiceover": {"revoice"}, "render": {"visuals", "build"},
+           "build": {"voiceover", "revoice", "visuals", "render"}}
+# The steps of a build, and the tab where each one is fixed
+BUILD_STEPS = {"Voiceover": "script", "Visuals": "visuals", "Render": "video"}
 
 
 def _history_path(slug: str) -> Path:
@@ -183,7 +189,8 @@ def record_job(job: Job, status: str | None = None) -> None:
     if not job.project or not (pl.PROJECTS_DIR / job.project).is_dir():
         return
     entry = {"id": job.id, "action": job.action, "label": job.label, "status": status or job.status, "error": job.error,
-             "created": job.created, "started": job.started, "finished": job.finished, "retry": job.retry}
+             "created": job.created, "started": job.started, "finished": job.finished, "retry": job.retry,
+             "stage": job.stage}
     try:
         with _history_lock:
             history = job_history(job.project)
@@ -263,8 +270,13 @@ def describe_failure(e: dict, status: str) -> dict:
     # Paid work is confirmed with an estimate when the job starts; an upload also needs a look at YouTube first
     confirm = ("Check YouTube Studio first: if the earlier upload reached YouTube, uploading again makes a second "
                "copy. Upload again?") if e["action"] in ("upload", "upload_short") else None
+    label = e.get("label") or e["action"]
+    step = e.get("stage") or {}
+    if step.get("name") in BUILD_STEPS:   # a build stopped part-way: point at the step that failed
+        stage, tab = step["name"], BUILD_STEPS[step["name"]]
+        label = f"{label} (step {step['step']} of {step['of']})"
     error = e.get("error") or ("The web interface stopped before this job finished." if status == "interrupted" else "")
-    return {"id": e["id"], "action": e["action"], "label": e.get("label") or e["action"], "status": status,
+    return {"id": e["id"], "action": e["action"], "label": label, "status": status,
             "error": error, "at": e.get("finished") or e.get("started") or e.get("created"),
             "stage": stage, "tab": tab, "hint": failure_hint(e["action"], error, status),
             "retry": retry, "retry_confirm": confirm}
@@ -452,7 +464,8 @@ def project_state(slug: str, detail: bool = False) -> dict:
         "uses_ai": pl.uses_ai(manifest[:n]),   # then YouTube's synthetic-content disclosure is always set
         # What each stage still needs set up (the same checks the server makes before queuing it)
         "setup": {stage: setup_problems(p, action) for stage, action in
-                  (("script", "factcheck"), ("voiceover", "voiceover"), ("render", "render"), ("upload", "upload"))},
+                  (("script", "factcheck"), ("voiceover", "voiceover"), ("render", "render"), ("build", "build"),
+                   ("upload", "upload"))},
         "video_changes": video_changes,
         "thumbnail_changes": thumb_changes,
         "thumbnail_outdated": bool(thumb_changes) if record.get("thumbnail") and script
@@ -767,6 +780,26 @@ def job_render(slug: str) -> None:
     pl.log("Captions and thumbnail updated")
 
 
+def set_stage(name: str, step: int, of: int) -> None:
+    """Report which step of a multi-step job is running (shown in the browser and kept in jobs.json)."""
+    job = getattr(_current, "job", None)
+    if job is not None:
+        job.stage = {"name": name, "step": step, "of": of}
+        record_job(job)
+    pl.log(f"Step {step} of {of}: {name}")
+
+
+def job_build(slug: str) -> None:
+    """The preview in one go: voiceover, missing visuals, render. Each step skips work that is already done,
+    so a build that failed part-way continues from the step that failed."""
+    set_stage("Voiceover", 1, 3)
+    job_voiceover(slug)
+    set_stage("Visuals", 2, 3)
+    job_visuals(slug)
+    set_stage("Render", 3, 3)
+    job_render(slug)
+
+
 def job_extras(slug: str) -> None:
     p = pl.PROJECTS_DIR / slug
     script = need_script(p)
@@ -1067,6 +1100,7 @@ ACTIONS = {
     "voiceover": ("Generate the voiceover", job_voiceover),
     "visuals": ("Fetch visuals", job_visuals),
     "render": ("Render the video", job_render),
+    "build": ("Build the preview", job_build),
     "thumbnail": ("Update the thumbnail", job_thumbnail),
     "short": ("Make the Short", job_short),
     "chapters": ("Suggest chapters", job_chapters),
@@ -1075,7 +1109,7 @@ ACTIONS = {
 }
 # What each action needs set up before it is queued (checked by setup_problems)
 NEEDS = {
-    "voiceover": ("elevenlabs", "ffmpeg"), "revoice": ("elevenlabs", "ffmpeg"),
+    "voiceover": ("elevenlabs", "ffmpeg"), "revoice": ("elevenlabs", "ffmpeg"), "build": ("elevenlabs", "ffmpeg"),
     "render": ("ffmpeg",), "short": ("ffmpeg",), "preview": ("ffmpeg",), "thumbnail": ("ffmpeg",),
     "create": ("claude",), "factcheck": ("claude",), "rewrite": ("claude",), "extras": ("claude",),
     "chapters": ("claude",), "translate": ("claude",), "dub": ("claude",),
@@ -1089,6 +1123,10 @@ def setup_problems(p: Path, action: str) -> list[str]:
     problems = []
     if "claude" in needs and not os.getenv("ANTHROPIC_API_KEY"):
         problems.append("Add your Anthropic API key (ANTHROPIC_API_KEY) to .env.")
+    if action == "build":   # a build needs ElevenLabs only while some narration is still missing
+        script = load_script(p)
+        if script and not pl.voiceover_todo(p, script):
+            needs = ("ffmpeg",)
     if "elevenlabs" in needs:
         if not pl.ELEVENLABS_API_KEY:
             problems.append("Add your ElevenLabs API key (ELEVENLABS_API_KEY) to .env.")

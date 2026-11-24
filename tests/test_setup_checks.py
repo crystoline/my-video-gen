@@ -14,7 +14,7 @@ def start(client, slug, **body):
 
 def test_voiceover_needs_a_key_and_a_voice_for_the_channel(client, fakes):
     slug, P = new_project(client)
-    assert project(client, slug)["setup"] == {"script": [], "voiceover": [], "render": [], "upload": []}
+    assert project(client, slug)["setup"] == {"script": [], "voiceover": [], "render": [], "build": [], "upload": []}
 
     os.environ["ELEVENLABS_VOICE_ID"] = ""
     pl.configure()

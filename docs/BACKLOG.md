@@ -9,7 +9,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-003 | Upload confirmation: signed-in channel and disclosure | Review and export | P0 | 2 | DONE |
 | TASK-004 | Setup checks before queuing voice and upload stages | See setup and cost at the point of use | P0 | 2 | DONE |
 | TASK-005 | Cost estimates for every paid action, including triggered work | See setup and cost at the point of use | P0 | 5 | DONE |
-| TASK-006 | One-click build preview with stage progress | Build a preview after script approval | P1 | 3 | NOT_STARTED |
+| TASK-006 | One-click build preview with stage progress | Build a preview after script approval | P1 | 3 | DONE |
 | TASK-007 | Visual provenance: provider, licence and how each shot was chosen | Review visuals quickly | P1 | 5 | NOT_STARTED |
 | TASK-008 | Reusable visual and output preferences per channel | Reuse a channel workflow | P1 | – | DEFERRED |
 
@@ -66,9 +66,13 @@ Verification: VERIFIED for the estimates (`tests/test_estimates.py`; full suite 
 
 ## TASK-006: One-click build preview with stage progress
 
-- [ ] After script approval, one action runs voiceover, visuals and render in order, skipping finished work.
-- [ ] Its confirmation shows the combined estimate (TASK-005); the job reports its current stage.
-- [ ] A failed build resumes from the failed stage (TASK-001), reusing completed outputs.
+- [x] After script approval, one action runs voiceover, visuals and render in order, skipping finished work.
+- [x] Its confirmation shows the combined estimate (TASK-005); the job reports its current stage.
+- [x] A failed build resumes from the failed stage (TASK-001), reusing completed outputs.
+
+A build needs ElevenLabs only while narration is missing. A failed build is shown at the step that failed (for example "Visuals", opening the Visuals tab), and a later successful render also settles it.
+
+Verification: VERIFIED for the job (`tests/test_build.py` runs real FFmpeg renders with faked paid services; full suite 128 passed). The browser buttons and step display were syntax-checked, not exercised in a browser.
 
 ## TASK-007: Visual provenance
 

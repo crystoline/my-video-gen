@@ -375,7 +375,7 @@ async function refreshProjectCards() {
   box.replaceChildren(...projects.map(p => {
     const f = !p.job && p.failure;
     const [tab, label] = f ? [f.tab, "Fix and try again"] : RESUME[p.step] || ["script", "Open project"];
-    const state = p.job ? p.job.label : f ? `${f.stage} ${f.status === "interrupted" ? "interrupted" : "failed"}`
+    const state = p.job ? jobTitle(p.job) : f ? `${f.stage} ${f.status === "interrupted" ? "interrupted" : "failed"}`
       : STEP_LABELS[p.step] || p.step;
     const tone = f ? "bad" : p.step === "uploaded" ? "ok" : ["review", "voiceover"].includes(p.step) ? "warn" : "accent";
     return h("a", { class: "card", href: `#/p/${p.slug}/${tab}` },
@@ -511,6 +511,9 @@ function watchProjectJob(job) {
   });
 }
 
+// A job's label, with its current step when it has several ("Build the preview · step 2 of 3: Visuals")
+function jobTitle(j) { return j.stage ? `${j.label} · step ${j.stage.step} of ${j.stage.of}: ${j.stage.name}` : j.label; }
+
 function updateJobBanner() {
   const el = document.getElementById("jobbanner");
   if (!el) return;
@@ -518,7 +521,7 @@ function updateJobBanner() {
   if (!active(j)) { el.replaceChildren(); el.hidden = true; return; }
   el.hidden = false;
   el.replaceChildren(h("div", { class: "panel jobbar" }, h("span", { class: "spinner" }),
-    h("div", { class: "grow" }, h("strong", {}, j.status === "queued" ? `Waiting: ${j.label}` : j.label),
+    h("div", { class: "grow" }, h("strong", {}, j.status === "queued" ? `Waiting: ${j.label}` : jobTitle(j)),
       h("div", { class: "muted small" }, (S.jobLines[S.jobLines.length - 1] || j.last_line || "Starting…").replace(/^\[[\d:]+\]\s*/, ""))),
     h("a", { href: `#/p/${S.slug}/log` }, "Log")));
 }
@@ -592,6 +595,11 @@ function nextStep(p) {
   const keys = S.status.keys;
   const voiceSetup = setupText(p, "voiceover");
   const renderSetup = setupText(p, "render");
+  const buildSetup = setupText(p, "build");
+  // One action for the rest of the way to a local MP4: narration, missing visuals, render (finished work is kept)
+  const build = (label, primary) => h("button", { class: primary ? "primary" : "", disabled: !!buildSetup,
+    title: "Generate the narration, fetch missing visuals and render the video in one go",
+    onclick: () => startJob("build", null, "Build the preview: narrate, fetch missing visuals and render?") }, label);
   const failures = p.attempts && p.attempts.errors && p.attempts.errors.length
     ? h("div", { class: "muted small" }, `Last unattended run failed: ${p.attempts.errors[p.attempts.errors.length - 1]}`) : null;
   switch (p.step) {
@@ -616,15 +624,19 @@ function nextStep(p) {
         return box("", "Read the script and check any fact-check findings before generating narration.",
           h("a", { class: "btn", href: `#/p/${p.slug}/script` }, "Review script"));
       }
-      return box("", h("div", {}, "Review the script and any fact-check findings below. Confirm the character count before generating narration.",
-        voiceSetup ? setupNote(voiceSetup) : null),
-        h("button", { class: "primary", disabled: !!voiceSetup, onclick: () => startJob("voiceover") }, "Approve and generate voiceover"));
+      return box("", h("div", {}, "Review the script and any fact-check findings below. Approve it to build a preview video in one go, or generate only the narration and choose visuals yourself first.",
+        buildSetup || voiceSetup ? setupNote(buildSetup || voiceSetup) : null),
+        h("div", { class: "row" }, build("Approve and build preview", true),
+          h("button", { disabled: !!voiceSetup, onclick: () => startJob("voiceover") }, "Voiceover only")));
     case "voiceover":
       return box("warn", h("div", {}, "New or edited scenes need narration.", voiceSetup ? setupNote(voiceSetup) : null),
-        h("button", { class: "primary", disabled: !!voiceSetup, onclick: () => startJob("voiceover") }, "Generate voiceover"));
+        h("div", { class: "row" }, h("button", { class: "primary", disabled: !!voiceSetup, onclick: () => startJob("voiceover") }, "Generate voiceover"),
+          build("Narrate and render", false)));
     case "visuals":
-      return S.tab === "visuals" ? null : box("", `${p.visuals_ready} of ${p.scenes} scenes have a visual.`,
-        h("a", { class: "btn primary", href: `#/p/${p.slug}/visuals` }, "Review visuals"));
+      return S.tab === "visuals" ? h("div", { class: "row", style: "justify-content:flex-end" }, build("Fetch missing visuals and render", false))
+        : box("", `${p.visuals_ready} of ${p.scenes} scenes have a visual.`,
+          h("div", { class: "row" }, h("a", { class: "btn primary", href: `#/p/${p.slug}/visuals` }, "Review visuals"),
+            build("Build preview", false)));
     case "render":
       return box("", h("div", {}, p.video === "missing" ? "Your scenes are ready to render." : "Render again to include your latest changes.",
         p.video === "outdated" && S.tab !== "video" ? changesNote("Changed since the last render:", p.video_changes) : null,

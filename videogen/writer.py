@@ -1,0 +1,613 @@
+"""The script: Claude writes it from a topic, or plans the visuals for a script you wrote, then
+fact-checks it and writes review.md. Also the other writing about a script: chapters, on-screen text and
+charts, and translations (with dubbed versions).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import itertools
+import math
+import os
+import re
+import shutil
+from datetime import datetime
+from pathlib import Path
+from typing import List, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from . import config, common, claude, channels
+
+
+class Visual(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: Literal["nasa", "stock_video", "stock_photo", "archive"] = Field(
+        description="Where to look for this scene's visual")
+    query: str = Field(description="2-5 concrete, searchable words describing what is visible, "
+                                   "e.g. 'Jupiter Great Red Spot' or 'aurora night sky'. Never abstract ideas.")
+
+
+class Scene(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    narration: str = Field(description="1-3 spoken sentences, about 15-45 words")
+    visual: Visual
+
+
+class Script(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(description="YouTube title, at most 90 characters, curiosity-driven but accurate")
+    description: str = Field(description="2-3 short paragraphs for the YouTube description")
+    tags: List[str] = Field(description="10 to 15 short tags")
+    thumbnail_text: str = Field(description="2-5 punchy words for the thumbnail")
+    scenes: List[Scene]
+
+
+class Issue(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scene: int = Field(description="Scene number, counting from 0")
+    problem: str = Field(description="What is wrong or misleading")
+    fixed_narration: str = Field(description="The full corrected narration for that scene, same length and tone")
+    source: str = Field(description="URL or reference that supports the correction, or an empty string")
+
+
+class FactCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    issues: List[Issue]
+    claims_to_verify: List[str] = Field(
+        description="Specific numbers or claims a human should double-check against a primary source, "
+                    "each followed by the source consulted if there was one")
+
+
+def writer_system(channel: dict | None = None) -> str:
+    ch = channel or channels.get_channel()
+    language = channels.LANGUAGES.get(ch.get("language") or "en", "English")
+    return f"""You are the head writer for a faceless YouTube channel about {ch['about']}.
+
+Voice: {ch['voice'] or 'Clear, warm and engaging. Open with a hook in the first two sentences, then pay it off by the end.'}
+
+Accuracy rules (non-negotiable):
+- Only state things that are well established. Where experts disagree or facts are uncertain, say so plainly.
+- No clickbait claims such as "experts are baffled", "they don't want you to know" or "this changes everything".
+- {ch['accuracy'] or 'Prefer primary and authoritative sources. Round numbers sensibly.'}
+- Never invent quotes, studies, people or events.
+
+Write the narration in {language}, for the ear: short sentences, no parentheses, no lists, and spell out symbols ("degrees Celsius", not "°C")."""
+
+
+def factcheck_system(channel: dict | None = None) -> str:
+    ch = channel or channels.get_channel()
+    return f"""You are a meticulous fact-checker for a YouTube channel about {ch['about']}.
+
+Check every number, date, name, quote and causal claim. When you can search the web, verify against primary and authoritative sources instead of relying on memory, and prefer the most recent figures. {ch['accuracy']} Flag substance only, never style. Corrected narration must keep the original length, tone and language."""
+
+
+def previous_titles(exclude: Path, limit: int = 40, channel_id: str | None = None) -> list[str]:
+    """Titles of videos already made in projects/ (for one channel, if given), newest first, so the writer
+    avoids repeating them."""
+    if not config.PROJECTS_DIR.exists():
+        return []
+    default = channels.load_channels()["default"]
+    titles = []
+    for path in sorted(config.PROJECTS_DIR.glob("*/script.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+        if path.parent.resolve() == exclude.resolve():
+            continue
+        if channel_id and (common.load_meta(path.parent).get("channel") or default) != channel_id:
+            continue
+        try:
+            s = common.load_json(path)
+            titles.append(f"{s.get('title', '')} (topic: {s.get('topic', '')})")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if len(titles) >= limit:
+            break
+    return titles
+
+
+def write_script(topic: str, minutes: float, previous: list[str], channel: dict | None = None) -> dict:
+    channel = channel or channels.get_channel()
+    words = int(minutes * config.WORDS_PER_MINUTE)
+    avoid = ""
+    if previous:
+        avoid = ("\n\nVideos this channel has already published. Find a fresh angle and do not reuse "
+                 "their titles, hooks or phrasing:\n" + "\n".join(f"- {t}" for t in previous))
+    tips = f"\nChannel guidance for visuals: {channel['visuals']}" if channel.get("visuals") else ""
+    prompt = f"""Write a YouTube video script about: {topic}
+
+Target length: about {words} words of narration (roughly {minutes:g} minutes).
+
+Split the narration into scenes of 1-3 sentences each (about 15-45 words). For every scene choose ONE visual source:
+- "nasa": NASA image library. Best for planets, moons, the Sun, stars, galaxies, nebulae, spacecraft, rockets, astronauts and Earth seen from orbit.
+- "stock_video": stock footage. Best for the real world today: nature, oceans, weather, cities, people, animals, technology, everyday life.
+- "stock_photo": stock photo, when a still image fits better.
+- "archive": historical photos, artworks, documents and museum objects (Wikimedia Commons, Openverse, the Smithsonian). Best for history, famous people, real places, inventions and artefacts.
+The query must be 2-5 concrete, searchable English words describing what is visible (e.g. "Jupiter Great Red Spot", "lava flow ocean", "aurora night sky"). Never abstract ideas.{tips}
+
+Also give a YouTube title (max 90 characters, curiosity-driven but accurate), a description of 2-3 short paragraphs, 10 to 15 short tags, and 2-5 punchy words of thumbnail text.{avoid}"""
+    script = claude.claude_json(config.ANTHROPIC_MODEL, writer_system(channel), prompt, Script).model_dump()
+    if not script["scenes"]:
+        raise ValueError("Claude returned a script with no scenes")
+    script["topic"] = topic
+    return script
+
+
+# ----------------------------------------------------------------------------
+# Scripts you write yourself: your narration is kept word for word
+# ----------------------------------------------------------------------------
+class VisualPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    description: str = Field(description="2-3 short paragraphs for the YouTube description")
+    tags: List[str] = Field(description="10 to 15 short tags")
+    thumbnail_text: str = Field(description="2-5 punchy words for the thumbnail")
+    visuals: List[Visual] = Field(description="Exactly one visual per scene, in scene order")
+
+
+PLANNER_SYSTEM = """You are the editor of a faceless YouTube channel. The narration you are given is final: never change, correct or comment on it. Your job is to choose a fitting visual for every scene and to write the YouTube description, tags and thumbnail text."""
+
+_SCENE_LABEL = re.compile(r"^\s*[\[(]?\s*scene\s*\d+\s*[\])]?\s*[:.)\-–—]?\s*", re.I)
+_VISUAL_LINE = re.compile(r"^\s*[\[(]?\s*visual\s*[:\-–—]\s*(.*?)\s*[\])]?\s*$", re.I)
+_HINT_SOURCE = re.compile(r"^\s*(nasa|stock[ _]video|stock[ _]photo|video|photo)\s*:\s*(.+)$", re.I)
+_HINT_SOURCES = {"nasa": "nasa", "stock video": "stock_video", "video": "stock_video",
+                 "stock photo": "stock_photo", "photo": "stock_photo"}
+_STOPWORDS = set("""a an the and or but if of to in on at by for with from as is are was were be been being it its
+this that these those there their they them we our you your he she his her i me my not no so than then too very can
+could would should will just about into over under more most such what which who whom how why when where while also
+only even because each every some many much like after before during through between until upon""".split())
+
+
+def _visual_hint(hint: str | None) -> dict:
+    """'ocean waves', 'nasa: Jupiter' or 'photo: old library' -> a scene's visual."""
+    hint = (hint or "").strip()
+    m = _HINT_SOURCE.match(hint)
+    if m:
+        return {"source": _HINT_SOURCES[m.group(1).lower().replace("_", " ")], "query": m.group(2).strip()[:100]}
+    return {"source": "stock_video", "query": hint[:100]}
+
+
+def split_sentences(text: str) -> list[str]:
+    out, start = [], 0
+    for m in re.finditer(r'[.!?…]+["”’)\]]*\s+(?=["“‘(\[]?[A-Z0-9])', text):
+        out.append(text[start:m.end()].strip())
+        start = m.end()
+    if text[start:].strip():
+        out.append(text[start:].strip())
+    return out
+
+
+def group_sentences(sentences: list[str], target: int = 28, limit: int = 50) -> list[str]:
+    """Scenes of about two sentences: close a scene once it reaches `target` words, never pass `limit`."""
+    scenes, current, n = [], [], 0
+    for s in sentences:
+        w = len(s.split())
+        if current and n + w > limit:
+            scenes.append(" ".join(current))
+            current, n = [], 0
+        current.append(s)
+        n += w
+        if n >= target:
+            scenes.append(" ".join(current))
+            current, n = [], 0
+    if current:
+        if scenes and n < 8:   # no tiny last scene
+            scenes[-1] += " " + " ".join(current)
+        else:
+            scenes.append(" ".join(current))
+    return scenes
+
+
+def parse_manual_script(text: str) -> list[dict]:
+    """Scenes from narration you wrote yourself:
+    - a blank line, or a line starting with "Scene 3:", starts a new scene;
+    - a line "Visual: ocean waves" (or "Visual: nasa: Jupiter", "Visual: photo: old map") sets the scene's visual search;
+    - text without any scene breaks is split into scenes of about two sentences."""
+    scenes: list[dict] = []
+    lines: list[str] = []
+    visual: str | None = None
+
+    def flush():
+        nonlocal lines, visual
+        narration = " ".join(" ".join(lines).split())
+        if narration:
+            scenes.append({"narration": narration, "visual": _visual_hint(visual)})
+        elif visual and scenes and not scenes[-1]["visual"]["query"]:   # a "Visual:" line on its own after a scene
+            scenes[-1]["visual"] = _visual_hint(visual)
+        lines, visual = [], None
+
+    for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if not raw.strip():
+            flush()
+            continue
+        m = _VISUAL_LINE.match(raw)
+        if m:
+            visual = m.group(1)
+            continue
+        if _SCENE_LABEL.match(raw):
+            flush()
+            raw = _SCENE_LABEL.sub("", raw, count=1)
+        if raw.strip():
+            lines.append(raw.strip())
+    flush()
+    if len(scenes) == 1 and len(scenes[0]["narration"].split()) > 50:
+        only = scenes[0]
+        parts = group_sentences(split_sentences(only["narration"]))
+        scenes = [{"narration": t, "visual": dict(only["visual"]) if k == 0 else _visual_hint(None)}
+                  for k, t in enumerate(parts)]
+    return scenes
+
+
+def keyword_query(text: str, fallback: str) -> str:
+    """A rough visual search from a scene's own words (used when Claude does not choose visuals)."""
+    words = [w.strip(".,;:!?\"'()[]{}—–-…“”‘’").lower() for w in text.split()]
+    candidates = [w for w in words if len(w) > 3 and w.isalpha() and w not in _STOPWORDS]
+    best = set(sorted(dict.fromkeys(candidates), key=lambda w: -len(w))[:3])
+    return " ".join(w for w in dict.fromkeys(candidates) if w in best) or fallback[:100]
+
+
+def plan_visuals(title: str, narrations: list[str], channel: dict | None = None) -> dict:
+    """Claude chooses a visual for each scene and writes the description, tags and thumbnail text."""
+    channel = channel or channels.get_channel()
+    numbered = "\n".join(f"{i}. {t}" for i, t in enumerate(narrations))
+    tips = f"\nChannel guidance for visuals: {channel['visuals']}" if channel.get("visuals") else ""
+    language = channels.LANGUAGES.get(channel.get("language") or "en", "English")
+    prompt = f"""This video is for a YouTube channel about {channel['about']}.
+Video title: {title}
+
+Narration, numbered from 0, one scene per line:
+{numbered}
+
+For every scene, in order, choose ONE visual source:
+- "nasa": NASA image library. Only for space: planets, moons, the Sun, stars, galaxies, spacecraft, rockets, astronauts, Earth from orbit.
+- "stock_video": stock footage. The best choice for almost everything else: people, places, cities, nature, animals, history, technology, everyday life.
+- "stock_photo": stock photo, when a still image fits better (objects, portraits, modern places).
+- "archive": historical photos, artworks, documents and museum objects (Wikimedia Commons, Openverse, the Smithsonian). Best for history, famous people, real named places, inventions and artefacts.
+The query must be 2-5 concrete, searchable English words describing what is visible on screen (e.g. "busy city street night", "old printing press", "lava flow ocean"). Never abstract ideas, never names of people who are not famous.{tips}
+
+Return exactly {len(narrations)} visuals. Also write, in {language}, a YouTube description of 2-3 short paragraphs, 10 to 15 short tags and 2-5 punchy words of thumbnail text."""
+    return claude.claude_json(config.ANTHROPIC_MODEL, PLANNER_SYSTEM, prompt, VisualPlan).model_dump()
+
+
+def script_from_text(title: str, text: str, suggest: bool = True, channel: dict | None = None) -> dict:
+    """A script from your own narration. With suggest=True, Claude fills in the visuals you did not choose,
+    the description, tags and thumbnail text; the narration is never changed."""
+    scenes = parse_manual_script(text)
+    if not scenes:
+        raise ValueError("The script has no narration")
+    script = {"title": title.strip(), "description": "", "tags": [], "thumbnail_text": "", "topic": title.strip(),
+              "scenes": scenes}
+    if suggest:
+        common.log("Claude is choosing visuals and writing the description and tags (your narration stays as written)")
+        plan = plan_visuals(script["title"], [s["narration"] for s in scenes], channel=channel)
+        for scene, visual in zip(scenes, plan.get("visuals") or []):
+            if not scene["visual"]["query"] and visual.get("query"):
+                scene["visual"] = {"source": visual["source"], "query": visual["query"][:100]}
+        script.update(description=plan.get("description", ""), tags=plan.get("tags", []),
+                      thumbnail_text=plan.get("thumbnail_text", ""))
+    for scene in scenes:
+        if not scene["visual"]["query"]:
+            scene["visual"]["query"] = keyword_query(scene["narration"], script["title"])
+    return script
+
+
+def fact_check(script: dict, project: Path, channel: dict | None = None) -> dict:
+    """Two passes: research with web search (free text), then convert the notes to structured data."""
+    channel = channel or channels.project_channel(project)
+    numbered = "\n".join(f"{i}. {s['narration']}" for i, s in enumerate(script["scenes"]))
+    notes_prompt = f"""Fact-check this video narration. Scenes are numbered from 0.
+
+{numbered}
+
+Write your findings as notes with two sections:
+1. Issues: for each factual error, outdated figure or misleading simplification give the scene number, what is wrong, the full corrected narration for that scene, and the URL of the source you used.
+2. Claims to verify: specific numbers or claims a human should double-check against a primary source, each with the source you consulted, if any.
+If the narration is sound, say "No issues found" and still list the claims worth verifying."""
+    notes, searches = claude.claude_research(config.FACTCHECK_MODEL, factcheck_system(channel), notes_prompt, config.FACTCHECK_SEARCHES)
+    (project / "factcheck_notes.md").write_text(notes, encoding="utf-8")
+    common.log(f"Fact-checker ran {searches} web search(es)")
+
+    structure_prompt = f"""Convert these fact-check notes into the required structure. Keep every issue and every claim, and do not add new ones. The narration has {len(script['scenes'])} scenes numbered from 0.
+
+{notes}"""
+    check = claude.claude_json(config.ANTHROPIC_MODEL, "You convert fact-check notes into structured data without changing their substance.",
+                        structure_prompt, FactCheck).model_dump()
+    check["searches"] = searches
+    return check
+
+
+def apply_fixes(script: dict, check: dict) -> int:
+    applied = 0
+    for issue in check.get("issues", []):
+        i, fixed = issue.get("scene"), issue.get("fixed_narration")
+        if isinstance(i, int) and 0 <= i < len(script["scenes"]) and fixed:
+            script["scenes"][i]["narration"] = fixed
+            applied += 1
+    return applied
+
+
+def narration_stats(script: dict) -> tuple[int, int]:
+    """(words, characters) of the narration. ElevenLabs bills per character."""
+    text = " ".join(s["narration"].strip() for s in script["scenes"])
+    return len(text.split()), len(text)
+
+
+def write_review(project: Path, script: dict, check: dict) -> Path:
+    words, chars = narration_stats(script)
+    lines = [f"# {script['title']}", "",
+             f"Thumbnail text: **{script.get('thumbnail_text', '')}**", "",
+             f"Narration: {words} words, **{chars} characters** (ElevenLabs bills per character), "
+             f"about {words / config.WORDS_PER_MINUTE:.1f} minutes.", ""]
+    lines += ["## Fact-check issues", ""]
+    for issue in check.get("issues", []) or []:
+        lines += [f"- Scene {issue.get('scene')}: {issue.get('problem')}",
+                  f"  - Suggested: {issue.get('fixed_narration')}"]
+        if issue.get("source"):
+            lines.append(f"  - Source: {issue['source']}")
+    if not check.get("issues"):
+        lines.append("None found.")
+    lines += ["", "## Claims to double-check yourself", ""]
+    lines += [f"- {c}" for c in check.get("claims_to_verify", [])] or ["None listed."]
+    lines += ["", f"The fact-checker's full notes are in factcheck_notes.md "
+                  f"({check.get('searches', 0)} web search(es) used).", ""]
+    lines += ["## Script", ""]
+    for i, s in enumerate(script["scenes"]):
+        v = s.get("visual", {})
+        lines.append(f"{i}. [{v.get('source')}: {v.get('query')}] {s['narration']}")
+    path = project / "review.md"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
+# ----------------------------------------------------------------------------
+# Other languages: translated captions, title and description for an uploaded video, and dubbed versions
+# ----------------------------------------------------------------------------
+class Translation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(description="The translated YouTube title, at most 90 characters")
+    description: str = Field(description="The translated description")
+    tags: List[str] = Field(description="The tags, translated")
+    thumbnail_text: str = Field(description="The thumbnail text, translated, 2-5 punchy words")
+    scenes: List[str] = Field(description="Every scene's narration translated, in the same order")
+
+
+def script_hash(script: dict) -> str:
+    parts = [script.get("title", ""), script.get("description", ""), script.get("thumbnail_text", ""),
+             *script.get("tags", []), *(s["narration"] for s in script["scenes"])]
+    return hashlib.sha1("\n".join(parts).encode()).hexdigest()
+
+
+def translate_script(project: Path, script: dict, language: str) -> dict:
+    """Claude translates the narration (scene by scene), title, description, tags and thumbnail text.
+    Kept in translations/<language>.json and reused until the script changes."""
+    if language not in channels.LANGUAGES:
+        raise ValueError(f"Unknown language: {language}")
+    cache = project / "translations" / f"{language}.json"
+    digest = script_hash(script)
+    if cache.exists():
+        saved = common.load_json(cache)
+        if saved.get("hash") == digest:
+            return saved["translation"]
+    name = channels.LANGUAGES[language]
+    n = len(script["scenes"])
+    numbered = "\n".join(f"{i}. {s['narration']}" for i, s in enumerate(script["scenes"]))
+    prompt = f"""Translate this YouTube video into {name}.
+
+Title: {script.get('title', '')}
+Thumbnail text: {script.get('thumbnail_text', '')}
+Tags: {', '.join(script.get('tags', []))}
+Description:
+{script.get('description', '')}
+
+Narration, {n} scenes numbered from 0:
+{numbered}
+
+The narration will be read aloud by a narrator, so write natural spoken {name}, not a word-for-word rendering. Keep every fact, number and unit exactly, keep proper names, and keep each scene about the same length. Return exactly {n} scene translations, in order."""
+    common.log(f"Translating into {name}")
+    result = claude.claude_json(config.ANTHROPIC_MODEL, f"You are a professional translator of documentaries into {name}.",
+                         prompt, Translation).model_dump()
+    if len(result["scenes"]) != n:
+        raise RuntimeError(f"The {name} translation has {len(result['scenes'])} scenes instead of {n}; try again")
+    cache.parent.mkdir(exist_ok=True)
+    common.save_json(cache, {"hash": digest, "translation": result})
+    return result
+
+
+def translated_script(script: dict, tr: dict) -> dict:
+    return dict(script, title=tr["title"][:100], description=tr["description"], tags=tr["tags"],
+                thumbnail_text=tr["thumbnail_text"],
+                scenes=[dict(s, narration=t.strip()) for s, t in zip(script["scenes"], tr["scenes"])])
+
+
+def make_dub(project: Path, language: str) -> Path:
+    """A new video in another language: same visuals and music, translated script (to review before it is
+    narrated). Returns the new project folder."""
+    script = common.load_json(project / "script.json")
+    if channels.video_language(project) == language:
+        raise ValueError(f"This video is already in {channels.LANGUAGES.get(language, language)}")
+    dest = project.parent / f"{project.name}-{language.lower()}"
+    if (dest / "script.json").exists():
+        raise RuntimeError(f"There is already a {channels.LANGUAGES[language]} version: {dest.name}")
+    tr = translate_script(project, script, language)
+    dest.mkdir(parents=True, exist_ok=True)
+    if (project / "assets").exists():
+        shutil.copytree(project / "assets", dest / "assets", dirs_exist_ok=True)
+    manifest = common.load_manifest(project)
+    for asset in manifest:
+        for a in ([asset] + (asset.get("shots") or [])) if asset else []:
+            if a and a.get("path"):
+                a["path"] = str(dest / "assets" / Path(a["path"]).name)
+    common.save_json(dest / "assets.json", manifest)
+    new = translated_script(script, tr)
+    new.pop("chapters", None)   # chapter titles are suggested again in the new language
+    common.save_json(dest / "script.json", new)
+    meta = common.load_meta(project)
+    common.save_meta(dest, {k: v for k, v in meta.items() if k in ("channel", "music", "music_auto")} |
+              {"topic": tr["title"], "language": language, "translation_of": project.name, "source": "translation",
+               "created": datetime.now().isoformat()})
+    write_review(dest, new, {})
+    common.log(f"{channels.LANGUAGES[language]} version created: {dest.name}. Review it, then generate its voiceover.")
+    return dest
+
+
+# ----------------------------------------------------------------------------
+# Chapters: timestamps in the description that split the video into titled parts
+# ----------------------------------------------------------------------------
+class Chapter(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scene: int = Field(description="Number of the scene the chapter starts at, counting from 0")
+    title: str = Field(description="2-6 words, specific to what this part covers")
+
+
+class ChapterPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    chapters: List[Chapter]
+
+
+def scene_starts(timeline: list[dict]) -> list[float]:
+    """When each scene starts in the finished video, in seconds."""
+    return list(itertools.accumulate([0.0] + [t["duration"] for t in timeline[:-1]]))
+
+
+def clock(seconds: float) -> str:
+    s = int(seconds)
+    return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+
+def clean_chapters(chapters: list, n: int) -> list[dict]:
+    """Chapters in order, one per starting scene, the first at scene 0."""
+    out: dict[int, str] = {}
+    for c in chapters or []:
+        scene, title = (c.get("scene"), c.get("title")) if isinstance(c, dict) else (None, None)
+        title = " ".join(str(title or "").split())[:60]
+        if isinstance(scene, int) and 0 <= scene < n and title and scene not in out:
+            out[scene] = title
+    items = [{"scene": s, "title": t} for s, t in sorted(out.items())]
+    if items:
+        items[0]["scene"] = 0
+    return items
+
+
+def chapter_lines(script: dict, timeline: list[dict]) -> list[str]:
+    """YouTube chapter lines ("1:23 Title"), or [] when they would break YouTube's rules
+    (at least 3 chapters, the first at 0:00, each at least 10 seconds long)."""
+    n = min(len(script["scenes"]), len(timeline))
+    starts = scene_starts(timeline[:n])
+    total = sum(t["duration"] for t in timeline[:n])
+    kept: list[dict] = []
+    for c in clean_chapters(script.get("chapters"), n):
+        if kept and starts[c["scene"]] - starts[kept[-1]["scene"]] < 10:
+            continue   # too soon after the previous chapter
+        kept.append(c)
+    if kept and total - starts[kept[-1]["scene"]] < 10:
+        kept.pop()
+    if len(kept) < 3:
+        return []
+    return [f"{clock(starts[c['scene']])} {c['title']}" for c in kept]
+
+
+def suggest_chapters(script: dict, timeline: list[dict]) -> list[dict]:
+    starts = scene_starts(timeline)
+    numbered = "\n".join(f"{i}. [{clock(starts[i])}] {s['narration']}" for i, s in enumerate(script["scenes"]))
+    total = sum(t["duration"] for t in timeline)
+    prompt = f"""Video title: {script.get('title', '')}
+
+Narration by scene, numbered from 0, with each scene's start time:
+{numbered}
+
+The video lasts {clock(total)}. Split it into YouTube chapters: {'3 to 5' if total < 300 else '4 to 8'} chapters, the first starting at scene 0, each at least 40 seconds long, each starting where the narration moves to a new part of the story. Titles: 2-6 words, specific to that part, no clickbait, no numbering, no emoji."""
+    plan = claude.claude_json(config.ANTHROPIC_MODEL, "You write clear, accurate YouTube chapter titles.", prompt, ChapterPlan,
+                       max_tokens=2000)
+    return clean_chapters([c.model_dump() for c in plan.chapters], len(script["scenes"]))
+
+
+def ensure_chapters(project: Path, script: dict, timeline: list[dict]) -> None:
+    """With AUTO_CHAPTERS on, suggest chapters for a rendered video that has none (failures only log a note)."""
+    if not config.AUTO_CHAPTERS or script.get("chapters") or not os.getenv("ANTHROPIC_API_KEY"):
+        return
+    try:
+        script["chapters"] = suggest_chapters(script, timeline)
+        common.save_json(project / "script.json", script)
+        common.log(f"Chapters suggested: {', '.join(c['title'] for c in script['chapters'])}")
+    except Exception as e:
+        common.log(f"Note: chapters could not be suggested ({type(e).__name__}: {str(e)[:150]})")
+
+
+# ----------------------------------------------------------------------------
+# On-screen extras: a scene's key fact as a short callout, and bar charts for scenes that compare amounts
+# ----------------------------------------------------------------------------
+class CalloutPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scene: int = Field(description="Scene number, counting from 0")
+    text: str = Field(description="The key fact as it should appear on screen, at most 28 characters, e.g. '4 cm a year'")
+    anchor: str = Field(description="The word of the narration at which it should appear, copied exactly")
+
+
+class ChartRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    label: str = Field(description="What this bar is, at most 24 characters")
+    value: float
+
+
+class ChartPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scene: int = Field(description="Scene number, counting from 0")
+    title: str = Field(description="Chart title, at most 50 characters")
+    unit: str = Field(description="Unit of the values, e.g. 'km' or '°C', or empty")
+    items: List[ChartRow] = Field(description="2 to 6 bars, values taken from the narration")
+
+
+class ExtrasPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    callouts: List[CalloutPlan]
+    charts: List[ChartPlan]
+
+
+def clean_callout(c) -> dict | None:
+    if not isinstance(c, dict):
+        return None
+    text = " ".join(str(c.get("text") or "").split())[:32]
+    return {"text": text, "anchor": " ".join(str(c.get("anchor") or "").split())[:40]} if text else None
+
+
+def clean_chart(c) -> dict | None:
+    if not isinstance(c, dict):
+        return None
+    items = []
+    for it in c.get("items") or []:
+        try:
+            value = float(it.get("value"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        label = " ".join(str(it.get("label") or "").split())[:24]
+        if label and math.isfinite(value) and value >= 0:
+            items.append({"label": label, "value": value})
+    if len(items) < 2:
+        return None
+    return {"title": " ".join(str(c.get("title") or "").split())[:60], "unit": str(c.get("unit") or "").strip()[:12],
+            "items": items[:8]}
+
+
+def suggest_extras(script: dict) -> dict:
+    """Claude picks each scene's on-screen fact (where it has one) and proposes charts where amounts are compared.
+    Fills only scenes that do not have them yet; returns {"callouts": n, "charts": n}."""
+    numbered = "\n".join(f"{i}. {s['narration']}" for i, s in enumerate(script["scenes"]))
+    prompt = f"""Narration of a YouTube video, numbered from 0:
+{numbered}
+
+1. Callouts: for the scenes whose narration has a striking number, date, name or fact worth seeing on screen, give that fact as short on-screen text (at most 28 characters, e.g. "4 cm a year", "1969", "−173 °C") and the word of the narration at which it should appear. At most one per scene, and only where it helps: usually fewer than half the scenes.
+2. Charts: only for scenes that compare two to six quantities stated in the narration, propose a simple bar chart with those exact values. Never invent numbers. Most videos have none or one."""
+    plan = claude.claude_json(config.ANTHROPIC_MODEL, "You design clear, accurate on-screen graphics for documentaries.", prompt,
+                       ExtrasPlan, max_tokens=4000)
+    n = len(script["scenes"])
+    added = {"callouts": 0, "charts": 0}
+    for c in plan.callouts:
+        if 0 <= c.scene < n and not script["scenes"][c.scene].get("callout"):
+            callout = clean_callout(c.model_dump())
+            if callout:
+                script["scenes"][c.scene]["callout"] = callout
+                added["callouts"] += 1
+    for c in plan.charts:
+        if 0 <= c.scene < n and not script["scenes"][c.scene].get("chart"):
+            chart = clean_chart(c.model_dump())
+            if chart:
+                script["scenes"][c.scene]["chart"] = chart
+                added["charts"] += 1
+    return added

@@ -1,0 +1,112 @@
+"""Settings from .env, and the fixed sizes and encoder settings of the render.
+
+configure() reads the settings at import and again after the web UI saves them; other modules read them
+as config.NAME when they need them, so they always get the current value.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+
+SCRIPT_DIR = Path(__file__).resolve().parent.parent   # the MyVideoGen folder (this file is in videogen/)
+load_dotenv(SCRIPT_DIR / ".env")
+
+
+def _path(name: str, default: str) -> Path:
+    """A path from .env, relative to the MyVideoGen folder unless it is absolute."""
+    value = Path(os.getenv(name, default))
+    return value if value.is_absolute() else SCRIPT_DIR / value
+
+
+# ----------------------------------------------------------------------------
+# Configuration (set these in .env)
+# ----------------------------------------------------------------------------
+def _flag(name: str, default: bool) -> bool:
+    value = os.getenv(name, "").strip().lower()
+    return default if not value else value not in ("0", "false", "no", "off")
+
+
+# Post-processing applied to the narration in the final mix (free, no re-synthesis needed).
+# "natural" leaves the ElevenLabs audio untouched; "soft" and "warm" tame harsh "s" sounds and
+# the 3 kHz presence peak and add a little low-end body.
+VOICE_TONES = {
+    "natural": [],
+    "soft": ["highpass=f=70", "deesser=i=0.4", "equalizer=f=3200:t=q:w=1.0:g=-4",
+             "treble=g=-4:f=7000", "bass=g=1.5:f=150"],
+    "warm": ["highpass=f=70", "deesser=i=0.6", "equalizer=f=3000:t=q:w=1.0:g=-6",
+             "treble=g=-7:f=6000", "bass=g=3:f=160"],
+}
+
+
+DEFAULT_PROVIDERS = "pexels,pixabay,unsplash,wikimedia,openverse,smithsonian,nasa"
+
+
+def configure() -> None:
+    """Read settings from the environment (.env). Called at import, and again by the web UI after it saves settings."""
+    global ANTHROPIC_MODEL, FACTCHECK_MODEL, FACTCHECK_SEARCHES, ELEVENLABS_API_KEY, ELEVENLABS_VOICE_ID
+    global ELEVENLABS_MODEL, VOICE_STABILITY, VOICE_SIMILARITY, VOICE_STYLE, VOICE_SPEAKER_BOOST, VOICE_SPEED
+    global VOICE_TONE, PEXELS_API_KEY, PIXABAY_API_KEY, MUSIC_PATH, MUSIC_VOLUME, MUSIC_DUCKING, CROSSFADE
+    global UNSPLASH_ACCESS_KEY, SMITHSONIAN_API_KEY, VISUAL_PROVIDERS, ALLOW_SHARE_ALIKE, AUTO_PICK, VISION_MODEL
+    global FAL_KEY, AI_VISUALS, AI_IMAGE_MODEL, AI_VIDEO_MODEL, AI_IMAGE_COST, AI_VIDEO_COST
+    global RENDER_JOBS, SHOT_SECONDS, AUTO_CHAPTERS, CAPTION_LANGUAGES, CALLOUTS, YT_CLIENT_SECRETS, YT_TOKEN, THUMB_FONT, PROJECTS_DIR, MAX_ATTEMPTS
+    ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
+    FACTCHECK_MODEL = os.getenv("ANTHROPIC_FACTCHECK_MODEL", "claude-opus-5-5")
+    FACTCHECK_SEARCHES = int(os.getenv("FACTCHECK_SEARCHES", "8"))
+    ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "")
+    ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "")
+    ELEVENLABS_MODEL = os.getenv("ELEVENLABS_MODEL", "eleven_multilingual_v2")
+    # ElevenLabs voice settings; they only affect narration generated after a change
+    VOICE_STABILITY = float(os.getenv("VOICE_STABILITY", "0.5"))
+    VOICE_SIMILARITY = float(os.getenv("VOICE_SIMILARITY", "0.75"))
+    VOICE_STYLE = float(os.getenv("VOICE_STYLE", "0"))
+    VOICE_SPEAKER_BOOST = _flag("VOICE_SPEAKER_BOOST", True)
+    VOICE_SPEED = float(os.getenv("VOICE_SPEED", "1.0"))
+    VOICE_TONE = os.getenv("VOICE_TONE", "soft").strip().lower() or "soft"
+    PEXELS_API_KEY = os.getenv("PEXELS_API_KEY", "")
+    PIXABAY_API_KEY = os.getenv("PIXABAY_API_KEY", "")
+    UNSPLASH_ACCESS_KEY = os.getenv("UNSPLASH_ACCESS_KEY", "")
+    SMITHSONIAN_API_KEY = os.getenv("SMITHSONIAN_API_KEY", "")
+    # Visual providers that are switched on, in the order they are tried (Settings in the web UI)
+    VISUAL_PROVIDERS = [p.strip().lower() for p in (os.getenv("VISUAL_PROVIDERS") or DEFAULT_PROVIDERS).split(",")
+                        if p.strip() and p.strip().lower() != "none"]
+    ALLOW_SHARE_ALIKE = _flag("ALLOW_SHARE_ALIKE", False)
+    # Claude looks at the search results' previews: off, rank (in the picker) or auto (also automatic fetches)
+    AUTO_PICK = (os.getenv("AUTO_PICK") or "off").strip().lower()
+    VISION_MODEL = os.getenv("ANTHROPIC_VISION_MODEL") or ANTHROPIC_MODEL
+    # AI-generated visuals through fal.ai: off, images, or images_and_video
+    FAL_KEY = os.getenv("FAL_KEY", "")
+    AI_VISUALS = (os.getenv("AI_VISUALS") or "off").strip().lower()
+    AI_IMAGE_MODEL = (os.getenv("AI_IMAGE_MODEL") or "fal-ai/flux/dev").strip()
+    AI_VIDEO_MODEL = (os.getenv("AI_VIDEO_MODEL") or "fal-ai/kling-video/v2.5-turbo/pro/text-to-video").strip()
+    AI_IMAGE_COST = float(os.getenv("AI_IMAGE_COST") or 0.025)   # USD per image, shown before generating
+    AI_VIDEO_COST = float(os.getenv("AI_VIDEO_COST") or 0.35)    # USD per 5-second clip
+    MUSIC_PATH = _path("MUSIC_PATH", "") if os.getenv("MUSIC_PATH") else None
+    MUSIC_VOLUME = float(os.getenv("MUSIC_VOLUME", "0.10"))
+    MUSIC_DUCKING = _flag("MUSIC_DUCKING", True)
+    CROSSFADE = float(os.getenv("CROSSFADE", "0.5"))
+    RENDER_JOBS = int(os.getenv("RENDER_JOBS") or 0)   # scenes rendered at once; 0 = automatic
+    SHOT_SECONDS = float(os.getenv("SHOT_SECONDS") or 0)   # a long scene gets a new shot about this often; 0 = off
+    AUTO_CHAPTERS = _flag("AUTO_CHAPTERS", True)   # Claude suggests chapters at render time if there are none
+    CALLOUTS = _flag("CALLOUTS", True)   # show each scene's on-screen text (if it has one) in the video
+    # Extra caption languages: translated captions, title and description are added to uploaded videos
+    CAPTION_LANGUAGES = [c.strip() for c in os.getenv("CAPTION_LANGUAGES", "").split(",") if c.strip()]
+    YT_CLIENT_SECRETS = _path("YT_CLIENT_SECRETS", "client_secret.json")
+    YT_TOKEN = _path("YT_TOKEN", "youtube_token.json")
+    THUMB_FONT = str(_path("THUMB_FONT", "")) if os.getenv("THUMB_FONT") else ""
+    PROJECTS_DIR = _path("PROJECTS_DIR", "projects")
+    MAX_ATTEMPTS = int(os.getenv("MAX_ATTEMPTS", "3"))
+
+
+configure()
+
+VOICE_LUFS = -14.0         # narration loudness in the final mix (YouTube's reference level)
+W, H, FPS = 1920, 1080, 30
+SCENE_PAD = 0.35           # seconds of breathing room after each narrated scene
+WORDS_PER_MINUTE = 150
+HTTP_TIMEOUT = 60
+MAX_CUE_WORDS, MAX_CUE_CHARS = 8, 42   # caption cue size
+ENCODE = ["-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", "-r", str(FPS)]

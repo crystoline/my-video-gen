@@ -1,0 +1,96 @@
+"""Channels: what a channel is about and how it sounds. Every video belongs to one; the writer, fact-checker,
+visual planner, voice, music and YouTube upload follow it. Kept in channels.json (edited in Settings).
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from . import config, common
+
+
+DEFAULT_CHANNEL = {
+    "id": "science", "name": "Science & space",
+    "about": "science, planet Earth and astronomy",
+    "voice": "Curious, warm and clear, like a great science teacher who loves the subject. Explain with concrete "
+             "comparisons and real numbers with units. Open with a hook in the first two sentences (a question or a "
+             "surprising fact), then pay it off by the end.",
+    "accuracy": "Prefer figures from NASA, ESA, USGS, NOAA and peer-reviewed consensus. Round numbers sensibly.",
+    "visuals": "", "category": "28", "language": "en", "voice_id": "", "music": "", "minutes": 6,
+}
+YT_CATEGORIES = {"1": "Film & Animation", "2": "Autos & Vehicles", "10": "Music", "15": "Pets & Animals",
+                 "17": "Sports", "19": "Travel & Events", "20": "Gaming", "22": "People & Blogs", "23": "Comedy",
+                 "24": "Entertainment", "25": "News & Politics", "26": "Howto & Style", "27": "Education",
+                 "28": "Science & Technology", "29": "Nonprofits & Activism"}
+LANGUAGES = {"en": "English", "es": "Spanish", "pt": "Portuguese", "fr": "French", "de": "German", "it": "Italian",
+             "nl": "Dutch", "pl": "Polish", "tr": "Turkish", "ru": "Russian", "uk": "Ukrainian", "ar": "Arabic",
+             "hi": "Hindi", "bn": "Bengali", "id": "Indonesian", "vi": "Vietnamese", "th": "Thai", "ja": "Japanese",
+             "ko": "Korean", "zh-Hans": "Chinese (Simplified)", "sw": "Swahili", "yo": "Yoruba", "fil": "Filipino"}
+
+
+def channels_path() -> Path:
+    return config._path("CHANNELS_FILE", "channels.json")
+
+
+def load_channels() -> dict:
+    """{"default": id, "channels": [...]}, with the built-in science channel when nothing is saved yet."""
+    path = channels_path()
+    try:
+        data = common.load_json(path) if path.exists() else {}
+    except ValueError:
+        data = {}
+    channels = [dict(DEFAULT_CHANNEL, **c) for c in data.get("channels") or [] if isinstance(c, dict) and c.get("id")]
+    if not channels:
+        channels = [dict(DEFAULT_CHANNEL)]
+    default = data.get("default") if any(c["id"] == data.get("default") for c in channels) else channels[0]["id"]
+    return {"default": default, "channels": channels}
+
+
+def save_channels(data: dict) -> None:
+    common.save_json(channels_path(), data)
+
+
+def get_channel(channel_id: str | None = None) -> dict:
+    data = load_channels()
+    return next((c for c in data["channels"] if c["id"] == channel_id), None) or \
+        next(c for c in data["channels"] if c["id"] == data["default"])
+
+
+def project_channel(project: Path) -> dict:
+    return get_channel(common.load_meta(project).get("channel"))
+
+
+def clean_channel(c: dict) -> dict:
+    """Check a channel edited in the web UI."""
+    def text(key, limit, required=False):
+        value = " ".join(str(c.get(key) or "").split()) if key != "voice" else str(c.get(key) or "").strip()
+        if required and not value:
+            raise ValueError(f"Channel {key} cannot be empty")
+        if len(value) > limit:
+            raise ValueError(f"Channel {key} is longer than {limit} characters")
+        return value
+    cid = common.slugify(str(c.get("id") or c.get("name") or ""), 40)
+    out = {"id": cid, "name": text("name", 60, True), "about": text("about", 300, True), "voice": text("voice", 1500),
+           "accuracy": text("accuracy", 800), "visuals": text("visuals", 800), "voice_id": text("voice_id", 64),
+           "music": text("music", 200)}
+    out["category"] = str(c.get("category") or "28")
+    out["language"] = str(c.get("language") or "en")
+    if out["category"] not in YT_CATEGORIES:
+        raise ValueError("Unknown YouTube category")
+    if out["language"] not in LANGUAGES:
+        raise ValueError("Unknown language")
+    if out["voice_id"] and not re.fullmatch(r"[A-Za-z0-9]{8,64}", out["voice_id"]):
+        raise ValueError("An ElevenLabs voice ID is letters and digits only")
+    try:
+        out["minutes"] = float(c.get("minutes") or 6)
+    except (TypeError, ValueError):
+        raise ValueError("Default length must be a number of minutes")
+    if not 1 <= out["minutes"] <= 30:
+        raise ValueError("Default length must be between 1 and 30 minutes")
+    return out
+
+
+def video_language(project: Path) -> str:
+    """The language a video is narrated in: its own (a translated version) or its channel's."""
+    return common.load_meta(project).get("language") or project_channel(project).get("language") or "en"

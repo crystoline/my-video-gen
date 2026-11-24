@@ -47,106 +47,7 @@ from urllib.parse import urlparse
 import requests
 from pydantic import BaseModel, ConfigDict, Field
 
-from videogen import config, common, claude, channels, writer
-
-
-# ----------------------------------------------------------------------------
-# Step 2: voiceover (ElevenLabs), one file per scene so visuals line up exactly
-# ----------------------------------------------------------------------------
-def tts(text: str, mp3: Path, align_path: Path, prev_text: str = "", next_text: str = "",
-        voice_id: str | None = None) -> None:
-    body = {
-        "text": text,
-        "model_id": config.ELEVENLABS_MODEL,
-        "voice_settings": {"stability": config.VOICE_STABILITY, "similarity_boost": config.VOICE_SIMILARITY,
-                           "style": config.VOICE_STYLE, "use_speaker_boost": config.VOICE_SPEAKER_BOOST,
-                           "speed": config.VOICE_SPEED},
-    }
-    # Neighbouring text helps the voice keep a natural flow between separate clips.
-    if prev_text:
-        body["previous_text"] = prev_text
-    if next_text:
-        body["next_text"] = next_text
-    # The with-timestamps variant costs the same and returns per-character timing for exact captions.
-    r = common.HTTP.post(
-        f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id or config.ELEVENLABS_VOICE_ID}/with-timestamps",
-        params={"output_format": "mp3_44100_128"},
-        headers={"xi-api-key": config.ELEVENLABS_API_KEY, "Content-Type": "application/json"},
-        json=body,
-        timeout=180,
-    )
-    if r.status_code != 200:
-        raise RuntimeError(f"ElevenLabs error {r.status_code}: {r.text[:500]}")
-    data = r.json()
-    mp3.write_bytes(base64.b64decode(data["audio_base64"]))
-    align = data.get("alignment") or data.get("normalized_alignment")
-    align_path.unlink(missing_ok=True)
-    if align:
-        common.save_json(align_path, {"characters": align["characters"],
-                               "start": align["character_start_times_seconds"],
-                               "end": align["character_end_times_seconds"]})
-
-
-def audio_files(project: Path, i: int) -> dict:
-    return {ext: project / "audio" / f"scene_{i:02d}.{ext}" for ext in ("mp3", "wav", "txt", "json")}
-
-
-def voiceover_todo(project: Path, script: dict) -> list[int]:
-    """Scenes whose narration has no clip yet or was edited since its clip was made."""
-    todo = []
-    for i, scene in enumerate(script["scenes"]):
-        f = audio_files(project, i)
-        if (not f["mp3"].exists() or not f["txt"].exists()
-                or f["txt"].read_text(encoding="utf-8") != scene["narration"].strip()):
-            todo.append(i)
-    return todo
-
-
-def make_voiceover(project: Path, script: dict) -> list[dict]:
-    audio_dir = project / "audio"
-    audio_dir.mkdir(exist_ok=True)
-    scenes = script["scenes"]
-    files = [audio_files(project, i) for i in range(len(scenes))]
-    # Regenerate a clip only if the narration was edited since the last run.
-    todo = voiceover_todo(project, script)
-    voice_id = None
-    if todo:
-        chars = sum(len(scenes[i]["narration"].strip()) for i in todo)
-        common.log(f"Voiceover: {len(todo)} scene(s) to synthesize, {chars} characters")
-        voice_id = channels.project_channel(project).get("voice_id") or None   # a channel can have its own voice
-    timeline = []
-    for i, (scene, f) in enumerate(zip(scenes, files)):
-        text = scene["narration"].strip()
-        if i in todo:
-            common.log(f"Voiceover {i + 1}/{len(scenes)}")
-            prev_text = scenes[i - 1]["narration"] if i > 0 else ""
-            next_text = scenes[i + 1]["narration"] if i + 1 < len(scenes) else ""
-            if voice_id:
-                tts(text, f["mp3"], f["json"], prev_text, next_text, voice_id=voice_id)
-            else:
-                tts(text, f["mp3"], f["json"], prev_text, next_text)
-            f["txt"].write_text(text, encoding="utf-8")
-            f["wav"].unlink(missing_ok=True)
-        speech = common.media_duration(f["mp3"])
-        frames = round((speech + config.SCENE_PAD) * config.FPS)
-        duration = frames / config.FPS
-        if not f["wav"].exists():
-            common.run(["ffmpeg", "-y", "-i", f["mp3"], "-af", "apad", "-t", f"{duration:.4f}",
-                 "-ar", "44100", "-ac", "2", f["wav"]])
-        timeline.append({"speech": speech, "duration": duration, "frames": frames})
-    common.save_json(project / "timeline.json", timeline)
-    common.log(f"Narration length: {sum(t['duration'] for t in timeline) / 60:.1f} min")
-    return timeline
-
-
-def estimated_timeline(script: dict) -> list[dict]:
-    """Scene lengths guessed from word counts, for picking visuals before the voiceover exists."""
-    out = []
-    for scene in script["scenes"]:
-        speech = len(scene["narration"].split()) * 60 / config.WORDS_PER_MINUTE
-        frames = round((speech + config.SCENE_PAD) * config.FPS)
-        out.append({"speech": speech, "duration": frames / config.FPS, "frames": frames})
-    return out
+from videogen import config, common, claude, channels, writer, voice
 
 
 # ----------------------------------------------------------------------------
@@ -1519,7 +1420,7 @@ def preview_mix(project: Path, out: Path, seconds: float = 45, tone: str | None 
     """A short MP3 of the narration with the current tone and music settings, for tuning the sound quickly."""
     wavs = []
     for i in range(10_000):
-        if not audio_files(project, i)["wav"].exists():
+        if not voice.audio_files(project, i)["wav"].exists():
             break
         wavs.append(i)
     if not wavs:
@@ -1580,7 +1481,7 @@ def video_inputs(project: Path, script: dict) -> dict:
         callout = scene.get("callout") or {}
         scenes.append({
             "narration": _digest(scene["narration"].strip()),
-            "audio": _version(audio_files(project, i)["mp3"]),
+            "audio": _version(voice.audio_files(project, i)["mp3"]),
             "visual": [a.get("id"), _version(a.get("path")), [s and s.get("id") for s in a.get("shots") or []]],
             "callout": _digest([callout["text"], callout.get("anchor")]) if callout.get("text") else None,
         })
@@ -2339,26 +2240,6 @@ def youtube_stats(video_ids: list[str], retention_for: list[str] | tuple = ()) -
     return out, notes
 
 
-def elevenlabs_usage() -> dict:
-    """Characters used and left on the ElevenLabs plan this billing period, or {"error": ...}."""
-    if not config.ELEVENLABS_API_KEY:
-        return {"error": "ELEVENLABS_API_KEY is not set"}
-    try:
-        r = common.HTTP.get("https://api.elevenlabs.io/v1/user/subscription",
-                     headers={"xi-api-key": config.ELEVENLABS_API_KEY}, timeout=20)
-    except requests.RequestException as e:
-        return {"error": f"Could not reach ElevenLabs ({type(e).__name__})"}
-    if r.status_code in (401, 403):
-        return {"error": "Your API key cannot read the subscription. In ElevenLabs, give the key the "
-                         "User: Read permission to see your balance here."}
-    if r.status_code != 200:
-        return {"error": f"ElevenLabs answered with error {r.status_code}"}
-    d = r.json()
-    used, limit = int(d.get("character_count") or 0), int(d.get("character_limit") or 0)
-    return {"used": used, "limit": limit, "left": max(limit - used, 0),
-            "resets": d.get("next_character_count_reset_unix"), "tier": d.get("tier")}
-
-
 # ----------------------------------------------------------------------------
 # Orchestration
 # ----------------------------------------------------------------------------
@@ -2489,7 +2370,7 @@ def process(project: Path, topic: str | None, args) -> None:
             script = common.load_json(script_path)  # pick up your edits
         approved.touch()
 
-    timeline = make_voiceover(project, script)
+    timeline = voice.make_voiceover(project, script)
     assets = gather_visuals(project, script, timeline)
     assemble(project, timeline, assets, script)
     write_srt(project, script, timeline)
@@ -2612,7 +2493,7 @@ def main() -> None:
 # tests use them: reading one gives its module's current value, and setting one (a test's fake, say) sets
 # it on the module that defines it, so every caller sees the change.
 # ----------------------------------------------------------------------------
-MODULES = (config, common, claude, channels, writer)
+MODULES = (config, common, claude, channels, writer, voice)
 
 
 class _Pipeline(types.ModuleType):

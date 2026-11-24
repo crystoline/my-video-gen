@@ -95,6 +95,7 @@ def test_full_flow_from_voiceover_to_upload(client, fakes, monkeypatch):
     run_job(client, slug, action="render")
     p = project(client, slug)
     assert p["video"] == "ready" and p["step"] == "upload" and p["final_url"] and p["thumbnail_url"]
+    assert p["video_changes"] == [] and set(pl.load_render_record(P)) == {"video", "thumbnail"}
     tl = pl.load_json(P / "timeline.json")
     frames = sum(t["frames"] for t in tl)
     assert pl.video_frames(P / "video_only.mp4") == frames
@@ -119,7 +120,8 @@ def test_full_flow_from_voiceover_to_upload(client, fakes, monkeypatch):
     # Re-voicing one scene narrates only that scene and marks the video out of date
     run_job(client, slug, action="revoice", scene=0)
     assert fakes.tts_calls[-1] == "scene_00.mp3" and len(fakes.tts_calls) == 5
-    assert project(client, slug)["video"] == "outdated"
+    p = project(client, slug)
+    assert p["video"] == "outdated" and p["video_changes"] == ["Narration changed (scene 1)"]
     run_job(client, slug, action="render")
     assert pl.video_frames(P / "video_only.mp4") == sum(t["frames"] for t in pl.load_json(P / "timeline.json"))
 
@@ -135,7 +137,8 @@ def test_full_flow_from_voiceover_to_upload(client, fakes, monkeypatch):
     d = project(client, slug)["script"]
     d["thumbnail_text"] = "NEW WORDS"
     client.put(f"/api/projects/{slug}/script", json={"script": d}, headers=H)
-    assert project(client, slug)["thumbnail_outdated"]
+    p = project(client, slug)
+    assert p["thumbnail_outdated"] and p["thumbnail_changes"] == ["Thumbnail text changed"] and p["video"] == "ready"
     run_job(client, slug, action="thumbnail")
     assert not project(client, slug)["thumbnail_outdated"]
 

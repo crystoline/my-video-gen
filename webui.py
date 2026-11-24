@@ -367,9 +367,14 @@ def project_state(slug: str, detail: bool = False) -> dict:
     newest_input = max([mtime(f) for f in (p / "audio").glob("scene_*.mp3")]
                        + [mtime(f) for f in (p / "assets").glob("scene_*")]
                        + [float(meta.get("music_changed") or 0)])
+    record = pl.load_render_record(p)
+    video_changes: list[str] = []
     if not final.exists():
         video = "missing"
-    elif mtime(final) < newest_input or todo or not all(have_asset):
+    elif script and record.get("video"):   # rendered with a record of its inputs: name what changed since
+        video_changes = pl.video_changes(record["video"], pl.video_inputs(p, script))
+        video = "outdated" if video_changes or todo or not all(have_asset) else "ready"
+    elif mtime(final) < newest_input or todo or not all(have_asset):   # rendered before render.json existed
         video = "outdated"
     else:
         video = "ready"
@@ -443,6 +448,8 @@ def project_state(slug: str, detail: bool = False) -> dict:
     attempts = p / "attempts.json"
     preview = p / "preview_mix.mp3"
     track = pl.project_music(p, save=False)
+    thumb_changes = pl.thumbnail_changes(record["thumbnail"], pl.thumbnail_inputs(p, script)) \
+        if thumb.exists() and record.get("thumbnail") and script else []
     state.update({
         "short": short_state(slug, p, script, timeline_for(p, script) if script else [], meta, newest_input),
         "chapter_lines": pl.chapter_lines(script, scene_tl) if script else [],
@@ -462,7 +469,10 @@ def project_state(slug: str, detail: bool = False) -> dict:
         "final_url": file_url(slug, final),
         "captions_url": file_url(slug, p / "captions.srt"),
         "preview_url": file_url(slug, preview),
-        "thumbnail_outdated": thumb.exists() and mtime(thumb) < mtime(p / "script.json"),
+        "video_changes": video_changes,
+        "thumbnail_changes": thumb_changes,
+        "thumbnail_outdated": bool(thumb_changes) if record.get("thumbnail") and script
+        else thumb.exists() and mtime(thumb) < mtime(p / "script.json"),
         "attempts": pl.load_json(attempts) if attempts.exists() else None,
         "jobs": [j.to_dict() for j in all_jobs() if j.project == slug][:15],
         "activity": (p / "activity.log").read_text(encoding="utf-8")[-20000:] if (p / "activity.log").exists() else "",
@@ -685,7 +695,7 @@ def job_rewrite(slug: str, minutes: float) -> None:
     move_to_trash(p, ["script.json", "factcheck.json", "factcheck_notes.md", "review.md", "audio", "assets",
                       "assets.json", "rejected_assets.json", "segments", "timeline.json", "video_only.mp4",
                       "narration.wav", "final.mp4", "thumbnail.jpg", "thumb_frame.jpg", "captions.srt",
-                      ".approved", "preview_mix.mp3", "short"])
+                      ".approved", "preview_mix.mp3", "short", pl.RENDER_RECORD])
     pl.save_json(p / "script.json", script)
     run_factcheck(p, script)
 

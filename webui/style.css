@@ -145,6 +145,7 @@ label > span { display: block; font-size: .85rem; color: var(--muted); margin-bo
 .vcard .narr { font-size: .85rem; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 
 .warn-text { color: var(--warn); }
+.changes { margin: .2rem 0 0 1.1rem; padding: 0; }
 .retention { display: inline-flex; align-items: center; gap: .35rem; }
 .meter { display: inline-block; width: 70px; height: 8px; border-radius: 4px; background: var(--meter-track); overflow: hidden; }
 .meter > span { display: block; height: 100%; border-radius: 4px; background: var(--meter-fill); }

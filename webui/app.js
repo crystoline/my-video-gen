@@ -625,6 +625,7 @@ function nextStep(p) {
         h("a", { class: "btn primary", href: `#/p/${p.slug}/visuals` }, "Review visuals"));
     case "render":
       return box("", h("div", {}, p.video === "missing" ? "Your scenes are ready to render." : "Render again to include your latest changes.",
+        p.video === "outdated" && S.tab !== "video" ? changesNote("Changed since the last render:", p.video_changes) : null,
         ffmpegMissing ? setupNote("Install FFmpeg to render the video.") : null),
         h("button", { class: "primary", disabled: ffmpegMissing, onclick: () => startJob("render") }, "Render video"));
     case "upload":
@@ -1112,12 +1113,19 @@ function previewPanel(p) {
   return h("section", { class: "panel stack video-preview" },
     h("div", { class: "row between" }, h("h2", {}, "Video preview"),
       p.video === "outdated" ? chip("Previous render", "warn") : chip("Ready", "ok")),
+    p.video === "outdated" ? changesNote("This render does not include:", p.video_changes) : null,
     media("video", { class: "player", controls: true, playsinline: true, preload: "metadata", src: p.final_url }),
     h("div", { class: "row" },
       h("a", { class: "btn small", href: p.final_url, download: `${p.slug}.mp4` }, "Download MP4"),
       p.captions_url ? h("a", { class: "btn small", href: p.captions_url, download: `${p.slug}.srt` }, "Download captions") : null),
     credits.length ? h("details", { class: "small" }, h("summary", {}, "Credits for selected visuals"),
       h("ul", {}, credits.map(credit => h("li", {}, credit)))) : null);
+}
+
+// What changed since a render or thumbnail was made (from the server), as a short list
+function changesNote(lead, changes) {
+  if (!changes || !changes.length) return null;
+  return h("div", { class: "small warn-text" }, lead, h("ul", { class: "changes" }, changes.map(c => h("li", {}, c))));
 }
 
 function clock(sec) {
@@ -1219,7 +1227,8 @@ function thumbnailPanel(p) {
     h("h2", {}, "Thumbnail"),
     p.thumbnail_url ? media("img", { class: "thumbimg", src: p.thumbnail_url, alt: "Current video thumbnail" })
       : h("p", { class: "muted small" }, "The thumbnail is made when the video renders."),
-    p.thumbnail_outdated ? chip("Review after script changes", "warn") : null,
+    p.thumbnail_outdated ? (changesNote("Update the thumbnail to include:", p.thumbnail_changes)
+      || chip("Review after script changes", "warn")) : null,
     h("label", {}, h("span", {}, "Thumbnail text"), h("input", { value: d.thumbnail_text || "", maxlength: 60,
       oninput: e => { d.thumbnail_text = e.target.value; markDirty(); } })),
     h("div", { class: "row" },

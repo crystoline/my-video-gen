@@ -2237,8 +2237,118 @@ def assemble(project: Path, timeline: list[dict], assets: list[dict], script: di
     narration = concat_narration(project, n, project / "narration.wav")
     final = project / "final.mp4"
     mix_final(video_only, narration, final, project_music(project))
+    if script:
+        save_render_record(project, "video", video_inputs(project, script))
     log(f"Video ready: {final} ({media_duration(final) / 60:.1f} min)")
     return final
+
+
+# ----------------------------------------------------------------------------
+# render.json: what the video and thumbnail were made from, so a later change can be named
+# ("Narration changed (scene 2)", "Music track changed") instead of just marking the video old.
+# ----------------------------------------------------------------------------
+RENDER_RECORD = "render.json"
+
+
+def _digest(value) -> str:
+    return hashlib.sha1(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
+
+
+def _version(path: Path | None) -> list[int] | None:
+    try:
+        return _file_sig(Path(path)) if path else None
+    except OSError:
+        return None
+
+
+def video_inputs(project: Path, script: dict) -> dict:
+    """Everything the final video depends on, per scene and overall."""
+    manifest = load_manifest(project)
+    scenes = []
+    for i, scene in enumerate(script["scenes"]):
+        a = manifest[i] if i < len(manifest) and manifest[i] else {}
+        callout = scene.get("callout") or {}
+        scenes.append({
+            "narration": _digest(scene["narration"].strip()),
+            "audio": _version(audio_files(project, i)["mp3"]),
+            "visual": [a.get("id"), _version(a.get("path")), [s and s.get("id") for s in a.get("shots") or []]],
+            "callout": _digest([callout["text"], callout.get("anchor")]) if callout.get("text") else None,
+        })
+    music = project_music(project, save=False)
+    return {"scenes": scenes, "settings": {
+        "crossfade": CROSSFADE, "voice_tone": VOICE_TONE, "music": [music.name, _version(music)] if music else None,
+        "music_volume": MUSIC_VOLUME, "music_ducking": MUSIC_DUCKING, "callouts": CALLOUTS,
+        "shot_seconds": SHOT_SECONDS, "renderer": RENDER_VERSION}}
+
+
+def thumbnail_scene(script: dict, assets: list) -> int:
+    """The scene the thumbnail is taken from: the one chosen in the web UI, else the first still image."""
+    idx = script.get("thumbnail_scene")
+    if isinstance(idx, int) and 0 <= idx < len(assets):
+        return idx
+    return next((i for i, a in enumerate(assets) if a and a.get("kind") == "image"), 0)
+
+
+def thumbnail_inputs(project: Path, script: dict) -> dict:
+    manifest = load_manifest(project)[:len(script["scenes"])]
+    idx = thumbnail_scene(script, manifest)
+    a = manifest[idx] if idx < len(manifest) and manifest[idx] else {}
+    return {"text": _digest(script.get("thumbnail_text") or script["title"]), "scene": idx,
+            "visual": [a.get("id"), _version(a.get("path"))], "font": THUMB_FONT}
+
+
+def load_render_record(project: Path) -> dict:
+    path = Path(project) / RENDER_RECORD
+    try:
+        data = load_json(path) if path.exists() else {}
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_render_record(project: Path, key: str, inputs: dict) -> None:
+    save_json(Path(project) / RENDER_RECORD, dict(load_render_record(project), **{key: inputs}))
+
+
+def _scene_list(numbers: list[int]) -> str:
+    shown = ", ".join(str(k) for k in numbers[:6]) + (f" and {len(numbers) - 6} more" if len(numbers) > 6 else "")
+    return f"scene{'s' if len(numbers) > 1 else ''} {shown}"
+
+
+SETTING_CHANGES = {"crossfade": "Cross-fade length changed", "voice_tone": "Voice tone changed",
+                   "music": "Music track changed", "music_volume": "Music level changed",
+                   "music_ducking": "Music ducking changed", "shot_seconds": "Extra shots setting changed",
+                   "renderer": "MyVideoGen's renderer was updated"}
+
+
+def video_changes(old: dict, new: dict) -> list[str]:
+    """Why a video rendered from `old` inputs no longer matches `new` ones (empty when it still does)."""
+    reasons = []
+    o, n = old.get("scenes") or [], new["scenes"]
+    if len(o) != len(n):
+        reasons.append(f"Scenes were added or removed ({len(o)} then, {len(n)} now)")
+    elif [s["narration"] for s in o] != [s["narration"] for s in n] \
+            and sorted(s["narration"] for s in o) == sorted(s["narration"] for s in n):
+        reasons.append("Scenes were reordered")
+    else:
+        for part, label in (("narration", "Narration changed"), ("visual", "Visuals changed"),
+                            ("callout", "On-screen text changed")):
+            keys = ("narration", "audio") if part == "narration" else (part,)
+            changed = [i + 1 for i, (a, b) in enumerate(zip(o, n)) if any(a.get(k) != b.get(k) for k in keys)]
+            if changed:
+                reasons.append(f"{label} ({_scene_list(changed)})")
+    os_, ns = old.get("settings") or {}, new["settings"]
+    if os_.get("callouts") != ns["callouts"]:
+        reasons.append(f"On-screen text was switched {'on' if ns['callouts'] else 'off'}")
+    reasons += [label for key, label in SETTING_CHANGES.items() if os_.get(key) != ns[key]]
+    return reasons
+
+
+def thumbnail_changes(old: dict, new: dict) -> list[str]:
+    labels = {"text": "Thumbnail text changed", "scene": "Background scene changed",
+              "visual": "Background scene's visual changed", "font": "Thumbnail font changed"}
+    return [label for key, label in labels.items() if old.get(key) != new[key]
+            and not (key == "visual" and old.get("scene") != new["scene"])]
 
 
 # ----------------------------------------------------------------------------
@@ -2752,9 +2862,7 @@ def load_font(size: int):
 
 def make_thumbnail(project: Path, script: dict, timeline: list[dict], assets: list[dict]) -> Path:
     from PIL import Image, ImageDraw
-    idx = script.get("thumbnail_scene")   # chosen in the web UI; otherwise the first still image
-    if not isinstance(idx, int) or not 0 <= idx < len(assets):
-        idx = next((i for i, a in enumerate(assets) if a["kind"] == "image"), 0)
+    idx = thumbnail_scene(script, assets)
     frame = project / "thumb_frame.jpg"
     run(["ffmpeg", "-y", "-ss", f"{timeline[idx]['duration'] / 2:.2f}",
          "-i", project / "segments" / f"seg_{idx:02d}.mp4", "-frames:v", "1", "-q:v", "2", frame])
@@ -2776,6 +2884,7 @@ def make_thumbnail(project: Path, script: dict, timeline: list[dict], assets: li
         y += 118
     path = project / "thumbnail.jpg"
     img.save(path, "JPEG", quality=90)
+    save_render_record(project, "thumbnail", thumbnail_inputs(project, script))
     return path
 
 

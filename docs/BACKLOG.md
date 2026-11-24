@@ -5,7 +5,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | ID | Task | PRD row | Priority | Estimate | Status |
 | --- | --- | --- | --- | --- | --- |
 | TASK-001 | Persistent job history and failure recovery | Recover a failed stage | P0 | 3 | DONE |
-| TASK-002 | Render and thumbnail staleness with reasons | Review and export | P0 | 3 | NOT_STARTED |
+| TASK-002 | Render and thumbnail staleness with reasons | Review and export | P0 | 3 | DONE |
 | TASK-003 | Upload confirmation: signed-in channel and disclosure | Review and export | P0 | 2 | NOT_STARTED |
 | TASK-004 | Setup checks before queuing voice and upload stages | See setup and cost at the point of use | P0 | 2 | NOT_STARTED |
 | TASK-005 | Cost estimates for every paid action, including triggered work | See setup and cost at the point of use | P0 | 5 | NOT_STARTED |
@@ -29,10 +29,12 @@ Verification: PARTIALLY VERIFIED. `tests/test_recovery.py` covers persistence ac
 
 The render is flagged outdated only when narration clips, visual files or the music choice change after it.
 
-- [ ] Rendering records what it was made from: scene order and narration, each scene's visual and extra shots, callouts and charts, cross-fade, voice tone, music track, level and ducking, and whether callouts are on.
-- [ ] The video is outdated when any of these differ, and the project lists which changed.
-- [ ] The thumbnail is outdated when its text, title, background scene or that scene's visual changed, with the reason.
-- [ ] Projects rendered before this change keep today's file-time check.
+- [x] Rendering records what it was made from: scene order and narration, each scene's visual and extra shots, callouts and charts, cross-fade, voice tone, music track, level and ducking, and whether callouts are on.
+- [x] The video is outdated when any of these differ, and the project lists which changed.
+- [x] The thumbnail is outdated when its text, title, background scene or that scene's visual changed, with the reason.
+- [x] Projects rendered before this change keep today's file-time check.
+
+Verification: PARTIALLY VERIFIED. `tests/test_staleness.py` covers each named change and the fallback; the FFmpeg flow test in `tests/test_render.py` shows a real render and thumbnail writing the record. Full suite: 115 passed. The browser lists were syntax-checked, not exercised in a browser. Charts count through the scene's visual, since a chart is shown only when used as one.
 
 ## TASK-003: Upload confirmation: signed-in channel and disclosure
 

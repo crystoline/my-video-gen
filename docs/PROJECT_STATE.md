@@ -4,7 +4,7 @@
 
 **Milestone:** PRD creator-workflow priorities (P0, then P1) — see [BACKLOG.md](BACKLOG.md)
 
-**Current task:** TASK-002 · **Last completed:** TASK-001 (PARTIALLY VERIFIED: tests pass, browser not exercised) · **Suite:** 110 passed
+**Current task:** TASK-003 · **Last completed:** TASK-002 (PARTIALLY VERIFIED: tests pass, browser not exercised) · **Suite:** 115 passed
 
 ## Working agreements
 
@@ -21,6 +21,6 @@
 
 ## Next recommended action
 
-Implement TASK-002 (render and thumbnail staleness with reasons).
+Implement TASK-003 (upload confirmation: signed-in channel and disclosure).
 
 Last updated: 2026-11-24

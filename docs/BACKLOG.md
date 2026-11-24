@@ -1,0 +1,70 @@
+# Backlog
+
+Work items for the open rows of the PRD's "Creator workflow and priorities" table ([PRD.md](PRD.md)). Order follows priority, then dependency: P0 first, and the build preview reuses the recovery and estimate work.
+
+| ID | Task | PRD row | Priority | Estimate | Status |
+| --- | --- | --- | --- | --- | --- |
+| TASK-001 | Persistent job history and failure recovery | Recover a failed stage | P0 | 3 | DONE |
+| TASK-002 | Render and thumbnail staleness with reasons | Review and export | P0 | 3 | NOT_STARTED |
+| TASK-003 | Upload confirmation: signed-in channel and disclosure | Review and export | P0 | 2 | NOT_STARTED |
+| TASK-004 | Setup checks before queuing voice and upload stages | See setup and cost at the point of use | P0 | 2 | NOT_STARTED |
+| TASK-005 | Cost estimates for every paid action, including triggered work | See setup and cost at the point of use | P0 | 5 | NOT_STARTED |
+| TASK-006 | One-click build preview with stage progress | Build a preview after script approval | P1 | 3 | NOT_STARTED |
+| TASK-007 | Visual provenance: provider, licence and how each shot was chosen | Review visuals quickly | P1 | 5 | NOT_STARTED |
+| TASK-008 | Reusable visual and output preferences per channel | Reuse a channel workflow | P1 | – | DEFERRED |
+
+## TASK-001: Persistent job history and failure recovery
+
+Web jobs live only in server memory, so a failure disappears when the server restarts and a job cut off by a restart leaves no trace.
+
+- [x] Each project keeps a bounded job history (`jobs.json`): action, label, status, error, request, queued/started/finished times.
+- [x] A job still marked queued or running in the history, but unknown to the running server, shows as interrupted.
+- [x] The project reports its open failure: the newest failed or interrupted job whose action has not succeeded since, unless dismissed.
+- [x] The failure names its stage, a fix hint matched to the error (missing key, ElevenLabs refusal, FFmpeg, YouTube login, network, no visual found), and a retry when retrying is safe; an upload retry asks to check YouTube Studio first.
+- [x] The project page and its Videos card show the failure after a restart; the creator can retry or dismiss it.
+
+Verification: PARTIALLY VERIFIED. `tests/test_recovery.py` covers persistence across a restart, interruption, settling, dismissal and hints; the full suite passes (110). The browser panel was syntax-checked, not exercised in a browser.
+
+## TASK-002: Render and thumbnail staleness with reasons
+
+The render is flagged outdated only when narration clips, visual files or the music choice change after it.
+
+- [ ] Rendering records what it was made from: scene order and narration, each scene's visual and extra shots, callouts and charts, cross-fade, voice tone, music track, level and ducking, and whether callouts are on.
+- [ ] The video is outdated when any of these differ, and the project lists which changed.
+- [ ] The thumbnail is outdated when its text, title, background scene or that scene's visual changed, with the reason.
+- [ ] Projects rendered before this change keep today's file-time check.
+
+## TASK-003: Upload confirmation: signed-in channel and disclosure
+
+- [ ] The upload panel names the YouTube channel the saved login belongs to (looked up on request and cached), or says the login is missing or expired.
+- [ ] A video that uses AI-generated visuals shows that the synthetic-media disclosure will be set, with the box ticked and locked.
+- [ ] The upload confirmation lists channel, privacy, schedule and disclosure.
+
+## TASK-004: Setup checks before queuing voice and upload stages
+
+- [ ] Voiceover, re-voice and build jobs are refused before queuing, with the fix, when the ElevenLabs key or the effective voice ID (channel voice or `ELEVENLABS_VOICE_ID`) is missing.
+- [ ] Upload jobs are refused before queuing when `client_secret.json` or the saved login is missing.
+- [ ] The browser shows the same checks at the step that needs them.
+
+## TASK-005: Cost estimates for every paid action
+
+- [ ] One server-side estimate per action lists each paid item: service, what, units, and an approximate amount where a price is configured.
+- [ ] Triggered work is included: chapters suggested at render (`AUTO_CHAPTERS`), Claude picks (`AUTO_PICK=auto`), scenes set to AI-generated, translations at upload (`CAPTION_LANGUAGES`), fact-check web searches.
+- [ ] The browser's confirmation for each paid action is built from that estimate.
+
+## TASK-006: One-click build preview with stage progress
+
+- [ ] After script approval, one action runs voiceover, visuals and render in order, skipping finished work.
+- [ ] Its confirmation shows the combined estimate (TASK-005); the job reports its current stage.
+- [ ] A failed build resumes from the failed stage (TASK-001), reusing completed outputs.
+
+## TASK-007: Visual provenance
+
+- [ ] New visuals record provider, licence and how they were chosen: automatic, automatic fallback, Claude's pick, your pick, your upload, AI-generated, chart.
+- [ ] The Visuals tab summarises missing, fallback, automatic and creator-selected shots, and can filter by them.
+- [ ] Each card shows source, licence and how it was chosen; older visuals show "not recorded".
+- [ ] "Fetch missing" keeps every creator selection.
+
+## TASK-008: Reusable visual and output preferences per channel (deferred)
+
+Length, voice, language and music channel defaults already apply when a video is created. The PRD adds further preferences only when repeated overrides show a need; none is recorded yet.

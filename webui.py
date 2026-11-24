@@ -48,9 +48,10 @@ app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 ** 3   # custom video clips can be l
 # Jobs: one worker thread runs pipeline steps in order, capturing their log lines
 # ----------------------------------------------------------------------------
 class Job:
-    def __init__(self, project: str | None, action: str, label: str, fn, params: dict):
+    def __init__(self, project: str | None, action: str, label: str, fn, params: dict, retry: dict | None = None):
         self.id = uuid.uuid4().hex[:12]
         self.project, self.action, self.label, self.fn, self.params = project, action, label, fn, params
+        self.retry = retry   # the request that started it, so a failure can offer "Try again" (also after a restart)
         self.status = "queued"
         self.lines: list[str] = []
         self.error: str | None = None
@@ -85,23 +86,26 @@ def worker() -> None:
     while True:
         job = JOB_QUEUE.get()
         job.status, job.started = "running", time.time()
+        record_job(job)
         _current.job = job
+        status = "failed"
         try:
             job.fn(**job.params)
             pl.log(f"Finished: {job.label}")
-            job.status = "done"
+            status = "done"
         except (Exception, SystemExit) as e:
             job.error = str(e) or type(e).__name__
             job.lines.append(f"[{datetime.now():%H:%M:%S}] FAILED: {job.error}")
-            job.status = "failed"
             traceback.print_exc()
         finally:
             job.finished = time.time()
             _current.job = None
-            _write_activity(job)
+            _write_activity(job, status)
+            record_job(job, status)
+            job.status = status   # last, so anyone who sees the job finished also finds it in the project files
 
 
-def _write_activity(job: Job) -> None:
+def _write_activity(job: Job, status: str) -> None:
     if not job.project:
         return
     folder = pl.PROJECTS_DIR / job.project
@@ -109,7 +113,7 @@ def _write_activity(job: Job) -> None:
         return
     took = (job.finished or time.time()) - (job.started or job.created)
     with open(folder / "activity.log", "a", encoding="utf-8") as f:
-        f.write(f"=== {datetime.fromtimestamp(job.created):%Y-%m-%d %H:%M} {job.label}: {job.status} ({took:.0f} s)\n")
+        f.write(f"=== {datetime.fromtimestamp(job.created):%Y-%m-%d %H:%M} {job.label}: {status} ({took:.0f} s)\n")
         f.write("".join(line + "\n" for line in job.lines))
 
 
@@ -123,17 +127,167 @@ def busy(slug: str) -> Job | None:
     return next((j for j in all_jobs() if j.project == slug and j.status in ("queued", "running")), None)
 
 
-def enqueue(project: str | None, action: str, label: str, fn, **params) -> Job:
+def enqueue(project: str | None, action: str, label: str, fn, retry: dict | None = None, **params) -> Job:
     if project and busy(project):
         abort(409, "This video already has a job queued or running. Wait for it to finish.")
-    job = Job(project, action, label, fn, params)
+    job = Job(project, action, label, fn, params, retry)
     with _jobs_lock:
         JOBS[job.id] = job
         finished = [j for j in JOBS.values() if j.status in ("done", "failed")]
         for old in finished[:-200]:   # keep memory bounded
             JOBS.pop(old.id, None)
+    record_job(job)
     JOB_QUEUE.put(job)
     return job
+
+
+# ----------------------------------------------------------------------------
+# Job history: each project keeps its recent jobs in jobs.json, so a failure (or a job cut off when the
+# web UI stopped) is still shown after a restart, with what to fix and a way to try again.
+# ----------------------------------------------------------------------------
+HISTORY_FILE = "jobs.json"
+HISTORY_LIMIT = 60
+_history_lock = threading.Lock()
+
+# action -> (the stage the creator sees, the tab where it is fixed)
+STAGES = {
+    "create": ("Script", "script"), "rewrite": ("Script", "script"), "factcheck": ("Fact-check", "script"),
+    "extras": ("On-screen text", "script"), "voiceover": ("Voiceover", "script"), "revoice": ("Voiceover", "script"),
+    "visuals": ("Visuals", "visuals"), "find_visual": ("Visuals", "visuals"), "pick_visual": ("Visuals", "visuals"),
+    "generate_visual": ("Visuals", "visuals"), "use_chart": ("Visuals", "visuals"),
+    "render": ("Render", "video"), "thumbnail": ("Thumbnail", "video"), "preview": ("Sound preview", "video"),
+    "chapters": ("Chapters", "video"), "translate": ("Translations", "video"), "dub": ("Dubbed version", "video"),
+    "upload": ("Upload", "video"), "short": ("Short", "short"), "upload_short": ("Short upload", "short"),
+}
+SCENE_VISUAL_ACTIONS = {"find_visual", "pick_visual", "generate_visual", "use_chart"}
+# A job that succeeds also settles earlier failures of these actions (a render fetches missing visuals, etc.)
+SETTLES = {"voiceover": {"revoice"}, "render": {"visuals"}}
+# Paid work a retry repeats (voiceover retries get their character count from the browser)
+RETRY_COSTS = {
+    "rewrite": "Claude writes and fact-checks a new script (a few cents).",
+    "factcheck": "Claude fact-checks the script again with web searches (a few cents).",
+    "extras": "Claude suggests on-screen text and charts again (about a cent).",
+    "chapters": "Claude suggests chapters again (about a cent).",
+    "translate": "Claude translates the captions again (about a cent per language).",
+    "dub": "Claude translates the script again (about a cent).",
+}
+
+
+def _history_path(slug: str) -> Path:
+    return pl.PROJECTS_DIR / slug / HISTORY_FILE
+
+
+def job_history(slug: str) -> list[dict]:
+    """The project's recent jobs, oldest first."""
+    path = _history_path(slug)
+    try:
+        data = pl.load_json(path) if path.exists() else []
+    except (OSError, ValueError):
+        return []
+    return [e for e in data if isinstance(e, dict) and e.get("id")] if isinstance(data, list) else []
+
+
+def record_job(job: Job, status: str | None = None) -> None:
+    """Save the job's state (or the given final status) in its project's jobs.json (never fails the job itself)."""
+    if not job.project or not (pl.PROJECTS_DIR / job.project).is_dir():
+        return
+    entry = {"id": job.id, "action": job.action, "label": job.label, "status": status or job.status, "error": job.error,
+             "created": job.created, "started": job.started, "finished": job.finished, "retry": job.retry}
+    try:
+        with _history_lock:
+            history = job_history(job.project)
+            k = next((k for k, e in enumerate(history) if e["id"] == job.id), None)
+            if k is None:
+                history.append(entry)
+            else:
+                history[k] = dict(entry, **({"dismissed": True} if history[k].get("dismissed") else {}))
+            pl.save_json(_history_path(job.project), history[-HISTORY_LIMIT:])
+    except OSError as e:
+        print(f"Could not save the job history of {job.project}: {e}")
+
+
+def _failure_key(e: dict) -> tuple:
+    scene = (e.get("retry") or {}).get("scene")
+    if e["action"] in SCENE_VISUAL_ACTIONS:
+        return ("scene_visual", scene)
+    return (e["action"], scene if e["action"] == "revoice" else None)
+
+
+def _settles(done: dict, failed: dict) -> bool:
+    return _failure_key(done) == _failure_key(failed) or failed["action"] in SETTLES.get(done["action"], ())
+
+
+def failure_hint(action: str, error: str, status: str) -> str:
+    """What to do about a failed job, from the action and the error text."""
+    e = error.lower()
+    if status == "interrupted":
+        return "The web interface stopped while this job was running. Finished work was kept; try again to continue."
+    if "authentication_error" in e or "x-api-key" in e or ("anthropic" in e and ("api_key" in e or "api key" in e)):
+        return "Claude did not accept the API key. Check ANTHROPIC_API_KEY in .env, then try again."
+    if "credit balance" in e:
+        return "Your Anthropic credit balance is too low. Add credits in the Anthropic console, then try again."
+    if "elevenlabs" in e and any(w in e for w in ("401", "402", "403", "404", "429", "quota", "voice")):
+        return ("ElevenLabs refused the request. Check ELEVENLABS_API_KEY, the voice ID (the channel's voice in "
+                "Settings, or ELEVENLABS_VOICE_ID) and the characters left on your plan, then try again.")
+    if "ffmpeg" in e and any(w in e for w in ("not found", "no such file", "not installed")):
+        return "FFmpeg is missing or not on the PATH. Install it, restart the web interface and try again."
+    if "--login" in e or "invalid_grant" in e or ("expired" in e and "token" in e):
+        return "The YouTube sign-in has expired. Run .venv/bin/python pipeline.py --login once, then try again."
+    if "quotaexceeded" in e or "quota exceeded" in e:
+        return "YouTube's daily API quota is used up. Try again after it resets (midnight Pacific time)."
+    if "no visual found" in e:
+        return ("No search result matched. Change the scene's search words or source on the Visuals tab, "
+                "or upload your own file.")
+    if any(w in e for w in ("connectionerror", "connection aborted", "max retries", "timed out", "timeout",
+                            "name resolution", "temporarily unavailable")):
+        return "A network request failed. Check your internet connection, then try again."
+    if action in ("upload", "upload_short"):
+        return "See the Log tab for YouTube's message, fix it and try again."
+    return "See the Log tab for details. Finished work is kept, so trying again continues from where it stopped."
+
+
+def open_failure(slug: str, script: dict | None) -> dict | None:
+    """The newest failed or interrupted job that nothing has settled since (and that was not dismissed)."""
+    later_done: list[dict] = []
+    for e in reversed(job_history(slug)):
+        status = e.get("status")
+        if status in ("queued", "running"):
+            if e["id"] in JOBS:
+                continue   # still on its way
+            status = "interrupted"   # the web UI stopped before it finished
+        if status == "done":
+            later_done.append(e)
+            continue
+        if status not in ("failed", "interrupted") or e.get("dismissed"):
+            continue
+        if any(_settles(d, e) for d in later_done) or (e["action"] == "create" and script):
+            continue
+        return describe_failure(e, status, script)
+    return None
+
+
+def describe_failure(e: dict, status: str, script: dict | None) -> dict:
+    stage, tab = STAGES.get(e["action"], ("Job", "log"))
+    retry = e.get("retry")
+    confirm = RETRY_COSTS.get(e["action"])
+    if e["action"] in ("upload", "upload_short"):
+        confirm = ("Check YouTube Studio first: if the earlier upload reached YouTube, uploading again makes a "
+                   "second copy. Upload again?")
+    elif e["action"] == "revoice" and retry and script and isinstance(retry.get("scene"), int) \
+            and retry["scene"] < len(script["scenes"]):
+        chars = len(script["scenes"][retry["scene"]]["narration"].strip())
+        confirm = f"ElevenLabs narrates scene {retry['scene'] + 1} again ({chars:,} characters)."
+    elif e["action"] == "generate_visual" and retry:
+        n = 1 if retry.get("kind") == "video" else int(retry.get("count") or 1)
+        price = pl.AI_VIDEO_COST if retry.get("kind") == "video" else pl.AI_IMAGE_COST * n
+        confirm = f"fal.ai generates again (about ${price:.2f})."
+    if confirm and e["action"] not in ("upload", "upload_short"):
+        confirm += " Try again?"
+    error = e.get("error") or ("The web interface stopped before this job finished." if status == "interrupted" else "")
+    return {"id": e["id"], "action": e["action"], "label": e.get("label") or e["action"], "status": status,
+            "error": error, "at": e.get("finished") or e.get("started") or e.get("created"),
+            "stage": stage, "tab": tab, "hint": failure_hint(e["action"], error, status),
+            "retry": retry, "retry_confirm": confirm}
 
 
 # ----------------------------------------------------------------------------
@@ -256,8 +410,10 @@ def project_state(slug: str, detail: bool = False) -> dict:
         "youtube": youtube,
         "short_youtube": pl.load_json(short_yt) if short_yt.exists() else None,
         "stats": pl.load_json(stats_path) if stats_path.exists() else None,
-        "updated": max([mtime(f) for f in p.iterdir() if f.name != "stats.json"] + [mtime(p)]) if p.exists() else 0,
+        "updated": max([mtime(f) for f in p.iterdir() if f.name not in ("stats.json", HISTORY_FILE)] + [mtime(p)])
+        if p.exists() else 0,
         "job": job.to_dict() if job else None,
+        "failure": open_failure(slug, script),
     }
     if not detail:
         return state
@@ -917,6 +1073,9 @@ ACTIONS = {
     "translate": ("Translate the captions", job_translate),
     "extras": ("Suggest on-screen text and charts", job_extras),
 }
+# Request fields kept with a job, so "Try again" can repeat the request exactly
+RETRY_FIELDS = ("action", "scene", "minutes", "language", "kind", "prompt", "count", "candidate", "query", "shot",
+                "seconds", "privacy", "publish_at", "synthetic")
 
 
 def publish_time(value) -> str | None:
@@ -945,28 +1104,34 @@ def api_start_job(slug):
             raise ValueError("Unknown scene")
         return i
 
+    # The request, kept with the job so a failure can offer to start it again
+    retry = {k: data[k] for k in RETRY_FIELDS if k in data and data[k] is not None}
+
+    def start(label, fn, **params) -> Job:
+        return enqueue(slug, action, label, fn, retry=retry, **params)
+
     if action in ACTIONS:
         label, fn = ACTIONS[action]
-        job = enqueue(slug, action, label, fn, slug=slug)
+        job = start(label, fn, slug=slug)
     elif action == "rewrite":
         minutes = float(data.get("minutes") or 6)
-        job = enqueue(slug, action, "Rewrite the script from scratch", job_rewrite, slug=slug, minutes=minutes)
+        job = start("Rewrite the script from scratch", job_rewrite, slug=slug, minutes=minutes)
     elif action == "revoice":
         i = scene_index()
-        job = enqueue(slug, action, f"Re-voice scene {i + 1}", job_revoice, slug=slug, scene=i)
+        job = start(f"Re-voice scene {i + 1}", job_revoice, slug=slug, scene=i)
     elif action == "find_visual":
         i = scene_index()
-        job = enqueue(slug, action, f"Find another visual for scene {i + 1}", job_find_visual, slug=slug, scene=i)
+        job = start(f"Find another visual for scene {i + 1}", job_find_visual, slug=slug, scene=i)
     elif action == "use_chart":
         i = scene_index()
         if not script["scenes"][i].get("chart"):
             raise ValueError(f"Scene {i + 1} has no chart yet")
-        job = enqueue(slug, action, f"Use the chart for scene {i + 1}", job_use_chart, slug=slug, scene=i)
+        job = start(f"Use the chart for scene {i + 1}", job_use_chart, slug=slug, scene=i)
     elif action == "dub":
         language = str(data.get("language") or "")
         if language not in pl.LANGUAGES:
             raise ValueError("Unknown language")
-        job = enqueue(slug, action, f"Make a {pl.LANGUAGES[language]} version", job_dub, slug=slug, language=language)
+        job = start(f"Make a {pl.LANGUAGES[language]} version", job_dub, slug=slug, language=language)
     elif action == "generate_visual":
         i = scene_index()
         kind = data.get("kind", "image")
@@ -977,7 +1142,7 @@ def api_start_job(slug):
         if not prompt:
             raise ValueError("Describe what the AI should make")
         count = 1 if kind == "video" else min(max(int(data.get("count") or 1), 1), 4)
-        job = enqueue(slug, action, f"Generate AI {kind}{'s' if count > 1 else ''} for scene {i + 1}",
+        job = start(f"Generate AI {kind}{'s' if count > 1 else ''} for scene {i + 1}",
                       job_generate_visual, slug=slug, prompt=prompt, kind=kind, count=count)
     elif action == "pick_visual":
         i = scene_index()
@@ -990,21 +1155,36 @@ def api_start_job(slug):
         shot = data.get("shot") or 1
         if shot not in (1, 2, 3):
             raise ValueError("Unknown shot")
-        job = enqueue(slug, action, f"Use the picked visual for scene {i + 1}" + (f", shot {shot}" if shot > 1 else ""),
+        job = start(f"Use the picked visual for scene {i + 1}" + (f", shot {shot}" if shot > 1 else ""),
                       job_pick_visual, slug=slug, scene=i, candidate=dict(candidate), query=query, shot=shot)
     elif action == "preview":
         seconds = float(data.get("seconds") or 45)
-        job = enqueue(slug, action, "Preview the sound", job_preview, slug=slug, seconds=min(max(seconds, 5), 300))
+        job = start("Preview the sound", job_preview, slug=slug, seconds=min(max(seconds, 5), 300))
     elif action in ("upload", "upload_short"):
         privacy = data.get("privacy", "private")
         if privacy not in ("private", "unlisted", "public"):
             raise ValueError("Unknown privacy setting")
         label, fn = ("Upload to YouTube", job_upload) if action == "upload" else ("Upload the Short", job_upload_short)
-        job = enqueue(slug, action, label, fn, slug=slug, privacy=privacy,
+        job = start(label, fn, slug=slug, privacy=privacy,
                       publish_at=publish_time(data.get("publish_at")), synthetic=bool(data.get("synthetic")))
     else:
         raise ValueError(f"Unknown action: {action}")
     return jsonify(job.to_dict())
+
+
+@app.post("/api/projects/<slug>/failure/dismiss")
+def api_dismiss_failure(slug):
+    """Hide a failure the creator has dealt with another way (it stays in jobs.json and the activity log)."""
+    project_dir(slug)
+    job_id = str(body().get("id") or "")
+    with _history_lock:
+        history = job_history(slug)
+        entry = next((e for e in history if e["id"] == job_id), None)
+        if not entry:
+            abort(404, "Unknown job")
+        entry["dismissed"] = True
+        pl.save_json(_history_path(slug), history)
+    return jsonify(project_state(slug, detail=True))
 
 
 @app.get("/api/channels")

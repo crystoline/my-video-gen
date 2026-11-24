@@ -369,9 +369,11 @@ async function refreshProjectCards() {
     return;
   }
   box.replaceChildren(...projects.map(p => {
-    const [tab, label] = RESUME[p.step] || ["script", "Open project"];
-    const state = p.job ? p.job.label : STEP_LABELS[p.step] || p.step;
-    const tone = p.step === "uploaded" ? "ok" : ["review", "voiceover"].includes(p.step) ? "warn" : "accent";
+    const f = !p.job && p.failure;
+    const [tab, label] = f ? [f.tab, "Fix and try again"] : RESUME[p.step] || ["script", "Open project"];
+    const state = p.job ? p.job.label : f ? `${f.stage} ${f.status === "interrupted" ? "interrupted" : "failed"}`
+      : STEP_LABELS[p.step] || p.step;
+    const tone = f ? "bad" : p.step === "uploaded" ? "ok" : ["review", "voiceover"].includes(p.step) ? "warn" : "accent";
     return h("a", { class: "card", href: `#/p/${p.slug}/${tab}` },
       h("div", { class: "row card-status" }, p.job ? h("span", { class: "spinner", "aria-hidden": "true" }) : null, chip(state, tone)),
       h("div", { class: "card-summary" },
@@ -521,8 +523,7 @@ function renderProject() {
   if (!p) return;
   const title = (S.draft && S.draft.title) || p.title;
   const tabs = [["script", "Script"], ["visuals", "Visuals"], ["video", "Video"], ["short", "Short"], ["log", "Log"]];
-  const lastJob = p.jobs?.[0];
-  const failed = !p.job && lastJob?.status === "failed";
+  const failure = !p.job && !active(S.job) ? p.failure : null;
   withKeptMedia($app, () => $app.replaceChildren(...[
     h("a", { class: "back-link", href: "#/" }, "← All videos"),
     h("div", { class: "row between project-heading" },
@@ -538,10 +539,7 @@ function renderProject() {
       p.youtube ? h("a", { class: "btn", href: p.youtube.url, target: "_blank", rel: "noopener" }, "Open on YouTube") : null),
     stepsBar(p),
     h("div", { id: "jobbanner", hidden: true }),
-    failed ? h("section", { class: "panel callout bad row between job-failure" },
-      h("div", { class: "grow" }, h("h2", {}, "Job failed"), h("div", {}, lastJob.label),
-        h("p", { class: "muted small" }, lastJob.error)),
-      S.tab !== "log" ? h("a", { class: "btn", href: `#/p/${p.slug}/log` }, "View activity") : null) : null,
+    failure ? failurePanel(p, failure, tabs) : null,
     nextStep(p),
     h("nav", { class: "tabs", "aria-label": "Project sections" }, tabs.map(([k, label]) => h("a", { href: `#/p/${p.slug}/${k}`, class: S.tab === k ? "active" : "", "aria-current": S.tab === k ? "page" : null }, label))),
     h("div", { id: "tabbody" }, S.tab === "visuals" ? visualsTab(p) : S.tab === "video" ? videoTab(p)
@@ -549,6 +547,29 @@ function renderProject() {
   ].filter(Boolean)));
   updateJobBanner();
   if (S.dirty) showSaveBar();
+}
+
+// The project's open failure (kept by the server, so it survives a restart): what failed, what to do, try again
+function failurePanel(p, f, tabs) {
+  const tabLabel = (tabs.find(([k]) => k === f.tab) || [])[1];
+  const retry = f.retry && f.retry.action ? h("button", { class: "primary", onclick: () => {
+    const { action, ...extra } = f.retry;
+    startJob(action, extra, f.retry_confirm);
+  } }, "Try again") : null;
+  const dismiss = h("button", { onclick: async () => {
+    try { S.project = await api("POST", `/api/projects/${encodeURIComponent(p.slug)}/failure/dismiss`, { id: f.id }); renderProject(); }
+    catch (e) { toast(e.message, true); }
+  } }, "Dismiss");
+  return h("section", { class: "panel callout bad row between job-failure", role: "alert" },
+    h("div", { class: "grow" },
+      h("h2", {}, `${f.stage} ${f.status === "interrupted" ? "was interrupted" : "failed"}`),
+      h("div", {}, f.label, f.at ? h("span", { class: "muted small" }, ` · ${ago(f.at)}`) : null),
+      f.error ? h("p", { class: "muted small" }, f.error) : null,
+      h("p", {}, f.hint)),
+    h("div", { class: "row" }, retry,
+      tabLabel && S.tab !== f.tab ? h("a", { class: "btn", href: `#/p/${p.slug}/${f.tab}` }, `Open ${tabLabel}`) : null,
+      S.tab !== "log" ? h("a", { class: "btn", href: `#/p/${p.slug}/log` }, "View activity") : null,
+      dismiss));
 }
 
 function stepsBar(p) {

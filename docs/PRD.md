@@ -138,11 +138,22 @@ Preserve project work across failures, make paid usage visible and keep credenti
 
 ## System architecture
 
-MyVideoGen is a single Python codebase with no server or database of its own: the web interface imports `pipeline.py` and runs its functions as queued jobs, and all state lives in files on the creator's machine.
+MyVideoGen is a single Python codebase with no server or database of its own: the web interface imports `pipeline.py` and runs the pipeline's functions as queued jobs, and all state lives in files on the creator's machine.
 
 ![System architecture: 2 interfaces, 1 pipeline, local files and external APIs](images/architecture.png)
 
-The web interface adds a job queue, the visual picker and the editors; everything that touches a video happens in `pipeline.py`.
+The web interface adds a job queue, the visual picker and the editors; everything that touches a video happens in the `videogen` package, one module per stage. `pipeline.py` is the command line and runs the stages in order.
+
+| Module | What it holds |
+| --- | --- |
+| `videogen/writer.py` | Script writing, visual plans for your own script, fact-check and review notes, chapters, on-screen text and charts, translations and dubbed versions |
+| `videogen/voice.py` | ElevenLabs narration per scene, the narration timeline, remaining characters |
+| `videogen/visuals.py` | Stock and archive providers, Claude's picks, AI visuals, `assets.json` with provider, licence and choice |
+| `videogen/render.py` | FFmpeg render and joins, music and mix, captions, callouts and charts, thumbnail, Short, `render.json` |
+| `videogen/youtube.py` | Sign-in, uploads, captions and translations, statistics, retention, topic ideas |
+| `videogen/config.py`, `common.py`, `claude.py`, `channels.py` | Settings, shared helpers, Claude calls, channels |
+
+Modules reach each other's names as `module.name`, never by importing the name, so `configure()` and test fakes are seen everywhere. The old names still work as `pipeline.<name>`, which reads and sets them on the module that defines them; `webui.py` and the tests use that.
 
 | Service | Used for | Key needed | Cost |
 | --- | --- | --- | --- |
@@ -229,7 +240,7 @@ The largest risks sit outside the code: YouTube policy and API access, and the s
 | Stock providers shrink | Fewer or weaker visuals | Pexels paused new API keys in 2026 and Pixabay serves stills at most 1280 px wide; seven providers plus AI visuals spread the risk |
 | YouTube API access breaks | Uploads fail or stay private | Preflight login check; unverified projects stay private until the compliance audit; Testing-mode logins expire about every 7 days |
 | Narration cost grows with length | Budget overrun | A 6-minute video is about 5,000–6,000 ElevenLabs characters, shown before committing; only changed scenes are re-voiced |
-| Pipeline and UI responsibilities are concentrated in large files | Slower iteration on the creator workflow | Existing automated coverage. Separate script, audio, visual, rendering and publishing modules as those areas change. |
+| UI responsibilities are concentrated in large files | Slower iteration on the creator workflow | The pipeline is split into stage modules (`videogen/`). `webui.py` and `webui/app.js` are still single files of about 2,000 lines each; split them as those areas change. |
 
 **Open questions**
 
@@ -253,4 +264,4 @@ Proposed from the gaps in this document:
 Decided in review of the open questions:
 
 - Publish Shorts to TikTok and Instagram Reels as well as YouTube.
-- Split `pipeline.py` into modules (script, voice, visuals, render, YouTube) before the next round of features.
+- Split `pipeline.py` into modules (script, voice, visuals, render, YouTube) before the next round of features. Done: see System architecture.

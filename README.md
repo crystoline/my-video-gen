@@ -145,6 +145,8 @@ In unattended mode, videos still upload as **private**. Watch each one in YouTub
 
 The tests replace Claude, ElevenLabs, the stock searches and YouTube with fakes and work in a temporary folder, so they cost nothing and never touch your `.env`, `topics.txt` or `projects/`. Rendering and sound tests use your real FFmpeg and are skipped if it is not installed. A full run takes a minute or two.
 
+The code: `pipeline.py` is the command line and `webui.py` (with `webui/`) the web interface. The steps live in `videogen/`: `writer.py` (the script), `voice.py`, `visuals.py`, `render.py` and `youtube.py`, on top of `config.py` (settings), `common.py`, `claude.py` and `channels.py`. Old names still work as `pipeline.<name>`, which reads and sets them on the module that defines them, so a test can replace a step there.
+
 ## Things to know
 
 - **API audit.** Google locks videos uploaded through an *unverified* API project to private. To publish from the API, apply for the YouTube API compliance audit. Until then, upload as private and switch videos to public manually in Studio, if your project allows it.

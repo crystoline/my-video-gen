@@ -12,6 +12,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-006 | One-click build preview with stage progress | Build a preview after script approval | P1 | 3 | DONE |
 | TASK-007 | Visual provenance: provider, licence and how each shot was chosen | Review visuals quickly | P1 | 5 | DONE |
 | TASK-008 | Reusable visual and output preferences per channel | Reuse a channel workflow | P1 | – | DEFERRED |
+| TASK-009 | Split `pipeline.py` into stage modules | Roadmap: split before the next features | P2 | 5 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -88,3 +89,16 @@ Verification: VERIFIED for recording and the project state (`tests/test_provenan
 ## TASK-008: Reusable visual and output preferences per channel (deferred)
 
 Length, voice, language and music channel defaults already apply when a video is created. The PRD adds further preferences only when repeated overrides show a need; none is recorded yet.
+
+## TASK-009: Split `pipeline.py` into stage modules
+
+The PRD's roadmap splits `pipeline.py` (3,584 lines) before the next round of features.
+
+- [x] A `videogen` package with one module per stage: `writer` (script), `voice`, `visuals`, `render`, `youtube`, on top of `config`, `common`, `claude` and `channels`.
+- [x] Code moved without changes in behaviour; modules reach each other as `module.name`, so settings changes and test fakes are seen by every caller.
+- [x] `pipeline.py` keeps the command line and every old name: `pipeline.<name>` reads and sets the name on its module, so `webui.py`, the tests and the commands work unchanged.
+- [x] One commit per step, with the full suite passing after each.
+
+The move was done by a script that qualified each cross-module reference from the syntax tree, so no name was retyped by hand. Two lookups by name in a string were adjusted by hand: the repository folder (`SCRIPT_DIR`) and the provider key check. `load_manifest` moved to `common` so the modules depend on each other in one direction only (settings → helpers → Claude → channels → script → voice → visuals → render → YouTube).
+
+Verification: VERIFIED. The full suite (135, including the new `tests/test_modules.py`) passed after each of the six commits, and `pipeline.py --help` runs. `tests/test_modules.py` checks that each name is defined in one module, that modules import siblings rather than their names, and that `pipeline.<name>` reads and sets the defining module. The web interface was not opened in a browser for this change; it imports the same names through `pipeline` as before.

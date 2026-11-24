@@ -1,0 +1,977 @@
+"""The render with FFmpeg: scenes and cross-fades, the narration and music mix, captions, on-screen text
+and charts, the thumbnail and the Short, and render.json, which records what the video and thumbnail were
+made from.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+import subprocess
+import textwrap
+import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+from . import config, common, channels, writer, voice, visuals
+
+
+def render_jobs() -> int:
+    """How many scenes render at once: RENDER_JOBS from .env, or a quarter of the CPU cores (1 to 4)."""
+    return config.RENDER_JOBS if config.RENDER_JOBS > 0 else max(1, min(4, (os.cpu_count() or 2) // 4))
+
+
+# Every scene is converted to and tagged as HD colour (BT.709, limited range), so scenes from different
+# sources join without colour shifts or mid-stream format changes.
+RENDER_VERSION = 2   # bump when render_scene's output changes, so cached scenes are rendered again
+TAG_BT709 = "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv"
+_SCALE_MATRIX = {"bt709": "bt709", "bt470bg": "bt601", "smpte170m": "smpte170m", "bt601": "bt601",
+                 "smpte240m": "smpte240m", "fcc": "fcc", "bt2020nc": "bt2020", "bt2020c": "bt2020"}
+
+
+def source_matrix(path) -> str:
+    """The colour matrix of a video file, for converting it correctly. Untagged files are assumed to be
+    BT.709 when they are HD and BT.601 when smaller, which is what players assume too."""
+    try:
+        out = common.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_space,height",
+                   "-of", "default=nw=1", path])
+    except RuntimeError:
+        return "bt709"
+    info = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+    if info.get("color_space") in _SCALE_MATRIX:
+        return _SCALE_MATRIX[info["color_space"]]
+    return "bt709" if int(info.get("height") or 1080) >= 720 else "bt601"
+
+
+def _shot_chain(asset: dict, frames: int, w: int, h: int, index: int) -> str:
+    """Filters that turn one visual into exactly `frames` frames of w x h video (an input's chain in a graph)."""
+    src = asset["path"]
+    if asset["kind"] == "image":
+        step = 0.20 / max(frames, 1)
+        z = f"1+{step:.7f}*on" if index % 2 == 0 else f"1.20-{step:.7f}*on"
+        return (f"scale={w * 2}:{h * 2}:force_original_aspect_ratio=increase,crop={w * 2}:{h * 2},"
+                f"zoompan=z='{z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+                f":d={frames}:s={w}x{h}:fps={config.FPS},setsar=1,"
+                f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,{TAG_BT709}")
+    return (f"scale={w}:{h}:force_original_aspect_ratio=increase:in_color_matrix={source_matrix(src)}"
+            f":out_color_matrix=bt709:out_range=tv,crop={w}:{h},fps={config.FPS},setsar=1,format=yuv420p,"
+            f"trim=end_frame={frames},setpts=PTS-STARTPTS,{TAG_BT709}")
+
+
+def render_scene(asset: dict, frames: int, out: Path, index: int, size: tuple[int, int] | None = None,
+                 keyframes: tuple[int, ...] | list[int] = (), shots: list[dict] | None = None,
+                 overlay: str | None = None) -> None:
+    """Render one scene's visual to exactly `frames` frames. `keyframes` are frame numbers where the
+    segment will later be cut without re-encoding (where its cross-fades start and end). With `shots`
+    (several visuals), the scene shows each in turn, split evenly, as one segment. `overlay` names a subtitle
+    file in the segment's folder (the scene's on-screen callout) to burn in."""
+    w, h = size or (config.W, config.H)
+    out = Path(out).resolve()   # FFmpeg runs in the segment folder when there is an overlay
+    burn = f",subtitles={overlay}" if overlay else ""
+    if shots and len(shots) > 1:
+        n = len(shots)
+        counts = [frames // n] * (n - 1) + [frames - frames // n * (n - 1)]
+        inputs, chains = [], []
+        for k, (shot, count) in enumerate(zip(shots, counts)):
+            path = str(Path(shot["path"]).resolve())
+            inputs += (["-i", path] if shot["kind"] == "image" else ["-stream_loop", "-1", "-i", path])
+            chains.append(f"[{k}:v]{_shot_chain(dict(shot, path=path), count, w, h, index + k)}[s{k}]")
+        graph = ";".join(chains) + ";" + "".join(f"[s{k}]" for k in range(n)) + f"concat=n={n}:v=1:a=0{burn}[v]"
+        cmd = ["ffmpeg", "-y", *inputs, "-filter_complex", graph, "-map", "[v]", "-an"]
+        if keyframes:
+            cmd += ["-force_key_frames", "expr:" + "+".join(f"eq(n,{k})" for k in keyframes), "-forced-idr", "1"]
+        tmp = out.with_name(out.stem + ".part.mp4")
+        common.run([*cmd, "-frames:v", frames, *config.ENCODE, tmp], cwd=out.parent)
+        tmp.replace(out)
+        return
+    src = str(Path(asset["path"]).resolve())
+    if asset["kind"] == "image":
+        # Slow "Ken Burns" zoom; alternate zoom-in and zoom-out for variety.
+        step = 0.20 / max(frames, 1)
+        z = f"1+{step:.7f}*on" if index % 2 == 0 else f"1.20-{step:.7f}*on"
+        vf = (f"scale={w * 2}:{h * 2}:force_original_aspect_ratio=increase,crop={w * 2}:{h * 2},"
+              f"zoompan=z='{z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+              f":d={frames}:s={w}x{h}:fps={config.FPS},setsar=1,"
+              f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,{TAG_BT709}{burn}")
+        cmd = ["ffmpeg", "-y", "-i", src, "-vf", vf]
+    else:
+        vf = (f"scale={w}:{h}:force_original_aspect_ratio=increase:in_color_matrix={source_matrix(src)}"
+              f":out_color_matrix=bt709:out_range=tv,crop={w}:{h},fps={config.FPS},setsar=1,format=yuv420p,{TAG_BT709}{burn}")
+        cmd = ["ffmpeg", "-y", "-stream_loop", "-1", "-i", src, "-vf", vf, "-an"]
+    if keyframes:
+        cmd += ["-force_key_frames", "expr:" + "+".join(f"eq(n,{k})" for k in keyframes), "-forced-idr", "1"]
+    tmp = out.with_name(out.stem + ".part.mp4")   # a half-written file must never look like a finished scene
+    common.run([*cmd, "-frames:v", frames, *config.ENCODE, tmp], cwd=out.parent)
+    tmp.replace(out)
+
+
+def crossfade_frames() -> int:
+    if config.CROSSFADE <= 0:
+        return 0
+    if not common.ffmpeg_has_filter("xfade"):
+        common.log("Note: this FFmpeg has no xfade filter (needs 4.3 or newer), so scenes use hard cuts")
+        return 0
+    return round(config.CROSSFADE * config.FPS)
+
+
+def packet_count(path: Path) -> int | None:
+    out = common.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets",
+               "-show_entries", "stream=nb_read_packets", "-of", "default=nw=1:nk=1", path])
+    # MPEG-TS files list the stream twice (once inside its program), so take the first number
+    return next((int(line) for line in out.split() if line.isdigit()), None)
+
+
+def _file_sig(path: Path) -> list[int]:
+    st = path.stat()
+    return [st.st_mtime_ns, st.st_size]
+
+
+def fade_cuts(i: int, n: int, frames: int, xf: int) -> list[int]:
+    """Frame numbers where scene i's segment is cut: after the fade-in it shares with the scene
+    before it (the first xf frames) and where its fade-out into the next scene starts."""
+    return ([xf] if i > 0 else []) + ([frames] if i < n - 1 else [])
+
+
+def _join_chain(seg_dir: Path, timeline: list[dict], xf: int, out: Path) -> None:
+    """Cross-fade every segment in one filter graph. Re-encodes the whole video; only used as a fallback."""
+    n = len(timeline)
+    inputs, chain = [], []
+    for i in range(n):
+        inputs += ["-i", seg_dir / f"seg_{i:02d}.mp4"]
+        chain.append(f"[{i}:v]settb=AVTB,fps={config.FPS}[s{i}]")
+    prev, offset = "[s0]", 0
+    for i in range(1, n):
+        offset += timeline[i - 1]["frames"]
+        label = "[v]" if i == n - 1 else f"[x{i}]"
+        chain.append(f"{prev}[s{i}]xfade=transition=fade:duration={xf / config.FPS:.6f}:offset={offset / config.FPS:.6f}{label}")
+        prev = label
+    common.run(["ffmpeg", "-y", *inputs, "-filter_complex", ";".join(chain), "-map", "[v]", *config.ENCODE, out])
+
+
+def _split_segment(seg: Path, cuts: list[int], dests: list[Path], expect: list[int]) -> None:
+    """Cut a segment at its keyframes without re-encoding."""
+    parts = dests[0].parent
+    pattern = parts / f"split_{seg.stem}_%d.ts"
+    common.run(["ffmpeg", "-y", "-i", seg, "-map", "0:v", "-c", "copy", "-f", "segment",
+         "-segment_frames", ",".join(map(str, cuts)), "-reset_timestamps", "1", "-segment_format", "mpegts", pattern])
+    pieces = [parts / f"split_{seg.stem}_{k}.ts" for k in range(len(dests))]
+    try:
+        counts = [packet_count(p) if p.exists() else None for p in pieces]
+        if counts != expect or (parts / f"split_{seg.stem}_{len(dests)}.ts").exists():
+            raise RuntimeError(f"{seg.name} did not split into {expect} frames (got {counts})")
+        for piece, dest in zip(pieces, dests):
+            piece.replace(dest)
+    finally:
+        for leftover in parts.glob(f"split_{seg.stem}_*.ts"):
+            leftover.unlink()
+
+
+def _make_fade(tail: Path, head: Path, xf: int, out: Path) -> None:
+    tmp = out.with_name(out.stem + ".part.ts")
+    common.run(["ffmpeg", "-y", "-i", tail, "-i", head, "-filter_complex",
+         f"[0:v]settb=AVTB,fps={config.FPS}[a];[1:v]settb=AVTB,fps={config.FPS}[b];"
+         f"[a][b]xfade=transition=fade:duration={xf / config.FPS:.6f}:offset=0,{TAG_BT709}[v]",
+         "-map", "[v]", "-frames:v", xf, *config.ENCODE, "-f", "mpegts", tmp])
+    tmp.replace(out)
+
+
+def _join_pieces(seg_dir: Path, timeline: list[dict], xf: int, out: Path) -> None:
+    """Cross-fades without re-encoding the whole video: each segment is cut at its keyframes into
+    head / body / tail, only the short fades (tail of one scene + head of the next) are encoded, and
+    everything is concatenated as is. Pieces are cached, so after changing one scene only its own
+    pieces and its two fades are redone."""
+    n = len(timeline)
+    parts = seg_dir / "parts"
+    parts.mkdir(exist_ok=True)
+    index_path = parts / "index.json"
+    index = common.load_json(index_path) if index_path.exists() else {}
+    keep = {index_path.name}
+    body_frames = []
+    for i, tl in enumerate(timeline):
+        seg = seg_dir / f"seg_{i:02d}.mp4"
+        cuts = fade_cuts(i, n, tl["frames"], xf)
+        names = (["head"] if i > 0 else []) + ["body"] + (["tail"] if i < n - 1 else [])
+        dests = [parts / f"seg_{i:02d}_{name}.ts" for name in names]
+        start = xf if i > 0 else 0
+        expect = ([xf] if i > 0 else []) + [tl["frames"] - start] + ([xf] if i < n - 1 else [])
+        sig = {"seg": _file_sig(seg), "cuts": cuts}
+        keep.update(d.name for d in dests)
+        body_frames.append(tl["frames"] - start)
+        if index.get(seg.stem) != sig or not all(d.exists() for d in dests):
+            _split_segment(seg, cuts, dests, expect)
+            index[seg.stem] = sig
+            common.save_json(index_path, index)
+    fades = 0
+    for i in range(n - 1):
+        tail, head = parts / f"seg_{i:02d}_tail.ts", parts / f"seg_{i + 1:02d}_head.ts"
+        fade = parts / f"fade_{i:02d}.ts"
+        sig = {"tail": _file_sig(tail), "head": _file_sig(head), "xf": xf}
+        keep.add(fade.name)
+        if index.get(fade.stem) != sig or not fade.exists():
+            _make_fade(tail, head, xf, fade)
+            index[fade.stem] = sig
+            common.save_json(index_path, index)
+            fades += 1
+    lines = ["ffconcat version 1.0"]
+    for i in range(n):
+        lines += [f"file 'seg_{i:02d}_body.ts'", f"duration {body_frames[i] / config.FPS:.6f}"]
+        if i < n - 1:
+            lines += [f"file 'fade_{i:02d}.ts'", f"duration {xf / config.FPS:.6f}"]
+    (parts / "join.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    keep.add("join.txt")
+    common.log(f"Joining {n} scenes with {xf / config.FPS:.2f}s cross-fades ({fades} of {n - 1} fades re-made)")
+    common.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", parts / "join.txt", "-map", "0:v", "-c", "copy", out])
+    for f in parts.iterdir():   # pieces of scenes that no longer exist
+        if f.name not in keep:
+            f.unlink()
+
+
+def join_segments(seg_dir: Path, timeline: list[dict], xf: int, out: Path) -> None:
+    n = len(timeline)
+    if xf == 0:
+        # Hard cuts: concatenate without re-encoding (relative paths, resolved from the list file's folder)
+        (seg_dir / "list.txt").write_text(
+            "".join(f"file 'seg_{i:02d}.mp4'\n" for i in range(n)), encoding="utf-8")
+        common.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", seg_dir / "list.txt", "-c", "copy", out])
+        return
+    # Every segment except the last was rendered xf frames longer, and each cross-fade consumes
+    # exactly those frames, so the result is as long as the narration.
+    if all(t["frames"] > xf for t in timeline[1:]):
+        try:
+            _join_pieces(seg_dir, timeline, xf, out)
+            if common.video_frames(out) == sum(t["frames"] for t in timeline):
+                return
+            common.log("Note: the quick join came out the wrong length; joining again the slow way")
+        except RuntimeError as e:
+            common.log(f"Note: the quick join failed ({str(e).splitlines()[0][:200]}); joining the slow way")
+    common.log(f"Joining {n} scenes with {xf / config.FPS:.2f}s cross-fades (one re-encode of the whole video)")
+    _join_chain(seg_dir, timeline, xf, out)
+
+
+def render_segments(project: Path, timeline: list[dict], assets: list[dict], seg_dir: Path | None = None,
+                    size: tuple[int, int] | None = None, zoom: list[int] | None = None,
+                    callouts: list | None = None) -> int:
+    """Render each scene that is missing, has the wrong length, or whose visual was swapped, several at
+    a time. Returns the cross-fade length in frames. `zoom` sets each scene's zoom direction (by default
+    its position)."""
+    seg_dir = seg_dir or project / "segments"
+    seg_dir.mkdir(parents=True, exist_ok=True)
+    size = tuple(size or (config.W, config.H))
+    n = len(assets)
+    zoom = zoom or list(range(n))
+    xf = crossfade_frames() if n > 1 else 0
+    index_path = seg_dir / "render.json"
+    index = common.load_json(index_path) if index_path.exists() else {}
+    todo = []
+    for i, (tl, asset) in enumerate(zip(timeline, assets)):
+        out = seg_dir / f"seg_{i:02d}.mp4"
+        want = tl["frames"] + (xf if i < n - 1 else 0)
+        shots = visuals.scene_shots(asset, tl["duration"])
+        sigs = [[Path(s["path"]).name, *_file_sig(Path(s["path"]))] for s in shots]
+        key = {"frames": want, "keyframes": fade_cuts(i, n, tl["frames"], xf) if xf else [],
+               "asset": sigs[0] if len(sigs) == 1 else sigs, "zoom": zoom[i] % 2, "size": list(size),
+               "v": RENDER_VERSION}
+        callout = (callouts or [None] * n)[i] if common.ffmpeg_has_filter("subtitles") else None
+        if callout:   # (only in the key when there is one, so scenes without callouts keep their cache)
+            key["callout"] = [callout["text"], callout["start"], callout["end"]]
+        have = index.get(out.stem) or {}
+        if out.exists() and have.get("segment") == _file_sig(out) and all(have.get(k) == v for k, v in key.items()):
+            continue
+        if out.exists() and have.get("asset") and have["asset"] != key["asset"]:
+            common.log(f"Scene {i + 1} has a new visual, re-rendering")
+        elif out.exists() and have.get("frames") and have["frames"] != want:
+            common.log(f"Scene {i + 1} changed length ({have['frames']} -> {want} frames), re-rendering")
+        else:
+            common.log(f"Rendering scene {i + 1}/{n} ({asset['kind']}, {tl['duration']:.1f}s)")
+        todo.append((i, asset, want, out, key))
+    if todo:
+        workers = min(render_jobs(), len(todo))
+        if workers > 1:
+            common.log(f"Rendering {len(todo)} scene(s), {workers} at a time")
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {}
+            for i, asset, want, out, key in todo:
+                overlay = None
+                if key.get("callout"):
+                    text, start, end = key["callout"]
+                    overlay = write_callout_ass({"text": text, "start": start, "end": end},
+                                                seg_dir / f"callout_{i:02d}.ass", size).name
+                futures[pool.submit(render_scene, asset, want, out, zoom[i], size, key["keyframes"],
+                                    visuals.scene_shots(asset, timeline[i]["duration"]), overlay)] = (i, out, key)
+            try:
+                for done, future in enumerate(as_completed(futures), start=1):
+                    future.result()
+                    i, out, key = futures[future]
+                    index[out.stem] = dict(key, segment=_file_sig(out))
+                    common.save_json(index_path, index)   # saved after each scene so a crash loses nothing
+                    if len(todo) > 1:
+                        common.log(f"  {done}/{len(todo)} scenes rendered")
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                raise
+    for extra in seg_dir.glob("seg_*.mp4"):   # left over from scenes that were deleted
+        m = re.fullmatch(r"seg_(\d+)\.mp4", extra.name)
+        if m and int(m.group(1)) >= n:
+            extra.unlink()
+            index.pop(extra.stem, None)
+            common.save_json(index_path, index)
+    return xf
+
+
+def join_needed(seg_dir: Path, timeline: list[dict], video_only: Path) -> bool:
+    """Skip the join when no segment changed since the last one."""
+    if not video_only.exists() or common.video_frames(video_only) != sum(t["frames"] for t in timeline):
+        return True
+    joined = video_only.stat().st_mtime
+    return any((seg_dir / f"seg_{i:02d}.mp4").stat().st_mtime > joined for i in range(len(timeline)))
+
+
+def concat_narration(project: Path, n: int, out: Path, name: str = "list.txt") -> Path:
+    audio_dir = project / "audio"
+    (audio_dir / name).write_text("".join(f"file 'scene_{i:02d}.wav'\n" for i in range(n)), encoding="utf-8")
+    common.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", audio_dir / name, "-c", "copy", out])
+    return out
+
+
+_LOUDNESS: dict = {}
+
+
+def integrated_loudness(path: Path) -> float | None:
+    """Integrated loudness of an audio file in LUFS (None if silent or unreadable), measured once per file version."""
+    st = path.stat()
+    key = (str(path), st.st_size, st.st_mtime)
+    if key not in _LOUDNESS:
+        result = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-vn",
+                                 "-af", "loudnorm=print_format=json", "-f", "null", "-"],
+                                capture_output=True, text=True)
+        err = result.stderr
+        try:
+            value = float(json.loads(err[err.rindex("{"):err.rindex("}") + 1])["input_i"])
+        except (ValueError, KeyError):
+            value = None
+        _LOUDNESS[key] = value if value is not None and value > -70 else None
+    return _LOUDNESS[key]
+
+
+def voice_filters(tone: str | None = None) -> list[str]:
+    chain = config.VOICE_TONES.get(tone or config.VOICE_TONE, config.VOICE_TONES["soft"])
+    return [f for f in chain if common.ffmpeg_has_filter(f.split("=", 1)[0])]
+
+
+# ----------------------------------------------------------------------------
+# Music: MUSIC_PATH is one track for every video, or a folder of tracks (each video then gets the
+# track used least so far, and keeps it). A video can also choose its own track in the web UI.
+# ----------------------------------------------------------------------------
+MUSIC_EXTS = (".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac")
+
+
+def music_library() -> Path:
+    """The folder of tracks: MUSIC_PATH if it is a folder, the folder of the MUSIC_PATH track, or music/."""
+    if config.MUSIC_PATH and config.MUSIC_PATH.is_dir():
+        return config.MUSIC_PATH
+    if config.MUSIC_PATH and config.MUSIC_PATH.is_file():
+        return config.MUSIC_PATH.parent
+    return config.SCRIPT_DIR / "music"
+
+
+def music_tracks() -> list[Path]:
+    lib = music_library()
+    if not lib.is_dir():
+        return []
+    return sorted((f for f in lib.iterdir() if f.is_file() and f.suffix.lower() in MUSIC_EXTS
+                   and not f.name.startswith(".")), key=lambda f: f.name.lower())
+
+
+def describe_default_music() -> str:
+    if config.MUSIC_PATH and config.MUSIC_PATH.is_dir():
+        return f"a different track for each video from {config.MUSIC_PATH.name}/"
+    if config.MUSIC_PATH and config.MUSIC_PATH.is_file():
+        return config.MUSIC_PATH.name
+    return "no music"
+
+
+def project_music(project: Path, save: bool = True) -> Path | None:
+    """The track for this video. save=False only predicts an automatic pick without recording it."""
+    project = Path(project)
+    meta = common.load_meta(project)
+    choice = meta.get("music")
+    rotating = bool(config.MUSIC_PATH and config.MUSIC_PATH.is_dir())
+    if choice == "none":
+        return None
+    if choice and (rotating or not meta.get("music_auto")):   # automatic picks only count while rotating
+        track = music_library() / choice
+        if track.is_file():
+            return track
+        if save:
+            common.log(f"Note: this video's music track {choice} is no longer in {music_library()}; using the default")
+    channel_music = channels.get_channel(meta.get("channel")).get("music")   # a channel can set its own track (or none)
+    if channel_music == "none":
+        return None
+    if channel_music and (music_library() / channel_music).is_file():
+        return music_library() / channel_music
+    if config.MUSIC_PATH and config.MUSIC_PATH.is_file():
+        return config.MUSIC_PATH
+    if not rotating:
+        return None
+    tracks = music_tracks()
+    if not tracks:
+        return None
+    used: dict[str, int] = {}
+    if config.PROJECTS_DIR.is_dir():
+        for d in config.PROJECTS_DIR.iterdir():
+            other = common.load_meta(d).get("music") if d.is_dir() and d.resolve() != project.resolve() else None
+            if other:
+                used[other] = used.get(other, 0) + 1
+    # The least-used track; ties are broken by a hash of the video's name so the pick is stable
+    track = min(tracks, key=lambda t: (used.get(t.name, 0),
+                                       hashlib.sha1(f"{project.name}/{t.name}".encode()).hexdigest()))
+    if save:
+        meta.update(music=track.name, music_auto=True)
+        common.save_meta(project, meta)
+        common.log(f"Music for this video: {track.name} (picked automatically; change it on the Video tab)")
+    return track
+
+
+def music_gain_db(music: Path | None) -> float | None:
+    """Gain that puts the music MUSIC_VOLUME below the narration, whatever loudness the track was mastered at."""
+    if not (music and Path(music).is_file()):
+        return None
+    lufs = integrated_loudness(Path(music))
+    if lufs is None:
+        common.log(f"Note: {Path(music).name} seems silent or unreadable, so the music is left out")
+        return None
+    return config.VOICE_LUFS + 20 * math.log10(config.MUSIC_VOLUME) - lufs
+
+
+def audio_filter(voice_in: str, music_in: str | None, gain_db: float | None, tone: str | None = None) -> str:
+    """Filter graph: narration (tone-shaped, normalised to VOICE_LUFS) + optional music bed, output label [a]."""
+    fmt = "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+    voice = ",".join([*voice_filters(tone), f"loudnorm=I={config.VOICE_LUFS:g}:TP=-1.5:LRA=11", fmt])
+    if music_in is None or gain_db is None:
+        return f"[{voice_in}]{voice}[a]"
+    music = f"[{music_in}]{fmt},volume={gain_db:.2f}dB"
+    duck = config.MUSIC_DUCKING and common.ffmpeg_has_filter("sidechaincompress")
+    if duck:   # the music dips by about 6 dB while the narrator speaks and comes back up in pauses
+        graph = [f"[{voice_in}]{voice},asplit=2[v][sc]", f"{music}[m0]",
+                 "[m0][sc]sidechaincompress=threshold=0.05:ratio=3:attack=50:release=600[m]"]
+    else:
+        graph = [f"[{voice_in}]{voice}[v]", f"{music}[m]"]
+    limiter = "alimiter=limit=0.89" + (":level=false" if common.ffmpeg_filter_has_option("alimiter", "level") else "")
+    graph.append(f"[v][m]amix=inputs=2:duration=first:dropout_transition=0,volume=2,{limiter}[a]")
+    return ";".join(graph)
+
+
+def describe_music(music: Path | None) -> str:
+    if not (music and Path(music).is_file()):
+        return "no music"
+    duck = ", ducked under speech" if config.MUSIC_DUCKING else ""
+    return f"music {Path(music).name} {-20 * math.log10(config.MUSIC_VOLUME):.0f} dB below the voice{duck}"
+
+
+def mix_final(video_only: Path, narration: Path, final: Path, music: Path | None = None,
+              subtitles: str | None = None) -> None:
+    """Final mix: narration (+ optional music bed), loudness-normalised for YouTube. The video is copied as is,
+    unless `subtitles` names an .ass file (relative to the output's folder) to burn in, which re-encodes it."""
+    # Absolute paths: FFmpeg runs in the output's folder so the subtitles filter needs no path escaping
+    video_only, narration, final = Path(video_only).resolve(), Path(narration).resolve(), Path(final).resolve()
+    music = Path(music).resolve() if music else None
+    gain = music_gain_db(music)
+    inputs = ["-i", video_only, "-i", narration]
+    if gain is not None:
+        inputs += ["-stream_loop", "-1", "-i", music]
+    fc = audio_filter("1:a", "2:a" if gain is not None else None, gain)
+    common.log(f"Mixing {'the Short' if subtitles else 'final video'} (voice tone: {config.VOICE_TONE}, "
+        f"{describe_music(music if gain is not None else None)})")
+    if subtitles:   # (the audio graph uses the labels [v] and [m] itself)
+        video = ["-filter_complex", f"[0:v]subtitles={subtitles}[burned];{fc}", "-map", "[burned]", *config.ENCODE]
+    else:
+        video = ["-filter_complex", fc, "-map", "0:v", "-c:v", "copy"]
+    common.run(["ffmpeg", "-y", *inputs, *video, "-map", "[a]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+         "-movflags", "+faststart", "-shortest", final], cwd=Path(final).parent)
+
+
+def preview_mix(project: Path, out: Path, seconds: float = 45, tone: str | None = None,
+                music: bool = True) -> Path:
+    """A short MP3 of the narration with the current tone and music settings, for tuning the sound quickly."""
+    wavs = []
+    for i in range(10_000):
+        if not voice.audio_files(project, i)["wav"].exists():
+            break
+        wavs.append(i)
+    if not wavs:
+        raise RuntimeError("This project has no voiceover yet, so there is nothing to preview")
+    narration = concat_narration(project, len(wavs), project / "audio" / "preview_narration.wav", "preview_list.txt")
+    track = project_music(project) if music else None
+    gain = music_gain_db(track)
+    inputs = ["-i", narration]
+    if gain is not None:
+        inputs += ["-stream_loop", "-1", "-i", track]
+    fc = audio_filter("0:a", "1:a" if gain is not None else None, gain, tone)
+    common.run(["ffmpeg", "-y", *inputs, "-filter_complex", fc, "-map", "[a]", "-t", f"{seconds:g}",
+         "-c:a", "libmp3lame", "-b:a", "192k", out])
+    narration.unlink(missing_ok=True)
+    return out
+
+
+def assemble(project: Path, timeline: list[dict], assets: list[dict], script: dict | None = None) -> Path:
+    n = len(assets)
+    callouts = scene_callouts(project, script, timeline) if script else None
+    xf = render_segments(project, timeline, assets, callouts=callouts)
+    video_only = project / "video_only.mp4"
+    if join_needed(project / "segments", timeline, video_only):
+        join_segments(project / "segments", timeline, xf, video_only)
+    narration = concat_narration(project, n, project / "narration.wav")
+    final = project / "final.mp4"
+    mix_final(video_only, narration, final, project_music(project))
+    if script:
+        save_render_record(project, "video", video_inputs(project, script))
+    common.log(f"Video ready: {final} ({common.media_duration(final) / 60:.1f} min)")
+    return final
+
+
+# ----------------------------------------------------------------------------
+# render.json: what the video and thumbnail were made from, so a later change can be named
+# ("Narration changed (scene 2)", "Music track changed") instead of just marking the video old.
+# ----------------------------------------------------------------------------
+RENDER_RECORD = "render.json"
+
+
+def _digest(value) -> str:
+    return hashlib.sha1(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
+
+
+def _version(path: Path | None) -> list[int] | None:
+    try:
+        return _file_sig(Path(path)) if path else None
+    except OSError:
+        return None
+
+
+def video_inputs(project: Path, script: dict) -> dict:
+    """Everything the final video depends on, per scene and overall."""
+    manifest = common.load_manifest(project)
+    scenes = []
+    for i, scene in enumerate(script["scenes"]):
+        a = manifest[i] if i < len(manifest) and manifest[i] else {}
+        callout = scene.get("callout") or {}
+        scenes.append({
+            "narration": _digest(scene["narration"].strip()),
+            "audio": _version(voice.audio_files(project, i)["mp3"]),
+            "visual": [a.get("id"), _version(a.get("path")), [s and s.get("id") for s in a.get("shots") or []]],
+            "callout": _digest([callout["text"], callout.get("anchor")]) if callout.get("text") else None,
+        })
+    music = project_music(project, save=False)
+    return {"scenes": scenes, "settings": {
+        "crossfade": config.CROSSFADE, "voice_tone": config.VOICE_TONE, "music": [music.name, _version(music)] if music else None,
+        "music_volume": config.MUSIC_VOLUME, "music_ducking": config.MUSIC_DUCKING, "callouts": config.CALLOUTS,
+        "shot_seconds": config.SHOT_SECONDS, "renderer": RENDER_VERSION}}
+
+
+def thumbnail_scene(script: dict, assets: list) -> int:
+    """The scene the thumbnail is taken from: the one chosen in the web UI, else the first still image."""
+    idx = script.get("thumbnail_scene")
+    if isinstance(idx, int) and 0 <= idx < len(assets):
+        return idx
+    return next((i for i, a in enumerate(assets) if a and a.get("kind") == "image"), 0)
+
+
+def thumbnail_inputs(project: Path, script: dict) -> dict:
+    manifest = common.load_manifest(project)[:len(script["scenes"])]
+    idx = thumbnail_scene(script, manifest)
+    a = manifest[idx] if idx < len(manifest) and manifest[idx] else {}
+    return {"text": _digest(script.get("thumbnail_text") or script["title"]), "scene": idx,
+            "visual": [a.get("id"), _version(a.get("path"))], "font": config.THUMB_FONT}
+
+
+def load_render_record(project: Path) -> dict:
+    path = Path(project) / RENDER_RECORD
+    try:
+        data = common.load_json(path) if path.exists() else {}
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_render_record(project: Path, key: str, inputs: dict) -> None:
+    common.save_json(Path(project) / RENDER_RECORD, dict(load_render_record(project), **{key: inputs}))
+
+
+def _scene_list(numbers: list[int]) -> str:
+    shown = ", ".join(str(k) for k in numbers[:6]) + (f" and {len(numbers) - 6} more" if len(numbers) > 6 else "")
+    return f"scene{'s' if len(numbers) > 1 else ''} {shown}"
+
+
+SETTING_CHANGES = {"crossfade": "Cross-fade length changed", "voice_tone": "Voice tone changed",
+                   "music": "Music track changed", "music_volume": "Music level changed",
+                   "music_ducking": "Music ducking changed", "shot_seconds": "Extra shots setting changed",
+                   "renderer": "MyVideoGen's renderer was updated"}
+
+
+def video_changes(old: dict, new: dict) -> list[str]:
+    """Why a video rendered from `old` inputs no longer matches `new` ones (empty when it still does)."""
+    reasons = []
+    o, n = old.get("scenes") or [], new["scenes"]
+    if len(o) != len(n):
+        reasons.append(f"Scenes were added or removed ({len(o)} then, {len(n)} now)")
+    elif [s["narration"] for s in o] != [s["narration"] for s in n] \
+            and sorted(s["narration"] for s in o) == sorted(s["narration"] for s in n):
+        reasons.append("Scenes were reordered")
+    else:
+        for part, label in (("narration", "Narration changed"), ("visual", "Visuals changed"),
+                            ("callout", "On-screen text changed")):
+            keys = ("narration", "audio") if part == "narration" else (part,)
+            changed = [i + 1 for i, (a, b) in enumerate(zip(o, n)) if any(a.get(k) != b.get(k) for k in keys)]
+            if changed:
+                reasons.append(f"{label} ({_scene_list(changed)})")
+    os_, ns = old.get("settings") or {}, new["settings"]
+    if os_.get("callouts") != ns["callouts"]:
+        reasons.append(f"On-screen text was switched {'on' if ns['callouts'] else 'off'}")
+    reasons += [label for key, label in SETTING_CHANGES.items() if os_.get(key) != ns[key]]
+    return reasons
+
+
+def thumbnail_changes(old: dict, new: dict) -> list[str]:
+    labels = {"text": "Thumbnail text changed", "scene": "Background scene changed",
+              "visual": "Background scene's visual changed", "font": "Thumbnail font changed"}
+    return [label for key, label in labels.items() if old.get(key) != new[key]
+            and not (key == "visual" and old.get("scene") != new["scene"])]
+
+
+# ----------------------------------------------------------------------------
+# Step 5: captions + thumbnail
+# ----------------------------------------------------------------------------
+def srt_time(t: float) -> str:
+    ms = int(round(t * 1000))
+    h, ms = divmod(ms, 3_600_000)
+    m, ms = divmod(ms, 60_000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def word_timings(align: dict) -> list[tuple[str, float, float]]:
+    """(word, start, end) built from ElevenLabs per-character timing."""
+    words, current, start, end = [], [], None, 0.0
+    for ch, s, e in zip(align["characters"], align["start"], align["end"]):
+        if ch.isspace():
+            if current:
+                words.append(("".join(current), start, end))
+                current, start = [], None
+            continue
+        if start is None:
+            start = s
+        current.append(ch)
+        end = e
+    if current:
+        words.append(("".join(current), start, end))
+    return words
+
+
+def estimated_timings(text: str, speech: float) -> list[tuple[str, float, float]]:
+    """Fallback when no timing was saved: spread the words over the speech by character count."""
+    words = text.split()
+    total = sum(len(w) for w in words) or 1
+    out, t = [], 0.0
+    for w in words:
+        d = speech * len(w) / total
+        out.append((w, t, t + d))
+        t += d
+    return out
+
+
+def scene_words(project: Path, i: int, scene: dict, tl: dict, estimate: bool = False) -> list[tuple[str, float, float]]:
+    """(word, start, end) for one scene, from the saved ElevenLabs timing or estimated (always for translations)."""
+    align_path = project / "audio" / f"scene_{i:02d}.json"
+    words = None
+    if align_path.exists() and not estimate:
+        try:
+            words = word_timings(common.load_json(align_path))
+        except (ValueError, KeyError, TypeError):
+            words = None
+    return words or estimated_timings(scene["narration"].strip(), tl["speech"])
+
+
+def build_cues(project: Path, script: dict, timeline: list[dict], scenes: list[int] | None = None,
+               max_words: int = config.MAX_CUE_WORDS, max_chars: int = config.MAX_CUE_CHARS,
+               estimate: bool = False) -> list[tuple[float, float, str]]:
+    """Caption cues for the given scenes (all by default), timed from the start of the first one."""
+    cues, offset = [], 0.0
+    for i in scenes if scenes is not None else range(len(script["scenes"])):
+        tl = timeline[i]
+        group: list[tuple[str, float, float]] = []
+        for w, s, e in scene_words(project, i, script["scenes"][i], tl, estimate):
+            if group and (len(group) >= max_words or sum(len(g[0]) for g in group) + len(group) + len(w) > max_chars):
+                cues.append((offset + group[0][1], offset + group[-1][2] + 0.15, " ".join(g[0] for g in group)))
+                group = []
+            group.append((w, s, e))
+        if group:
+            cues.append((offset + group[0][1], offset + group[-1][2] + 0.15, " ".join(g[0] for g in group)))
+        offset += tl["duration"]
+    # A cue must not run into the next one
+    for k in range(len(cues) - 1):
+        start, end, text = cues[k]
+        cues[k] = (start, max(min(end, cues[k + 1][0]), start + 0.3), text)
+    return cues
+
+
+def write_srt(project: Path, script: dict, timeline: list[dict], path: Path | None = None,
+              estimate: bool = False) -> Path:
+    entries = [f"{n}\n{srt_time(s)} --> {srt_time(e)}\n{text}\n"
+               for n, (s, e, text) in enumerate(build_cues(project, script, timeline, estimate=estimate), start=1)]
+    path = path or project / "captions.srt"
+    path.write_text("\n".join(entries), encoding="utf-8")
+    return path
+
+
+def write_translated_captions(project: Path, script: dict, timeline: list[dict], language: str) -> Path:
+    """captions_<language>.srt: each scene's translation spread over the time its narration is spoken."""
+    tr = writer.translate_script(project, script, language)
+    return write_srt(project, writer.translated_script(script, tr), timeline, project / f"captions_{language}.srt",
+                     estimate=True)
+
+
+def callout_timing(project: Path, i: int, scene: dict, tl: dict) -> tuple[float, float] | None:
+    """When scene i's callout shows, in seconds from the scene's start: from its anchor word for about 3 s."""
+    callout = scene.get("callout") or {}
+    if not callout.get("text"):
+        return None
+    words = scene_words(project, i, scene, tl)
+    norm = lambda w: re.sub(r"[^\w]", "", w.lower())
+    anchor = norm(callout.get("anchor") or "")
+    start = next((s for w, s, e in words if anchor and anchor in norm(w)), None)
+    if start is None:
+        start = 0.25 * tl.get("speech", tl["duration"])
+    end = min(start + 3.2, tl["duration"] - 0.15)
+    if end - start < 1.0:
+        start = max(0.0, end - 1.0)
+    return round(start, 2), round(end, 2)
+
+
+def scene_callouts(project: Path, script: dict, timeline: list[dict]) -> list[dict | None]:
+    """Per scene: {"text", "start", "end"} for its callout, or None (all None when CALLOUTS is off)."""
+    out = []
+    for i, (scene, tl) in enumerate(zip(script["scenes"], timeline)):
+        timing = callout_timing(project, i, scene, tl) if config.CALLOUTS else None
+        out.append({"text": scene["callout"]["text"], "start": timing[0], "end": timing[1]} if timing else None)
+    return out
+
+
+def write_callout_ass(callout: dict, out: Path, size: tuple[int, int]) -> Path:
+    """A one-line subtitle file that pops the callout up with a short fade and scale-in."""
+    w, h = size
+    vertical = h > w
+    # BorderStyle 3 draws a box in the outline colour behind the text: near-black, slightly see-through
+    style = ("Style: Callout,DejaVu Sans,{fs},&H00FFFFFF,&H00FFFFFF,&H40141414,&H64000000,-1,0,0,0,100,100,0,0,3,"
+             "18,0,{align},{ml},{mr},{mv},1").format(fs=84 if vertical else 76, align=8 if vertical else 7,
+                                                     ml=80 if vertical else 110, mr=80 if vertical else 110,
+                                                     mv=760 if vertical else 96)
+    lines = ["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {w}", f"PlayResY: {h}", "WrapStyle: 0",
+             "ScaledBorderAndShadow: yes", "", "[V4+ Styles]",
+             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, "
+             "Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, "
+             "MarginL, MarginR, MarginV, Encoding", style, "", "[Events]",
+             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+             f"Dialogue: 0,{ass_time(callout['start'])},{ass_time(callout['end'])},Callout,,0,0,0,,"
+             f"{{\\fad(250,300)\\fscx85\\fscy85\\t(0,250,\\fscx100\\fscy100)}}{ass_text(callout['text'])}"]
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return out
+
+
+def compact_number(v: float) -> str:
+    """1,284 / 12.9K / 4.2M: in full below ten thousand, compact above."""
+    for start, unit, suffix in ((1e12, 1e12, "T"), (1e9, 1e9, "B"), (1e6, 1e6, "M"), (1e4, 1e3, "K")):
+        if abs(v) >= start:
+            return f"{v / unit:.1f}".rstrip("0").rstrip(".") + suffix
+    return f"{v:,.2f}".rstrip("0").rstrip(".") if v != int(v) else f"{int(v):,}"
+
+
+def render_chart(chart: dict, out: Path, size: tuple[int, int] = (1920, 1080)) -> Path:
+    """A single-series horizontal bar chart as a picture: dark surface, one blue, values at the bar tips."""
+    from PIL import Image, ImageDraw
+    w, h = size
+    surface, ink, ink2, baseline, bar = "#1a1a19", "#f0efec", "#c3c2b7", "#383835", "#3987e5"
+    img = Image.new("RGB", size, surface)
+    d = ImageDraw.Draw(img)
+    s = w / 1920
+    title_font, label_font, value_font = load_font(int(64 * s)), load_font(int(40 * s)), load_font(int(40 * s))
+    left, top = int(120 * s), int(100 * s)
+    d.text((left, top), chart.get("title") or "", font=title_font, fill=ink)
+    unit = chart.get("unit") or ""
+    if unit:
+        d.text((left, top + int(84 * s)), f"in {unit}", font=label_font, fill=ink2)
+    items = chart["items"]
+    peak = max(it["value"] for it in items) or 1
+    label_w = max(d.textlength(it["label"], font=label_font) for it in items)
+    x0 = left + int(label_w) + int(40 * s)            # the baseline the bars grow from
+    value_room = int(260 * s)
+    area_top, area_bottom = top + int(200 * s), h - int(110 * s)
+    slot = (area_bottom - area_top) / len(items)
+    thick = int(min(72 * s, slot * 0.55))
+    radius = max(4, int(12 * s))
+    d.line([(x0, area_top - int(10 * s)), (x0, area_bottom)], fill=baseline, width=max(1, int(2 * s)))
+    for k, it in enumerate(items):
+        cy = area_top + slot * k + slot / 2
+        length = max(radius * 2, (w - left - value_room - x0) * it["value"] / peak)
+        y1, y2 = int(cy - thick / 2), int(cy + thick / 2)
+        d.rounded_rectangle([x0, y1, x0 + length, y2], radius=radius, fill=bar)
+        d.rectangle([x0, y1, x0 + radius, y2], fill=bar)   # square at the baseline, rounded at the data end
+        d.text((x0 - int(24 * s), cy), it["label"], font=label_font, fill=ink2, anchor="rm")
+        value = compact_number(it["value"]) + (f" {unit}" if unit and len(unit) <= 4 else "")
+        d.text((x0 + length + int(20 * s), cy), value, font=value_font, fill=ink, anchor="lm")
+    img.save(out)
+    return out
+
+
+def use_chart(project: Path, i: int, chart: dict) -> dict:
+    """Make scene i's chart its visual (the picture gets the usual slow zoom)."""
+    chart = writer.clean_chart(chart)
+    if not chart:
+        raise ValueError("A chart needs at least two bars with numbers")
+    folder = project / "charts"
+    folder.mkdir(exist_ok=True)
+    png = render_chart(chart, folder / f"chart_{i:02d}_{uuid.uuid4().hex[:6]}.png")
+    manifest = common.load_manifest(project)
+    asset = {"kind": "image", "url": "", "id": f"chart:{png.stem}", "credit": "", "query": chart["title"],
+             "source": "chart", "provider": "MyVideoGen chart", "license": "Made from your numbers", "chosen": "chart"}
+    visuals.store_asset(project, manifest, i, asset, copy_from=png)
+    common.log(f"Scene {i + 1} now shows the chart “{chart['title']}”")
+    return asset
+
+
+def load_font(size: int):
+    from PIL import ImageFont
+    candidates = [config.THUMB_FONT,
+                  "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                  "C:/Windows/Fonts/arialbd.ttf",
+                  "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+                  "/Library/Fonts/Arial Bold.ttf"]
+    for path in candidates:
+        if path and Path(path).exists():
+            return ImageFont.truetype(path, size)
+    return ImageFont.load_default(size=size)
+
+
+def make_thumbnail(project: Path, script: dict, timeline: list[dict], assets: list[dict]) -> Path:
+    from PIL import Image, ImageDraw
+    idx = thumbnail_scene(script, assets)
+    frame = project / "thumb_frame.jpg"
+    common.run(["ffmpeg", "-y", "-ss", f"{timeline[idx]['duration'] / 2:.2f}",
+         "-i", project / "segments" / f"seg_{idx:02d}.mp4", "-frames:v", "1", "-q:v", "2", frame])
+
+    img = Image.open(frame).convert("RGB").resize((1280, 720))
+    # Dark gradient on the left so the text stays readable on any image
+    mask = Image.new("L", img.size, 0)
+    md = ImageDraw.Draw(mask)
+    for x in range(img.width):
+        md.line([(x, 0), (x, img.height)], fill=int(210 * max(0.0, 1 - x / 850)))
+    img = Image.composite(Image.new("RGB", img.size, "black"), img, mask)
+
+    draw = ImageDraw.Draw(img)
+    font = load_font(104)
+    lines = textwrap.wrap((script.get("thumbnail_text") or script["title"]).upper(), width=12)[:3]
+    y = (720 - len(lines) * 118) // 2
+    for line in lines:
+        draw.text((60, y), line, font=font, fill=(255, 214, 0), stroke_width=6, stroke_fill="black")
+        y += 118
+    path = project / "thumbnail.jpg"
+    img.save(path, "JPEG", quality=90)
+    save_render_record(project, "thumbnail", thumbnail_inputs(project, script))
+    return path
+
+
+# ----------------------------------------------------------------------------
+# Shorts: a vertical cut of a run of scenes with large burned-in captions. It reuses the narration
+# and visuals, so it costs nothing extra.
+# ----------------------------------------------------------------------------
+SHORT_W, SHORT_H = 1080, 1920
+SHORT_TARGET_SECONDS = 58    # the default Short: the opening scenes, up to about a minute
+SHORT_MAX_SECONDS = 180      # YouTube's limit for a Short
+SHORT_CUE_WORDS, SHORT_CUE_CHARS = 3, 18
+
+
+def short_settings(project: Path, script: dict, timeline: list[dict]) -> dict:
+    """The Short's scenes (a continuous range) and title: chosen in the web UI, or the opening scenes."""
+    n = len(script["scenes"])
+    saved = common.load_meta(project).get("short") or {}
+    first = saved.get("first")
+    first = first if isinstance(first, int) and 0 <= first < n else 0
+    last = saved.get("last")
+    if isinstance(last, int) and last >= first:
+        last = min(last, n - 1)
+    else:
+        last, total = first, timeline[first]["duration"]
+        for k in range(first + 1, n):
+            if total + timeline[k]["duration"] > SHORT_TARGET_SECONDS:
+                break
+            total += timeline[k]["duration"]
+            last = k
+    title = " ".join(str(saved.get("title") or script.get("title") or "").split())
+    seconds = round(sum(timeline[k]["duration"] for k in range(first, last + 1)), 2)
+    return {"first": first, "last": last, "title": title, "seconds": seconds}
+
+
+def ass_time(t: float) -> str:
+    cs = int(round(t * 100))
+    h, cs = divmod(cs, 360_000)
+    m, cs = divmod(cs, 6_000)
+    s, cs = divmod(cs, 100)
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+
+def ass_text(s: str) -> str:
+    return re.sub(r"[{}\\]", "", s).replace("\n", " ")
+
+
+def write_short_captions(project: Path, script: dict, timeline: list[dict], scenes: list[int], title: str,
+                         out: Path) -> Path:
+    """Subtitles for the Short: the title near the top for the whole Short, and 1-3 word captions below the middle."""
+    total = sum(timeline[i]["duration"] for i in scenes)
+    font = "DejaVu Sans"   # libass falls back to another bold sans font if this one is missing
+    style = ("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, "
+             "Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, "
+             "MarginL, MarginR, MarginV, Encoding")
+    lines = ["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {SHORT_W}", f"PlayResY: {SHORT_H}", "WrapStyle: 0",
+             "ScaledBorderAndShadow: yes", "", "[V4+ Styles]", style,
+             f"Style: Caption,{font},84,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,1,7,3,2,90,90,640,1",
+             f"Style: Title,{font},66,&H0000D6FF,&H00FFFFFF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,1,6,3,8,80,80,260,1",
+             "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
+    if title:
+        lines.append(f"Dialogue: 0,{ass_time(0)},{ass_time(total)},Title,,0,0,0,,{ass_text(title)}")
+    for start, end, text in build_cues(project, script, timeline, scenes, SHORT_CUE_WORDS, SHORT_CUE_CHARS):
+        lines.append(f"Dialogue: 1,{ass_time(start)},{ass_time(end)},Caption,,0,0,0,,{ass_text(text)}")
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return out
+
+
+def make_short(project: Path, script: dict, timeline: list[dict], assets: list[dict]) -> Path:
+    s = short_settings(project, script, timeline)
+    if s["seconds"] > SHORT_MAX_SECONDS:
+        raise RuntimeError(f"The Short would be {s['seconds']:.0f} s long; YouTube allows at most "
+                           f"{SHORT_MAX_SECONDS} s. Pick fewer scenes.")
+    scenes = list(range(s["first"], s["last"] + 1))
+    d = project / "short"
+    d.mkdir(exist_ok=True)
+    common.log(f"Making the Short: scenes {s['first'] + 1} to {s['last'] + 1} ({s['seconds']:.0f} s)")
+    sub_tl = [timeline[i] for i in scenes]
+    seg_dir = d / "segments"
+    all_callouts = scene_callouts(project, script, timeline)
+    xf = render_segments(project, sub_tl, [assets[i] for i in scenes], seg_dir=seg_dir,
+                         size=(SHORT_W, SHORT_H), zoom=scenes, callouts=[all_callouts[i] for i in scenes])
+    video_only = d / "video_only.mp4"
+    if join_needed(seg_dir, sub_tl, video_only):
+        join_segments(seg_dir, sub_tl, xf, video_only)
+    (d / "narration.txt").write_text("".join(f"file '../audio/scene_{i:02d}.wav'\n" for i in scenes), encoding="utf-8")
+    common.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", d / "narration.txt", "-c", "copy", d / "narration.wav"])
+    subtitles = None
+    if common.ffmpeg_has_filter("subtitles"):
+        write_short_captions(project, script, timeline, scenes, s["title"], d / "captions.ass")
+        subtitles = "captions.ass"
+    else:
+        common.log("Note: this FFmpeg cannot burn in captions (it was built without libass), so the Short has none")
+    final = d / "short.mp4"
+    mix_final(video_only, d / "narration.wav", final, project_music(project), subtitles=subtitles)
+    common.log(f"Short ready: {final} ({common.media_duration(final):.0f} s)")
+    return final

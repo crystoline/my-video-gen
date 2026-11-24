@@ -469,6 +469,7 @@ def project_state(slug: str, detail: bool = False) -> dict:
         "final_url": file_url(slug, final),
         "captions_url": file_url(slug, p / "captions.srt"),
         "preview_url": file_url(slug, preview),
+        "uses_ai": pl.uses_ai(manifest[:n]),   # then YouTube's synthetic-content disclosure is always set
         "video_changes": video_changes,
         "thumbnail_changes": thumb_changes,
         "thumbnail_outdated": bool(thumb_changes) if record.get("thumbnail") and script
@@ -1607,6 +1608,30 @@ def api_elevenlabs():
     if request.args.get("refresh") or time.time() - _usage_cache["at"] > 60 or _usage_cache["data"] is None:
         _usage_cache.update(at=time.time(), data=pl.elevenlabs_usage())
     return jsonify(_usage_cache["data"])
+
+
+_channel_cache: dict = {"at": 0.0, "token": None, "data": None}
+
+
+@app.get("/api/youtube/channel")
+def api_youtube_channel():
+    """Which YouTube channel uploads go to, so the creator can confirm it before uploading.
+    Cached for 5 minutes, or until the saved sign-in changes; ?refresh=1 asks YouTube again."""
+    if not pl.YT_TOKEN.exists():
+        if not pl.YT_CLIENT_SECRETS.exists():
+            return jsonify({"status": "missing",
+                            "message": "client_secret.json is missing, so uploading is not set up (see the README)."})
+        return jsonify({"status": "signed_out",
+                        "message": "Sign in to YouTube once from a terminal with: .venv/bin/python pipeline.py --login"})
+    fresh = time.time() - _channel_cache["at"] < 300 and _channel_cache["token"] == file_version(pl.YT_TOKEN)
+    if request.args.get("refresh") or not fresh or _channel_cache["data"] is None:
+        try:
+            data = dict(pl.youtube_channel(), status="ok")
+        except Exception as e:   # an expired sign-in, no channel on the account, or no connection
+            message = str(e) or type(e).__name__
+            data = {"status": "expired" if "--login" in message else "error", "message": message[:300]}
+        _channel_cache.update(at=time.time(), token=file_version(pl.YT_TOKEN), data=data)
+    return jsonify(_channel_cache["data"])
 
 
 @app.post("/api/stats/refresh")

@@ -1249,25 +1249,56 @@ function uploadPanel(p, st, kind) {
   }
   const privacy = h("select", {}, ["Private", "Unlisted", "Public"].map(label => h("option", { value: label.toLowerCase() }, label)));
   const when = h("input", { type: "datetime-local" });
-  const synthetic = h("input", { type: "checkbox" });
+  const ai = !!p.uses_ai;   // AI visuals are always disclosed; the server enforces it too
+  const synthetic = h("input", { type: "checkbox", checked: ai ? true : null, disabled: ai ? true : null });
   const warn = !st.keys.youtube_client ? "client_secret.json is missing, so uploading is not set up (see the README)."
     : !st.keys.youtube_login ? "Sign in to YouTube once from a terminal with: .venv/bin/python pipeline.py --login" : null;
+  let channel = null;
+  const blocked = () => !ready || !!warn || active(p.job) || !channel || ["missing", "signed_out", "expired"].includes(channel.status);
+  const submit = h("button", { class: "primary", disabled: true, onclick: () => {
+    const extra = { privacy: privacy.value, synthetic: synthetic.checked };
+    const scheduled = when.value ? new Date(when.value) : null;
+    if (scheduled) extra.publish_at = scheduled.toISOString();
+    const visibility = scheduled ? `private, then public on ${scheduled.toLocaleString()}` : privacy.selectedOptions[0].textContent;
+    startJob(isShort ? "upload_short" : "upload", extra, [
+      `Upload ${isShort ? "the Short for " : ""}“${p.title}” to YouTube?`, "",
+      `Channel: ${channel.status === "ok" ? channel.title : "could not be checked (" + channel.message + ")"}`,
+      `Privacy: ${visibility}`,
+      `AI disclosure: ${synthetic.checked ? "yes, marked as altered or synthetic content" : "no"}`,
+    ].join("\n"));
+  } }, ready ? "Upload to YouTube" : isShort ? "Make the Short first" : "Render the video first");
+  const who = h("div", { class: "row small" }, h("span", { class: "muted" }, "Checking which YouTube channel you are signed in to…"));
+  const showChannel = c => {
+    channel = c;
+    const again = h("button", { class: "small", onclick: async () => {
+      who.replaceChildren(h("span", { class: "muted" }, "Checking…"));
+      showChannel(await youtubeChannel(true));
+    } }, "Check again");
+    who.replaceChildren(c.status === "ok"
+      ? h("span", {}, "Uploads to ", h("a", { href: c.url, target: "_blank", rel: "noopener" }, h("strong", {}, c.title)))
+      : h("span", { class: "warn-text" }, c.message), again);
+    submit.disabled = blocked();
+  };
+  if (!warn) youtubeChannel(false).then(showChannel);
   return h("div", { class: "panel stack" }, h("h2", {}, isShort ? "Upload the Short" : "Upload to YouTube"),
-    warn ? h("div", { class: "callout warn panel" }, warn) : null,
+    warn ? h("div", { class: "callout warn panel" }, warn) : who,
     isShort && !p.youtube ? h("p", { class: "muted small" }, "Tip: upload the full video first, so the Short's description can link to it.") : null,
     h("div", { class: "field-grid" },
       h("label", {}, h("span", {}, "Privacy"), privacy),
       h("label", {}, h("span", {}, "Schedule (optional, your local time)"), when),
-      h("label", { class: "row" }, synthetic, h("span", { style: "margin:0" }, "Contains realistic AI-generated visuals"))),
+      h("label", { class: "row" }, synthetic, h("span", { style: "margin:0" }, ai
+        ? "Marked as altered or synthetic content: this video uses AI-generated visuals"
+        : "Contains realistic AI-generated visuals"))),
     h("p", { class: "muted small" }, "Scheduled uploads stay private and go public at that time. Watch the result in YouTube Studio before it goes live."),
-    h("button", { class: "primary", disabled: !ready || !!warn || active(p.job), onclick: () => {
-      const extra = { privacy: privacy.value, synthetic: synthetic.checked };
-      const scheduled = when.value ? new Date(when.value) : null;
-      if (scheduled) extra.publish_at = scheduled.toISOString();
-      const visibility = scheduled ? `private and publish on ${scheduled.toLocaleString()}` : privacy.value;
-      startJob(isShort ? "upload_short" : "upload", extra,
-        `Upload ${isShort ? "the Short for " : ""}“${p.title}” to YouTube as ${visibility}?`);
-    } }, ready ? "Upload to YouTube" : isShort ? "Make the Short first" : "Render the video first"));
+    submit);
+}
+
+// The YouTube channel the saved sign-in uploads to (the server caches it for a few minutes)
+async function youtubeChannel(refresh) {
+  if (!refresh && S.ytChannel) return S.ytChannel;
+  S.ytChannel = await api("GET", "/api/youtube/channel" + (refresh ? "?refresh=1" : ""))
+    .catch(e => ({ status: "error", message: e.message }));
+  return S.ytChannel;
 }
 
 // ---------------------------------------------------------------- short tab

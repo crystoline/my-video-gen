@@ -3030,6 +3030,17 @@ def get_youtube(interactive: bool):
     return build("youtube", "v3", credentials=youtube_credentials(interactive))
 
 
+def youtube_channel() -> dict:
+    """The channel the saved sign-in uploads to: {"id", "title", "url"}. Never opens a browser; raises when the
+    sign-in is missing or expired."""
+    items = get_youtube(interactive=False).channels().list(part="snippet", mine=True).execute().get("items") or []
+    if not items:
+        raise RuntimeError("This Google account has no YouTube channel yet. Create one on youtube.com, "
+                           "then sign in again with: python pipeline.py --login")
+    c = items[0]
+    return {"id": c["id"], "title": c["snippet"]["title"], "url": f"https://www.youtube.com/channel/{c['id']}"}
+
+
 def clean_text(s: str) -> str:
     return s.replace("<", "").replace(">", "")  # YouTube rejects angle brackets
 

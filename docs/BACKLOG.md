@@ -6,7 +6,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | --- | --- | --- | --- | --- | --- |
 | TASK-001 | Persistent job history and failure recovery | Recover a failed stage | P0 | 3 | DONE |
 | TASK-002 | Render and thumbnail staleness with reasons | Review and export | P0 | 3 | DONE |
-| TASK-003 | Upload confirmation: signed-in channel and disclosure | Review and export | P0 | 2 | NOT_STARTED |
+| TASK-003 | Upload confirmation: signed-in channel and disclosure | Review and export | P0 | 2 | DONE |
 | TASK-004 | Setup checks before queuing voice and upload stages | See setup and cost at the point of use | P0 | 2 | NOT_STARTED |
 | TASK-005 | Cost estimates for every paid action, including triggered work | See setup and cost at the point of use | P0 | 5 | NOT_STARTED |
 | TASK-006 | One-click build preview with stage progress | Build a preview after script approval | P1 | 3 | NOT_STARTED |
@@ -38,9 +38,11 @@ Verification: PARTIALLY VERIFIED. `tests/test_staleness.py` covers each named ch
 
 ## TASK-003: Upload confirmation: signed-in channel and disclosure
 
-- [ ] The upload panel names the YouTube channel the saved login belongs to (looked up on request and cached), or says the login is missing or expired.
-- [ ] A video that uses AI-generated visuals shows that the synthetic-media disclosure will be set, with the box ticked and locked.
-- [ ] The upload confirmation lists channel, privacy, schedule and disclosure.
+- [x] The upload panel names the YouTube channel the saved login belongs to (looked up on request and cached), or says the login is missing or expired.
+- [x] A video that uses AI-generated visuals shows that the synthetic-media disclosure will be set, with the box ticked and locked.
+- [x] The upload confirmation lists channel, privacy, schedule and disclosure.
+
+Verification: PARTIALLY VERIFIED. `tests/test_publish.py` covers the lookup, its cache and error states with a faked YouTube API, and the AI flag. Not checked against the real YouTube API (needs the user's sign-in) or in a browser. An expired or missing sign-in blocks the upload button; a lookup that fails for another reason (such as no network) still allows upload, and the confirmation says the channel could not be checked.
 
 ## TASK-004: Setup checks before queuing voice and upload stages
 

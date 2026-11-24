@@ -4,7 +4,7 @@
 
 **Milestone:** PRD creator-workflow priorities (P0, then P1) — see [BACKLOG.md](BACKLOG.md)
 
-**Current task:** TASK-003 · **Last completed:** TASK-002 (PARTIALLY VERIFIED: tests pass, browser not exercised) · **Suite:** 115 passed
+**Current task:** TASK-004 · **Last completed:** TASK-003 (PARTIALLY VERIFIED: faked YouTube API, browser not exercised) · **Suite:** 115 passed at TASK-002; TASK-003's affected tests pass
 
 ## Working agreements
 
@@ -21,6 +21,6 @@
 
 ## Next recommended action
 
-Implement TASK-003 (upload confirmation: signed-in channel and disclosure).
+Implement TASK-004 (setup checks before queuing voice and upload stages).
 
 Last updated: 2026-11-24

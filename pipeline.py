@@ -840,7 +840,13 @@ def estimated_timeline(script: dict) -> list[dict]:
 # ----------------------------------------------------------------------------
 # Each provider has a *_candidates function that lists its usable results with preview images (the web UI's
 # visual picker shows these), and a *_search function that takes the first one not used yet (automatic picks).
-ASSET_FIELDS = ("kind", "url", "id", "credit")   # what assets.json keeps of a search result
+ASSET_FIELDS = ("kind", "url", "id", "credit", "provider", "license")   # what assets.json keeps of a search result
+# Licences of providers whose results do not name one (each provider has a single licence for everything)
+PROVIDER_LICENSES = {"Pexels": "Pexels License", "Pixabay": "Pixabay Content License", "Unsplash": "Unsplash License",
+                     "NASA": "NASA media guidelines (check partner credits)", "AI (fal.ai)": "AI-generated (fal.ai terms)"}
+# How a visual was chosen, kept in assets.json as "chosen": auto (first search result), fallback (a broader or
+# other search after the planned one found nothing), claude (Claude's pick), you (picked in the web UI),
+# upload (your own file), ai (generated for a scene set to AI-generated), chart
 PER_PAGE = 15
 
 
@@ -896,7 +902,7 @@ def nasa_search(query: str, used: set, min_seconds: float = 0):
         except (requests.RequestException, ValueError, KeyError, TypeError):
             continue
         if url:
-            return {"kind": "image", "url": url, "id": c["id"], "credit": c["credit"]}
+            return {"kind": "image", "url": url, "id": c["id"], "credit": c["credit"], "provider": "NASA"}
     return None
 
 
@@ -1352,7 +1358,7 @@ def find_visual(scene: dict, used: set, min_seconds: float) -> dict:
         try:
             picked = claude_pick(scene, used, min_seconds)
             if picked:
-                return picked
+                return dict(picked, chosen="claude")
         except Exception as e:   # Claude unavailable: fall back to the usual order rather than stopping the render
             log(f"  Claude could not choose a visual ({type(e).__name__}: {str(e)[:150]}); using the first result")
     visual = scene.get("visual") or {}
@@ -1368,14 +1374,16 @@ def find_visual(scene: dict, used: set, min_seconds: float) -> dict:
     if short_query != query:
         attempts += [(src, short_query) for src in order]
     attempts += [("nasa", q) for q in FALLBACK_QUERIES]
-    for source, q in attempts:
+    for k, (source, q) in enumerate(attempts):
         try:
             result = SEARCHERS[source](q, used, min_seconds)
         except requests.RequestException as e:
             log(f"  {source} search failed for '{q}': {e}")
             continue
         if result:
-            result["query"], result["source"] = q, source
+            # Anything but the planned search (another source, a shorter query, a generic space picture) is a
+            # fallback the creator may want to replace
+            result.update(query=q, source=source, chosen="auto" if k == 0 else "fallback")
             return result
     raise RuntimeError(f"No visual found for scene: {query}")
 
@@ -1427,6 +1435,7 @@ def store_shot(project: Path, manifest: list, i: int, shot: int, asset: dict, do
         report_use(asset)
     else:
         shutil.copyfile(copy_from, dest)
+    fill_license(asset)
     for old in asset_dir.glob(f"scene_{i:02d}_s{shot}.*"):
         if old != dest and not old.name.endswith(".part"):
             old.unlink()
@@ -1495,7 +1504,7 @@ def fetch_into(project: Path, manifest: list, i: int, scene: dict, used: set, mi
     if (scene.get("visual") or {}).get("source") == "ai":
         if ai_enabled():
             item = generate_ai_visual(project, ai_prompt(scene), "image", 1)[0]
-            return use_visual(project, i, item, manifest=manifest)
+            return use_visual(project, i, item, manifest=manifest, chosen="ai")
         log(f"  Scene {i + 1} is set to an AI image, but AI visuals are off in Settings; using a stock photo")
         scene = dict(scene, visual=dict(scene["visual"], source="stock_photo"))
     for attempt in range(3):
@@ -1509,6 +1518,12 @@ def fetch_into(project: Path, manifest: list, i: int, scene: dict, used: set, mi
                 raise
             log(f"  {str(e)[:200]}; trying the next result")
     raise RuntimeError("unreachable")
+
+
+def fill_license(asset: dict) -> None:
+    """Name the licence of a result from a provider with one licence for everything (Pexels, Pixabay, ...)."""
+    if not asset.get("license") and asset.get("provider") in PROVIDER_LICENSES:
+        asset["license"] = PROVIDER_LICENSES[asset["provider"]]
 
 
 def store_asset(project: Path, manifest: list, i: int, asset: dict, download_from: str | None = None,
@@ -1534,6 +1549,7 @@ def store_asset(project: Path, manifest: list, i: int, asset: dict, download_fro
         report_use(asset)
     else:
         shutil.copyfile(copy_from, dest)
+    fill_license(asset)
     for old in asset_dir.glob(f"scene_{i:02d}.*"):   # a swapped visual may have had another file type
         if old != dest and not old.name.endswith(".part"):
             old.unlink()
@@ -1559,9 +1575,11 @@ def refetch_visual(project: Path, script: dict, timeline: list[dict], i: int) ->
     return asset
 
 
-def use_visual(project: Path, i: int, picked: dict, manifest: list | None = None, shot: int = 1) -> dict:
+def use_visual(project: Path, i: int, picked: dict, manifest: list | None = None, shot: int = 1,
+               chosen: str = "you") -> dict:
     """Use a picked result for scene i (shot 1 = its main visual, 2 or 3 = an extra shot): a search result
-    (downloaded; NASA results get their full-size image looked up first) or an AI-generated file in ai/."""
+    (downloaded; NASA results get their full-size image looked up first) or an AI-generated file in ai/.
+    `chosen` records who picked it (see ASSET_FIELDS): the creator unless said otherwise."""
     local = project / "ai" / picked["file"] if picked.get("file") else None
     url = None if local else picked.get("url") or (
         nasa_image_url(picked["collection"]) if picked.get("collection") else None)
@@ -1573,7 +1591,10 @@ def use_visual(project: Path, i: int, picked: dict, manifest: list | None = None
     current = manifest[i] if i < len(manifest) else None
     old = current if shot == 1 else ((current.get("shots") or [])[shot - 2:shot - 1] or [None])[0]
     asset = {"kind": picked["kind"], "url": url or "", "id": picked["id"], "credit": picked.get("credit", ""),
-             "query": picked.get("query", ""), "source": picked.get("source", "")}
+             "query": picked.get("query", ""), "source": picked.get("source", ""), "chosen": chosen}
+    for key in ("provider", "license"):
+        if picked.get(key):
+            asset[key] = picked[key]
     if picked.get("track"):
         asset["track"] = picked["track"]
     store = store_asset if shot == 1 else (lambda *a, **kw: store_shot(a[0], a[1], a[2], shot, *a[3:], **kw))
@@ -1707,7 +1728,7 @@ def set_custom_visual(project: Path, i: int, path: Path, credit: str = "") -> di
         media_duration(path)
     manifest = load_manifest(project)
     asset = {"kind": kind, "url": "", "id": f"custom:{path.name}", "credit": credit,
-             "query": "", "source": "custom"}
+             "query": "", "source": "custom", "provider": "Your file", "chosen": "upload"}
     store_asset(project, manifest, i, asset, copy_from=path)
     return asset
 
@@ -2841,7 +2862,7 @@ def use_chart(project: Path, i: int, chart: dict) -> dict:
     png = render_chart(chart, folder / f"chart_{i:02d}_{uuid.uuid4().hex[:6]}.png")
     manifest = load_manifest(project)
     asset = {"kind": "image", "url": "", "id": f"chart:{png.stem}", "credit": "", "query": chart["title"],
-             "source": "chart"}
+             "source": "chart", "provider": "MyVideoGen chart", "license": "Made from your numbers", "chosen": "chart"}
     store_asset(project, manifest, i, asset, copy_from=png)
     log(f"Scene {i + 1} now shows the chart “{chart['title']}”")
     return asset

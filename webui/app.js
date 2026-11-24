@@ -830,20 +830,57 @@ function aiActive() { return S.status && S.status.keys.fal && S.status.settings.
 // "Fetch visuals" (its estimate covers AI images for scenes set to AI-generated and Claude's picks)
 function fetchVisuals() { startJob("visuals"); }
 
+// How a visual was chosen (assets.json "chosen"), and the group it is counted in on the Visuals tab
+const CHOSEN = { auto: "Automatic", fallback: "Fallback search", claude: "Claude's pick", you: "Your pick",
+  upload: "Your file", ai: "AI-generated", chart: "Your chart" };
+const SHOT_GROUPS = { missing: "Missing", fallback: "Fallback", auto: "Automatic", claude: "Claude's pick",
+  you: "Your choice", upload: "Your choice", chart: "Your choice", ai: "AI-generated", unknown: "Not recorded" };
+const shotGroup = a => !a || !a.url ? "Missing" : SHOT_GROUPS[a.chosen] || SHOT_GROUPS.unknown;
+
+// The group of every shot a scene shows: its main visual, then the extra shots a long scene wants
+function sceneGroups(info) {
+  if (!info) return ["Missing"];
+  const a = info.asset;
+  return [shotGroup(a), ...Array.from({ length: Math.max(0, (info.shots_wanted || 1) - 1) },
+    (_, k) => shotGroup(a && (a.shots || [])[k]))];
+}
+
+// One line on where a visual came from: provider · licence · how it was chosen
+function provenanceLine(a) {
+  if (!a || !a.url) return null;
+  const how = CHOSEN[a.chosen] || "choice not recorded";
+  const where = a.chosen === "fallback" && a.query ? ` (searched ${SOURCES[a.source] || a.source} for “${a.query}”)` : "";
+  return h("div", { class: "muted small" }, [a.provider || SOURCES[a.source] || a.source, a.license || "licence not recorded",
+    how + where].filter(Boolean).join(" · "));
+}
+
 function visualsTab(p) {
   const d = S.draft;
   if (!d) return h("p", { class: "muted" }, "No script yet.");
   const providers = (S.status && S.status.stock_providers) || [];
   const missing = p.scenes - p.visuals_ready;
+  const groups = d.scenes.map(s => sceneGroups(s._orig != null ? p.scene_info[s._orig] : null));
+  const counts = {};
+  groups.flat().forEach(g => { counts[g] = (counts[g] || 0) + 1; });
+  const filter = counts[S.visualFilter] ? S.visualFilter : null;
+  const pick = g => { S.visualFilter = filter === g ? null : g; renderProject(); };
+  const order = ["Missing", "Fallback", "Automatic", "Claude's pick", "Your choice", "AI-generated", "Not recorded"];
+  const shown = d.scenes.map((s, i) => [s, i]).filter((_, i) => !filter || groups[i].includes(filter));
   return h("div", {},
-    h("div", { class: "panel row between" },
-      h("div", {}, h("h2", {}, "Scene visuals"),
-        h("div", { class: "muted small" }, `${p.visuals_ready} of ${p.scenes} scenes have a visual. `,
-          providers.length ? `Stock footage from ${providers.join(" and ")}.` : "Search public image libraries or upload your own media.")),
-      missing ? h("button", { class: "primary", disabled: active(p.job), onclick: fetchVisuals },
-        `Fetch ${missing} missing ${missing === 1 ? "visual" : "visuals"}`) : null),
+    h("div", { class: "panel stack" },
+      h("div", { class: "row between" },
+        h("div", {}, h("h2", {}, "Scene visuals"),
+          h("div", { class: "muted small" }, `${p.visuals_ready} of ${p.scenes} scenes have a visual. `,
+            providers.length ? `Stock footage from ${providers.join(" and ")}.` : "Search public image libraries or upload your own media.")),
+        missing ? h("button", { class: "primary", disabled: active(p.job), title: "Your own picks are kept", onclick: fetchVisuals },
+          `Fetch ${missing} missing ${missing === 1 ? "visual" : "visuals"}`) : null),
+      h("div", { class: "row filters", role: "group", "aria-label": "Show scenes with shots that are" },
+        h("span", { class: "muted small" }, "Shots:"),
+        order.filter(g => counts[g]).map(g => h("button", { class: "small" + (filter === g ? " active" : ""),
+          "aria-pressed": String(filter === g), onclick: () => pick(g) }, `${g} ${counts[g]}`)),
+        filter ? h("button", { class: "small", onclick: () => pick(filter) }, "Show all") : null)),
     S.dirty ? h("div", { class: "panel callout warn" }, "You have unsaved changes. Saving happens automatically when you search for or upload a visual.") : null,
-    h("div", { class: "vgrid" }, d.scenes.map((s, i) => visualCard(s, i))));
+    h("div", { class: "vgrid" }, shown.map(([s, i]) => visualCard(s, i))));
 }
 
 function visualCard(s, i) {
@@ -877,6 +914,8 @@ function visualCard(s, i) {
       return h("div", { class: "shot" },
         h("div", { class: "smedia" }, sh && sh.url ? (sh.kind === "video" ? media("video", { src: sh.url, muted: true, preload: "metadata" })
           : media("img", { src: sh.url, alt: "", loading: "lazy" })) : h("span", { class: "muted small" }, "fetched at render")),
+        sh && sh.url ? h("span", { class: "muted small", title: [sh.provider, sh.license, sh.credit].filter(Boolean).join(" · ") },
+          shotGroup(sh)) : null,
         h("button", { class: "small", title: sh ? sh.credit : "", onclick: () => openPicker(i, n) }, `Shot ${n}…`));
     })) : null;
   return h("div", { class: "vcard" }, view, extras,
@@ -886,6 +925,7 @@ function visualCard(s, i) {
           isThumb ? chip("thumbnail", "accent") : null)),
       h("div", { class: "narr" }, s.narration),
       a && a.credit ? h("div", { class: "muted small" }, a.credit) : null,
+      provenanceLine(a),
       h("div", { class: "row" },
         h("select", { onchange: e => { s.visual.source = e.target.value; markDirty(); } },
           Object.entries(SOURCES).map(([k, label]) => h("option", { value: k, selected: s.visual.source === k ? true : null }, label))),

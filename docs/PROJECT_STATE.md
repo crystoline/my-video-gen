@@ -1,10 +1,12 @@
 # Project State
 
-**Project:** MyVideoGen · **Type:** BROWNFIELD · **Mode:** EXTEND · **Phase:** IMPLEMENTING
+**Project:** MyVideoGen · **Type:** BROWNFIELD · **Mode:** EXTEND · **Phase:** TESTING
 
-**Milestone:** PRD creator-workflow priorities (P0, then P1) — see [BACKLOG.md](BACKLOG.md)
+**Milestone:** PRD creator-workflow priorities (P0, then P1) — see [BACKLOG.md](BACKLOG.md). TASK-001 to TASK-007 are DONE; TASK-008 is DEFERRED.
 
-**Current task:** TASK-007 · **Last completed:** TASK-006 (build job VERIFIED; browser not exercised) · **Suite:** 128 passed
+**Last completed:** TASK-007 · **Suite:** 131 passed (2026-11-24)
+
+**Verification:** server behaviour is covered by automated tests with faked paid services and real FFmpeg renders. The browser changes were syntax-checked only: no session exercised them in a browser, and the YouTube channel lookup has not run against the real API.
 
 ## Working agreements
 
@@ -18,9 +20,10 @@
 ## Open questions
 
 - From the PRD: YouTube API compliance audit timing; first-run time and cost targets after a baseline.
+- Claude cost figures in estimates are rough per-call guesses (`CLAUDE_COST` in `webui.py`); tune them once real usage is measured.
 
 ## Next recommended action
 
-Implement TASK-007 (visual provenance: provider, licence and how each shot was chosen).
+Walk through the web interface on a real project: a failure and retry, the build preview, the estimate confirmations, the Visuals tab filters and the upload panel's channel name. Then decide whether to start the later roadmap.
 
 Last updated: 2026-11-24

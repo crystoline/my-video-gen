@@ -76,7 +76,7 @@ def test_pixabay_video_picks_the_1080p_file_of_the_first_long_enough_unused_clip
     fake = http({"https://pixabay.com/api/videos/": PIXABAY_VIDEOS})
     r = pl.pixabay_video_search("ocean waves", set(), min_seconds=5)
     assert r == {"kind": "video", "url": "https://cdn.pixabay.com/v2_1920.mp4", "id": "pixabay-video:2",
-                 "credit": "Video by user2 on Pixabay"}
+                 "credit": "Video by user2 on Pixabay", "provider": "Pixabay"}
     url, params, headers = fake.calls[-1]
     assert params["key"] == "pix-key" and params["q"] == "ocean waves" and params["video_type"] == "film"
     assert params["safesearch"] == "true" and params["min_width"] == 1280 and headers == {}
@@ -92,7 +92,7 @@ def test_pixabay_photo_returns_the_large_image_and_skips_used_ones(http, monkeyp
     fake = http({"https://pixabay.com/api/": PIXABAY_PHOTOS})
     r = pl.pixabay_photo_search("volcano", {"pixabay-photo:7"})
     assert r == {"kind": "image", "url": "https://pixabay.com/get/8_1280.jpg", "id": "pixabay-photo:8",
-                 "credit": "Photo by bob on Pixabay"}
+                 "credit": "Photo by bob on Pixabay", "provider": "Pixabay"}
     params = fake.calls[-1][1]
     assert params["image_type"] == "photo" and params["orientation"] == "horizontal" and params["q"] == "volcano"
 
@@ -195,7 +195,7 @@ def test_nasa_candidates_show_a_preview_and_look_up_the_large_image_when_used(ht
     assert pl.nasa_image_url(c["collection"]) == "https://images-assets.nasa.gov/image/PIA1/PIA1~large.jpg"
     r = pl.nasa_search("mars", set())
     assert r == {"kind": "image", "url": "https://images-assets.nasa.gov/image/PIA1/PIA1~large.jpg", "id": "nasa:PIA1",
-                 "credit": "Mars (JPL; NASA image PIA1)"}
+                 "credit": "Mars (JPL; NASA image PIA1)", "provider": "NASA"}
     assert pl.nasa_search("mars", {"nasa:PIA1"}) is None
 
 

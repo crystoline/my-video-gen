@@ -60,7 +60,7 @@ class Fakes:
     def find_visual(self, scene, used, min_seconds):
         self.visuals += 1
         return {"kind": "image", "url": f"https://example.org/img{self.visuals}.png", "id": f"fake:{self.visuals}",
-                "credit": f"Fake credit {self.visuals}"}
+                "credit": f"Fake credit {self.visuals}", "provider": "NASA", "chosen": "auto"}
 
     def download(self, url, dest):
         shade = (self.visuals * 37) % 255

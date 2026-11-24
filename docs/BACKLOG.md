@@ -10,7 +10,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-004 | Setup checks before queuing voice and upload stages | See setup and cost at the point of use | P0 | 2 | DONE |
 | TASK-005 | Cost estimates for every paid action, including triggered work | See setup and cost at the point of use | P0 | 5 | DONE |
 | TASK-006 | One-click build preview with stage progress | Build a preview after script approval | P1 | 3 | DONE |
-| TASK-007 | Visual provenance: provider, licence and how each shot was chosen | Review visuals quickly | P1 | 5 | NOT_STARTED |
+| TASK-007 | Visual provenance: provider, licence and how each shot was chosen | Review visuals quickly | P1 | 5 | DONE |
 | TASK-008 | Reusable visual and output preferences per channel | Reuse a channel workflow | P1 | – | DEFERRED |
 
 ## TASK-001: Persistent job history and failure recovery
@@ -76,10 +76,14 @@ Verification: VERIFIED for the job (`tests/test_build.py` runs real FFmpeg rende
 
 ## TASK-007: Visual provenance
 
-- [ ] New visuals record provider, licence and how they were chosen: automatic, automatic fallback, Claude's pick, your pick, your upload, AI-generated, chart.
-- [ ] The Visuals tab summarises missing, fallback, automatic and creator-selected shots, and can filter by them.
-- [ ] Each card shows source, licence and how it was chosen; older visuals show "not recorded".
-- [ ] "Fetch missing" keeps every creator selection.
+- [x] New visuals record provider, licence and how they were chosen: automatic, automatic fallback, Claude's pick, your pick, your upload, AI-generated, chart.
+- [x] The Visuals tab summarises missing, fallback, automatic and creator-selected shots, and can filter by them.
+- [x] Each card shows source, licence and how it was chosen; older visuals show "not recorded".
+- [x] "Fetch missing" keeps every creator selection.
+
+"Fallback" means any search other than the planned one: another source, the shortened query or a generic space picture. Providers with one licence for everything (Pexels, Pixabay, Unsplash, NASA, fal.ai) get that licence by name. NASA results now keep their provider too.
+
+Verification: VERIFIED for recording and the project state (`tests/test_provenance.py`, updated expectations in `tests/test_stock.py` and `tests/test_vision.py`; full suite 131 passed). The Visuals tab summary and filter were syntax-checked, not exercised in a browser.
 
 ## TASK-008: Reusable visual and output preferences per channel (deferred)
 

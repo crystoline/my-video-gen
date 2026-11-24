@@ -426,13 +426,10 @@ def project_state(slug: str, detail: bool = False) -> dict:
             "audio": {"state": audio_state, "url": file_url(slug, f["mp3"]) if f["mp3"].exists() else None,
                       "seconds": timeline[i]["speech"] if i < len(timeline) and audio_state == "current" else None,
                       "text": f["txt"].read_text(encoding="utf-8") if f["txt"].exists() else None},
-            "asset": None if not asset else {
-                "kind": asset.get("kind"), "source": asset.get("source"), "query": asset.get("query"),
-                "credit": asset.get("credit", ""), "id": asset.get("id"),
-                "url": file_url(slug, Path(asset["path"])),
-                "shots": [None if not s else {"kind": s.get("kind"), "source": s.get("source"), "id": s.get("id"),
-                                              "credit": s.get("credit", ""), "url": file_url(slug, Path(s["path"]))}
-                          for s in asset.get("shots") or []]},
+            "asset": None if not asset else dict(
+                provenance(asset), query=asset.get("query"), url=file_url(slug, Path(asset["path"])),
+                shots=[None if not s else dict(provenance(s), url=file_url(slug, Path(s["path"])))
+                       for s in asset.get("shots") or []]),
             "shots_wanted": pl.shots_wanted(scene_tl[i]["duration"]) if i < len(scene_tl) else 1,
         })
     check_path = p / "factcheck.json"
@@ -475,6 +472,15 @@ def project_state(slug: str, detail: bool = False) -> dict:
         "activity": (p / "activity.log").read_text(encoding="utf-8")[-20000:] if (p / "activity.log").exists() else "",
     })
     return state
+
+
+def provenance(asset: dict) -> dict:
+    """Where a visual came from, under what licence, and how it was chosen (None when not recorded:
+    visuals fetched before MyVideoGen kept this)."""
+    return {"kind": asset.get("kind"), "source": asset.get("source"), "id": asset.get("id"),
+            "credit": asset.get("credit", ""), "provider": asset.get("provider"),
+            "license": asset.get("license") or pl.PROVIDER_LICENSES.get(asset.get("provider")),
+            "chosen": asset.get("chosen")}
 
 
 def short_state(slug: str, p: Path, script: dict | None, timeline: list[dict], meta: dict, newest_input: float):

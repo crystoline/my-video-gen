@@ -49,7 +49,8 @@ def test_automatic_fetch_uses_claudes_pick_and_falls_back(monkeypatch):
     scene = {"narration": "A volcano.", "visual": {"source": "stock_photo", "query": "volcano"}}
     picked = pl.find_visual(scene, {"x:2"}, 5)
     assert picked["id"] == "x:3" and picked["query"] == "volcano" and picked["source"] == "stock_photo"
-    assert set(picked) <= {"kind", "url", "id", "credit", "query", "source", "track"}
+    assert set(picked) <= {"kind", "url", "id", "credit", "provider", "license", "query", "source", "track", "chosen"}
+    assert picked["chosen"] == "claude"
 
     # Claude finds nothing suitable, or fails: the usual search order is used instead
     monkeypatch.setattr(pl, "rank_visuals", lambda narration, query, cands: ([], "none fit"))

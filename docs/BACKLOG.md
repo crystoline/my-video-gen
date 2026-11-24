@@ -8,7 +8,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-002 | Render and thumbnail staleness with reasons | Review and export | P0 | 3 | DONE |
 | TASK-003 | Upload confirmation: signed-in channel and disclosure | Review and export | P0 | 2 | DONE |
 | TASK-004 | Setup checks before queuing voice and upload stages | See setup and cost at the point of use | P0 | 2 | DONE |
-| TASK-005 | Cost estimates for every paid action, including triggered work | See setup and cost at the point of use | P0 | 5 | NOT_STARTED |
+| TASK-005 | Cost estimates for every paid action, including triggered work | See setup and cost at the point of use | P0 | 5 | DONE |
 | TASK-006 | One-click build preview with stage progress | Build a preview after script approval | P1 | 3 | NOT_STARTED |
 | TASK-007 | Visual provenance: provider, licence and how each shot was chosen | Review visuals quickly | P1 | 5 | NOT_STARTED |
 | TASK-008 | Reusable visual and output preferences per channel | Reuse a channel workflow | P1 | – | DEFERRED |
@@ -56,9 +56,13 @@ Verification: VERIFIED for the server checks (`tests/test_setup_checks.py`, full
 
 ## TASK-005: Cost estimates for every paid action
 
-- [ ] One server-side estimate per action lists each paid item: service, what, units, and an approximate amount where a price is configured.
-- [ ] Triggered work is included: chapters suggested at render (`AUTO_CHAPTERS`), Claude picks (`AUTO_PICK=auto`), scenes set to AI-generated, translations at upload (`CAPTION_LANGUAGES`), fact-check web searches.
-- [ ] The browser's confirmation for each paid action is built from that estimate.
+- [x] One server-side estimate per action lists each paid item: service, what, units, and an approximate amount where a price is configured.
+- [x] Triggered work is included: chapters suggested at render (`AUTO_CHAPTERS`), Claude picks (`AUTO_PICK=auto`), scenes set to AI-generated, translations at upload (`CAPTION_LANGUAGES`), fact-check web searches.
+- [x] The browser's confirmation for each paid action is built from that estimate.
+
+Assumption: Claude amounts are rough per-call figures (writing $0.03, fact-check $0.04 plus $0.01 per web search, smaller calls $0.01), kept in `CLAUDE_COST` in `webui.py`, because real cost depends on model and text length. They are labelled "about". Saved translations are counted as free, since they are reused. The browser now saves unsaved edits before showing the estimate, so cancelling the confirmation keeps the edits saved. The picker's AI Generate button keeps its own confirmation at the configured price.
+
+Verification: VERIFIED for the estimates (`tests/test_estimates.py`; full suite 125 passed). The browser confirmations were syntax-checked, not exercised in a browser.
 
 ## TASK-006: One-click build preview with stage progress
 

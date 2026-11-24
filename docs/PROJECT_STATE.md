@@ -4,7 +4,7 @@
 
 **Milestone:** PRD creator-workflow priorities (P0, then P1) — see [BACKLOG.md](BACKLOG.md)
 
-**Current task:** TASK-005 · **Last completed:** TASK-004 (server checks VERIFIED; browser not exercised) · **Suite:** 121 passed
+**Current task:** TASK-006 · **Last completed:** TASK-005 (estimates VERIFIED; browser not exercised) · **Suite:** 125 passed
 
 ## Working agreements
 
@@ -21,6 +21,6 @@
 
 ## Next recommended action
 
-Implement TASK-005 (cost estimates for every paid action, including triggered work).
+Implement TASK-006 (one-click build preview with stage progress).
 
 Last updated: 2026-11-24

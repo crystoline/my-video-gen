@@ -162,15 +162,6 @@ STAGES = {
 SCENE_VISUAL_ACTIONS = {"find_visual", "pick_visual", "generate_visual", "use_chart"}
 # A job that succeeds also settles earlier failures of these actions (a render fetches missing visuals, etc.)
 SETTLES = {"voiceover": {"revoice"}, "render": {"visuals"}}
-# Paid work a retry repeats (voiceover retries get their character count from the browser)
-RETRY_COSTS = {
-    "rewrite": "Claude writes and fact-checks a new script (a few cents).",
-    "factcheck": "Claude fact-checks the script again with web searches (a few cents).",
-    "extras": "Claude suggests on-screen text and charts again (about a cent).",
-    "chapters": "Claude suggests chapters again (about a cent).",
-    "translate": "Claude translates the captions again (about a cent per language).",
-    "dub": "Claude translates the script again (about a cent).",
-}
 
 
 def _history_path(slug: str) -> Path:
@@ -262,27 +253,16 @@ def open_failure(slug: str, script: dict | None) -> dict | None:
             continue
         if any(_settles(d, e) for d in later_done) or (e["action"] == "create" and script):
             continue
-        return describe_failure(e, status, script)
+        return describe_failure(e, status)
     return None
 
 
-def describe_failure(e: dict, status: str, script: dict | None) -> dict:
+def describe_failure(e: dict, status: str) -> dict:
     stage, tab = STAGES.get(e["action"], ("Job", "log"))
     retry = e.get("retry")
-    confirm = RETRY_COSTS.get(e["action"])
-    if e["action"] in ("upload", "upload_short"):
-        confirm = ("Check YouTube Studio first: if the earlier upload reached YouTube, uploading again makes a "
-                   "second copy. Upload again?")
-    elif e["action"] == "revoice" and retry and script and isinstance(retry.get("scene"), int) \
-            and retry["scene"] < len(script["scenes"]):
-        chars = len(script["scenes"][retry["scene"]]["narration"].strip())
-        confirm = f"ElevenLabs narrates scene {retry['scene'] + 1} again ({chars:,} characters)."
-    elif e["action"] == "generate_visual" and retry:
-        n = 1 if retry.get("kind") == "video" else int(retry.get("count") or 1)
-        price = pl.AI_VIDEO_COST if retry.get("kind") == "video" else pl.AI_IMAGE_COST * n
-        confirm = f"fal.ai generates again (about ${price:.2f})."
-    if confirm and e["action"] not in ("upload", "upload_short"):
-        confirm += " Try again?"
+    # Paid work is confirmed with an estimate when the job starts; an upload also needs a look at YouTube first
+    confirm = ("Check YouTube Studio first: if the earlier upload reached YouTube, uploading again makes a second "
+               "copy. Upload again?") if e["action"] in ("upload", "upload_short") else None
     error = e.get("error") or ("The web interface stopped before this job finished." if status == "interrupted" else "")
     return {"id": e["id"], "action": e["action"], "label": e.get("label") or e["action"], "status": status,
             "error": error, "at": e.get("finished") or e.get("started") or e.get("created"),
@@ -1131,6 +1111,123 @@ def setup_problems(p: Path, action: str) -> list[str]:
     return problems
 
 
+# ----------------------------------------------------------------------------
+# Estimates: the paid work a job will do, including work it triggers on the way (AI images for scenes set
+# to AI-generated, Claude's picks, chapters at render, translations at upload), shown before it starts.
+# ----------------------------------------------------------------------------
+# Rough Claude costs in USD per call; the real amount depends on the model and the length of the text
+CLAUDE_COST = {"write": 0.03, "factcheck": 0.04, "search": 0.01, "small": 0.01, "pick": 0.01}
+
+
+def _cost(service: str, what: str, usd: float | None = None, chars: int = 0) -> dict:
+    return {"service": service, "what": what, "usd": round(usd, 2) if usd else None, "chars": chars}
+
+
+def _count(n: int, word: str, plural: str | None = None) -> str:
+    return f"{n} {word if n == 1 else plural or word + 's'}"
+
+
+def visual_costs(script: dict, scenes: list[int], shots: int = 0) -> list[dict]:
+    """Fetching visuals for these scenes (plus `shots` extra shots): AI images and Claude's picks."""
+    ai = [i for i in scenes if (script["scenes"][i].get("visual") or {}).get("source") == "ai"] \
+        if pl.ai_enabled() else []
+    out = []
+    if ai:
+        out.append(_cost("fal.ai", f"{_count(len(ai), 'AI image')} for scenes set to AI-generated",
+                         len(ai) * pl.AI_IMAGE_COST))
+    searched = len(scenes) - len(ai) + shots
+    if searched and pl.AUTO_PICK == "auto" and os.getenv("ANTHROPIC_API_KEY"):
+        out.append(_cost("Claude", f"picks {_count(searched, 'visual')} from search previews",
+                         searched * CLAUDE_COST["pick"]))
+    return out
+
+
+def missing_shots(p: Path, script: dict, manifest: list) -> int:
+    """Extra shots a render will fetch for long scenes (SHOT_SECONDS)."""
+    timeline = timeline_for(p, script)
+    count = 0
+    for i, scene in enumerate(script["scenes"]):
+        a = manifest[i] if i < len(manifest) else None
+        if not a or (scene.get("visual") or {}).get("source") == "ai" or i >= len(timeline):
+            continue
+        have = [s for s in a.get("shots") or [] if s and Path(s.get("path", "")).exists()]
+        count += max(0, pl.shots_wanted(timeline[i]["duration"]) - 1 - len(have))
+    return count
+
+
+def untranslated(p: Path, script: dict) -> list[str]:
+    """Caption languages that still need Claude: no translation saved for the current script."""
+    digest = pl.script_hash(script)
+    out = []
+    for lang in pl.CAPTION_LANGUAGES:
+        cache = p / "translations" / f"{lang}.json"
+        try:
+            current = cache.exists() and pl.load_json(cache).get("hash") == digest
+        except ValueError:
+            current = False
+        if lang != pl.video_language(p) and not current:
+            out.append(lang)
+    return out
+
+
+def estimate_costs(p: Path, script: dict, action: str, data: dict) -> list[dict]:
+    scenes = script["scenes"]
+    n = len(scenes)
+    claude = bool(os.getenv("ANTHROPIC_API_KEY"))
+    scene = data.get("scene")
+    items = []
+    if action in ("voiceover", "build"):
+        todo = pl.voiceover_todo(p, script)
+        if todo:
+            items.append(_cost("ElevenLabs", f"narrate {_count(len(todo), 'scene')}",
+                               chars=sum(len(scenes[i]["narration"].strip()) for i in todo)))
+    elif action == "revoice":
+        items.append(_cost("ElevenLabs", f"narrate scene {scene + 1} again", chars=len(scenes[scene]["narration"].strip())))
+    if action in ("visuals", "render", "build"):
+        manifest = pl.load_manifest(p)
+        missing = [i for i in range(n) if not (i < len(manifest) and manifest[i]
+                                               and Path(manifest[i]["path"]).exists())]
+        items += visual_costs(script, missing, missing_shots(p, script, manifest) if action != "visuals" else 0)
+    if action in ("render", "build") and pl.AUTO_CHAPTERS and claude and not script.get("chapters"):
+        items.append(_cost("Claude", "suggest chapters for the description", CLAUDE_COST["small"]))
+    if action == "find_visual":
+        items += visual_costs(script, [scene])
+    elif action == "generate_visual":
+        video = data.get("kind") == "video"
+        count = 1 if video else min(max(int(data.get("count") or 1), 1), 4)
+        items.append(_cost("fal.ai", "a 5-second AI video clip" if video else _count(count, "AI image"),
+                           pl.AI_VIDEO_COST if video else count * pl.AI_IMAGE_COST))
+    elif action in ("factcheck", "rewrite"):
+        if action == "rewrite":
+            items.append(_cost("Claude", "write a new script", CLAUDE_COST["write"]))
+        searches = pl.FACTCHECK_SEARCHES
+        items.append(_cost("Claude", f"fact-check the script with up to {_count(searches, 'web search', 'web searches')}"
+                           if searches else "fact-check the script", CLAUDE_COST["factcheck"] + searches * CLAUDE_COST["search"]))
+    elif action in ("extras", "chapters"):
+        items.append(_cost("Claude", "suggest on-screen text and charts" if action == "extras" else "suggest chapters",
+                           CLAUDE_COST["small"]))
+    elif action == "dub" and data.get("language") in pl.LANGUAGES:
+        items.append(_cost("Claude", f"translate the script into {pl.LANGUAGES[data['language']]} "
+                                     "(narration comes later, after you approve it)", CLAUDE_COST["small"]))
+    elif action in ("translate", "upload") and claude:
+        langs = untranslated(p, script)
+        if langs:
+            items.append(_cost("Claude", "translate the captions, title and description into "
+                               + ", ".join(pl.LANGUAGES.get(l, l) for l in langs), len(langs) * CLAUDE_COST["small"]))
+    return items
+
+
+def estimate_summary(items: list[dict]) -> dict:
+    chars = sum(it["chars"] for it in items)
+    usd = round(sum(it["usd"] or 0 for it in items), 2)
+    lines = [f"• {it['service']}: {it['what']} ("
+             + (f"{it['chars']:,} characters" if it["chars"] else f"about ${it['usd']:.2f}" if it["usd"]
+                else "no price set") + ")" for it in items]
+    if usd:
+        lines.append(f"Estimated spend: about ${usd:.2f}" + (", plus the ElevenLabs characters" if chars else ""))
+    return {"items": items, "usd": usd, "elevenlabs_chars": chars, "text": "\n".join(lines)}
+
+
 # Request fields kept with a job, so "Try again" can repeat the request exactly
 RETRY_FIELDS = ("action", "scene", "minutes", "language", "kind", "prompt", "count", "candidate", "query", "shot",
                 "seconds", "privacy", "publish_at", "synthetic")
@@ -1231,6 +1328,20 @@ def api_start_job(slug):
     else:
         raise ValueError(f"Unknown action: {action}")
     return jsonify(job.to_dict())
+
+
+@app.post("/api/projects/<slug>/estimate")
+def api_estimate(slug):
+    """What starting this action would spend (asked by the browser before it starts the job)."""
+    p = project_dir(slug)
+    data = body()
+    script = need_script(p)
+    action = str(data.get("action") or "")
+    if action in ("revoice", "find_visual", "generate_visual"):
+        i = data.get("scene")
+        if not isinstance(i, int) or not 0 <= i < len(script["scenes"]):
+            raise ValueError("Unknown scene")
+    return jsonify(estimate_summary(estimate_costs(p, script, action, data)))
 
 
 @app.post("/api/projects/<slug>/failure/dismiss")

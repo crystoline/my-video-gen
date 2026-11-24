@@ -79,7 +79,8 @@ def test_only_a_matching_success_settles_a_failure(client, fakes):
     assert "YouTube Studio" in upload["retry_confirm"] and "quota" in upload["hint"]
     revoice = failure_after(history_entry("f7", "revoice", "failed", {"action": "revoice", "scene": 0},
                                           error="ElevenLabs error 401: invalid api key"))
-    assert "ELEVENLABS_API_KEY" in revoice["hint"] and "scene 1" in revoice["retry_confirm"]
+    assert "ELEVENLABS_API_KEY" in revoice["hint"] and revoice["retry_confirm"] is None, \
+        "paid retries are confirmed with an estimate when the job starts"
     assert failure_after(history_entry("f8", "create", "failed", error="boom")) is None, \
         "a failed script write is settled once the project has a script"
 

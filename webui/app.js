@@ -470,24 +470,25 @@ function usageNote(usage, chars) {
   return `\n\nYou have ${usage.left.toLocaleString()} of ${usage.limit.toLocaleString()} characters left this month${resets}.${over}`;
 }
 
-async function startJob(action, extra, confirmText, chars) {
+// Start a job: save the draft, show what it will spend (the server's estimate, including paid work the job
+// triggers along the way), then ask. `question` is asked even when nothing is paid for.
+async function startJob(action, extra, question) {
   const slug = S.slug;
-  if (action === "voiceover" || chars) {
-    const usage = await api("GET", "/api/elevenlabs").catch(() => null);
-    if (S.view !== "project" || S.slug !== slug || !S.draft) return;
-    if (action === "voiceover") {
-      const scenes = S.draft.scenes.filter(s => audioState(s).state !== "voiced");
-      if (!scenes.length) { toast("Voiceover is up to date."); return; }
-      chars = scenes.reduce((total, s) => total + Array.from(s.narration.trim()).length, 0);
-      confirmText = `ElevenLabs will narrate ${scenes.length} ${scenes.length === 1 ? "scene" : "scenes"} (${chars.toLocaleString()} characters). Continue?`;
-    }
-    confirmText += usageNote(usage, chars);
-  }
-  if (confirmText && !confirm(confirmText)) return;
+  const here = () => S.view === "project" && S.slug === slug;
+  const body = Object.assign({ action }, extra || {});
   try {
-    if (S.dirty && !(await saveDraft())) return;
-    if (S.view !== "project" || S.slug !== slug) return;
-    const job = await api("POST", `/api/projects/${encodeURIComponent(slug)}/jobs`, Object.assign({ action }, extra || {}));
+    if (S.dirty && !(await saveDraft())) return;   // the estimate and the job both use the saved script
+    if (!here()) return;
+    const est = await api("POST", `/api/projects/${encodeURIComponent(slug)}/estimate`, body);
+    if (action === "voiceover" && !est.elevenlabs_chars) { toast("Voiceover is up to date."); return; }
+    let text = question || "";
+    if (est.items.length) {
+      const usage = est.elevenlabs_chars ? await api("GET", "/api/elevenlabs").catch(() => null) : null;
+      text = (text ? text + "\n\n" : "") + "This uses:\n" + est.text
+        + (est.elevenlabs_chars ? usageNote(usage, est.elevenlabs_chars) : "") + (question ? "" : "\n\nContinue?");
+    }
+    if (!here() || (text && !confirm(text))) return;
+    const job = await api("POST", `/api/projects/${encodeURIComponent(slug)}/jobs`, body);
     if (S.view !== "project" || S.slug !== slug) return;
     S.project.job = job;
     watchProjectJob(job);
@@ -650,9 +651,9 @@ function scriptTab(p) {
       h("span", { class: "muted small", id: "totals" }, totalsText())),
     h("div", { id: "scenes" }, d.scenes.map((s, i) => sceneEditor(s, i))),
     h("div", { class: "panel row", style: "margin-top:1rem" },
-      h("button", { onclick: () => startJob("factcheck", null, "Run the fact-check again on the saved script? This uses Claude and web searches (a few cents).") }, "Fact-check again"),
+      h("button", { onclick: () => startJob("factcheck", null, "Run the fact-check again on the saved script?") }, "Fact-check again"),
       h("button", { title: "Claude picks each scene's key fact to show on screen, and proposes charts where the narration compares amounts",
-        onclick: () => startJob("extras", null, "Let Claude suggest on-screen text and charts (about a cent)? Scenes that already have them keep yours.") },
+        onclick: () => startJob("extras", null, "Let Claude suggest on-screen text and charts? Scenes that already have them keep yours.") },
         "Suggest on-screen text and charts"),
       h("button", { class: "danger", onclick: () => {
         const m = prompt("Rewrite the whole script from scratch? Current narration clips and visuals move to the project's .trash folder.\n\nTarget length in minutes:", "6");
@@ -784,8 +785,7 @@ function sceneEditor(s, i) {
       info && info.audio.url ? h("audio", { controls: true, preload: "none", src: info.audio.url }) : null,
       h("div", { class: "tools" },
         state === "voiced" ? h("button", { class: "small", title: "Generate this clip again with the same text", onclick: () =>
-          startJob("revoice", { scene: i }, `Re-voice scene ${i + 1}? ElevenLabs will narrate ${s.narration.trim().length} characters again.`,
-            s.narration.trim().length) }, "Re-voice") : null,
+          startJob("revoice", { scene: i }, `Re-voice scene ${i + 1}?`) }, "Re-voice") : null,
         h("button", { class: "small", title: "Move up", disabled: i === 0, onclick: () => move(-1) }, "↑"),
         h("button", { class: "small", title: "Move down", disabled: i === n - 1, onclick: () => move(1) }, "↓"),
         h("button", { class: "small", title: "Split this scene in two where the text cursor is", onclick: split }, "✂"),
@@ -815,14 +815,8 @@ function sceneEditor(s, i) {
 // ---------------------------------------------------------------- visuals tab
 function aiActive() { return S.status && S.status.keys.fal && S.status.settings.AI_VISUALS !== "off"; }
 
-// "Fetch visuals", with a cost question when scenes set to AI-generated will be generated
-function fetchVisuals(p) {
-  const d = S.draft;
-  const ai = d ? d.scenes.filter(s => s.visual.source === "ai" && !(s._orig != null && p.scene_info[s._orig] && p.scene_info[s._orig].asset)).length : 0;
-  if (ai && aiActive()) {
-    startJob("visuals", null, `${ai} scene(s) are set to AI-generated and will each get a new AI image (about $${(ai * S.status.settings.AI_IMAGE_COST).toFixed(2)} in total). Continue?`);
-  } else startJob("visuals");
-}
+// "Fetch visuals" (its estimate covers AI images for scenes set to AI-generated and Claude's picks)
+function fetchVisuals() { startJob("visuals"); }
 
 function visualsTab(p) {
   const d = S.draft;
@@ -834,7 +828,7 @@ function visualsTab(p) {
       h("div", {}, h("h2", {}, "Scene visuals"),
         h("div", { class: "muted small" }, `${p.visuals_ready} of ${p.scenes} scenes have a visual. `,
           providers.length ? `Stock footage from ${providers.join(" and ")}.` : "Search public image libraries or upload your own media.")),
-      missing ? h("button", { class: "primary", disabled: active(p.job), onclick: () => fetchVisuals(p) },
+      missing ? h("button", { class: "primary", disabled: active(p.job), onclick: fetchVisuals },
         `Fetch ${missing} missing ${missing === 1 ? "visual" : "visuals"}`) : null),
     S.dirty ? h("div", { class: "panel callout warn" }, "You have unsaved changes. Saving happens automatically when you search for or upload a visual.") : null,
     h("div", { class: "vgrid" }, d.scenes.map((s, i) => visualCard(s, i))));
@@ -889,7 +883,7 @@ function visualCard(s, i) {
           onclick: () => openPicker(i) }, "Choose…"),
         h("button", { class: "small", title: "Search with the words above and swap in the next result you have not skipped",
           onclick: () => s.visual.source === "ai" && aiActive()
-            ? startJob("find_visual", { scene: i }, `Generate a new AI image for scene ${i + 1} (about $${S.status.settings.AI_IMAGE_COST.toFixed(2)})?`)
+            ? startJob("find_visual", { scene: i }, `Generate a new AI image for scene ${i + 1}?`)
             : startJob("find_visual", { scene: i }) }, s.visual.source === "ai" && aiActive() ? "New AI image" : a ? "Next result" : "Find visual"),
         h("button", { class: "small", onclick: () => file.click() }, "Upload my own"), file,
         a ? h("button", { class: "small", disabled: isThumb, onclick: () => {
@@ -1155,7 +1149,7 @@ function chaptersPanel(p) {
     h("div", { class: "row between" }, h("h2", { style: "margin:0" }, "Chapters"),
       h("div", { class: "row" },
         h("button", { class: "small", onclick: () => startJob("chapters", null,
-          list.length ? "Replace these chapters with Claude's suggestions (about a cent)?" : null) }, list.length ? "Suggest again" : "Suggest chapters"),
+          list.length ? "Replace these chapters with Claude's suggestions?" : null) }, list.length ? "Suggest again" : "Suggest chapters"),
         h("button", { class: "small", onclick: () => {
           const used = new Set(list.map(c => c.s));
           const free = d.scenes.find(s => !used.has(s));
@@ -1184,15 +1178,15 @@ function languagesPanel(p) {
         tr.files[l] ? h("a", { class: "chip ok", href: tr.files[l], download: `${p.slug}.${l}.srt` }, `${langs[l] || l} ✓`) : chip(langs[l] || l),
         tr.uploaded[l] ? chip("on YouTube", "ok") : null)),
       h("button", { class: "small", disabled: !voiced, onclick: () => startJob("translate", null,
-        p.youtube ? "Translate the captions, title and description and add them to the video on YouTube (about a cent per language)?"
-          : "Translate the captions now (about a cent per language)? They are added to the video when it is uploaded.") },
+        p.youtube ? "Translate the captions, title and description and add them to the video on YouTube?"
+          : "Translate the captions now? They are added to the video when it is uploaded.") },
         p.youtube ? "Translate and add to YouTube" : "Translate now"))
       : h("p", { class: "muted small" }, "No caption languages chosen. Pick some in Settings and they are added automatically when you upload."),
     h("div", { class: "row" }, h("strong", {}, "Dubbed version"),
       h("span", { class: "muted small" }, "A new video with the same visuals and music and a translated script for you to review; its narration costs ElevenLabs characters like any video.")),
     h("div", { class: "row" }, pick,
       h("button", { onclick: () => startJob("dub", { language: pick.value },
-        `Create a ${langs[pick.value]} version of this video? Claude translates the script (about a cent); nothing is narrated until you approve it.`) },
+        `Create a ${langs[pick.value]} version of this video? Nothing is narrated until you approve its translated script.`) },
         "Make this version")),
     p.dubs && p.dubs.length ? h("div", { class: "row" }, h("span", { class: "muted small" }, "Versions:"),
       p.dubs.map(d => h("a", { class: "btn small", href: `#/p/${d.slug}` }, `${langs[d.language] || d.language}: ${d.title}`))) : null);

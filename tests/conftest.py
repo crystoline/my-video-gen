@@ -88,4 +88,7 @@ def fakes(monkeypatch):
     monkeypatch.setattr(pl, "tts", f.tts)
     monkeypatch.setattr(pl, "upload", f.upload)
     monkeypatch.setattr(pl, "upload_short", f.upload_short)
+    for path in (pl.YT_CLIENT_SECRETS, pl.YT_TOKEN):   # a stand-in YouTube sign-in, since uploads are faked too
+        if not path.exists():
+            path.write_text("{}", encoding="utf-8")
     return f

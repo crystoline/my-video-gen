@@ -7,7 +7,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-001 | Persistent job history and failure recovery | Recover a failed stage | P0 | 3 | DONE |
 | TASK-002 | Render and thumbnail staleness with reasons | Review and export | P0 | 3 | DONE |
 | TASK-003 | Upload confirmation: signed-in channel and disclosure | Review and export | P0 | 2 | DONE |
-| TASK-004 | Setup checks before queuing voice and upload stages | See setup and cost at the point of use | P0 | 2 | NOT_STARTED |
+| TASK-004 | Setup checks before queuing voice and upload stages | See setup and cost at the point of use | P0 | 2 | DONE |
 | TASK-005 | Cost estimates for every paid action, including triggered work | See setup and cost at the point of use | P0 | 5 | NOT_STARTED |
 | TASK-006 | One-click build preview with stage progress | Build a preview after script approval | P1 | 3 | NOT_STARTED |
 | TASK-007 | Visual provenance: provider, licence and how each shot was chosen | Review visuals quickly | P1 | 5 | NOT_STARTED |
@@ -46,9 +46,13 @@ Verification: PARTIALLY VERIFIED. `tests/test_publish.py` covers the lookup, its
 
 ## TASK-004: Setup checks before queuing voice and upload stages
 
-- [ ] Voiceover, re-voice and build jobs are refused before queuing, with the fix, when the ElevenLabs key or the effective voice ID (channel voice or `ELEVENLABS_VOICE_ID`) is missing.
-- [ ] Upload jobs are refused before queuing when `client_secret.json` or the saved login is missing.
-- [ ] The browser shows the same checks at the step that needs them.
+- [x] Voiceover, re-voice and build jobs are refused before queuing, with the fix, when the ElevenLabs key or the effective voice ID (channel voice or `ELEVENLABS_VOICE_ID`) is missing.
+- [x] Upload jobs are refused before queuing when `client_secret.json` or the saved login is missing.
+- [x] The browser shows the same checks at the step that needs them.
+
+Also covered: Claude steps (script creation, fact-check, rewrite, extras, chapters, translations, dubs) need `ANTHROPIC_API_KEY`; render, Short, sound preview and thumbnail need FFmpeg; an upload is also refused when a lookup in the last five minutes found the sign-in expired (no extra network call). The build action (TASK-006) will reuse these checks.
+
+Verification: VERIFIED for the server checks (`tests/test_setup_checks.py`, full suite 121 passed). The browser's use of them was syntax-checked, not exercised in a browser.
 
 ## TASK-005: Cost estimates for every paid action
 

@@ -234,6 +234,10 @@ function channelSelect(value, onPick) {
 }
 function defaultChannel() { const ch = S.status && S.status.channels; return ch ? ch.list.find(c => c.id === ch.default) : null; }
 
+// What a stage of this project still needs set up, as one sentence ("" when ready). The server makes the
+// same checks before it queues the job.
+function setupText(p, stage) { return ((p.setup && p.setup[stage]) || []).join(" "); }
+
 function setupNote(text) {
   return h("p", { class: "setup-note small" }, text, " ", h("a", { href: "#/settings/setup" }, "View setup"));
 }
@@ -585,11 +589,8 @@ function nextStep(p) {
   const box = (cls, text, ...actions) => h("section", { class: "panel callout next-step row between " + cls },
     h("div", { class: "grow" }, h("h2", {}, STEP_LABELS[p.step]), text), ...actions);
   const keys = S.status.keys;
-  const ffmpegMissing = S.status.ffmpeg === "";
-  const voiceSetup = [
-    keys.elevenlabs === false ? "Add your ElevenLabs API key in .env." : "",
-    ffmpegMissing ? "Install FFmpeg to assemble the narration clips." : "",
-  ].filter(Boolean).join(" ");
+  const voiceSetup = setupText(p, "voiceover");
+  const renderSetup = setupText(p, "render");
   const failures = p.attempts && p.attempts.errors && p.attempts.errors.length
     ? h("div", { class: "muted small" }, `Last unattended run failed: ${p.attempts.errors[p.attempts.errors.length - 1]}`) : null;
   switch (p.step) {
@@ -626,8 +627,8 @@ function nextStep(p) {
     case "render":
       return box("", h("div", {}, p.video === "missing" ? "Your scenes are ready to render." : "Render again to include your latest changes.",
         p.video === "outdated" && S.tab !== "video" ? changesNote("Changed since the last render:", p.video_changes) : null,
-        ffmpegMissing ? setupNote("Install FFmpeg to render the video.") : null),
-        h("button", { class: "primary", disabled: ffmpegMissing, onclick: () => startJob("render") }, "Render video"));
+        renderSetup ? setupNote(renderSetup) : null),
+        h("button", { class: "primary", disabled: !!renderSetup, onclick: () => startJob("render") }, "Render video"));
     case "upload":
       return S.tab === "video" ? null : box("", "Watch the render, download the files or upload to YouTube.",
         h("a", { class: "btn primary", href: `#/p/${p.slug}/video` }, "Review video"));
@@ -1078,7 +1079,8 @@ function videoTab(p) {
   if (!p.script) return h("p", { class: "muted" }, "Prepare a script to begin.");
   const st = S.status;
   const running = active(p.job);
-  const ffmpegMissing = st.ffmpeg === "";
+  const renderSetup = setupText(p, "render");
+  const ffmpegMissing = !!renderSetup;
   const voiceText = p.voice_todo.length ? `${p.voice_todo.length} scenes need narration` : "Up to date";
   const upload = uploadPanel(p, st, "video");
   return h("div", {},
@@ -1093,7 +1095,7 @@ function videoTab(p) {
         h("tr", {}, h("td", {}, "Sound"), h("td", {}, `Voice tone ${st.settings.VOICE_TONE || "soft"} · `,
           `Music level ${Math.round((st.settings.MUSIC_VOLUME || 0) * 100)}% · `,
           h("a", { href: "#/settings" }, "Sound settings")))),
-      p.step !== "render" && ffmpegMissing ? setupNote("Install FFmpeg to render the video.") : null,
+      p.step !== "render" && renderSetup ? setupNote(renderSetup) : null,
       h("div", { class: "row" },
         p.step !== "render" ? h("button", { class: p.final_url ? "" : "primary",
           disabled: running || ffmpegMissing || p.voice_todo.length > 0, onclick: () => startJob("render") },
@@ -1251,8 +1253,7 @@ function uploadPanel(p, st, kind) {
   const when = h("input", { type: "datetime-local" });
   const ai = !!p.uses_ai;   // AI visuals are always disclosed; the server enforces it too
   const synthetic = h("input", { type: "checkbox", checked: ai ? true : null, disabled: ai ? true : null });
-  const warn = !st.keys.youtube_client ? "client_secret.json is missing, so uploading is not set up (see the README)."
-    : !st.keys.youtube_login ? "Sign in to YouTube once from a terminal with: .venv/bin/python pipeline.py --login" : null;
+  const warn = setupText(p, "upload") || null;
   let channel = null;
   const blocked = () => !ready || !!warn || active(p.job) || !channel || ["missing", "signed_out", "expired"].includes(channel.status);
   const submit = h("button", { class: "primary", disabled: true, onclick: () => {

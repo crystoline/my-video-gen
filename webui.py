@@ -470,6 +470,9 @@ def project_state(slug: str, detail: bool = False) -> dict:
         "captions_url": file_url(slug, p / "captions.srt"),
         "preview_url": file_url(slug, preview),
         "uses_ai": pl.uses_ai(manifest[:n]),   # then YouTube's synthetic-content disclosure is always set
+        # What each stage still needs set up (the same checks the server makes before queuing it)
+        "setup": {stage: setup_problems(p, action) for stage, action in
+                  (("script", "factcheck"), ("voiceover", "voiceover"), ("render", "render"), ("upload", "upload"))},
         "video_changes": video_changes,
         "thumbnail_changes": thumb_changes,
         "thumbnail_outdated": bool(thumb_changes) if record.get("thumbnail") and script
@@ -979,6 +982,8 @@ def api_create_project():
     p = project_dir(slug, must_exist=False)
     if (p / "script.json").exists() or busy(slug):
         abort(409, f"A video for this topic already exists ({slug})")
+    if problems := setup_problems(p, "create"):
+        abort(409, " ".join(problems))
     channel = channel_id(data)
     p.mkdir(parents=True, exist_ok=True)
     pl.save_json(p / "project.json", {"topic": topic, "minutes": minutes, "channel": channel,
@@ -1019,10 +1024,12 @@ def create_manual_project(data: dict):
     if (p / "script.json").exists() or busy(slug):
         abort(409, f"A video with this title already exists ({slug})")
     channel = channel_id(data)
+    suggest, factcheck = bool(data.get("suggest", True)), bool(data.get("factcheck", True))
+    if (suggest or factcheck) and (problems := setup_problems(p, "create")):
+        abort(409, " ".join(problems) + " Or turn off both Claude options to create the project without it.")
     p.mkdir(parents=True, exist_ok=True)
     (p / MANUAL_TEXT).write_text(text, encoding="utf-8")   # kept, so nothing is lost if preparing it fails
     words = len(" ".join(s["narration"] for s in scenes).split())
-    suggest, factcheck = bool(data.get("suggest", True)), bool(data.get("factcheck", True))
     pl.save_meta(p, {"topic": title, "minutes": round(words / pl.WORDS_PER_MINUTE, 1), "source": "manual",
                      "channel": channel,
                      "manual": {"suggest": suggest, "factcheck": factcheck}, "created": datetime.now().isoformat()})
@@ -1044,8 +1051,10 @@ def api_prepare_again(slug):
     if (p / "script.json").exists() or not (p / MANUAL_TEXT).exists():
         abort(409, "There is no pasted script waiting to be prepared")
     opts = meta.get("manual") or {}
-    job = start_manual_job(slug, meta.get("topic") or slug, bool(opts.get("suggest", True)),
-                           bool(opts.get("factcheck", True)))
+    suggest, factcheck = bool(opts.get("suggest", True)), bool(opts.get("factcheck", True))
+    if (suggest or factcheck) and (problems := setup_problems(p, "create")):
+        abort(409, " ".join(problems))
+    job = start_manual_job(slug, meta.get("topic") or slug, suggest, factcheck)
     return jsonify(job.to_dict())
 
 
@@ -1084,6 +1093,44 @@ ACTIONS = {
     "translate": ("Translate the captions", job_translate),
     "extras": ("Suggest on-screen text and charts", job_extras),
 }
+# What each action needs set up before it is queued (checked by setup_problems)
+NEEDS = {
+    "voiceover": ("elevenlabs", "ffmpeg"), "revoice": ("elevenlabs", "ffmpeg"),
+    "render": ("ffmpeg",), "short": ("ffmpeg",), "preview": ("ffmpeg",), "thumbnail": ("ffmpeg",),
+    "create": ("claude",), "factcheck": ("claude",), "rewrite": ("claude",), "extras": ("claude",),
+    "chapters": ("claude",), "translate": ("claude",), "dub": ("claude",),
+    "upload": ("youtube",), "upload_short": ("youtube",),
+}
+
+
+def setup_problems(p: Path, action: str) -> list[str]:
+    """What has to be set up before `action` can run for project p, each with its fix (empty when ready)."""
+    needs = NEEDS.get(action, ())
+    problems = []
+    if "claude" in needs and not os.getenv("ANTHROPIC_API_KEY"):
+        problems.append("Add your Anthropic API key (ANTHROPIC_API_KEY) to .env.")
+    if "elevenlabs" in needs:
+        if not pl.ELEVENLABS_API_KEY:
+            problems.append("Add your ElevenLabs API key (ELEVENLABS_API_KEY) to .env.")
+        channel = pl.project_channel(p)
+        if not (channel.get("voice_id") or pl.ELEVENLABS_VOICE_ID):
+            problems.append(f"Choose an ElevenLabs voice: set ELEVENLABS_VOICE_ID in .env, or give the channel "
+                            f"“{channel['name']}” its own voice in Settings.")
+    if "ffmpeg" in needs and not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+        problems.append("Install FFmpeg (with ffprobe) and restart the web interface.")
+    if "youtube" in needs:
+        if not pl.YT_TOKEN.exists():
+            problems.append("Uploading is not set up: client_secret.json is missing (see the README)."
+                            if not pl.YT_CLIENT_SECRETS.exists()
+                            else "Sign in to YouTube once from a terminal with: .venv/bin/python pipeline.py --login")
+        else:   # a recent lookup found the sign-in expired (no new network call here)
+            cached = _channel_cache["data"]
+            if cached and cached.get("status") == "expired" and _channel_cache["token"] == file_version(pl.YT_TOKEN) \
+                    and time.time() - _channel_cache["at"] < 300:
+                problems.append(cached["message"])
+    return problems
+
+
 # Request fields kept with a job, so "Try again" can repeat the request exactly
 RETRY_FIELDS = ("action", "scene", "minutes", "language", "kind", "prompt", "count", "candidate", "query", "shot",
                 "seconds", "privacy", "publish_at", "synthetic")
@@ -1119,6 +1166,9 @@ def api_start_job(slug):
     retry = {k: data[k] for k in RETRY_FIELDS if k in data and data[k] is not None}
 
     def start(label, fn, **params) -> Job:
+        problems = setup_problems(p, action)   # refuse now, with the fix, rather than fail in the queue
+        if problems:
+            abort(409, " ".join(problems))
         return enqueue(slug, action, label, fn, retry=retry, **params)
 
     if action in ACTIONS:

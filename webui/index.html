@@ -9,15 +9,15 @@
 <body>
   <header class="topbar">
     <a class="brand" href="#/">MyVideoGen</a>
-    <nav>
+    <nav aria-label="Main navigation">
       <a href="#/" data-nav="projects">Videos</a>
       <a href="#/queue" data-nav="queue">Topic queue</a>
       <a href="#/settings" data-nav="settings">Settings</a>
     </nav>
-    <div id="activity" class="activity" hidden></div>
+    <div id="activity" class="activity" role="status" hidden></div>
   </header>
   <main id="app"><p class="muted">Loading…</p></main>
-  <div id="toast" class="toast" hidden></div>
+  <div id="toast" class="toast" role="status" hidden></div>
   <script src="/static/app.js"></script>
 </body>
 </html>

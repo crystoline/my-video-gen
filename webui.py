@@ -299,6 +299,7 @@ def project_state(slug: str, detail: bool = False) -> dict:
         if state.get("stats") and script else [],
         "music": {"choice": meta.get("music"), "auto": bool(meta.get("music_auto")),
                   "track": track.name if track else None, "default": pl.describe_default_music()},
+        "target_minutes": meta.get("minutes") or channel["minutes"],
         "script": script, "factcheck": pl.load_json(check_path) if check_path.exists() else None,
         "factcheck_notes": notes_path.read_text(encoding="utf-8") if notes_path.exists() else "",
         "scene_info": scene_info,

@@ -11,9 +11,15 @@ const SOURCES = { nasa: "NASA images", stock_video: "Stock video", stock_photo: 
   archive: "Archive & museums", ai: "AI-generated" };
 const STEP_LABELS = {
   empty: "Not started", writing: "Writing script", review: "Needs review", voiceover: "Needs voiceover",
-  visuals: "Needs visuals", render: "Ready to render", upload: "Ready to upload", uploaded: "Uploaded",
+  visuals: "Needs visuals", render: "Ready to render", upload: "Ready for review", uploaded: "Uploaded",
 };
-const STEPS = [["review", "Script"], ["voiceover", "Voiceover"], ["visuals", "Visuals"], ["render", "Render"], ["upload", "Upload"]];
+const RESUME = {
+  empty: ["script", "Resume script"], writing: ["script", "View progress"],
+  review: ["script", "Review script"], voiceover: ["script", "Generate voiceover"],
+  visuals: ["visuals", "Review visuals"], render: ["video", "Render video"],
+  upload: ["video", "Review video"], uploaded: ["video", "Open video"],
+};
+const STEPS = [["review", "Script"], ["voiceover", "Voiceover"], ["visuals", "Visuals"], ["render", "Render"], ["upload", "Export"]];
 const TONES = {
   natural: "Natural: the ElevenLabs audio as delivered",
   soft: "Soft: tames harsh “s” sounds and the 3 kHz edge, adds a little body",
@@ -164,15 +170,25 @@ async function route() {
     history.replaceState(null, "", currentHash);
     return;
   }
+  const changedPage = currentHash !== location.hash;
   currentHash = location.hash;
+  if (changedPage) window.scrollTo(0, 0);
   if (leavingProject) { S.dirty = false; hideSaveBar(); }
-  document.querySelectorAll("[data-nav]").forEach(a => a.classList.toggle("active",
-    a.dataset.nav === (parts[0] === "queue" ? "queue" : parts[0] === "settings" ? "settings" : "projects")));
+  const page = parts[0] === "queue" || parts[0] === "settings" ? parts[0] : "projects";
+  document.querySelectorAll("[data-nav]").forEach(a => {
+    const selected = a.dataset.nav === page;
+    a.classList.toggle("active", selected);
+    if (selected) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  });
   try {
     if (!S.status) S.status = await api("GET", "/api/status");
     if (parts[0] === "p" && parts[1]) await showProject(parts[1], parts[2] || "script");
     else if (parts[0] === "queue") { stopFollowers(); S.view = "queue"; await showQueue(); }
-    else if (parts[0] === "settings") { stopFollowers(); S.view = "settings"; await showSettings(); }
+    else if (parts[0] === "settings") {
+      stopFollowers(); S.view = "settings"; await showSettings();
+      if (parts[1] === "setup") document.getElementById("setup")?.scrollIntoView();
+    }
     else { stopFollowers(); S.view = "projects"; await showProjects(); }
   } catch (e) {
     $app.replaceChildren(h("div", { class: "panel callout bad" }, h("h2", {}, "Something went wrong"), h("p", {}, e.message)));
@@ -182,19 +198,30 @@ async function route() {
 // ---------------------------------------------------------------- videos list
 async function showProjects() {
   S.slug = null; S.project = null; S.draft = null;
-  const box = h("div", { class: "panel stack" });
+  const box = h("section", { class: "panel stack create-panel", "aria-labelledby": "create-heading" });
+  const forms = {};
   const draw = () => {
     const mode = S.newMode || "claude";
     const seg = (k, label) => h("button", { type: "button", class: mode === k ? "active" : "",
-      onclick: () => { S.newMode = k; draw(); } }, label);
+      "aria-pressed": String(mode === k),
+      onclick: () => {
+        if (mode === k) return;
+        S.newMode = k;
+        draw();
+        box.querySelector('[aria-pressed="true"]').focus();
+      } }, label);
     box.replaceChildren(
-      h("div", { class: "row between" }, h("h2", { style: "margin:0" }, "New video"),
-        h("div", { class: "seg" }, seg("claude", "Claude writes the script"), seg("manual", "I have the script"))),
-      mode === "manual" ? manualForm() : claudeForm());
+      h("div", { class: "row between" }, h("h2", { id: "create-heading" }, "New video"),
+        h("div", { class: "seg" }, seg("claude", "Start with a topic"), seg("manual", "Paste a script"))),
+      forms[mode] ||= mode === "manual" ? manualForm() : claudeForm());
   };
   draw();
-  $app.replaceChildren(box, h("div", { id: "perf" }), h("h2", {}, "Videos"),
-    h("div", { id: "cards", class: "cards" }, h("p", { class: "muted" }, "Loading…")));
+  $app.replaceChildren(h("h1", { class: "workspace-heading" }, "Videos"), box,
+    h("section", { class: "library", "aria-labelledby": "library-heading" },
+      h("div", { class: "row between" }, h("h2", { id: "library-heading" }, "Your projects"),
+        h("a", { href: "#/queue" }, "Open topic queue")),
+      h("div", { id: "cards", class: "cards" }, h("p", { class: "muted" }, "Loading…"))),
+    h("div", { id: "perf" }));
   await refreshProjectCards();
 }
 
@@ -207,25 +234,47 @@ function channelSelect(value, onPick) {
 }
 function defaultChannel() { const ch = S.status && S.status.channels; return ch ? ch.list.find(c => c.id === ch.default) : null; }
 
+function setupNote(text) {
+  return h("p", { class: "setup-note small" }, text, " ", h("a", { href: "#/settings/setup" }, "View setup"));
+}
+
+async function createProject(data, submit) {
+  if (submit.disabled) return;
+  submit.disabled = true;
+  submit.setAttribute("aria-busy", "true");
+  try {
+    const r = await api("POST", "/api/projects", data);
+    location.hash = `#/p/${r.slug}`;
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    submit.disabled = false;
+    submit.removeAttribute("aria-busy");
+  }
+}
+
 function claudeForm() {
   let channel = S.status.channels.default;
-  const topic = h("input", { class: "grow", placeholder: "Topic, e.g. Why do stars twinkle?", required: true, maxlength: 200 });
+  const topic = h("input", { placeholder: "Why do stars twinkle?", required: true, maxlength: 200 });
   const minutes = h("input", { type: "number", min: 1, max: 30, step: 0.5, value: (defaultChannel() || {}).minutes || 6, style: "width:5.5rem" });
   const pickChannel = channelSelect(channel, id => {
     channel = id;
     const c = S.status.channels.list.find(x => x.id === id);
     if (c) minutes.value = c.minutes;
   });
-  return h("form", { class: "stack", onsubmit: async e => {
+  const needsKey = S.status.keys.anthropic === false;
+  const submit = h("button", { class: "primary", type: "submit", disabled: needsKey }, "Generate script");
+  return h("form", { class: "stack", onsubmit: e => {
     e.preventDefault();
-    try {
-      const r = await api("POST", "/api/projects", { topic: topic.value, minutes: Number(minutes.value), channel });
-      location.hash = `#/p/${r.slug}`;
-    } catch (err) { toast(err.message, true); }
+    createProject({ topic: topic.value, minutes: Number(minutes.value), channel }, submit);
   } },
-    h("div", { class: "row" }, pickChannel, topic, h("label", { class: "row" }, minutes, h("span", { class: "muted small" }, "minutes")),
-      h("button", { class: "primary", type: "submit" }, "Write script")),
-    h("p", { class: "muted small" }, "Claude writes the script and fact-checks it with web searches (a few cents). Nothing is narrated or spent on ElevenLabs until you approve the script."));
+    h("div", { class: "create-fields" + (pickChannel ? " with-channel" : "") },
+      h("label", {}, h("span", {}, "Video topic"), topic),
+      h("label", {}, h("span", {}, "Length (minutes)"), minutes),
+      pickChannel ? h("label", {}, h("span", {}, "Channel"), pickChannel) : null),
+    h("div", { class: "row create-action" },
+      submit, h("p", { class: "muted small" }, "Script generation and fact-checking use Claude API credits.")),
+    needsKey ? setupNote("Add your Anthropic API key in .env to generate scripts.") : null);
 }
 
 // Rough preview of how a pasted script will be split (the server does the real split)
@@ -246,17 +295,23 @@ function manualForm() {
     "Scene 2: The Moon was much closer then, and its pull raised enormous tides.\nVisual: giant ocean waves\n\n" +
     "…or paste the whole speech as one block and it is split into scenes for you.",
     oninput: () => { stats.textContent = manualStats(text.value); } });
-  const suggest = h("input", { type: "checkbox", checked: true });
-  const check = h("input", { type: "checkbox", checked: true });
+  const submit = h("button", { class: "primary", type: "submit" }, "Create video");
+  const note = setupNote("Add an Anthropic API key to use Claude, or turn off both options to create the project locally.");
+  const updateSetup = () => {
+    const needsKey = S.status.keys.anthropic === false && (suggest.checked || check.checked);
+    note.hidden = !needsKey;
+    submit.disabled = needsKey || submit.hasAttribute("aria-busy");
+  };
+  const suggest = h("input", { type: "checkbox", checked: true, onchange: updateSetup });
+  const check = h("input", { type: "checkbox", checked: true, onchange: updateSetup });
+  updateSetup();
   let channel = S.status.channels.default;
   const pickChannel = channelSelect(channel, id => { channel = id; });
   return h("form", { class: "stack", onsubmit: async e => {
     e.preventDefault();
-    try {
-      const r = await api("POST", "/api/projects", { mode: "manual", title: title.value, script: text.value,
-        suggest: suggest.checked, factcheck: check.checked, channel });
-      location.hash = `#/p/${r.slug}`;
-    } catch (err) { toast(err.message, true); }
+    await createProject({ mode: "manual", title: title.value, script: text.value,
+      suggest: suggest.checked, factcheck: check.checked, channel }, submit);
+    updateSetup();
   } },
     pickChannel ? h("label", {}, h("span", {}, "Channel"), pickChannel) : null,
     h("label", {}, h("span", {}, "Title"), title),
@@ -268,7 +323,7 @@ function manualForm() {
       "Let Claude choose visuals for the other scenes and write the description, tags and thumbnail text (about a cent; your narration is not changed)")),
     h("label", { class: "row" }, check, h("span", { style: "margin:0" },
       "Fact-check it with web searches (a few cents). You review the findings before anything is narrated.")),
-    h("div", { class: "row" }, h("button", { class: "primary", type: "submit" }, "Create video")));
+    note, h("div", { class: "row create-action" }, submit));
 }
 
 function perfPanel(projects) {
@@ -310,18 +365,25 @@ async function refreshProjectCards() {
   const panel = perfPanel(projects);
   if (perf) perf.replaceChildren(...(panel ? [panel] : []));
   if (!projects.length) {
-    box.replaceChildren(h("p", { class: "muted" }, "No videos yet. Start one above, or from the topic queue."));
+    box.replaceChildren(h("p", { class: "library-empty muted" }, "Create a video above or start with an idea from your topic queue."));
     return;
   }
-  box.replaceChildren(...projects.map(p => h("a", { class: "card", href: `#/p/${p.slug}` },
-    h("div", { class: "thumb" }, p.thumbnail_url ? h("img", { src: p.thumbnail_url, alt: "" }) : "No thumbnail yet"),
-    h("div", { class: "body" },
-      h("div", { class: "title" }, p.title),
-      h("div", { class: "row" },
-        p.job ? h("span", { class: "chip accent" }, h("span", { class: "spinner", style: "display:inline-block;width:10px;height:10px;vertical-align:-1px;margin-right:4px" }), p.job.label)
-          : chip(STEP_LABELS[p.step] || p.step, p.step === "uploaded" ? "ok" : p.step === "review" || p.step === "voiceover" ? "warn" : "accent"),
-        p.scenes ? chip(`${p.scenes} scenes · ~${p.minutes} min`) : null),
-      h("div", { class: "muted small" }, `Updated ${ago(p.updated)}`)))));
+  box.replaceChildren(...projects.map(p => {
+    const [tab, label] = RESUME[p.step] || ["script", "Open project"];
+    const state = p.job ? p.job.label : STEP_LABELS[p.step] || p.step;
+    const tone = p.step === "uploaded" ? "ok" : ["review", "voiceover"].includes(p.step) ? "warn" : "accent";
+    return h("a", { class: "card", href: `#/p/${p.slug}/${tab}` },
+      h("div", { class: "row card-status" }, p.job ? h("span", { class: "spinner", "aria-hidden": "true" }) : null, chip(state, tone)),
+      h("div", { class: "card-summary" },
+        h("div", {},
+          h("h3", { class: "title" }, p.title),
+          p.channel ? h("div", { class: "muted small" }, p.channel.name) : null,
+          p.scenes ? h("div", { class: "muted small" }, `${p.scenes} scenes · ~${p.minutes} min`) : null),
+        p.thumbnail_url ? h("div", { class: "thumb" }, h("img", { src: p.thumbnail_url, alt: "", loading: "lazy" })) : null),
+      h("div", { class: "card-footer" },
+        h("span", { class: "card-action" }, p.job ? "View progress" : label, h("span", { "aria-hidden": "true" }, " →")),
+        h("span", { class: "muted small" }, ago(p.updated))));
+  }));
 }
 
 // ---------------------------------------------------------------- project view
@@ -394,22 +456,33 @@ async function saveDraft() {
   } catch (e) { toast(e.message, true); return false; }
 }
 
-// What is left on the ElevenLabs plan, as a sentence for cost confirmations ("" if it cannot be read)
-async function usageNote(chars) {
-  try {
-    const u = await api("GET", "/api/elevenlabs");
-    if (u.error || !u.limit) return "";
-    const resets = u.resets ? ` (resets ${new Date(u.resets * 1000).toLocaleDateString()})` : "";
-    const over = chars > u.left ? "\n\nThat is more than you have left: ElevenLabs will refuse the rest or bill extra, depending on your plan." : "";
-    return `\n\nYou have ${u.left.toLocaleString()} of ${u.limit.toLocaleString()} characters left this month${resets}.${over}`;
-  } catch (e) { return ""; }
+// Show the available allowance alongside the number of characters to narrate.
+function usageNote(usage, chars) {
+  if (!usage || usage.error || !usage.limit) return "\n\nYour remaining ElevenLabs allowance is unavailable.";
+  const resets = usage.resets ? ` (resets ${new Date(usage.resets * 1000).toLocaleDateString()})` : "";
+  const over = chars > usage.left ? "\n\nThis exceeds your remaining allowance. ElevenLabs may refuse the rest or bill extra, depending on your plan." : "";
+  return `\n\nYou have ${usage.left.toLocaleString()} of ${usage.limit.toLocaleString()} characters left this month${resets}.${over}`;
 }
 
 async function startJob(action, extra, confirmText, chars) {
-  if (confirmText && !confirm(confirmText + (chars ? await usageNote(chars) : ""))) return;
+  const slug = S.slug;
+  if (action === "voiceover" || chars) {
+    const usage = await api("GET", "/api/elevenlabs").catch(() => null);
+    if (S.view !== "project" || S.slug !== slug || !S.draft) return;
+    if (action === "voiceover") {
+      const scenes = S.draft.scenes.filter(s => audioState(s).state !== "voiced");
+      if (!scenes.length) { toast("Voiceover is up to date."); return; }
+      chars = scenes.reduce((total, s) => total + Array.from(s.narration.trim()).length, 0);
+      confirmText = `ElevenLabs will narrate ${scenes.length} ${scenes.length === 1 ? "scene" : "scenes"} (${chars.toLocaleString()} characters). Continue?`;
+    }
+    confirmText += usageNote(usage, chars);
+  }
+  if (confirmText && !confirm(confirmText)) return;
   try {
     if (S.dirty && !(await saveDraft())) return;
-    const job = await api("POST", `/api/projects/${encodeURIComponent(S.slug)}/jobs`, Object.assign({ action }, extra || {}));
+    if (S.view !== "project" || S.slug !== slug) return;
+    const job = await api("POST", `/api/projects/${encodeURIComponent(slug)}/jobs`, Object.assign({ action }, extra || {}));
+    if (S.view !== "project" || S.slug !== slug) return;
     S.project.job = job;
     watchProjectJob(job);
     renderProject();
@@ -446,37 +519,56 @@ function updateJobBanner() {
 function renderProject() {
   const p = S.project;
   if (!p) return;
+  const title = (S.draft && S.draft.title) || p.title;
   const tabs = [["script", "Script"], ["visuals", "Visuals"], ["video", "Video"], ["short", "Short"], ["log", "Log"]];
-  withKeptMedia($app, () => $app.replaceChildren(
-    h("div", { class: "row between" },
-      h("div", {}, h("h1", {}, (S.draft && S.draft.title) || p.title),
-        h("div", { class: "muted small row" }, p.topic ? `Topic: ${p.topic}` : "", p.scenes ? ` · ${p.scenes} scenes · ${p.words} words · ~${p.minutes} min` : "",
-          p.language && p.language !== "en" ? chip((S.status.languages || {})[p.language] || p.language) : null,
+  const lastJob = p.jobs?.[0];
+  const failed = !p.job && lastJob?.status === "failed";
+  withKeptMedia($app, () => $app.replaceChildren(...[
+    h("a", { class: "back-link", href: "#/" }, "← All videos"),
+    h("div", { class: "row between project-heading" },
+      h("div", {}, h("h1", {}, title),
+        p.topic && p.topic !== title ? h("p", { class: "project-topic muted small" }, "Topic · ", p.topic) : null,
+        h("div", { class: "muted small row" },
           channelSelect(p.channel.id, async id => {
             try { S.project = await api("PUT", `/api/projects/${encodeURIComponent(p.slug)}/channel`, { channel: id }); renderProject(); toast(`Channel: ${S.project.channel.name}`); }
             catch (e) { toast(e.message, true); renderProject(); }
-          }))),
+          }) || h("span", {}, p.channel.name),
+          p.scenes ? h("span", {}, `${p.scenes} scenes · ${p.words} words · ~${p.minutes} min`) : null,
+          p.language && p.language !== "en" ? chip((S.status.languages || {})[p.language] || p.language) : null)),
       p.youtube ? h("a", { class: "btn", href: p.youtube.url, target: "_blank", rel: "noopener" }, "Open on YouTube") : null),
     stepsBar(p),
     h("div", { id: "jobbanner", hidden: true }),
+    failed ? h("section", { class: "panel callout bad row between job-failure" },
+      h("div", { class: "grow" }, h("h2", {}, "Job failed"), h("div", {}, lastJob.label),
+        h("p", { class: "muted small" }, lastJob.error)),
+      S.tab !== "log" ? h("a", { class: "btn", href: `#/p/${p.slug}/log` }, "View activity") : null) : null,
     nextStep(p),
-    h("nav", { class: "tabs" }, tabs.map(([k, label]) => h("a", { href: `#/p/${p.slug}/${k}`, class: S.tab === k ? "active" : "" }, label))),
+    h("nav", { class: "tabs", "aria-label": "Project sections" }, tabs.map(([k, label]) => h("a", { href: `#/p/${p.slug}/${k}`, class: S.tab === k ? "active" : "", "aria-current": S.tab === k ? "page" : null }, label))),
     h("div", { id: "tabbody" }, S.tab === "visuals" ? visualsTab(p) : S.tab === "video" ? videoTab(p)
-      : S.tab === "short" ? shortTab(p) : S.tab === "log" ? logTab(p) : scriptTab(p))));
+      : S.tab === "short" ? shortTab(p) : S.tab === "log" ? logTab(p) : scriptTab(p)),
+  ].filter(Boolean)));
   updateJobBanner();
   if (S.dirty) showSaveBar();
 }
 
 function stepsBar(p) {
   const order = STEPS.map(s => s[0]);
-  const cur = p.step === "uploaded" ? order.length : order.indexOf(p.step);
-  return h("div", { class: "steps" }, STEPS.map(([k, label], i) =>
-    h("span", { class: "step" + (cur > i ? " done" : cur === i ? " current" : "") }, (cur > i ? "✓ " : "") + label)));
+  const cur = p.step === "uploaded" ? order.length : Math.max(0, order.indexOf(p.step));
+  return h("ol", { class: "steps", "aria-label": "Video production progress" }, STEPS.map(([k, label], i) =>
+    h("li", { class: "step" + (cur > i ? " done" : cur === i ? " current" : ""),
+      "aria-current": cur === i ? "step" : null }, (cur > i ? "✓ " : "") + label)));
 }
 
 function nextStep(p) {
   if (active(S.job) || p.job) return null;
-  const box = (cls, text, ...actions) => h("div", { class: "panel callout row between " + (cls || "") }, h("div", { class: "grow" }, text), ...actions);
+  const box = (cls, text, ...actions) => h("section", { class: "panel callout next-step row between " + cls },
+    h("div", { class: "grow" }, h("h2", {}, STEP_LABELS[p.step]), text), ...actions);
+  const keys = S.status.keys;
+  const ffmpegMissing = S.status.ffmpeg === "";
+  const voiceSetup = [
+    keys.elevenlabs === false ? "Add your ElevenLabs API key in .env." : "",
+    ffmpegMissing ? "Install FFmpeg to assemble the narration clips." : "",
+  ].filter(Boolean).join(" ");
   const failures = p.attempts && p.attempts.errors && p.attempts.errors.length
     ? h("div", { class: "muted small" }, `Last unattended run failed: ${p.attempts.errors[p.attempts.errors.length - 1]}`) : null;
   switch (p.step) {
@@ -488,31 +580,35 @@ function nextStep(p) {
             catch (e) { toast(e.message, true); }
           } }, "Try again"));
       }
-      return box("bad", h("div", {}, "The script has not been written yet (the last attempt failed or was interrupted).", failures),
-        h("button", { class: "primary", onclick: async () => {
+      return box("bad", h("div", {}, "Resume writing with the project's saved topic, length and channel.", failures,
+        keys.anthropic === false ? setupNote("Add your Anthropic API key in .env to generate scripts.") : null),
+        h("button", { class: "primary", disabled: keys.anthropic === false, onclick: async () => {
           try {
-            const r = await api("POST", "/api/projects", { topic: p.topic, minutes: 6 });
-            location.hash = `#/p/${r.slug}`; await loadProject(false);
+            await api("POST", "/api/projects", { topic: p.topic, minutes: p.target_minutes, channel: p.channel.id });
+            if (S.view === "project" && S.slug === p.slug) await loadProject(true);
           } catch (e) { toast(e.message, true); }
         } }, "Write script"));
     case "review":
-      return box("", "Review the script and the fact-check below. When you are happy with it, generate the voiceover.",
-        h("button", { class: "primary", onclick: () => startJob("voiceover", null,
-          `ElevenLabs will narrate ${p.voice_todo.length} scene(s), ${p.voice_todo_chars} characters. Continue?`, p.voice_todo_chars) },
-          `Approve and generate voiceover (${p.voice_todo_chars} characters)`));
+      if (S.tab !== "script") {
+        return box("", "Read the script and check any fact-check findings before generating narration.",
+          h("a", { class: "btn", href: `#/p/${p.slug}/script` }, "Review script"));
+      }
+      return box("", h("div", {}, "Review the script and any fact-check findings below. Confirm the character count before generating narration.",
+        voiceSetup ? setupNote(voiceSetup) : null),
+        h("button", { class: "primary", disabled: !!voiceSetup, onclick: () => startJob("voiceover") }, "Approve and generate voiceover"));
     case "voiceover":
-      return box("warn", `${p.voice_todo.length} scene(s) have new or changed narration (${p.voice_todo_chars} characters).`,
-        h("button", { class: "primary", onclick: () => startJob("voiceover", null,
-          `ElevenLabs will narrate ${p.voice_todo.length} scene(s), ${p.voice_todo_chars} characters. Continue?`, p.voice_todo_chars) },
-          `Generate voiceover (${p.voice_todo_chars} characters)`));
+      return box("warn", h("div", {}, "New or edited scenes need narration.", voiceSetup ? setupNote(voiceSetup) : null),
+        h("button", { class: "primary", disabled: !!voiceSetup, onclick: () => startJob("voiceover") }, "Generate voiceover"));
     case "visuals":
-      return box("", `${p.visuals_ready} of ${p.scenes} scenes have a visual.`,
-        h("button", { class: "primary", onclick: () => fetchVisuals(p) }, "Fetch visuals"));
+      return S.tab === "visuals" ? null : box("", `${p.visuals_ready} of ${p.scenes} scenes have a visual.`,
+        h("a", { class: "btn primary", href: `#/p/${p.slug}/visuals` }, "Review visuals"));
     case "render":
-      return box("", p.video === "missing" ? "Everything is ready to render." : "The video is out of date with your latest changes.",
-        h("button", { class: "primary", onclick: () => startJob("render") }, "Render video"));
+      return box("", h("div", {}, p.video === "missing" ? "Your scenes are ready to render." : "Render again to include your latest changes.",
+        ffmpegMissing ? setupNote("Install FFmpeg to render the video.") : null),
+        h("button", { class: "primary", disabled: ffmpegMissing, onclick: () => startJob("render") }, "Render video"));
     case "upload":
-      return box("", "The video is ready. Watch it, then upload it.", h("a", { class: "btn", href: `#/p/${p.slug}/video` }, "Watch and upload"));
+      return S.tab === "video" ? null : box("", "Watch the render, download the files or upload to YouTube.",
+        h("a", { class: "btn primary", href: `#/p/${p.slug}/video` }, "Review video"));
     default:
       return null;
   }
@@ -712,9 +808,11 @@ function visualsTab(p) {
   const missing = p.scenes - p.visuals_ready;
   return h("div", {},
     h("div", { class: "panel row between" },
-      h("div", {}, h("strong", {}, `${p.visuals_ready} of ${p.scenes} scenes have a visual. `),
-        h("span", { class: "muted small" }, providers.length ? `Stock footage from ${providers.join(" and ")}.` : "No stock footage key is set, so every scene uses NASA images.")),
-      missing ? h("button", { class: "primary", onclick: () => fetchVisuals(p) }, `Fetch ${missing} missing visual(s)`) : null),
+      h("div", {}, h("h2", {}, "Scene visuals"),
+        h("div", { class: "muted small" }, `${p.visuals_ready} of ${p.scenes} scenes have a visual. `,
+          providers.length ? `Stock footage from ${providers.join(" and ")}.` : "Search public image libraries or upload your own media.")),
+      missing ? h("button", { class: "primary", disabled: active(p.job), onclick: () => fetchVisuals(p) },
+        `Fetch ${missing} missing ${missing === 1 ? "visual" : "visuals"}`) : null),
     S.dirty ? h("div", { class: "panel callout warn" }, "You have unsaved changes. Saving happens automatically when you search for or upload a visual.") : null,
     h("div", { class: "vgrid" }, d.scenes.map((s, i) => visualCard(s, i))));
 }
@@ -955,35 +1053,50 @@ async function openPicker(i, shot) {
 
 // ---------------------------------------------------------------- video tab
 function videoTab(p) {
-  const st = S.status || { keys: {}, settings: {} };
-  const voiceText = p.voice_todo.length ? `${p.voice_todo.length} scene(s) need narration (${p.voice_todo_chars} characters)` : "Up to date";
-  const videoText = { ready: "Up to date", outdated: "Out of date with your latest changes", missing: "Not rendered yet" }[p.video];
+  if (!p.script) return h("p", { class: "muted" }, "Prepare a script to begin.");
+  const st = S.status;
+  const running = active(p.job);
+  const ffmpegMissing = st.ffmpeg === "";
+  const voiceText = p.voice_todo.length ? `${p.voice_todo.length} scenes need narration` : "Up to date";
+  const upload = uploadPanel(p, st, "video");
   return h("div", {},
-    h("div", { class: "panel" },
+    p.final_url ? h("div", { class: "video-review" }, previewPanel(p), thumbnailPanel(p)) : null,
+    p.final_url ? upload : null,
+    h("section", { class: "panel stack" },
+      h("h2", {}, "Render and sound"),
       h("table", { class: "kv" },
         h("tr", {}, h("td", {}, "Voiceover"), h("td", {}, voiceText)),
         h("tr", {}, h("td", {}, "Visuals"), h("td", {}, `${p.visuals_ready} of ${p.scenes} scenes`)),
-        h("tr", {}, h("td", {}, "Video"), h("td", {}, videoText)),
         h("tr", {}, h("td", {}, "Music"), h("td", {}, musicPicker(p))),
-        h("tr", {}, h("td", {}, "Sound"), h("td", {}, `Voice tone ${st.settings.VOICE_TONE || "soft"}, `,
-          `music level ${Math.round((st.settings.MUSIC_VOLUME || 0) * 100)}% (${Math.round(-20 * Math.log10(st.settings.MUSIC_VOLUME || 0.1))} dB below the voice)`,
-          " · ", h("a", { href: "#/settings" }, "change")))),
-      h("div", { class: "row", style: "margin-top:.75rem" },
-        h("button", { class: "primary", disabled: p.voice_todo.length > 0, onclick: () => startJob("render") },
-          p.video === "missing" ? "Render video" : "Render again"),
-        h("button", { disabled: p.voice_todo.length === p.scenes, title: "Mix the first 45 seconds with the current sound settings",
+        h("tr", {}, h("td", {}, "Sound"), h("td", {}, `Voice tone ${st.settings.VOICE_TONE || "soft"} · `,
+          `Music level ${Math.round((st.settings.MUSIC_VOLUME || 0) * 100)}% · `,
+          h("a", { href: "#/settings" }, "Sound settings")))),
+      p.step !== "render" && ffmpegMissing ? setupNote("Install FFmpeg to render the video.") : null,
+      h("div", { class: "row" },
+        p.step !== "render" ? h("button", { class: p.final_url ? "" : "primary",
+          disabled: running || ffmpegMissing || p.voice_todo.length > 0, onclick: () => startJob("render") },
+          p.final_url ? "Render again" : "Render video") : null,
+        h("button", { disabled: running || ffmpegMissing || p.voice_todo.length === p.scenes,
           onclick: () => startJob("preview", { seconds: 45 }) }, "Preview sound (45 s)"),
-        p.preview_url ? h("audio", { controls: true, src: p.preview_url, preload: "none" }) : null),
-      h("p", { class: "muted small" }, "Rendering reuses every scene that did not change, so a re-render after small edits only redoes the affected scenes, then joins and mixes.")),
-    p.final_url ? h("div", { class: "panel" },
-      media("video", { class: "player", controls: true, preload: "metadata", src: p.final_url }),
-      h("div", { class: "row", style: "margin-top:.5rem" },
-        h("a", { class: "btn small", href: p.final_url, download: `${p.slug}.mp4` }, "Download MP4"),
-        p.captions_url ? h("a", { class: "btn small", href: p.captions_url, download: `${p.slug}.srt` }, "Download captions") : null)) : null,
+        p.preview_url ? media("audio", { controls: true, src: p.preview_url, preload: "none" }) : null)),
     chaptersPanel(p),
-    thumbnailPanel(p),
-    uploadPanel(p, st, "video"),
+    p.final_url ? null : thumbnailPanel(p),
+    p.final_url ? null : upload,
     languagesPanel(p));
+}
+
+function previewPanel(p) {
+  const assets = p.scene_info.flatMap(({ asset }) => asset ? [asset, ...(asset.shots || [])].filter(Boolean) : []);
+  const credits = [...new Set(assets.map(a => a.credit).filter(Boolean))];
+  return h("section", { class: "panel stack video-preview" },
+    h("div", { class: "row between" }, h("h2", {}, "Video preview"),
+      p.video === "outdated" ? chip("Previous render", "warn") : chip("Ready", "ok")),
+    media("video", { class: "player", controls: true, playsinline: true, preload: "metadata", src: p.final_url }),
+    h("div", { class: "row" },
+      h("a", { class: "btn small", href: p.final_url, download: `${p.slug}.mp4` }, "Download MP4"),
+      p.captions_url ? h("a", { class: "btn small", href: p.captions_url, download: `${p.slug}.srt` }, "Download captions") : null),
+    credits.length ? h("details", { class: "small" }, h("summary", {}, "Credits for selected visuals"),
+      h("ul", {}, credits.map(credit => h("li", {}, credit)))) : null);
 }
 
 function clock(sec) {
@@ -1081,15 +1194,17 @@ function musicPicker(p) {
 function thumbnailPanel(p) {
   const d = S.draft;
   if (!d) return null;
-  return h("div", { class: "panel row", style: "align-items:flex-start" },
-    p.thumbnail_url ? media("img", { class: "thumbimg", src: p.thumbnail_url, alt: "Thumbnail" }) : h("div", { class: "muted" }, "The thumbnail is made when the video renders."),
-    h("div", { class: "stack grow" },
-      h("h2", {}, "Thumbnail"),
-      h("label", {}, h("span", {}, "Text"), h("input", { value: d.thumbnail_text || "", maxlength: 60, style: "width:100%",
-        oninput: e => { d.thumbnail_text = e.target.value; markDirty(); } })),
-      h("p", { class: "muted small" }, "Pick the background scene with “Use for thumbnail” on the Visuals tab."),
-      p.thumbnail_outdated ? chip("older than the script", "warn") : null,
-      h("button", { disabled: p.video === "missing", onclick: () => startJob("thumbnail") }, "Save and update thumbnail")));
+  return h("section", { class: "panel stack thumbnail-panel" },
+    h("h2", {}, "Thumbnail"),
+    p.thumbnail_url ? media("img", { class: "thumbimg", src: p.thumbnail_url, alt: "Current video thumbnail" })
+      : h("p", { class: "muted small" }, "The thumbnail is made when the video renders."),
+    p.thumbnail_outdated ? chip("Review after script changes", "warn") : null,
+    h("label", {}, h("span", {}, "Thumbnail text"), h("input", { value: d.thumbnail_text || "", maxlength: 60,
+      oninput: e => { d.thumbnail_text = e.target.value; markDirty(); } })),
+    h("div", { class: "row" },
+      h("button", { class: "small", disabled: p.video === "missing" || active(p.job),
+        onclick: () => startJob("thumbnail") }, "Save and update"),
+      h("a", { class: "small", href: `#/p/${p.slug}/visuals` }, "Choose background scene")));
 }
 
 function uploadPanel(p, st, kind) {
@@ -1102,7 +1217,7 @@ function uploadPanel(p, st, kind) {
       h("p", {}, "Uploaded ", ago(Date.parse(yt.uploaded_at) / 1000), ": ", h("a", { href: yt.url, target: "_blank", rel: "noopener" }, yt.url)),
       h("p", { class: "muted small" }, `To upload a new version, delete ${isShort ? "short/youtube.json" : "youtube.json"} from the project folder (and the old one in YouTube Studio).`));
   }
-  const privacy = h("select", {}, ["private", "unlisted", "public"].map(v => h("option", { value: v }, v)));
+  const privacy = h("select", {}, ["Private", "Unlisted", "Public"].map(label => h("option", { value: label.toLowerCase() }, label)));
   const when = h("input", { type: "datetime-local" });
   const synthetic = h("input", { type: "checkbox" });
   const warn = !st.keys.youtube_client ? "client_secret.json is missing, so uploading is not set up (see the README)."
@@ -1115,12 +1230,14 @@ function uploadPanel(p, st, kind) {
       h("label", {}, h("span", {}, "Schedule (optional, your local time)"), when),
       h("label", { class: "row" }, synthetic, h("span", { style: "margin:0" }, "Contains realistic AI-generated visuals"))),
     h("p", { class: "muted small" }, "Scheduled uploads stay private and go public at that time. Watch the result in YouTube Studio before it goes live."),
-    h("button", { class: "primary", disabled: !ready || !!warn, onclick: () => {
+    h("button", { class: "primary", disabled: !ready || !!warn || active(p.job), onclick: () => {
       const extra = { privacy: privacy.value, synthetic: synthetic.checked };
-      if (when.value) extra.publish_at = new Date(when.value).toISOString();
+      const scheduled = when.value ? new Date(when.value) : null;
+      if (scheduled) extra.publish_at = scheduled.toISOString();
+      const visibility = scheduled ? `private and publish on ${scheduled.toLocaleString()}` : privacy.value;
       startJob(isShort ? "upload_short" : "upload", extra,
-        `Upload ${isShort ? "the Short for " : ""}“${p.title}” to YouTube as ${extra.publish_at ? "private, scheduled" : privacy.value}?`);
-    } }, ready ? "Upload" : isShort ? "Make the Short first" : "Render the video first"));
+        `Upload ${isShort ? "the Short for " : ""}“${p.title}” to YouTube as ${visibility}?`);
+    } }, ready ? "Upload to YouTube" : isShort ? "Make the Short first" : "Render the video first"));
 }
 
 // ---------------------------------------------------------------- short tab
@@ -1290,7 +1407,7 @@ function renderSettings(voiced) {
     try { S.status = await api("PUT", "/api/settings", vals); toast("Settings saved to .env"); return true; }
     catch (e) { toast(e.message, true); return false; }
   };
-  $app.replaceChildren(
+  $app.replaceChildren(...[
     h("h1", {}, "Settings"),
     st.problems.length ? h("div", { class: "panel callout bad" }, h("strong", {}, "Problems: "), st.problems.join("; ")) : null,
     channelsPanel(voiced),
@@ -1356,7 +1473,8 @@ function renderSettings(voiced) {
           vals.CAPTION_LANGUAGES = [...set];
         } }), h("span", { style: "margin:0" }, name))))),
     h("div", { class: "row" }, h("button", { class: "primary", onclick: async () => { if (await save()) renderSettings(voiced); } }, "Save settings")),
-    statusPanel(st));
+    statusPanel(st),
+  ].filter(Boolean));
 }
 
 // Channels (channels.json): what each channel is about and how it sounds. Saved separately from .env.
@@ -1504,7 +1622,7 @@ function usageCell() {
 
 function statusPanel(st) {
   const yes = ok => (ok ? chip("set", "ok") : chip("missing", "bad"));
-  return h("div", { class: "panel", style: "margin-top:1rem" }, h("h2", {}, "Setup"),
+  return h("div", { class: "panel setup-panel", id: "setup" }, h("h2", {}, "Setup"),
     h("table", { class: "kv" },
       h("tr", {}, h("td", {}, "Claude API key"), h("td", {}, yes(st.keys.anthropic))),
       h("tr", {}, h("td", {}, "ElevenLabs key and voice"), h("td", {}, yes(st.keys.elevenlabs && st.keys.voice_id))),

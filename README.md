@@ -1,6 +1,6 @@
-# Faceless science video pipeline
+# MyVideoGen
 
-Turns a topic like "Why is Mars red?" into a finished, captioned 1080p YouTube video and uploads it (private by default, so you approve it before it goes public).
+Turn a topic or your own script into a narrated, captioned 1080p video for a faceless channel. Download the video or upload it to YouTube as private for review. Science & space is the built-in channel, and you can create profiles for other subjects.
 
 **How it works**
 
@@ -102,13 +102,15 @@ For reviewing and re-working videos, a local web interface is easier than editin
 .venv/bin/python webui.py
 ```
 
-Then open http://localhost:8765. From WSL, open it in your normal Windows browser. It only accepts connections from this computer. Stop it with Ctrl+C.
+Then open http://localhost:8765. From WSL, use your Windows browser. The app listens on this computer. Stop it with Ctrl+C.
 
-- **Videos:** start a video from a topic (**Claude writes the script**), or paste your own narration (**I have the script**) with the same scene and `Visual:` rules as `--script-file`; you choose whether Claude picks visuals and whether it is fact-checked. See where every video stands. Once videos are uploaded, a table shows each one's views, watch time, average view duration and likes (plus its Short's views), so you can see which topics work. Click **Refresh statistics** to update it.
+Start from a topic or paste a script, then follow the current stage on the project page. For a local export, open **Video** after rendering and download the MP4 and captions. Connect YouTube when you are ready to upload.
+
+- **Videos:** start a video from a topic (**Start with a topic**), or paste your own narration (**Paste a script**) with the same scene and `Visual:` rules as `--script-file`; you choose whether Claude picks visuals and whether it is fact-checked. Each project card shows its current stage and links to the section where you can continue. Once videos are uploaded, a table shows each one's views, watch time, average view duration and likes (plus its Short's views), so you can see which topics work. Click **Refresh statistics** to update it.
 - **Script:** edit the title, description, tags and each scene's narration and visual search. Apply the fact-checker's fixes with one click, and move, add, delete, split (✂ at the text cursor) or join scenes. Narration clips and visuals follow their scene when you reorder, so nothing is narrated twice. Each scene shows whether its narration clip is current or will be regenerated, with its character count.
 - **On-screen text and charts:** each scene can show a short callout (its key fact, such as "4 cm a year") that pops up at a chosen word, burned into that scene only. **Suggest on-screen text and charts** on the Script tab lets Claude pick them and propose bar charts where the narration compares amounts; you can edit both, and **Use chart as visual** turns a chart into the scene's picture. `CALLOUTS` (Settings) switches the callouts off.
 - **Visuals:** see every scene's image or clip. **Choose…** opens a grid of search results from Pexels, Pixabay or NASA with preview images (video clips play when you hover), so you can compare a dozen options, change the search words, and pick one. Only the one you pick is downloaded. **Next result** swaps in the next search result without looking, and you can upload your own image or video. Claude can act as picture editor: it looks at the previews and marks the result that best fits the narration (**Ask Claude to pick**, or automatically on every search with `AUTO_PICK=rank`). With `AUTO_PICK=auto`, automatic fetches and **Next result** use Claude's pick too. Pick the thumbnail background here too.
-- **Video:** render, watch, choose this video's music track, preview the sound, edit the chapters, update the thumbnail, and upload to YouTube with privacy and schedule options. Chapters are suggested by Claude when the video renders (`AUTO_CHAPTERS`) and added to the description as timestamps, as long as they meet YouTube's rules (at least 3, the first at 0:00, each at least 10 seconds).
+- **Video:** watch the latest render with its thumbnail, download the MP4 and captions, and review credits for selected visuals. Adjust music, sound, chapters and thumbnail text, then upload to YouTube with privacy and schedule options. Chapters are suggested by Claude when the video renders (`AUTO_CHAPTERS`) and added to the description as timestamps, as long as they meet YouTube's rules (at least 3, the first at 0:00, each at least 10 seconds).
 - **Other languages (Video tab):** with caption languages chosen in Settings (`CAPTION_LANGUAGES`), uploads get translated captions, titles and descriptions, so viewers can watch with subtitles and find the video in their language; already-uploaded videos can get them with one click. **Make this version** creates a dubbed copy in another language: same visuals and music, a translated script to review, then its own voiceover (ElevenLabs characters, as for any video) and upload in that language.
 - **Short:** make a vertical YouTube Short from a run of scenes (by default the opening scenes, up to about a minute), with large captions and the title at the top, then upload it. It reuses the narration and visuals, so it costs nothing extra; its description links to the full video if that is uploaded first.
 - **Topic queue:** reorder `topics.txt`, start a video from any topic, and send failed topics back to the queue. **Suggest topics** asks Claude for new ideas based on what the channel covers, how its uploaded videos performed and what is already queued.
@@ -116,7 +118,7 @@ Then open http://localhost:8765. From WSL, open it in your normal Windows browse
 - **Channels (Settings):** each video belongs to a channel: what it is about, its writing voice, accuracy rules and preferred sources, tips for visuals, YouTube category, narration language, its own ElevenLabs voice and music, and a default length. The script writer, fact-checker and visual planner follow it, so the same tool can make history, nature or finance videos, or serve several YouTube channels. The built-in "Science & space" channel is used until you add others; channels are saved in `channels.json`. On the command line, pick one with `--channel <id>`.
 - **Settings:** default music (one track, or a different track per video), the music library (listen to tracks, add new ones), music level, ducking, voice tone and ElevenLabs voice settings, with a 45-second preview mixed from a real video. It also shows how many ElevenLabs characters you have left this month. Settings are saved to `.env`, so the command line uses them too.
 
-Anything that spends money asks first and shows the ElevenLabs character count next to what is left on your plan. Jobs run one at a time, and their logs are kept in each project's `activity.log`. The web interface and the command line work on the same project folders, so you can mix them.
+Script generation uses Claude API credits. Before voicing, review the ElevenLabs character count and remaining allowance when available. The AI visual picker shows configured generation estimates. Jobs run one at a time and write to the project's `activity.log`. The project page surfaces the latest failed web job with a link to its activity. The web interface and the command line work on the same project folders, so you can mix them.
 
 ## 5. Automate
 
@@ -132,7 +134,7 @@ PATH=/usr/local/bin:/usr/bin:/bin
 
 A run that fails keeps its topic at the top of the queue and resumes next time. After `MAX_ATTEMPTS` failed runs (default 3) the topic is moved to `topics_failed.txt` with the error, so one bad topic cannot block the queue. Unattended runs also check the YouTube login before generating anything; if it has expired, the run stops with a message instead of spending money on narration.
 
-In unattended mode, videos still upload as **private**. Watch each one in YouTube Studio before making it public. This review step is what keeps the channel on the right side of YouTube's "inauthentic content" policy, and it catches the occasional science error or mismatched visual.
+In unattended mode, videos still upload as **private**. Watch each one in YouTube Studio before making it public. Use the review to check the narration, visual fit, rights and credits before publication.
 
 ## 6. Tests
 

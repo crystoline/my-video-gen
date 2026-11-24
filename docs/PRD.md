@@ -4,13 +4,13 @@ Last updated: 2026-11-24
 
 ## Overview
 
-MyVideoGen turns a topic, or a script you wrote, into a narrated, captioned 1080p YouTube video and uploads it as private for you to approve. It is built for one creator running one or more faceless explainer channels, and it pauses only where human judgement matters: approving the script, choosing visuals and making the video public.
+MyVideoGen helps a solo creator turn a topic or their own script into a narrated, captioned faceless video. The creator reviews the script, can refine visuals scene by scene, and gets a 1080p MP4, captions and a thumbnail. They can download the result or upload to YouTube with private as the default.
 
 **Problem.** A faceless explainer normally means separate tools for research, writing, voice recording, footage search, editing, captions, thumbnails and upload. Each step costs time, and the riskiest ones (factual errors, unlicensed footage, AI-generated filler) can get a channel penalised.
 
 **What it does.** Claude writes the script and a shot list, a second Claude pass fact-checks it against web sources, ElevenLabs narrates it, licensed stock, archive or AI visuals fill each scene, FFmpeg renders it, and the YouTube APIs upload it and report how it performs.
 
-**Status.** A working single-user tool with a command line (`pipeline.py`, 3,443 lines) and a local web interface (`webui.py` plus `webui/`). The `improvements` branch holds 16 commits and 105 automated tests that run against fakes, so they cost nothing.
+**Status.** The local browser studio and command line share project folders and the same production pipeline. The main usability gaps are provider setup, understanding how to recover after a failure, and seeing what will be uploaded together.
 
 ## Goals and non-goals
 
@@ -18,11 +18,11 @@ The product optimises for publishable, accurate videos at a low cost per video, 
 
 **Goals**
 
-1. **Topic to upload-ready video in one run.** One command or one click produces script, narration, visuals, render, captions, chapters and thumbnail. A failed run resumes where it stopped.
-2. **Accuracy before narration.** Every script is fact-checked against web sources, and the person reviews the issues before any narration is paid for.
-3. **A human in the loop where it counts.** Uploads are private or scheduled by default, which keeps the channel within YouTube's inauthentic-content policy.
-4. **No surprise spending.** Anything that costs money asks first and shows its price: ElevenLabs characters against the monthly allowance, fal.ai price per image or clip.
-5. **Rights-safe visuals.** Only licences that allow monetised use are offered, and every source is credited in the description.
+1. **Topic to export in one workspace.** Guide the creator through script, narration, visuals and final review. Reuse completed work when an interrupted stage is retried.
+2. **Accuracy before narration.** Fact-check topic-generated scripts by default and offer fact-checking for pasted narration. Let the creator inspect findings, verify claims and edit scenes before voicing them.
+3. **A human in the loop where it counts.** Uploads default to private so the creator can review the result before publication.
+4. **Predictable spending.** Before a paid action, show what will be generated, the estimated spend or provider units, and how much work can be reused.
+5. **Visual provenance.** Prefer sources that permit commercial use, keep attribution with each visual, and support review of source, licence and synthetic-media disclosure.
 6. **Cheap iteration.** Editing a scene regenerates only that scene's narration and render; music and voice-tone changes re-mix without re-rendering.
 7. **One tool, many channels.** Each channel carries its own topic area, writing voice, accuracy rules, voice, music and language.
 8. **Learn from results.** Views, watch time and per-scene audience retention feed back into topic suggestions.
@@ -32,33 +32,41 @@ The product optimises for publishable, accurate videos at a low cost per video, 
 - Hosting for several users or teams. The web interface runs locally and answers only on localhost today; hosting for a team or a single remote user is on the roadmap.
 - Publishing to public without review. Unattended runs still upload as private.
 - Presenter, avatar or talking-head video. Videos are narration over visuals.
-- Platforms other than YouTube for full-length videos. Shorts will also go to TikTok and Instagram Reels (see Roadmap).
+- Full-length publishing outside YouTube. Cross-platform Short publishing is a later priority.
 - A full editing timeline. Editing works at the level of scenes and shots.
 
 ## Target users and use cases
 
-The primary user is a solo creator who runs faceless educational channels and is comfortable with API keys, a terminal and a Google Cloud project. The same person also acts as reviewer, editor and channel manager.
+The primary user is a solo creator running faceless explainer channels who wants to work in a browser after initial setup. The creator also reviews, edits and manages the channel. Power users can batch topics and resume projects from the command line.
 
 | Use case | Entry point | Where the person steps in |
 | --- | --- | --- |
-| Topic to video, Claude writes the script | `pipeline.py "Why is Mars red?"` or Web: Claude writes the script | Reads `review.md`, applies or ignores fact-check fixes, approves |
-| Own script to video | `--script-file speech.txt --title …` or Web: I have the script | Words are never changed; reviews fact-check notes and visuals |
+| Topic to video, Claude writes the script | `pipeline.py "Why is Mars red?"` or Web: Start with a topic | Reads `review.md`, applies or ignores fact-check fixes, approves |
+| Own script to video | `--script-file speech.txt --title …` or Web: Paste a script | Starts with their original narration and reviews optional fact-check notes and visuals |
 | Scheduled batch from a topic queue | cron or Task Scheduler with `--topics-file topics.txt --yes` | Watches each private upload in YouTube Studio before making it public |
 | Rework a video | Web: Script, Visuals and Video tabs | Edits scenes, swaps visuals, re-renders only what changed |
 | Repurpose a video | Web: Short tab, Other languages | Approves the Short's scene range or the translated script before voicing |
 | Plan the next topics | Web: statistics, Where viewers leave, Suggest topics | Picks which ideas go into the queue |
 
-## Feature scope
+## Creator workflow and priorities
 
-One run takes a video through nine steps; the person decides at two of them, and can step in at any other from the web interface.
+**Start → Review script → Generate voiceover → Review visuals → Render → Review and export.** The Videos page is the entry point for new and returning projects. Each project shows the current stage and the task that advances it. The creator can finish and download a video without connecting YouTube. Shorts and dubbed versions extend a finished workflow.
+
+| Priority | Requirement | Acceptance criteria | Status |
+| --- | --- | --- | --- |
+| P0 | Start and resume from Videos | Create from a labeled topic or pasted-script form. Switching modes preserves entries while the page is open. Project cards show the stage and open its relevant section. | Shipped |
+| P0 | See setup and cost at the point of use | Give stage-specific fixes for missing prerequisites. Check a channel's effective voice and upload credentials before enqueuing those stages. Show usage or estimated spend for every paid action, including optional work triggered by another stage. | Partial. The browser shows selected missing prerequisites and confirms narration characters for the current draft. Credential validation and comprehensive estimates remain. |
+| P0 | Recover a failed stage | Show the failed stage, what to fix and a retry action when retrying is safe. Preserve the original project inputs and reuse completed outputs. Keep the failure visible after a restart. | Partial. The project shows the latest failed web job while the server retains it and links to the log. Script retries reuse the saved inputs. Persistent failure state and stage-specific recovery remain. |
+| P0 | Review and export the finished video | Open the latest render alongside the thumbnail, downloads and visual credits. Flag render and thumbnail staleness after changes to scene order, overlays, media or mix settings. Keep local export available without an upload connection. For upload, confirm the authenticated channel, privacy, schedule and disclosure. | Partial. Video shows the preview, MP4 and caption downloads, thumbnail and selected visual credits. Upload defaults to private. Authenticated channel and disclosure still need clearer confirmation. |
+| P1 | Build a preview after script approval | Offer one browser action to generate narration, find missing visuals and render a local MP4. Show the estimated usage up front, report the current stage, and resume a failed stage with completed outputs reused. | Planned. The CLI can run the whole build today. |
+| P1 | Review visuals quickly | Show missing, fallback and creator-selected shots by scene with preview, source and licence. Fetch missing shots while preserving creator selections. | Partial. The scene picker supports preview and replacement, with extra shots and credits. A single view of visual quality and provenance remains. |
+| P1 | Reuse a channel workflow | Apply the channel's length, voice, language and music defaults on creation. Add reusable visual and output preferences when repeated overrides show a need. | Partial. Several channel defaults ship today. |
 
 ![Video pipeline: 9 steps, 2 human checkpoints](images/pipeline.png)
 
-Editing a scene later re-voices and re-renders only that scene, and topics suggested from results feed the next run. Each capability, with the setting that controls it, is listed under Functional requirements.
-
 ## Functional requirements
 
-All 32 requirements below are shipped on the `improvements` branch; each names the setting that controls it, where there is one.
+FR-1 through FR-32 describe existing pipeline capabilities.
 
 ### Script
 
@@ -79,7 +87,7 @@ All 32 requirements below are shipped on the `improvements` branch; each names t
 ### Visuals
 
 - **FR-11** Search visual providers in a configurable order: Pexels, Pixabay, Unsplash, Wikimedia Commons, Openverse, Smithsonian, NASA.
-- **FR-12** Offer only public-domain, CC0 and CC BY files (CC BY-SA when `ALLOW_SHARE_ALIKE` is on) and credit every one in the description.
+- **FR-12** Filter archive results by licence, including public domain, CC0 and CC BY. Offer CC BY-SA when `ALLOW_SHARE_ALIKE` is on. Generate description credits from the selected assets.
 - **FR-13** Show a picker of about a dozen results with previews; download only the one chosen. Support next result, upload your own image or clip, and reject a result.
 - **FR-14** Let Claude rank up to 12 previews against the narration (`AUTO_PICK`: off, rank in the picker, or auto for every fetch).
 - **FR-15** Generate AI images or clips through fal.ai (`AI_VISUALS`), show the price first, keep results in the project's `ai` folder, and mark the upload as synthetic media.
@@ -112,20 +120,20 @@ All 32 requirements below are shipped on the `improvements` branch; each names t
 
 ## Non-functional requirements
 
-The tool must never lose work, never spend money silently, and never expose the person's keys or channel to other sites.
+Preserve project work across failures, make paid usage visible and keep credentials local.
 
 | Area | Requirement | How it is met today |
 | --- | --- | --- |
-| Resumability | A failed or stopped run continues where it stopped | All state lives in the project folder; each step skips work whose output already exists |
-| Cost control | No paid call without a visible price | ElevenLabs character count shown against the monthly allowance; fal.ai price shown per generation; fact-check searches capped; unattended runs check the YouTube login before paying for narration |
+| Resumability | A retry reuses current work | Project files hold the script and outputs. Voiceover, visuals and render reuse scene artifacts when current. |
+| Cost control | Explain paid usage before starting work | Voiceover shows character counts and available allowance. The AI picker shows configured generation estimates. Automatic Claude work and project-wide totals need coverage. |
 | Reliability | Transient API errors do not fail a run | Automatic retries on rate limits and server errors for ElevenLabs, Pexels, Pixabay and NASA |
-| Fail fast | Bad setup stops before anything is spent | Preflight checks FFmpeg, required keys, and settings out of range (music path, volume, voice values, providers, languages) |
+| Setup | Identify missing dependencies before the affected stage | The CLI has preflight checks. The browser surfaces missing Anthropic and ElevenLabs keys, FFmpeg and YouTube setup in the affected views. |
 | Render speed | Small edits re-render in seconds | Scenes render in parallel (a quarter of CPU cores, 1 to 4); keyframes at fade points let the join copy scenes and encode only the 0.5 s fades |
 | Security | Only the local person can drive the web interface | Binds to 127.0.0.1; rejects any other Host header (DNS rebinding); every change needs an `X-Requested-By` header (cross-site requests); keys and tokens are git-ignored |
-| Compliance | Videos stay within YouTube and licence rules | Private by default, monetisation-safe licences only, automatic credits, synthetic-media disclosure when AI visuals are used |
+| Publication review | Support review of privacy, rights, credits and disclosure | Private by default, licence filters on archive searches, credits generated from asset metadata and synthetic-media disclosure for AI visuals. |
 | Concurrency | No two jobs corrupt one project | The web interface runs one job at a time and refuses a new job on a busy project |
 | Observability | Every run can be traced afterwards | Each project keeps an `activity.log`; the web interface shows live job logs |
-| Testability | The suite costs nothing to run | 105 tests replace Claude, ElevenLabs, stock search and YouTube with fakes; FFmpeg tests skip when it is missing; a full run takes 1–2 minutes |
+| Testability | The suite costs nothing to run | Tests replace Claude, ElevenLabs, stock search and YouTube with fakes; FFmpeg tests skip when it is missing; a full run takes 1–2 minutes |
 | Portability | Runs on the creator's own machine | Python 3.10+, FFmpeg 4.3+ for cross-fades (older versions fall back to hard cuts); Linux, macOS, Windows and WSL |
 
 ## System architecture
@@ -138,12 +146,12 @@ The web interface adds a job queue, the visual picker and the editors; everythin
 
 | Service | Used for | Key needed | Cost |
 | --- | --- | --- | --- |
-| Anthropic Claude | Script (`claude-sonnet-5-5`), fact-check with web search (`claude-opus-5-5`), visual ranking, chapters, callouts, translations, topic ideas | Yes | A few cents per script and check, about 1 cent per web search |
+| Anthropic Claude | Script, fact-check with web search, visual ranking, chapters, callouts, translations, topic ideas | Yes | Model and search usage. Model selection and search limits are configurable. |
 | ElevenLabs | Narration with word timings (`eleven_multilingual_v2`), remaining characters | Yes | Main cost: about 5,000–6,000 characters per 6-minute video |
 | Pexels, Pixabay | Stock video and photos | Yes (free) | Free |
 | Unsplash, Smithsonian Open Access | Photos and museum images | Yes (free) | Free |
 | Wikimedia Commons, Openverse, NASA Image Library | Archive images and footage | No | Free |
-| fal.ai | AI images (`fal-ai/flux/dev`) and clips (Kling 2.5 Turbo Pro) | Yes | Default prices $0.025 per image, $0.35 per 5-second clip |
+| fal.ai | Optional AI images and clips | Yes | Per-generation estimates are configurable. |
 | YouTube Data API v3 | Upload, captions, thumbnails, views and likes | OAuth client | Free within the daily quota |
 | YouTube Analytics API | Watch time, average view duration, audience retention | OAuth client | Free; data lags 1–2 days |
 | FFmpeg (local) | Render, join, mix, loudness | No | Free |
@@ -195,20 +203,17 @@ Setup takes three keys at minimum (Anthropic, ElevenLabs key and voice ID) plus 
 
 ## Success metrics
 
-Five of the eight metrics are already measured by the product; operator time, total cost per video and post-publish corrections are not yet tracked. No numeric targets have been set.
+The primary measure is **active creator minutes to a reviewable MP4**, tracked separately from generation and render time. Baseline five workflows before setting time and cost targets: starting with a topic, pasting a script, resuming an existing project, recovering from a failed stage and exporting with YouTube disconnected. In a configured workspace, the creator should find the next task and finish each workflow without consulting terminal commands.
 
-| Metric | Why it matters | Measured today |
+| Metric | What to record | Available today |
 | --- | --- | --- |
-| Videos published per week | Throughput of the channel | Yes: `topics_done.txt` and each project's `youtube.json` |
-| Unattended success rate | Whether the queue runs without babysitting | Yes: `topics_done.txt` against `topics_failed.txt` |
-| Average view duration and watch time | The main signal YouTube rewards | Yes: YouTube Analytics in the web interface |
-| Retention at the weakest scene | Where scripts or visuals lose viewers | Yes: Where viewers leave, per scene |
-| Views per video and per Short | Which topics and formats work | Yes: statistics table |
-| Operator minutes per video | The time the tool is meant to save | No |
-| Cost per video | ElevenLabs, Claude, fal.ai and search spend together | Partly: ElevenLabs characters only |
-| Factual corrections after publishing | Whether the fact-check is good enough | No: only pre-publish issues in `factcheck.json` |
-
-Open question: what targets should these carry, for example a weekly publishing rate and a maximum cost per video?
+| First local export completion | Successful MP4 exports and where people stop | Local render artifacts. |
+| Active creator minutes and waiting time | Time entering, reviewing or editing inputs versus time waiting for jobs | Job timestamps within the server session and activity logs. |
+| Recovery and reuse | Failed stages that reach completion after a retry, plus reused assets and repeat provider calls | Job and activity logs. |
+| Cost per video | Claude model and search usage, ElevenLabs characters and fal.ai generations | Character counts and some generation estimates. |
+| Upload throughput | Full videos and Shorts uploaded per week | Upload records. Public publication is a separate measure. |
+| Queue completion | Successful and terminally failed topics | Done and failed topic files for unattended runs. |
+| Audience and quality | Views, watch time, retention and post-publication corrections | YouTube statistics and scene retention. |
 
 ## Risks, open questions and roadmap
 
@@ -222,15 +227,14 @@ The largest risks sit outside the code: YouTube policy and API access, and the s
 | Stock providers shrink | Fewer or weaker visuals | Pexels paused new API keys in 2026 and Pixabay serves stills at most 1280 px wide; seven providers plus AI visuals spread the risk |
 | YouTube API access breaks | Uploads fail or stay private | Preflight login check; unverified projects stay private until the compliance audit; Testing-mode logins expire about every 7 days |
 | Narration cost grows with length | Budget overrun | A 6-minute video is about 5,000–6,000 ElevenLabs characters, shown before committing; only changed scenes are re-voiced |
-| Three large files carry the product | Slower, riskier changes | `pipeline.py` 3,443 lines, `webui.py` 1,524, `webui/app.js` 1,522; covered by 105 tests; a split into modules is planned |
+| Pipeline and UI responsibilities are concentrated in large files | Slower iteration on the creator workflow | Existing automated coverage. Separate script, audio, visual, rendering and publishing modules as those areas change. |
 
 **Open questions**
 
-- [ ] Should Shorts also go to other platforms, such as TikTok or Instagram Reels? Answer: yes
-- [ ] When should the Google Cloud project go through the YouTube API compliance audit, so approved videos can be published straight from the tool?
-- [ ] Should `pipeline.py` be split into modules (script, voice, visuals, render, YouTube) before the next round of features? Answer: yes
+- When should the Google Cloud project go through the YouTube API compliance audit?
+- What should the first-run time and cost targets be after measuring the baseline?
 
-**Roadmap**
+### Later roadmap
 
 From the README's ideas for later:
 

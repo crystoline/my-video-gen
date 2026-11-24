@@ -90,11 +90,15 @@ def worker() -> None:
         record_job(job)
         _current.job = job
         status = "failed"
+        folder = pl.PROJECTS_DIR / job.project if job.project else None
         try:
-            job.fn(**job.params)
+            with pl.charged_to(folder, job.id):
+                job.fn(**job.params)
+            log_spend(job, folder)
             pl.log(f"Finished: {job.label}")
             status = "done"
         except (Exception, SystemExit) as e:
+            log_spend(job, folder)
             job.error = str(e) or type(e).__name__
             job.lines.append(f"[{datetime.now():%H:%M:%S}] FAILED: {job.error}")
             traceback.print_exc()
@@ -104,6 +108,16 @@ def worker() -> None:
             _write_activity(job, status)
             record_job(job, status)
             job.status = status   # last, so anyone who sees the job finished also finds it in the project files
+
+
+def log_spend(job: Job, folder: Path | None) -> None:
+    """Add what the job's paid calls cost to its log (nothing when it spent nothing)."""
+    try:
+        text = pl.describe_costs(pl.cost_summary([e for e in pl.load_costs(folder) if e.get("job") == job.id]))
+    except Exception as e:   # the job's own outcome matters more than its cost line
+        text = f"not known ({type(e).__name__})"
+    if text:
+        pl.log(f"Spent on this job: {text}")
 
 
 def _write_activity(job: Job, status: str) -> None:
@@ -344,6 +358,17 @@ def timeline_for(p: Path, script: dict) -> list[dict]:
     return pl.estimated_timeline(script)
 
 
+def spend(entries: list[dict], detail: bool = False) -> dict:
+    """What these recorded calls cost, for the browser: totals, one line, and (in detail) a row per kind of call."""
+    summary = pl.cost_summary(entries)
+    out = {"usd": round(summary["usd"], 2), "characters": summary["characters"], "calls": summary["calls"],
+           "elevenlabs_priced": summary["elevenlabs_priced"], "text": pl.describe_costs(summary)}
+    if detail:
+        out["tasks"] = [{k: t[k] for k in ("service", "label", "calls", "usd", "characters", "searches", "unpriced")}
+                        for t in summary["tasks"]]
+    return out
+
+
 def project_state(slug: str, detail: bool = False) -> dict:
     p = pl.PROJECTS_DIR / slug
     script = load_script(p)
@@ -407,10 +432,11 @@ def project_state(slug: str, detail: bool = False) -> dict:
         "youtube": youtube,
         "short_youtube": pl.load_json(short_yt) if short_yt.exists() else None,
         "stats": pl.load_json(stats_path) if stats_path.exists() else None,
-        "updated": max([mtime(f) for f in p.iterdir() if f.name not in ("stats.json", HISTORY_FILE)] + [mtime(p)])
-        if p.exists() else 0,
+        "updated": max([mtime(f) for f in p.iterdir() if f.name not in ("stats.json", HISTORY_FILE, pl.COSTS_FILE)]
+                       + [mtime(p)]) if p.exists() else 0,
         "job": job.to_dict() if job else None,
         "failure": open_failure(slug, script),
+        "costs": spend(pl.load_costs(p), detail),
     }
     if not detail:
         return state
@@ -986,6 +1012,12 @@ def api_projects():
     return jsonify(list_projects())
 
 
+@app.get("/api/costs")
+def api_costs():
+    """What has been spent on all videos together, and on calls made outside a video (topic ideas)."""
+    return jsonify({"videos": spend(pl.all_costs(outside=False)), "outside": spend(pl.load_costs(None))})
+
+
 @app.post("/api/projects")
 def api_create_project():
     data = body()
@@ -1159,8 +1191,21 @@ def setup_problems(p: Path, action: str) -> list[str]:
 # Estimates: the paid work a job will do, including work it triggers on the way (AI images for scenes set
 # to AI-generated, Claude's picks, chapters at render, translations at upload), shown before it starts.
 # ----------------------------------------------------------------------------
-# Rough Claude costs in USD per call; the real amount depends on the model and the length of the text
-CLAUDE_COST = {"write": 0.03, "factcheck": 0.04, "search": 0.01, "small": 0.01, "pick": 0.01}
+# Rough Claude costs in USD per call, used until calls of that kind are recorded with the model now set; then
+# the average of the latest recorded ones is used (costs.json, see videogen/costs.py)
+CLAUDE_COST = {"write": 0.03, "plan": 0.01, "research": 0.03, "search": 0.01, "factcheck": 0.01, "pick": 0.01,
+               "chapters": 0.01, "extras": 0.01, "translate": 0.01}
+
+
+def claude_cost(task: str, recorded: list[dict], searches: int = 0) -> float:
+    """One Claude call of this kind: the average of the latest recorded ones with the model now set, else the guess
+    (plus its web searches)."""
+    measured = pl.measured_cost(task, pl.task_model(task), recorded)
+    return measured if measured is not None else CLAUDE_COST[task] + searches * CLAUDE_COST["search"]
+
+
+def narration_usd(chars: int) -> float | None:
+    return chars / 1000 * pl.ELEVENLABS_COST_PER_1K if pl.ELEVENLABS_COST_PER_1K > 0 else None
 
 
 def _cost(service: str, what: str, usd: float | None = None, chars: int = 0) -> dict:
@@ -1171,7 +1216,7 @@ def _count(n: int, word: str, plural: str | None = None) -> str:
     return f"{n} {word if n == 1 else plural or word + 's'}"
 
 
-def visual_costs(script: dict, scenes: list[int], shots: int = 0) -> list[dict]:
+def visual_costs(script: dict, scenes: list[int], recorded: list[dict], shots: int = 0) -> list[dict]:
     """Fetching visuals for these scenes (plus `shots` extra shots): AI images and Claude's picks."""
     ai = [i for i in scenes if (script["scenes"][i].get("visual") or {}).get("source") == "ai"] \
         if pl.ai_enabled() else []
@@ -1182,7 +1227,7 @@ def visual_costs(script: dict, scenes: list[int], shots: int = 0) -> list[dict]:
     searched = len(scenes) - len(ai) + shots
     if searched and pl.AUTO_PICK == "auto" and os.getenv("ANTHROPIC_API_KEY"):
         out.append(_cost("Claude", f"picks {_count(searched, 'visual')} from search previews",
-                         searched * CLAUDE_COST["pick"]))
+                         searched * claude_cost("pick", recorded)))
     return out
 
 
@@ -1219,23 +1264,25 @@ def estimate_costs(p: Path, script: dict, action: str, data: dict) -> list[dict]
     n = len(scenes)
     claude = bool(os.getenv("ANTHROPIC_API_KEY"))
     scene = data.get("scene")
+    recorded = pl.all_costs()
     items = []
     if action in ("voiceover", "build"):
         todo = pl.voiceover_todo(p, script)
         if todo:
-            items.append(_cost("ElevenLabs", f"narrate {_count(len(todo), 'scene')}",
-                               chars=sum(len(scenes[i]["narration"].strip()) for i in todo)))
+            chars = sum(len(scenes[i]["narration"].strip()) for i in todo)
+            items.append(_cost("ElevenLabs", f"narrate {_count(len(todo), 'scene')}", narration_usd(chars), chars))
     elif action == "revoice":
-        items.append(_cost("ElevenLabs", f"narrate scene {scene + 1} again", chars=len(scenes[scene]["narration"].strip())))
+        chars = len(scenes[scene]["narration"].strip())
+        items.append(_cost("ElevenLabs", f"narrate scene {scene + 1} again", narration_usd(chars), chars))
     if action in ("visuals", "render", "build"):
         manifest = pl.load_manifest(p)
         missing = [i for i in range(n) if not (i < len(manifest) and manifest[i]
                                                and Path(manifest[i]["path"]).exists())]
-        items += visual_costs(script, missing, missing_shots(p, script, manifest) if action != "visuals" else 0)
+        items += visual_costs(script, missing, recorded, missing_shots(p, script, manifest) if action != "visuals" else 0)
     if action in ("render", "build") and pl.AUTO_CHAPTERS and claude and not script.get("chapters"):
-        items.append(_cost("Claude", "suggest chapters for the description", CLAUDE_COST["small"]))
+        items.append(_cost("Claude", "suggest chapters for the description", claude_cost("chapters", recorded)))
     if action == "find_visual":
-        items += visual_costs(script, [scene])
+        items += visual_costs(script, [scene], recorded)
     elif action == "generate_visual":
         video = data.get("kind") == "video"
         count = 1 if video else min(max(int(data.get("count") or 1), 1), 4)
@@ -1243,32 +1290,39 @@ def estimate_costs(p: Path, script: dict, action: str, data: dict) -> list[dict]
                            pl.AI_VIDEO_COST if video else count * pl.AI_IMAGE_COST))
     elif action in ("factcheck", "rewrite"):
         if action == "rewrite":
-            items.append(_cost("Claude", "write a new script", CLAUDE_COST["write"]))
+            items.append(_cost("Claude", "write a new script", claude_cost("write", recorded)))
         searches = pl.FACTCHECK_SEARCHES
         items.append(_cost("Claude", f"fact-check the script with up to {_count(searches, 'web search', 'web searches')}"
-                           if searches else "fact-check the script", CLAUDE_COST["factcheck"] + searches * CLAUDE_COST["search"]))
+                           if searches else "fact-check the script",
+                           claude_cost("research", recorded, searches) + claude_cost("factcheck", recorded)))
     elif action in ("extras", "chapters"):
         items.append(_cost("Claude", "suggest on-screen text and charts" if action == "extras" else "suggest chapters",
-                           CLAUDE_COST["small"]))
+                           claude_cost(action, recorded)))
     elif action == "dub" and data.get("language") in pl.LANGUAGES:
         items.append(_cost("Claude", f"translate the script into {pl.LANGUAGES[data['language']]} "
-                                     "(narration comes later, after you approve it)", CLAUDE_COST["small"]))
+                                     "(narration comes later, after you approve it)", claude_cost("translate", recorded)))
     elif action in ("translate", "upload") and claude:
         langs = untranslated(p, script)
         if langs:
             items.append(_cost("Claude", "translate the captions, title and description into "
-                               + ", ".join(pl.LANGUAGES.get(l, l) for l in langs), len(langs) * CLAUDE_COST["small"]))
+                               + ", ".join(pl.LANGUAGES.get(l, l) for l in langs),
+                               len(langs) * claude_cost("translate", recorded)))
     return items
 
 
 def estimate_summary(items: list[dict]) -> dict:
     chars = sum(it["chars"] for it in items)
     usd = round(sum(it["usd"] or 0 for it in items), 2)
-    lines = [f"• {it['service']}: {it['what']} ("
-             + (f"{it['chars']:,} characters" if it["chars"] else f"about ${it['usd']:.2f}" if it["usd"]
-                else "no price set") + ")" for it in items]
+
+    def amount(it):
+        money = f"about ${it['usd']:.2f}" if it["usd"] else ""
+        if it["chars"]:
+            return f"{it['chars']:,} characters" + (f", {money}" if money else "")
+        return money or "no price set"
+    lines = [f"• {it['service']}: {it['what']} ({amount(it)})" for it in items]
+    unpriced_chars = chars and not narration_usd(chars)
     if usd:
-        lines.append(f"Estimated spend: about ${usd:.2f}" + (", plus the ElevenLabs characters" if chars else ""))
+        lines.append(f"Estimated spend: about ${usd:.2f}" + (", plus the ElevenLabs characters" if unpriced_chars else ""))
     return {"items": items, "usd": usd, "elevenlabs_chars": chars, "text": "\n".join(lines)}
 
 
@@ -1550,7 +1604,8 @@ def api_rank_candidates(slug, scene):
     if not cands:
         raise ValueError("Those search results have expired; search again")
     query = " ".join(str(data.get("query") or "").split())[:100]
-    order, reason = pl.rank_visuals(script["scenes"][scene]["narration"], query, cands)
+    with pl.charged_to(p):
+        order, reason = pl.rank_visuals(script["scenes"][scene]["narration"], query, cands)
     return jsonify({"order": [cands[k]["id"] for k in order], "reason": reason})
 
 
@@ -1698,7 +1753,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "AUTO_CHAPTERS": "bool", "CAPTION_LANGUAGES": "languages", "CALLOUTS": "bool",
     "VISUAL_PROVIDERS": "providers", "ALLOW_SHARE_ALIKE": "bool", "AUTO_PICK": "choice",
     "AI_VISUALS": "choice", "AI_IMAGE_MODEL": "text", "AI_VIDEO_MODEL": "text", "AI_IMAGE_COST": "float",
-    "AI_VIDEO_COST": "float",
+    "AI_VIDEO_COST": "float", "ELEVENLABS_COST_PER_1K": "float",
 }
 
 
@@ -1729,7 +1784,8 @@ def current_settings() -> dict:
             "VISUAL_PROVIDERS": pl.VISUAL_PROVIDERS,
             "ALLOW_SHARE_ALIKE": pl.ALLOW_SHARE_ALIKE, "AUTO_PICK": pl.AUTO_PICK, "AI_VISUALS": pl.AI_VISUALS,
             "AI_IMAGE_MODEL": pl.AI_IMAGE_MODEL, "AI_VIDEO_MODEL": pl.AI_VIDEO_MODEL,
-            "AI_IMAGE_COST": pl.AI_IMAGE_COST, "AI_VIDEO_COST": pl.AI_VIDEO_COST}
+            "AI_IMAGE_COST": pl.AI_IMAGE_COST, "AI_VIDEO_COST": pl.AI_VIDEO_COST,
+            "ELEVENLABS_COST_PER_1K": pl.ELEVENLABS_COST_PER_1K}
 
 
 def write_env(updates: dict[str, str]) -> None:

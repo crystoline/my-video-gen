@@ -55,7 +55,7 @@ def test_topic_ideas_come_from_the_channel_and_its_results(client, fakes, monkey
     pl.save_json(P / "stats.json", {"video": {"views": 4200, "avg_view_percent": 51.0}})
     seen = {}
 
-    def fake(model, system, prompt, schema, max_tokens=16000):
+    def fake(model, system, prompt, schema, max_tokens=16000, task=""):
         seen.update(system=system, prompt=prompt)
         return schema(ideas=[{"topic": "Why is Venus so hot?", "why": "Planet colours did well."},
                              {"topic": "Topic B", "why": "Already queued."},

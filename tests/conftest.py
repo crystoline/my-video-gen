@@ -31,7 +31,8 @@ TEST_ENV = {
     "VISUAL_PROVIDERS": "", "ALLOW_SHARE_ALIKE": "", "AUTO_PICK": "", "ANTHROPIC_VISION_MODEL": "",
     "FAL_KEY": "", "AI_VISUALS": "", "AI_IMAGE_MODEL": "", "AI_VIDEO_MODEL": "", "AI_IMAGE_COST": "", "AI_VIDEO_COST": "",
     "ANTHROPIC_API_KEY": "test-not-a-real-key", "ELEVENLABS_API_KEY": "test-not-a-real-key",
-    "ELEVENLABS_VOICE_ID": "test-voice",
+    "ELEVENLABS_VOICE_ID": "test-voice", "ELEVENLABS_COST_PER_1K": "", "ANTHROPIC_MODEL": "claude-sonnet-5-5",
+    "ANTHROPIC_FACTCHECK_MODEL": "claude-opus-5-5",
     "YT_CLIENT_SECRETS": str(TMP / "client_secret.json"), "YT_TOKEN": str(TMP / "youtube_token.json"),
     "CHANNELS_FILE": str(TMP / "channels.json"),
 }

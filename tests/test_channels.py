@@ -41,7 +41,7 @@ def test_a_channel_shapes_the_writer_and_fact_checker(monkeypatch):
     assert ch["name"] == "History Bites" and ch["category"] == "27"
     seen = {}
 
-    def fake(model, system, prompt, schema, max_tokens=16000):
+    def fake(model, system, prompt, schema, max_tokens=16000, task=""):
         seen.update(system=system, prompt=prompt)
         return schema(title="T", description="D", tags=["a"], thumbnail_text="X",
                       scenes=[{"narration": "Hola.", "visual": {"source": "archive", "query": "roman forum"}}])

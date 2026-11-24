@@ -10,7 +10,7 @@ Every topic gets its own folder under projects/. Each step saves its output ther
 so if anything fails you can simply re-run the same command and it resumes.
 
 The steps are in the videogen package (videogen/): writer, voice, visuals, render and youtube, with
-config, common, claude and channels. This file is the command line and runs them in order.
+config, common, costs, claude and channels. This file is the command line and runs them in order.
 
 Usage:
   python pipeline.py "Why is Mars red?"
@@ -31,7 +31,7 @@ import types
 from datetime import datetime
 from pathlib import Path
 
-from videogen import config, common, claude, channels, writer, voice, visuals, render, youtube
+from videogen import config, common, costs, claude, channels, writer, voice, visuals, render, youtube
 
 
 # ----------------------------------------------------------------------------
@@ -66,6 +66,9 @@ def settings_problems() -> list[str]:
         problems.append(f"AI_VISUALS is '{config.AI_VISUALS}'; use off, images or images_and_video")
     if config.AI_IMAGE_COST < 0 or config.AI_VIDEO_COST < 0:
         problems.append("AI_IMAGE_COST and AI_VIDEO_COST cannot be negative")
+    if not 0 <= config.ELEVENLABS_COST_PER_1K <= 5:
+        problems.append(f"ELEVENLABS_COST_PER_1K is {config.ELEVENLABS_COST_PER_1K:g}; use the price of 1,000 characters "
+                        "in USD (e.g. 0.22), or 0 to count characters only")
     for name, model in (("AI_IMAGE_MODEL", config.AI_IMAGE_MODEL), ("AI_VIDEO_MODEL", config.AI_VIDEO_MODEL)):
         if not re.fullmatch(r"[a-z0-9][a-z0-9._/-]{2,120}", model):
             problems.append(f"{name} '{model}' does not look like a fal.ai model id (e.g. fal-ai/flux/dev)")
@@ -139,7 +142,18 @@ def create_script(project: Path, topic: str | None, args) -> dict:
 
 
 def process(project: Path, topic: str | None, args) -> None:
+    """Make (or finish) one video, charging its paid calls to it, then say what it has cost so far."""
     project.mkdir(parents=True, exist_ok=True)
+    try:
+        with costs.charged_to(project):
+            run_steps(project, topic, args)
+    finally:
+        spent = costs.describe_costs(costs.cost_summary(costs.load_costs(project)))
+        if spent:
+            common.log(f"Spent on this video so far: {spent}")
+
+
+def run_steps(project: Path, topic: str | None, args) -> None:
     script_path = project / "script.json"
     common.log(f"Project: {project}")
 
@@ -287,7 +301,7 @@ def main() -> None:
 # tests use them: reading one gives its module's current value, and setting one (a test's fake, say) sets
 # it on the module that defines it, so every caller sees the change.
 # ----------------------------------------------------------------------------
-MODULES = (config, common, claude, channels, writer, voice, visuals, render, youtube)
+MODULES = (config, common, costs, claude, channels, writer, voice, visuals, render, youtube)
 
 
 class _Pipeline(types.ModuleType):

@@ -38,7 +38,7 @@ def test_clean_chapters_orders_dedupes_and_starts_at_zero():
 def test_suggest_chapters_uses_claude_and_cleans_its_answer(monkeypatch):
     seen = {}
 
-    def fake(model, system, prompt, schema, max_tokens=16000):
+    def fake(model, system, prompt, schema, max_tokens=16000, task=""):
         seen["prompt"] = prompt
         return schema(chapters=[{"scene": 2, "title": "Middle"}, {"scene": 0, "title": "Intro"},
                                 {"scene": 7, "title": "Bogus"}])

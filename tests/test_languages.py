@@ -19,7 +19,7 @@ TIMELINE = [{"duration": 3.0, "speech": 2.5, "frames": 90}, {"duration": 4.0, "s
 def claude(monkeypatch):
     calls = []
 
-    def fake(model, system, prompt, schema, max_tokens=16000):
+    def fake(model, system, prompt, schema, max_tokens=16000, task=""):
         calls.append(prompt)
         n = int(re.search(r"Narration, (\d+) scenes", prompt).group(1))
         scenes = (["Marte es rojo.", "Su polvo es hierro oxidado."] + [f"Escena {k}." for k in range(2, n)])[:n]

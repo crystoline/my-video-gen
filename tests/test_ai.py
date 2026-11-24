@@ -65,6 +65,9 @@ def test_generated_images_are_kept_in_the_project(fal, tmp_path):
     assert body == {"prompt": "a lava river at night", "image_size": "landscape_16_9", "num_images": 2}
     assert all((tmp_path / "ai" / i["file"]).exists() for i in items) and items[1]["file"].endswith(".png")
     assert pl.ai_items(tmp_path) == items and "fal.ai" in items[0]["credit"]
+    [cost] = pl.load_costs(tmp_path)   # what the generation cost, at the configured price per image
+    assert (cost["service"], cost["task"], cost["count"]) == ("fal.ai", "image", 2)
+    assert cost["usd"] == pytest.approx(2 * pl.AI_IMAGE_COST)
     with pytest.raises(RuntimeError, match="video clips are switched off"):
         pl.generate_ai_visual(tmp_path, "x", "video")
 

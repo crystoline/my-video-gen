@@ -295,7 +295,7 @@ Topics already waiting in our queue:
 
 Suggest {count} new video topics most likely to do well for this channel. Lean towards the themes and question styles of our best performers, mixed with a few fresh angles. Phrase each like our existing topics (often a curious question). Do not repeat our videos or queued topics. Accuracy matters: no topics built on myths or clickbait."""
     ideas = claude.claude_json(config.ANTHROPIC_MODEL, f"You plan content for a YouTube channel about {channel['about']}.",
-                        prompt, TopicIdeas, max_tokens=4000).ideas
+                               prompt, TopicIdeas, max_tokens=4000, task="topics").ideas
     seen = {t.lower() for t in queued} | {v["title"].lower() for v in videos}
     return [i.model_dump() for i in ideas if i.topic.strip() and i.topic.lower() not in seen][:count]
 

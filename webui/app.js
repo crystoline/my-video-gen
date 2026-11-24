@@ -220,6 +220,7 @@ async function showProjects() {
     h("section", { class: "library", "aria-labelledby": "library-heading" },
       h("div", { class: "row between" }, h("h2", { id: "library-heading" }, "Your projects"),
         h("a", { href: "#/queue" }, "Open topic queue")),
+      h("p", { id: "spendtotal", class: "muted small", hidden: true }),
       h("div", { id: "cards", class: "cards" }, h("p", { class: "muted" }, "Loading…"))),
     h("div", { id: "perf" }));
   await refreshProjectCards();
@@ -361,10 +362,45 @@ function perfPanel(projects) {
     h("p", { class: "muted small" }, "Views and likes are live. Watch time and average view come from YouTube Analytics, which lags a day or two."));
 }
 
+// What has been spent, short: "$1.24" or "$0.31 + 5,432 ElevenLabs characters" (narration without a price)
+function spendShort(c) {
+  const money = c.usd > 0 && c.usd < 0.005 ? "under $0.01" : `$${c.usd.toFixed(2)}`;
+  const chars = c.characters && !c.elevenlabs_priced ? `${c.characters.toLocaleString()} ElevenLabs characters` : "";
+  return c.usd > 0 || !chars ? money + (chars ? ` + ${chars}` : "") : chars;
+}
+
+// The project's spend: a one-line total that opens into a row per kind of paid call
+function spendPanel(p) {
+  const c = p.costs;
+  if (!c || !c.calls) return null;
+  const cell = t => {
+    const parts = [];
+    if (t.service !== "ElevenLabs" || c.elevenlabs_priced) parts.push(spendShort({ usd: t.usd, characters: 0 }));
+    if (t.characters) parts.push(`${t.characters.toLocaleString()} characters`);
+    else parts.push(`${t.calls} ${t.calls === 1 ? "call" : "calls"}`);
+    if (t.searches) parts.push(`${t.searches} web ${t.searches === 1 ? "search" : "searches"}`);
+    if (t.unpriced && t.service !== "ElevenLabs") parts.push("model without a price");
+    return parts.join(" · ");
+  };
+  return h("details", { class: "spend small" },
+    h("summary", {}, "Spent so far: ", h("strong", {}, spendShort(c))),
+    h("table", { class: "kv" }, c.tasks.map(t => h("tr", {}, h("td", {}, `${t.label} (${t.service})`), h("td", {}, cell(t))))),
+    c.characters && !c.elevenlabs_priced ? h("p", { class: "muted small" },
+      "Narration is counted in characters. Set what 1,000 characters cost on your ElevenLabs plan in Settings to include it in the total.") : null,
+    h("p", { class: "muted small" }, "Claude and fal.ai amounts are worked out from each call as it happens, at list prices and your fal.ai prices in Settings."));
+}
+
 async function refreshProjectCards() {
   const box = document.getElementById("cards");
   if (!box) return;
   const projects = await api("GET", "/api/projects");
+  api("GET", "/api/costs").then(t => {
+    const el = document.getElementById("spendtotal");
+    if (!el) return;
+    el.hidden = !t.videos.calls && !t.outside.calls;
+    el.textContent = `Spent on all videos: ${spendShort(t.videos)}`
+      + (t.outside.calls ? ` (and ${spendShort(t.outside)} on topic ideas)` : "");
+  }).catch(() => {});
   const perf = document.getElementById("perf");
   const panel = perfPanel(projects);
   if (perf) perf.replaceChildren(...(panel ? [panel] : []));
@@ -384,7 +420,8 @@ async function refreshProjectCards() {
         h("div", {},
           h("h3", { class: "title" }, p.title),
           p.channel ? h("div", { class: "muted small" }, p.channel.name) : null,
-          p.scenes ? h("div", { class: "muted small" }, `${p.scenes} scenes · ~${p.minutes} min`) : null),
+          p.scenes ? h("div", { class: "muted small" }, `${p.scenes} scenes · ~${p.minutes} min`) : null,
+          p.costs && p.costs.calls ? h("div", { class: "muted small" }, `Spent ${spendShort(p.costs)}`) : null),
         p.thumbnail_url ? h("div", { class: "thumb" }, h("img", { src: p.thumbnail_url, alt: "", loading: "lazy" })) : null),
       h("div", { class: "card-footer" },
         h("span", { class: "card-action" }, p.job ? "View progress" : label, h("span", { "aria-hidden": "true" }, " →")),
@@ -543,7 +580,8 @@ function renderProject() {
             catch (e) { toast(e.message, true); renderProject(); }
           }) || h("span", {}, p.channel.name),
           p.scenes ? h("span", {}, `${p.scenes} scenes · ${p.words} words · ~${p.minutes} min`) : null,
-          p.language && p.language !== "en" ? chip((S.status.languages || {})[p.language] || p.language) : null)),
+          p.language && p.language !== "en" ? chip((S.status.languages || {})[p.language] || p.language) : null),
+        spendPanel(p)),
       p.youtube ? h("a", { class: "btn", href: p.youtube.url, target: "_blank", rel: "noopener" }, "Open on YouTube") : null),
     stepsBar(p),
     h("div", { id: "jobbanner", hidden: true }),
@@ -1557,6 +1595,8 @@ function renderSettings(voiced) {
         h("label", {}, h("span", {}, "Similarity (0-1, lower can sound smoother)"), num("VOICE_SIMILARITY", 0, 1, 0.05)),
         h("label", {}, h("span", {}, "Style exaggeration (0-1, 0 is most neutral)"), num("VOICE_STYLE", 0, 1, 0.05)),
         h("label", {}, h("span", {}, "Speed (0.7-1.2)"), num("VOICE_SPEED", 0.7, 1.2, 0.05)),
+        h("label", {}, h("span", {}, "What 1,000 characters cost on your plan, USD (e.g. 0.22 for 100,000 at $22; 0 = count characters only)"),
+          num("ELEVENLABS_COST_PER_1K", 0, 5, 0.01)),
         h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.VOICE_SPEAKER_BOOST, onchange: e => { vals.VOICE_SPEAKER_BOOST = e.target.checked; } }),
           h("span", { style: "margin:0" }, "Speaker boost (off can sound less harsh)"))),
       h("p", { class: "muted small" }, "These only affect narration generated after you save. To hear them on an existing scene, use Re-voice on the Script tab (it costs that scene's characters).")),

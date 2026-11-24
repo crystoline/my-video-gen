@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 import requests
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import config, common, claude
+from . import config, common, costs, claude
 
 
 # Each provider has a *_candidates function that lists its usable results with preview images (the web UI's
@@ -512,7 +512,7 @@ def rank_visuals(narration: str, query: str, candidates: list[dict], limit: int 
         content += [{"type": "text", "text": label},
                     {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}}]
     content.append({"type": "text", "text": "Rank the images that suit this moment of the narration, best first."})
-    choice = claude.claude_json(config.VISION_MODEL, VISION_SYSTEM, content, VisualChoice, max_tokens=1000)
+    choice = claude.claude_json(config.VISION_MODEL, VISION_SYSTEM, content, VisualChoice, max_tokens=1000, task="pick")
     order = list(dict.fromkeys(shown[n - 1][0] for n in choice.ranking if 1 <= n <= len(shown)))
     return order, choice.reason
 
@@ -858,6 +858,11 @@ def generate_ai_visual(project: Path, prompt: str, kind: str = "image", count: i
     result = fal_run(model, args)
     urls = [im["url"] for im in result.get("images") or [] if im.get("url")] if kind == "image" else \
         [(result.get("video") or {}).get("url")]
+    made = len([u for u in urls if u])
+    if made:   # billed once generated, even if a download below fails
+        price = config.AI_IMAGE_COST if kind == "image" else config.AI_VIDEO_COST
+        costs.record_cost("fal.ai", kind, f"{made} AI {kind}{'s' if made != 1 else ''} with {model}", usd=made * price,
+                          project=project, model=model, count=made)
     folder = project / "ai"
     folder.mkdir(parents=True, exist_ok=True)
     items, new = ai_items(project), []

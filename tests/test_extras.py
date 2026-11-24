@@ -13,7 +13,7 @@ def test_suggested_extras_fill_only_empty_scenes_and_are_cleaned(monkeypatch):
                           "callout": {"text": "Mine", "anchor": ""}},
                          {"narration": "Nothing to show here."}]}
 
-    def fake(model, system, prompt, schema, max_tokens=16000):
+    def fake(model, system, prompt, schema, max_tokens=16000, task=""):
         assert "Never invent numbers" in prompt
         return schema(callouts=[{"scene": 0, "text": "4 cm a year", "anchor": "centimetres"},
                                 {"scene": 1, "text": "Theirs", "anchor": "km"},

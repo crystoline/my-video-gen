@@ -15,7 +15,7 @@ class FakeClaude:
     def __init__(self, ranking, reason="the volcano is erupting"):
         self.ranking, self.reason, self.calls = ranking, reason, []
 
-    def __call__(self, model, system, prompt, schema, max_tokens=16000):
+    def __call__(self, model, system, prompt, schema, max_tokens=16000, task=""):
         self.calls.append(prompt)
         return schema(ranking=self.ranking, reason=self.reason)
 

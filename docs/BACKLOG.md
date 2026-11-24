@@ -13,6 +13,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-007 | Visual provenance: provider, licence and how each shot was chosen | Review visuals quickly | P1 | 5 | DONE |
 | TASK-008 | Reusable visual and output preferences per channel | Reuse a channel workflow | P1 | – | DEFERRED |
 | TASK-009 | Split `pipeline.py` into stage modules | Roadmap: split before the next features | P2 | 5 | DONE |
+| TASK-010 | Track what each video has cost | Roadmap: total cost per video | P2 | 5 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -102,3 +103,18 @@ The PRD's roadmap splits `pipeline.py` (3,584 lines) before the next round of fe
 The move was done by a script that qualified each cross-module reference from the syntax tree, so no name was retyped by hand. Two lookups by name in a string were adjusted by hand: the repository folder (`SCRIPT_DIR`) and the provider key check. `load_manifest` moved to `common` so the modules depend on each other in one direction only (settings → helpers → Claude → channels → script → voice → visuals → render → YouTube).
 
 Verification: VERIFIED. The full suite (135, including the new `tests/test_modules.py`) passed after each of the six commits, and `pipeline.py --help` runs. `tests/test_modules.py` checks that each name is defined in one module, that modules import siblings rather than their names, and that `pipeline.<name>` reads and sets the defining module. The web interface was not opened in a browser for this change; it imports the same names through `pipeline` as before.
+
+## TASK-010: Track what each video has cost
+
+The PRD's roadmap: total cost per video (Claude, ElevenLabs, fal.ai, web searches) next to the ElevenLabs count. It also replaces the guessed Claude amounts in the estimates with measured ones.
+
+- [x] Every paid call is recorded in the project's `costs.json` when it is made: Claude (tokens by kind, web searches, model, price), ElevenLabs narration (characters per scene), fal.ai (images or clips at the configured price). Calls outside a video (topic ideas) go to `costs.json` in the projects folder.
+- [x] Claude is priced from each response's `usage` at Anthropic's list prices (`CLAUDE_PRICES` in `videogen/claude.py`), including cache writes and reads and $10 per 1,000 web searches; a model without a price is recorded with its tokens and named as unpriced.
+- [x] A call is recorded even when Claude refuses or cuts off the answer, and a fact-check search that pauses and continues counts as one call. Recording never stops the work: a ledger that cannot be written only logs a note.
+- [x] The project page shows the total with a row per kind of call; Videos cards show each video's total and the Videos page all videos together; every web job's log ends with what it spent; the command line says what the video has cost so far after each run, also when it fails.
+- [x] Narration is priced when `ELEVENLABS_COST_PER_1K` is set (Settings, Voice generation), in totals and estimates; otherwise it stays in characters.
+- [x] Estimates use the average of the latest 10 recorded calls of the same kind and model, and the old per-call guesses until there are some.
+
+Assumptions: prices are list prices as of November 2026 and leave out discounts, taxes, fast mode and Batch rates (MyVideoGen uses none of them). Narration is priced when shown rather than when recorded, because the price per character is the creator's own figure from their plan; setting it later prices earlier narration too. A job's spend line counts the calls recorded in its own project during the job.
+
+Verification: VERIFIED for recording, pricing, totals, the job line, the command-line line and the estimates (`tests/test_costs.py`, the fal.ai check in `tests/test_ai.py`; full suite 146 passed). No real Claude, ElevenLabs or fal.ai call was made: the tests use fake responses with set token counts. The project-page panel, card totals, Videos total and the new Settings field were syntax-checked, not exercised in a browser.

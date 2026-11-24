@@ -9,7 +9,7 @@ from pathlib import Path
 
 import requests
 
-from . import config, common, channels
+from . import config, common, costs, channels
 
 
 def tts(text: str, mp3: Path, align_path: Path, prev_text: str = "", next_text: str = "",
@@ -84,6 +84,8 @@ def make_voiceover(project: Path, script: dict) -> list[dict]:
                 tts(text, f["mp3"], f["json"], prev_text, next_text, voice_id=voice_id)
             else:
                 tts(text, f["mp3"], f["json"], prev_text, next_text)
+            costs.record_cost("ElevenLabs", "narrate", f"Narration of scene {i + 1}", project=project,
+                              characters=len(text), model=config.ELEVENLABS_MODEL)   # only `text` is billed
             f["txt"].write_text(text, encoding="utf-8")
             f["wav"].unlink(missing_ok=True)
         speech = common.media_duration(f["mp3"])

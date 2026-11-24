@@ -124,7 +124,7 @@ Split the narration into scenes of 1-3 sentences each (about 15-45 words). For e
 The query must be 2-5 concrete, searchable English words describing what is visible (e.g. "Jupiter Great Red Spot", "lava flow ocean", "aurora night sky"). Never abstract ideas.{tips}
 
 Also give a YouTube title (max 90 characters, curiosity-driven but accurate), a description of 2-3 short paragraphs, 10 to 15 short tags, and 2-5 punchy words of thumbnail text.{avoid}"""
-    script = claude.claude_json(config.ANTHROPIC_MODEL, writer_system(channel), prompt, Script).model_dump()
+    script = claude.claude_json(config.ANTHROPIC_MODEL, writer_system(channel), prompt, Script, task="write").model_dump()
     if not script["scenes"]:
         raise ValueError("Claude returned a script with no scenes")
     script["topic"] = topic
@@ -263,7 +263,7 @@ For every scene, in order, choose ONE visual source:
 The query must be 2-5 concrete, searchable English words describing what is visible on screen (e.g. "busy city street night", "old printing press", "lava flow ocean"). Never abstract ideas, never names of people who are not famous.{tips}
 
 Return exactly {len(narrations)} visuals. Also write, in {language}, a YouTube description of 2-3 short paragraphs, 10 to 15 short tags and 2-5 punchy words of thumbnail text."""
-    return claude.claude_json(config.ANTHROPIC_MODEL, PLANNER_SYSTEM, prompt, VisualPlan).model_dump()
+    return claude.claude_json(config.ANTHROPIC_MODEL, PLANNER_SYSTEM, prompt, VisualPlan, task="plan").model_dump()
 
 
 def script_from_text(title: str, text: str, suggest: bool = True, channel: dict | None = None) -> dict:
@@ -308,7 +308,7 @@ If the narration is sound, say "No issues found" and still list the claims worth
 
 {notes}"""
     check = claude.claude_json(config.ANTHROPIC_MODEL, "You convert fact-check notes into structured data without changing their substance.",
-                        structure_prompt, FactCheck).model_dump()
+                               structure_prompt, FactCheck, task="factcheck").model_dump()
     check["searches"] = searches
     return check
 
@@ -402,7 +402,7 @@ Narration, {n} scenes numbered from 0:
 The narration will be read aloud by a narrator, so write natural spoken {name}, not a word-for-word rendering. Keep every fact, number and unit exactly, keep proper names, and keep each scene about the same length. Return exactly {n} scene translations, in order."""
     common.log(f"Translating into {name}")
     result = claude.claude_json(config.ANTHROPIC_MODEL, f"You are a professional translator of documentaries into {name}.",
-                         prompt, Translation).model_dump()
+                                prompt, Translation, task="translate").model_dump()
     if len(result["scenes"]) != n:
         raise RuntimeError(f"The {name} translation has {len(result['scenes'])} scenes instead of {n}; try again")
     cache.parent.mkdir(exist_ok=True)
@@ -514,7 +514,7 @@ Narration by scene, numbered from 0, with each scene's start time:
 
 The video lasts {clock(total)}. Split it into YouTube chapters: {'3 to 5' if total < 300 else '4 to 8'} chapters, the first starting at scene 0, each at least 40 seconds long, each starting where the narration moves to a new part of the story. Titles: 2-6 words, specific to that part, no clickbait, no numbering, no emoji."""
     plan = claude.claude_json(config.ANTHROPIC_MODEL, "You write clear, accurate YouTube chapter titles.", prompt, ChapterPlan,
-                       max_tokens=2000)
+                              max_tokens=2000, task="chapters")
     return clean_chapters([c.model_dump() for c in plan.chapters], len(script["scenes"]))
 
 
@@ -595,7 +595,7 @@ def suggest_extras(script: dict) -> dict:
 1. Callouts: for the scenes whose narration has a striking number, date, name or fact worth seeing on screen, give that fact as short on-screen text (at most 28 characters, e.g. "4 cm a year", "1969", "−173 °C") and the word of the narration at which it should appear. At most one per scene, and only where it helps: usually fewer than half the scenes.
 2. Charts: only for scenes that compare two to six quantities stated in the narration, propose a simple bar chart with those exact values. Never invent numbers. Most videos have none or one."""
     plan = claude.claude_json(config.ANTHROPIC_MODEL, "You design clear, accurate on-screen graphics for documentaries.", prompt,
-                       ExtrasPlan, max_tokens=4000)
+                              ExtrasPlan, max_tokens=4000, task="extras")
     n = len(script["scenes"])
     added = {"callouts": 0, "charts": 0}
     for c in plan.callouts:

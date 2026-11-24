@@ -146,6 +146,9 @@ label > span { display: block; font-size: .85rem; color: var(--muted); margin-bo
 
 .warn-text { color: var(--warn); }
 .changes { margin: .2rem 0 0 1.1rem; padding: 0; }
+.spend { margin-top: .35rem; }
+.spend summary { cursor: pointer; color: var(--muted); }
+.spend table.kv { margin: .4rem 0; max-width: 36rem; }
 .filters { flex-wrap: wrap; gap: .35rem; }
 .filters button.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .retention { display: inline-flex; align-items: center; gap: .35rem; }

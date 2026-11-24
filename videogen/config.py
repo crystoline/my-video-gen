@@ -48,7 +48,8 @@ DEFAULT_PROVIDERS = "pexels,pixabay,unsplash,wikimedia,openverse,smithsonian,nas
 def configure() -> None:
     """Read settings from the environment (.env). Called at import, and again by the web UI after it saves settings."""
     global ANTHROPIC_MODEL, FACTCHECK_MODEL, FACTCHECK_SEARCHES, ELEVENLABS_API_KEY, ELEVENLABS_VOICE_ID
-    global ELEVENLABS_MODEL, VOICE_STABILITY, VOICE_SIMILARITY, VOICE_STYLE, VOICE_SPEAKER_BOOST, VOICE_SPEED
+    global ELEVENLABS_MODEL, ELEVENLABS_COST_PER_1K
+    global VOICE_STABILITY, VOICE_SIMILARITY, VOICE_STYLE, VOICE_SPEAKER_BOOST, VOICE_SPEED
     global VOICE_TONE, PEXELS_API_KEY, PIXABAY_API_KEY, MUSIC_PATH, MUSIC_VOLUME, MUSIC_DUCKING, CROSSFADE
     global UNSPLASH_ACCESS_KEY, SMITHSONIAN_API_KEY, VISUAL_PROVIDERS, ALLOW_SHARE_ALIKE, AUTO_PICK, VISION_MODEL
     global FAL_KEY, AI_VISUALS, AI_IMAGE_MODEL, AI_VIDEO_MODEL, AI_IMAGE_COST, AI_VIDEO_COST
@@ -59,6 +60,8 @@ def configure() -> None:
     ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "")
     ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "")
     ELEVENLABS_MODEL = os.getenv("ELEVENLABS_MODEL", "eleven_multilingual_v2")
+    # What 1,000 narration characters cost on your ElevenLabs plan, in USD; 0 = count characters only
+    ELEVENLABS_COST_PER_1K = float(os.getenv("ELEVENLABS_COST_PER_1K") or 0)
     # ElevenLabs voice settings; they only affect narration generated after a change
     VOICE_STABILITY = float(os.getenv("VOICE_STABILITY", "0.5"))
     VOICE_SIMILARITY = float(os.getenv("VOICE_SIMILARITY", "0.75"))

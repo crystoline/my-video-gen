@@ -55,7 +55,7 @@ The primary user is a solo creator running faceless explainer channels who wants
 | Priority | Requirement | Acceptance criteria | Status |
 | --- | --- | --- | --- |
 | P0 | Start and resume from Videos | Create from a labeled topic or pasted-script form. Switching modes preserves entries while the page is open. Project cards show the stage and open its relevant section. | Shipped |
-| P0 | See setup and cost at the point of use | Give stage-specific fixes for missing prerequisites. Check a channel's effective voice and upload credentials before enqueuing those stages. Show usage or estimated spend for every paid action, including optional work triggered by another stage. | Shipped. The server refuses a job before queuing it when its stage is not set up (Claude key; ElevenLabs key and the channel's effective voice; FFmpeg; YouTube sign-in, including a recently detected expiry), and the browser shows the same fix at that stage. Every job start shows the server's estimate, including work it triggers: ElevenLabs characters against the allowance, fal.ai images for AI scenes, Claude's picks, chapters at render, translations at upload. Claude amounts are rough per-call figures. |
+| P0 | See setup and cost at the point of use | Give stage-specific fixes for missing prerequisites. Check a channel's effective voice and upload credentials before enqueuing those stages. Show usage or estimated spend for every paid action, including optional work triggered by another stage. | Shipped. The server refuses a job before queuing it when its stage is not set up (Claude key; ElevenLabs key and the channel's effective voice; FFmpeg; YouTube sign-in, including a recently detected expiry), and the browser shows the same fix at that stage. Every job start shows the server's estimate, including work it triggers: ElevenLabs characters against the allowance, fal.ai images for AI scenes, Claude's picks, chapters at render, translations at upload. Claude amounts are the average of the creator's recent recorded calls of that kind, or rough per-call figures until there are some; narration is priced too once the ElevenLabs price per 1,000 characters is set. The project page, the Videos cards and each job's log show what was actually spent. |
 | P0 | Recover a failed stage | Show the failed stage, what to fix and a retry action when retrying is safe. Preserve the original project inputs and reuse completed outputs. Keep the failure visible after a restart. | Shipped. Each project keeps its job history in `jobs.json`, so a failed or interrupted stage stays visible after a restart, on the project and its Videos card, with a fix hint, a retry of the original request and a dismiss action. |
 | P0 | Review and export the finished video | Open the latest render alongside the thumbnail, downloads and visual credits. Flag render and thumbnail staleness after changes to scene order, overlays, media or mix settings. Keep local export available without an upload connection. For upload, confirm the authenticated channel, privacy, schedule and disclosure. | Shipped. Video shows the preview, MP4 and caption downloads, thumbnail and selected visual credits. The render and thumbnail record their inputs in `render.json` and list what changed since (scene order, narration, visuals, on-screen text, sound and render settings, thumbnail text and scene). Upload defaults to private, names the signed-in YouTube channel, locks the disclosure on when AI visuals are used, and confirms channel, privacy, schedule and disclosure. |
 | P1 | Build a preview after script approval | Offer one browser action to generate narration, find missing visuals and render a local MP4. Show the estimated usage up front, report the current stage, and resume a failed stage with completed outputs reused. | Shipped. "Approve and build preview" (also offered at the voiceover and visuals steps) runs voiceover, missing visuals and render as one job, after the combined estimate. The job reports its step, and a failed build names the step and resumes from it with finished work reused. |
@@ -125,7 +125,7 @@ Preserve project work across failures, make paid usage visible and keep credenti
 | Area | Requirement | How it is met today |
 | --- | --- | --- |
 | Resumability | A retry reuses current work | Project files hold the script and outputs. Voiceover, visuals and render reuse scene artifacts when current. |
-| Cost control | Explain paid usage before starting work | Every job start shows an estimate of its paid work, including triggered work, with ElevenLabs characters against the allowance and fal.ai at the configured prices. Claude amounts use rough per-call figures (`CLAUDE_COST` in `webui.py`). Actual spend per project is not totalled yet. |
+| Cost control | Explain paid usage before starting work, and what it cost after | Every job start shows an estimate of its paid work, including triggered work, with ElevenLabs characters against the allowance and fal.ai at the configured prices. Claude amounts are the average of recent recorded calls of the same kind and model, or rough per-call figures (`CLAUDE_COST` in `webui.py`) until there are some. Every paid call is recorded in the project's `costs.json` (Claude at list prices from its token usage, fal.ai at the configured prices, ElevenLabs in characters, priced with `ELEVENLABS_COST_PER_1K` when set); totals appear per video, per job and for all videos. |
 | Reliability | Transient API errors do not fail a run | Automatic retries on rate limits and server errors for ElevenLabs, Pexels, Pixabay and NASA |
 | Setup | Identify missing dependencies before the affected stage | The CLI has preflight checks. The web server checks each job's prerequisites before queuing it, and the browser shows the same per-stage fixes. |
 | Render speed | Small edits re-render in seconds | Scenes render in parallel (a quarter of CPU cores, 1 to 4); keyframes at fade points let the join copy scenes and encode only the 0.5 s fades |
@@ -151,7 +151,7 @@ The web interface adds a job queue, the visual picker and the editors; everythin
 | `videogen/visuals.py` | Stock and archive providers, Claude's picks, AI visuals, `assets.json` with provider, licence and choice |
 | `videogen/render.py` | FFmpeg render and joins, music and mix, captions, callouts and charts, thumbnail, Short, `render.json` |
 | `videogen/youtube.py` | Sign-in, uploads, captions and translations, statistics, retention, topic ideas |
-| `videogen/config.py`, `common.py`, `claude.py`, `channels.py` | Settings, shared helpers, Claude calls, channels |
+| `videogen/config.py`, `common.py`, `costs.py`, `claude.py`, `channels.py` | Settings, shared helpers, what each video has cost, Claude calls and their prices, channels |
 
 Modules reach each other's names as `module.name`, never by importing the name, so `configure()` and test fakes are seen everywhere. The old names still work as `pipeline.<name>`, which reads and sets them on the module that defines them; `webui.py` and the tests use that.
 
@@ -206,6 +206,7 @@ Setup takes three keys at minimum (Anthropic, ElevenLabs key and voice ID) plus 
 | `captions.srt`, `thumbnail.jpg`, `short/`, `translations/` | Captions, thumbnail, the Short and translated versions |
 | `youtube.json`, `stats.json`, `attempts.json`, `activity.log` | Upload record, statistics, failed-run count and job log |
 | `jobs.json` | Recent web jobs with their status, times and request, for failure recovery after a restart |
+| `costs.json` | Every paid call made for the video: Claude tokens and web searches with their price, fal.ai generations, ElevenLabs characters (`costs.json` in the projects folder holds calls made outside a video, such as topic ideas) |
 
 **Operations to know**
 
@@ -245,7 +246,7 @@ The largest risks sit outside the code: YouTube policy and API access, and the s
 **Open questions**
 
 - When should the Google Cloud project go through the YouTube API compliance audit?
-- What should the first-run time and cost targets be after measuring the baseline?
+- What should the first-run time and cost targets be after measuring the baseline? (`costs.json` now records each video's spend, so the cost baseline can be read from the first real videos.)
 
 ### Later roadmap
 
@@ -257,7 +258,7 @@ From the README's ideas for later:
 
 Proposed from the gaps in this document:
 
-- Track total cost per video (Claude, ElevenLabs, fal.ai, web searches) next to the ElevenLabs count.
+- Track total cost per video (Claude, ElevenLabs, fal.ai, web searches) next to the ElevenLabs count. Done: `costs.json` per project, shown on the project page, the Videos cards and in each job's log.
 - Log corrections made after publishing, to measure how well the fact-check works.
 - Hosted mode for a team or a single remote user: sign-in with per-user roles (creator, reviewer), each channel's YouTube login and API keys kept on the server, several jobs running at once, and project storage off the local disk. Real authentication would replace today's localhost-only safeguards.
 

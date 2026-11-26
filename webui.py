@@ -478,7 +478,8 @@ def project_state(slug: str, detail: bool = False) -> dict:
         "retention": pl.scene_retention(scene_tl, ((state["stats"] or {}).get("video") or {}).get("retention"))
         if state.get("stats") and script else [],
         "music": {"choice": meta.get("music"), "auto": bool(meta.get("music_auto")),
-                  "track": track.name if track else None, "default": pl.describe_default_music()},
+                  "track": track.name if track else None, "default": pl.describe_default_music(),
+                  "cues": [{"scene": i, "music": pl.music_cue(s)} for i, s in enumerate(scenes) if pl.music_cue(s)]},
         "target_minutes": meta.get("minutes") or channel["minutes"],
         "script": script, "factcheck": pl.load_json(check_path) if check_path.exists() else None,
         "factcheck_notes": notes_path.read_text(encoding="utf-8") if notes_path.exists() else "",
@@ -564,6 +565,8 @@ def clean_script(new: dict, old: dict) -> dict:
     scenes = new.get("scenes")
     if not isinstance(scenes, list) or not scenes:
         raise ValueError("The script needs at least one scene")
+    # Music cues name a track in the library, or "none"; a cue already saved stays allowed after its track is removed
+    tracks = {t.name for t in pl.music_tracks()} | {"none"} | {pl.music_cue(s) for s in old.get("scenes") or []}
     out_scenes = []
     for k, s in enumerate(scenes, start=1):
         visual = s.get("visual") or {}
@@ -588,6 +591,11 @@ def clean_script(new: dict, old: dict) -> dict:
             if not isinstance(transition, str) or transition not in pl.TRANSITIONS:
                 raise ValueError(f"Scene {k}: unknown transition {str(transition)[:40]!r}")
             scene["transition"] = transition
+        cue = s.get("music")
+        if cue is not None:   # from this scene on, another track or none; absent = the music carries on
+            if not isinstance(cue, str) or cue not in tracks:
+                raise ValueError(f"Scene {k}: the music {str(cue)[:60]!r} is not in the music library")
+            scene["music"] = cue
         out_scenes.append(scene)
     tags = new.get("tags", [])
     if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):

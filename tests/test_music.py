@@ -79,7 +79,7 @@ def test_choosing_music_per_video_through_the_api(client, fakes, library, monkey
     slug, P = new_project(client)
     url = f"/api/projects/{slug}/music"
     assert project(client, slug)["music"] == {"choice": None, "auto": False, "track": "a-track.mp3",
-                                              "default": "a-track.mp3"}
+                                              "default": "a-track.mp3", "cues": []}
     r = client.put(url, json={"music": "c-track.wav"}, headers=H)
     assert r.status_code == 200 and r.get_json()["music"]["track"] == "c-track.wav"
     assert pl.load_meta(P)["music"] == "c-track.wav" and pl.load_meta(P)["music_changed"] > 0

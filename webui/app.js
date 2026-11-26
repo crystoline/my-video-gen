@@ -484,7 +484,7 @@ async function saveDraft() {
     title: d.title || "", description: d.description || "", tags: d.tags || [], thumbnail_text: d.thumbnail_text || "",
     scenes: d.scenes.map(s => ({ narration: s.narration, visual: { source: s.visual.source, query: s.visual.query },
       callout: s.callout && s.callout.text ? s.callout : null, chart: s.chart || null, shots: s.shots || null,
-      transition: s.transition || null })),
+      transition: s.transition || null, music: s.music || null })),
   };
   const ti = d._thumbScene ? d.scenes.indexOf(d._thumbScene) : -1;
   if (ti >= 0) script.thumbnail_scene = ti;
@@ -991,13 +991,15 @@ function visualCard(s, i) {
           a && a.source === "chart" ? "Redraw chart" : "Use chart as visual") : null)));
 }
 
-// How a scene is put together, saved with the script: how many visuals it shows (split evenly over the scene)
-// and, after the first scene, how it appears (its transition; empty = the default from Settings)
+// How a scene is put together, saved with the script: how many visuals it shows (split evenly over the scene),
+// after the first scene how it appears (its transition; empty = the default from Settings), and a music cue
+// (another track or none from this scene on; empty = the music carries on)
 function sceneEditRow(s, auto, i) {
   const st = S.status || {};
   const max = st.max_shots || 6;
   const transitions = st.transitions || [];
   const settings = st.settings || {};
+  const tracks = (st.music_files || []).map(trackName);
   const defaultName = (transitions.find(([k]) => k === settings.TRANSITION) || [null, "Cross-fade"])[1];
   const label = (text, control) => h("label", { class: "row", style: "gap:.35rem" }, h("span", { class: "muted small" }, text), control);
   return h("div", { class: "row" },
@@ -1010,7 +1012,15 @@ function sceneEditRow(s, auto, i) {
         : "The transition length in Settings is 0, so every scene cuts until you raise it",
       onchange: e => { s.transition = e.target.value || null; markDirty(); } },
       h("option", { value: "", selected: s.transition ? null : true }, `Default (${defaultName})`),
-      transitions.map(([k, name]) => h("option", { value: k, selected: s.transition === k ? true : null }, name)))) : null);
+      transitions.map(([k, name]) => h("option", { value: k, selected: s.transition === k ? true : null }, name)))) : null,
+    label(i === 0 ? "Music" : "Music from here", h("select", {
+      title: "Change the background music from this scene on; it keeps playing until a later scene changes it",
+      onchange: e => { s.music = e.target.value || null; markDirty(); } },
+      h("option", { value: "", selected: s.music ? null : true }, i === 0 ? "The video's track" : "Keep playing"),
+      h("option", { value: "none", selected: s.music === "none" ? true : null }, "No music"),
+      tracks.map(n => h("option", { value: n, selected: s.music === n ? true : null }, n)),
+      s.music && s.music !== "none" && !tracks.includes(s.music)
+        ? h("option", { value: s.music, selected: true }, `${s.music} (no longer in the library)`) : null)));
 }
 
 // A small editor for a scene's bar chart (title, unit, bars). Saved with the script.
@@ -1328,9 +1338,13 @@ function musicPicker(p) {
     h("option", { value: "" }, defaultLabel),
     h("option", { value: "none", selected: explicit === "none" ? true : null }, "No music"),
     names.map(n => h("option", { value: n, selected: explicit === n ? true : null }, n)));
+  const cues = m.cues || [];
   return h("div", { class: "row" }, select,
     m.track ? h("audio", { controls: true, preload: "none", src: `/music/${encodeURIComponent(m.track)}`, class: "mini" }) : null,
-    h("a", { class: "small", href: "#/settings" }, "Music library"));
+    h("a", { class: "small", href: "#/settings" }, "Music library"),
+    cues.length ? h("a", { class: "small", href: `#/p/${p.slug}/visuals`,
+      title: cues.map(c => `Scene ${c.scene + 1}: ${c.music === "none" ? "no music" : c.music}`).join("\n") },
+      `The music changes at scene${cues.length > 1 ? "s" : ""} ${cues.map(c => c.scene + 1).join(", ")}`) : null);
 }
 
 function thumbnailPanel(p) {

@@ -513,13 +513,18 @@ def music_gain_db(music: Path | None) -> float | None:
     return config.VOICE_LUFS + 20 * math.log10(config.MUSIC_VOLUME) - lufs
 
 
-def audio_filter(voice_in: str, music_in: str | None, gain_db: float | None, tone: str | None = None) -> str:
-    """Filter graph: narration (tone-shaped, normalised to VOICE_LUFS) + optional music bed, output label [a]."""
-    fmt = "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+AUDIO_FORMAT = "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+
+
+def audio_filter(voice_in: str, music_in: str | None = None, gain_db: float | None = None, tone: str | None = None,
+                 bed: str | None = None) -> str:
+    """Filter graph: narration (tone-shaped, normalised to VOICE_LUFS) + optional music bed, output label [a].
+    The music is one input at `gain_db`, or `bed`: a ready graph (music_bed) whose last output is unlabelled."""
+    fmt = AUDIO_FORMAT
     voice = ",".join([*voice_filters(tone), f"loudnorm=I={config.VOICE_LUFS:g}:TP=-1.5:LRA=11", fmt])
-    if music_in is None or gain_db is None:
+    if bed is None and (music_in is None or gain_db is None):
         return f"[{voice_in}]{voice}[a]"
-    music = f"[{music_in}]{fmt},volume={gain_db:.2f}dB"
+    music = bed or f"[{music_in}]{fmt},volume={gain_db:.2f}dB"
     duck = config.MUSIC_DUCKING and common.ffmpeg_has_filter("sidechaincompress")
     if duck:   # the music dips by about 6 dB while the narrator speaks and comes back up in pauses
         graph = [f"[{voice_in}]{voice},asplit=2[v][sc]", f"{music}[m0]",
@@ -538,20 +543,112 @@ def describe_music(music: Path | None) -> str:
     return f"music {Path(music).name} {-20 * math.log10(config.MUSIC_VOLUME):.0f} dB below the voice{duck}"
 
 
-def mix_final(video_only: Path, narration: Path, final: Path, music: Path | None = None,
-              subtitles: str | None = None) -> None:
-    """Final mix: narration (+ optional music bed), loudness-normalised for YouTube. The video is copied as is,
-    unless `subtitles` names an .ass file (relative to the output's folder) to burn in, which re-encodes it."""
-    # Absolute paths: FFmpeg runs in the output's folder so the subtitles filter needs no path escaping
-    video_only, narration, final = Path(video_only).resolve(), Path(narration).resolve(), Path(final).resolve()
+# ----------------------------------------------------------------------------
+# Music cues: a scene can change the music from that scene on (script.json "music": a track in the music library,
+# or "none" for silence). The video's own track (project_music) plays until the first cue, and each track keeps
+# playing over the following scenes until another cue changes it.
+# ----------------------------------------------------------------------------
+MUSIC_FADE = 2.0   # seconds over which the music changes at a cue, centred on the cue
+
+
+def music_cue(scene: dict | None) -> str | None:
+    """A scene's music cue: a track name or "none", or None when the music carries on."""
+    value = (scene or {}).get("music")
+    return value if isinstance(value, str) and value else None
+
+
+def music_sections(script: dict, timeline: list[dict], base: Path | None, scenes: list[int] | None = None,
+                   warn: bool = False) -> list[dict]:
+    """The music under these scenes (all by default) as runs of one track: {"track": Path or None for silence,
+    "seconds", "first": the run's first scene}. `base` is the video's own track; cues on earlier scenes count too,
+    so a Short that starts mid-video hears what plays there. A cue for a track no longer in the library changes
+    nothing (with warn=True, it is logged)."""
+    lib = {t.name: t for t in music_tracks()}
+    order = list(range(len(script["scenes"]))) if scenes is None else list(scenes)
+
+    def after(k: int, current: Path | None) -> Path | None:
+        cue = music_cue(script["scenes"][k])
+        if cue == "none":
+            return None
+        if cue and cue not in lib and warn:
+            common.log(f"Note: scene {k + 1}'s music {cue} is no longer in {music_library()}; the music carries on")
+        return lib.get(cue, current) if cue else current
+
+    current, sections = base, []
+    for k in range(order[0] if order else 0):
+        current = after(k, current)
+    for k in order:
+        current = after(k, current)
+        if sections and sections[-1]["track"] == current:
+            sections[-1]["seconds"] += timeline[k]["duration"]
+        else:
+            sections.append({"track": current, "seconds": timeline[k]["duration"], "first": k})
+    return sections
+
+
+def music_bed(sections: list[dict], first_input: int) -> tuple[list, str | None]:
+    """FFmpeg inputs (numbered from first_input) and a filter graph for music that changes between sections
+    (music_sections): each track looped at its own level (music_gain_db), silence where there is none, and a
+    cross-fade of MUSIC_FADE seconds (less for very short sections) centred on each change. The graph's last
+    output is unlabelled; it lasts a second longer than the sections. ([], None) when no section has music."""
+    gains = [music_gain_db(s["track"]) if s["track"] else None for s in sections]
+    if all(g is None for g in gains):
+        return [], None
+    n = len(sections)
+    fade = min([MUSIC_FADE] + [s["seconds"] for s in sections]) if n > 1 else 0
+    inputs, chains = [], []
+    for k, (s, gain) in enumerate(zip(sections, gains)):
+        # Each section overlaps its neighbours by half a fade on each side
+        length = s["seconds"] + (fade / 2 if k > 0 else 0) + (fade / 2 if k < n - 1 else 1)
+        if gain is None:   # silence (or a track that cannot be read)
+            chains.append(f"anullsrc=r=48000:cl=stereo,{AUDIO_FORMAT},atrim=duration={length:.3f}[c{k}]")
+        else:
+            index = first_input + len(inputs) // 4   # (each track adds 4 arguments)
+            inputs += ["-stream_loop", "-1", "-i", Path(s["track"]).resolve()]
+            chains.append(f"[{index}:a]{AUDIO_FORMAT},volume={gain:.2f}dB,"
+                          f"atrim=duration={length:.3f},asetpts=PTS-STARTPTS[c{k}]")
+    prev = "[c0]"
+    for k in range(1, n):
+        label = "" if k == n - 1 else f"[d{k}]"
+        chains.append(f"{prev}[c{k}]acrossfade=d={fade:.3f}:c1=tri:c2=tri{label}")
+        prev = label
+    if n == 1:
+        chains[0] = chains[0][:-len("[c0]")]
+    return inputs, ";".join(chains)
+
+
+def describe_sections(sections: list[dict]) -> str:
+    names = " then ".join(Path(s["track"]).name if s["track"] else "silence" for s in sections)
+    duck = ", ducked under speech" if config.MUSIC_DUCKING else ""
+    return f"music cues: {names}, {-20 * math.log10(config.MUSIC_VOLUME):.0f} dB below the voice{duck}"
+
+
+def music_mix(music: Path | None, sections: list[dict] | None, first_input: int) -> tuple[list, dict, str]:
+    """The music for a mix: FFmpeg inputs (numbered from first_input), audio_filter's music arguments, and a
+    description for the log. `sections` (music_sections) replace `music` when cues change the music."""
+    if sections and len(sections) > 1:
+        inputs, bed = music_bed(sections, first_input)
+        return inputs, {"bed": bed}, describe_sections(sections) if bed else "no music"
+    if sections:
+        music = sections[0]["track"]
     music = Path(music).resolve() if music else None
     gain = music_gain_db(music)
-    inputs = ["-i", video_only, "-i", narration]
-    if gain is not None:
-        inputs += ["-stream_loop", "-1", "-i", music]
-    fc = audio_filter("1:a", "2:a" if gain is not None else None, gain)
-    common.log(f"Mixing {'the Short' if subtitles else 'final video'} (voice tone: {config.VOICE_TONE}, "
-        f"{describe_music(music if gain is not None else None)})")
+    if gain is None:
+        return [], {}, "no music"
+    return ["-stream_loop", "-1", "-i", music], {"music_in": f"{first_input}:a", "gain_db": gain}, describe_music(music)
+
+
+def mix_final(video_only: Path, narration: Path, final: Path, music: Path | None = None,
+              subtitles: str | None = None, sections: list[dict] | None = None) -> None:
+    """Final mix: narration (+ optional music bed), loudness-normalised for YouTube. The video is copied as is,
+    unless `subtitles` names an .ass file (relative to the output's folder) to burn in, which re-encodes it.
+    `sections` (music_sections) replace `music` when cues change the music during the video."""
+    # Absolute paths: FFmpeg runs in the output's folder so the subtitles filter needs no path escaping
+    video_only, narration, final = Path(video_only).resolve(), Path(narration).resolve(), Path(final).resolve()
+    extra, music_args, about = music_mix(music, sections, 2)
+    inputs = ["-i", video_only, "-i", narration, *extra]
+    fc = audio_filter("1:a", **music_args)
+    common.log(f"Mixing {'the Short' if subtitles else 'final video'} (voice tone: {config.VOICE_TONE}, {about})")
     if subtitles:   # (the audio graph uses the labels [v] and [m] itself)
         video = ["-filter_complex", f"[0:v]subtitles={subtitles}[burned];{fc}", "-map", "[burned]", *config.ENCODE]
     else:
@@ -572,11 +669,14 @@ def preview_mix(project: Path, out: Path, seconds: float = 45, tone: str | None 
         raise RuntimeError("This project has no voiceover yet, so there is nothing to preview")
     narration = concat_narration(project, len(wavs), project / "audio" / "preview_narration.wav", "preview_list.txt")
     track = project_music(project) if music else None
-    gain = music_gain_db(track)
-    inputs = ["-i", narration]
-    if gain is not None:
-        inputs += ["-stream_loop", "-1", "-i", track]
-    fc = audio_filter("0:a", "1:a" if gain is not None else None, gain, tone)
+    sections = None
+    if music and (project / "script.json").exists() and (project / "timeline.json").exists():
+        script, timeline = common.load_json(project / "script.json"), common.load_json(project / "timeline.json")
+        if len(script["scenes"]) == len(timeline) == len(wavs):   # (the music cues line up with the narration)
+            sections = music_sections(script, timeline, track)
+    extra, music_args, _ = music_mix(track, sections, 1)
+    inputs = ["-i", narration, *extra]
+    fc = audio_filter("0:a", tone=tone, **music_args)
     common.run(["ffmpeg", "-y", *inputs, "-filter_complex", fc, "-map", "[a]", "-t", f"{seconds:g}",
          "-c:a", "libmp3lame", "-b:a", "192k", out])
     narration.unlink(missing_ok=True)
@@ -592,7 +692,9 @@ def assemble(project: Path, timeline: list[dict], assets: list[dict], script: di
         join_segments(project / "segments", timeline, joins, video_only)
     narration = concat_narration(project, n, project / "narration.wav")
     final = project / "final.mp4"
-    mix_final(video_only, narration, final, project_music(project))
+    music = project_music(project)
+    mix_final(video_only, narration, final, music,
+              sections=music_sections(script, timeline, music, warn=True) if script else None)
     if script:
         save_render_record(project, "video", video_inputs(project, script))
     common.log(f"Video ready: {final} ({common.media_duration(final) / 60:.1f} min)")
@@ -631,6 +733,7 @@ def video_inputs(project: Path, script: dict) -> dict:
             "callout": _digest([callout["text"], callout.get("anchor")]) if callout.get("text") else None,
             "shots": visuals.shot_setting(scene),
             "transition": transition_setting(scene) if i > 0 else None,   # (nothing comes before the first scene)
+            "music": cue if (cue := music_cue(scene)) in (None, "none") else [cue, _version(music_library() / cue)],
         })
     music = project_music(project, save=False)
     return {"scenes": scenes, "settings": {
@@ -694,7 +797,8 @@ def video_changes(old: dict, new: dict) -> list[str]:
         reasons.append("Scenes were reordered")
     else:
         for part, label in (("narration", "Narration changed"), ("visual", "Visuals changed"),
-                            ("callout", "On-screen text changed"), ("transition", "Transition changed")):
+                            ("callout", "On-screen text changed"), ("transition", "Transition changed"),
+                            ("music", "Music cue changed")):
             keys = {"narration": ("narration", "audio"), "visual": ("visual", "shots")}.get(part, (part,))
             changed = [i + 1 for i, (a, b) in enumerate(zip(o, n)) if any(a.get(k) != b.get(k) for k in keys)]
             if changed:
@@ -1046,6 +1150,8 @@ def make_short(project: Path, script: dict, timeline: list[dict], assets: list[d
     else:
         common.log("Note: this FFmpeg cannot burn in captions (it was built without libass), so the Short has none")
     final = d / "short.mp4"
-    mix_final(video_only, d / "narration.wav", final, project_music(project), subtitles=subtitles)
+    music = project_music(project)
+    mix_final(video_only, d / "narration.wav", final, music, subtitles=subtitles,
+              sections=music_sections(script, timeline, music, scenes=scenes, warn=True))
     common.log(f"Short ready: {final} ({common.media_duration(final):.0f} s)")
     return final

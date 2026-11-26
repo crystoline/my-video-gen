@@ -61,7 +61,7 @@ The primary user is a solo creator running faceless explainer channels who wants
 | P1 | Build a preview after script approval | Offer one browser action to generate narration, find missing visuals and render a local MP4. Show the estimated usage up front, report the current stage, and resume a failed stage with completed outputs reused. | Shipped. "Approve and build preview" (also offered at the voiceover and visuals steps) runs voiceover, missing visuals and render as one job, after the combined estimate. The job reports its step, and a failed build names the step and resumes from it with finished work reused. |
 | P1 | Review visuals quickly | Show missing, fallback and creator-selected shots by scene with preview, source and licence. Fetch missing shots while preserving creator selections. | Shipped. Each visual records its provider, licence and how it was chosen (automatic, fallback search, Claude's pick, your pick, your file, AI-generated, chart). The Visuals tab counts shots in each group and filters scenes by them, and each card shows provider, licence and choice. Fetching missing visuals keeps creator selections. Visuals saved earlier show "not recorded". |
 | P1 | Reuse a channel workflow | Apply the channel's length, voice, language and music defaults on creation. Add reusable visual and output preferences when repeated overrides show a need. | Partial. Several channel defaults ship today. |
-| P1 | Shape each scene's look and sound | Per scene, set how many visuals it shows, the transition into it (a default from Settings when unset) and a music cue that changes the track or silences it from that scene on. Changes mark the render outdated and re-render only what they affect. | In progress. Visuals and transitions per scene ship (TASK-011, TASK-012). |
+| P1 | Shape each scene's look and sound | Per scene, set how many visuals it shows, the transition into it (a default from Settings when unset) and a music cue that changes the track or silences it from that scene on. Changes mark the render outdated and re-render only what they affect. | Shipped. Each Visuals card sets the scene's number of visuals (1 to 6, or automatic), its transition (a cut or one of 15 effects; the default is in Settings) and a music cue; the render record names each change, and only the affected scenes, transitions or the mix are redone (TASK-011 to TASK-013). |
 
 ![Video pipeline: 9 steps, 2 human checkpoints](images/pipeline.png)
 
@@ -82,7 +82,7 @@ FR-1 through FR-32 describe existing pipeline capabilities.
 
 - **FR-7** Narrate each scene with ElevenLabs in the channel's voice, keeping word timings for captions. Only scenes whose text changed are re-voiced.
 - **FR-8** Apply ElevenLabs voice settings (stability, similarity, style, speaker boost, speed 0.7–1.2) to new narration, and a voice tone (`natural`, `soft`, `warm`) at mix time.
-- **FR-9** Mix music from one track or a library folder (each new video gets the least-used track), with a per-video override, a loudness-matched level (`MUSIC_VOLUME` 0.10 = 20 dB under the voice) and ducking of about 6 dB under speech.
+- **FR-9** Mix music from one track or a library folder (each new video gets the least-used track), with a per-video override, a loudness-matched level (`MUSIC_VOLUME` 0.10 = 20 dB under the voice) and ducking of about 6 dB under speech. A scene can cue another track or silence from that scene on, cross-fading over 2 seconds; each track is levelled on its own.
 - **FR-10** Normalise narration to -14 LUFS, YouTube's reference level.
 
 ### Visuals

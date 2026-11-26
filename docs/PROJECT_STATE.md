@@ -2,9 +2,9 @@
 
 **Project:** MyVideoGen · **Type:** BROWNFIELD · **Mode:** EXTEND · **Phase:** TESTING
 
-**Milestone:** PRD creator-workflow priorities (P0, then P1), then the roadmap's module split and cost tracking — see [BACKLOG.md](BACKLOG.md). TASK-001 to TASK-007, TASK-009 and TASK-010 are DONE; TASK-008 is DEFERRED.
+**Milestone:** PRD creator-workflow priorities (P0, then P1), the roadmap's module split and cost tracking, then shaping each scene — see [BACKLOG.md](BACKLOG.md). TASK-001 to TASK-007 and TASK-009 to TASK-013 are DONE; TASK-008 is DEFERRED.
 
-**Last completed:** TASK-010 (what each video has cost, in `costs.json`) · **Suite:** 146 passed (2026-11-25)
+**Last completed:** TASK-011 to TASK-013 (per scene: number of visuals, transition, music cue) · **Suite:** 158 passed (2026-11-26)
 
 **Verification:** server behaviour is covered by automated tests with faked paid services and real FFmpeg renders. The browser changes of TASK-001 to TASK-007 were syntax-checked only: no session exercised them in a browser, and the YouTube channel lookup has not run against the real API.
 
@@ -26,6 +26,6 @@
 
 ## Next recommended action
 
-Walk through the web interface on a real project: a failure and retry, the build preview, the estimate confirmations, the Visuals tab filters, the upload panel's channel name, and the new "Spent so far" panel after a paid job. Set `ELEVENLABS_COST_PER_1K` in Settings to include narration in the totals. Then choose the next roadmap item.
+Walk through the web interface on a real project: a failure and retry, the build preview, the estimate confirmations, the Visuals tab filters, the upload panel's channel name, and the "Spent so far" panel after a paid job. On the Visuals tab, try the new per-scene controls (Visuals, Transition in, Music from here) and listen to a render with a music cue. Set `ELEVENLABS_COST_PER_1K` in Settings to include narration in the totals. Then choose the next item; a candidate raised on 2026-11-26 is having Claude write the image prompts for AI-generated scenes (today the prompt is the scene's search words plus a fixed style line).
 
-Last updated: 2026-11-25
+Last updated: 2026-11-26

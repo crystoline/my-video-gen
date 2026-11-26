@@ -16,7 +16,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-010 | Track what each video has cost | Roadmap: total cost per video | P2 | 5 | DONE |
 | TASK-011 | A scene's own number of visuals | Shape each scene's look and sound | P1 | 2 | DONE |
 | TASK-012 | A transition per scene, with a default | Shape each scene's look and sound | P1 | 5 | DONE |
-| TASK-013 | Music cues: a scene can change the music | Shape each scene's look and sound | P1 | 5 | TODO |
+| TASK-013 | Music cues: a scene can change the music | Shape each scene's look and sound | P1 | 5 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -151,3 +151,18 @@ Every scene cross-faded into the next; only the length (`CROSSFADE`) could chang
 Assumptions: the transition belongs to the scene that appears (as in most editors), so the first scene has none, and neither does the first scene of a Short. All transitions share one length. "Cross-fade length changed" now reads "Transition length changed".
 
 Verification: VERIFIED for choosing, rendering, both joins, caching, the visible effect, saving and staleness (`tests/test_transitions.py`, plus the updated `tests/test_render.py`, `tests/test_shots.py` and `tests/test_staleness.py`). The Visuals card and Settings controls were syntax-checked, not exercised in a browser.
+
+## TASK-013: Music cues: a scene can change the music
+
+The creator asked for separate music per scene. Scenes last 10 to 30 seconds, so a new track on every scene would sound choppy; the creator chose cues instead: a scene can start another track, or silence, which plays on until a later scene changes it.
+
+- [x] A scene's `"music"` in `script.json` is a track in the music library or `"none"`; without it the music carries on. The video's own track (or the default) plays until the first cue, and a cue on the first scene replaces it.
+- [x] The mix builds the music from these sections: each track looped and levelled on its own (so `MUSIC_VOLUME` means the same for every track), silence where there is none, a 2-second cross-fade centred on each change (shorter if a section is), and ducking under speech as before.
+- [x] The Short and the 45-second sound preview hear the same cues; a Short that starts mid-video starts with the music playing there.
+- [x] Saving accepts library tracks and `"none"` only, but keeps a saved cue whose track has since left the library (it then changes nothing, with a note at render).
+- [x] The render record names "Music cue changed (scene N)", including a cued track's file changing; cues only re-mix the sound, never re-render scenes.
+- [x] The Visuals tab's cards have **Music from here**, and the Video tab's music picker links to the scenes that change the music.
+
+Assumptions: a track that returns at a later cue starts again from its beginning. Consecutive scenes cueing the same track play it on without restarting.
+
+Verification: VERIFIED for the sections, the music bed (which track plays where, silence, levelling, length), a full render and Short with cues, saving and staleness (`tests/test_music_cues.py`, plus the updated `tests/test_music.py`). The Visuals card control and the Video tab link were syntax-checked, not exercised in a browser; the cross-fades have not been listened to by ear.

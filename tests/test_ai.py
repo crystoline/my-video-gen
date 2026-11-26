@@ -41,7 +41,7 @@ def fal(monkeypatch):
         if "/storage/auth/token" in url:
             return Resp({"token": "cdn-token", "token_type": "Bearer", "base_url": "https://v3.fal.media"})
         if url.endswith("/files/upload"):
-            calls["uploads"].append((url, headers, data))
+            calls["uploads"].append((url, headers, data, timeout))
             return Resp({"access_url": f"https://v3.fal.media/files/uploaded{len(calls['uploads'])}.jpg"})
         calls["posts"].append((url, headers, json))
         return Resp({"request_id": "r1", "status_url": "https://queue.fal.run/fal-ai/flux/requests/r1/status",
@@ -172,8 +172,10 @@ def test_an_ai_image_can_be_animated_into_a_silent_clip(client, fakes, fal, monk
     # Once fal.ai has let the picture expire, it is uploaded (as a JPEG of at most 1920 px) and remembered
     fal.state["gone"].add(still["fal_url"])
     run_job(client, slug, action="generate_visual", scene=0, source=still["id"], prompt="")
-    [(upload_url, upload_headers, data)] = fal.calls["uploads"]
+    [(upload_url, upload_headers, data, timeout)] = fal.calls["uploads"]
     assert upload_url == "https://v3.fal.media/files/upload" and upload_headers["Authorization"] == "Bearer cdn-token"
+    # A single number: as a (connect, read) pair, the short connect value would also limit the time to send the picture
+    assert isinstance(timeout, (int, float)) and timeout >= 300
     assert data[:2] == b"\xff\xd8" and fal.calls["posts"][-1][2]["start_image_url"] == "https://v3.fal.media/files/uploaded1.jpg"
     assert fal.calls["posts"][-1][2]["prompt"].startswith(pl.ANIMATE_MOTION)
     assert next(i for i in pl.ai_items(P) if i["id"] == still["id"])["fal_url"].endswith("uploaded1.jpg")

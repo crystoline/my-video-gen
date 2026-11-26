@@ -936,29 +936,37 @@ def image_jpeg(path: Path, max_width: int = 1920, quality: int = 85) -> bytes:
     return buf.getvalue()
 
 
-FAL_REST = "https://rest.fal.ai"
-UPLOAD_TIMEOUT = (15, 300)   # connect, then send/answer: slow connections need minutes for a picture
+FAL_REST, FAL_CDN = "https://rest.fal.ai", "https://v3.fal.media"
+# One number, not (connect, read): requests also uses the connect value as the time allowed to send the body, and a
+# slow connection needs minutes for a picture
+UPLOAD_TIMEOUT = 300
+
+
+def _upload_problem(where: str, e: Exception) -> str:
+    resp = getattr(e, "response", None)
+    said = (getattr(resp, "text", "") or "").strip()[:200] if resp is not None else ""
+    return f"{where}: {type(e).__name__}: {str(e)[:120]}" + (f" ({said})" if said else "")
 
 
 def fal_upload(data: bytes, content_type: str, file_name: str) -> str:
-    """Put a file on fal.ai's storage and return its URL, which models accept as input, as fal.ai's own client does:
-    its CDN first, its older storage if the CDN refuses. Uploading is free, so a slow upload is simply waited for."""
-    key = {"Authorization": f"Key {config.FAL_KEY}"}
+    """Put a file on fal.ai's storage and return its URL, which models accept as input, as fal.ai's own client
+    (fal_client) does: its CDN first, its older storage if the CDN fails. Uploading is free, so a slow upload is
+    simply waited for."""
+    rest = {"Authorization": f"Key {config.FAL_KEY}", "Accept": "application/json"}
     problems = []
     try:
-        t = requests.post(f"{FAL_REST}/storage/auth/token?storage_type=fal-cdn-v3", json={}, timeout=60,
-                          headers={**key, "Accept": "application/json"})
+        t = requests.post(f"{FAL_REST}/storage/auth/token?storage_type=fal-cdn-v3", json={}, headers=rest, timeout=60)
         t.raise_for_status()
         token = t.json()
-        r = requests.post(f"{token.get('base_url') or 'https://v3.fal.media'}/files/upload", data=data,
-                          timeout=UPLOAD_TIMEOUT, headers={"Authorization": f"{token['token_type']} {token['token']}",
-                                                           "Content-Type": content_type, "X-Fal-File-Name": file_name})
+        r = requests.post(f"{FAL_CDN}/files/upload", data=data, timeout=UPLOAD_TIMEOUT,
+                          headers={"Authorization": f"{token['token_type']} {token['token']}",
+                                   "Content-Type": content_type, "X-Fal-File-Name": file_name})
         r.raise_for_status()
         return r.json()["access_url"]
     except (requests.RequestException, KeyError, ValueError) as e:
-        problems.append(f"CDN: {type(e).__name__}: {str(e)[:120]}")
+        problems.append(_upload_problem("CDN", e))
     try:
-        r = requests.post(f"{FAL_REST}/storage/upload/initiate?storage_type=gcs", headers=key, timeout=60,
+        r = requests.post(f"{FAL_REST}/storage/upload/initiate?storage_type=gcs", headers=rest, timeout=60,
                           json={"file_name": file_name, "content_type": content_type})
         r.raise_for_status()
         target = r.json()
@@ -966,7 +974,7 @@ def fal_upload(data: bytes, content_type: str, file_name: str) -> str:
                      timeout=UPLOAD_TIMEOUT).raise_for_status()
         return target["file_url"]
     except (requests.RequestException, KeyError, ValueError) as e:
-        problems.append(f"storage: {type(e).__name__}: {str(e)[:120]}")
+        problems.append(_upload_problem("storage", e))
     raise RuntimeError(f"The picture could not be uploaded to fal.ai ({'; '.join(problems)}). Nothing was generated; "
                        "check the internet connection and try again")
 

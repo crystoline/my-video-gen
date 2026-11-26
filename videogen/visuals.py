@@ -857,7 +857,14 @@ def fal_run(model: str, arguments: dict, timeout: float = 900) -> dict:
         raise RuntimeError("FAL_KEY is not set in .env (get a key at fal.ai)")
     headers = {"Authorization": f"Key {config.FAL_KEY}", "Content-Type": "application/json"}
     # A plain POST, not the retrying session: a retried submission could be generated (and billed) twice
-    r = requests.post(f"https://queue.fal.run/{model}", headers=headers, json=arguments, timeout=60)
+    try:
+        r = requests.post(f"https://queue.fal.run/{model}", headers=headers, json=arguments, timeout=60)
+    except requests.ReadTimeout as e:
+        raise RuntimeError("fal.ai did not answer in time. The request may still have been accepted: check your "
+                           "requests on fal.ai before trying again, so it is not made (and paid for) twice") from e
+    except requests.RequestException as e:   # (the request did not get through, so nothing was made)
+        raise RuntimeError(f"The request could not be sent to fal.ai ({type(e).__name__}: {str(e)[:160]}). Nothing "
+                           "was generated; check the internet connection and try again") from e
     if r.status_code >= 400:
         raise RuntimeError(f"fal.ai refused the request ({r.status_code}): {r.text[:300]}")
     submitted = r.json()
@@ -917,16 +924,76 @@ def fal_video_request(model: str, prompt: str, image: str | None = None) -> dict
     return args
 
 
-def image_data_uri(path: Path, max_width: int = 1920) -> str:
-    """A picture as a JPEG data URI, at most max_width wide: fal.ai takes these wherever it takes a file's URL."""
+def image_jpeg(path: Path, max_width: int = 1920, quality: int = 85) -> bytes:
+    """A picture as JPEG bytes, at most max_width wide (smaller to upload, still sharp enough to animate)."""
     from PIL import Image
     with Image.open(path) as img:
         img = img.convert("RGB")
         if img.width > max_width:
             img = img.resize((max_width, round(img.height * max_width / img.width)))
         buf = io.BytesIO()
-        img.save(buf, "JPEG", quality=90)
-    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+        img.save(buf, "JPEG", quality=quality)
+    return buf.getvalue()
+
+
+FAL_REST = "https://rest.fal.ai"
+UPLOAD_TIMEOUT = (15, 300)   # connect, then send/answer: slow connections need minutes for a picture
+
+
+def fal_upload(data: bytes, content_type: str, file_name: str) -> str:
+    """Put a file on fal.ai's storage and return its URL, which models accept as input, as fal.ai's own client does:
+    its CDN first, its older storage if the CDN refuses. Uploading is free, so a slow upload is simply waited for."""
+    key = {"Authorization": f"Key {config.FAL_KEY}"}
+    problems = []
+    try:
+        t = requests.post(f"{FAL_REST}/storage/auth/token?storage_type=fal-cdn-v3", json={}, timeout=60,
+                          headers={**key, "Accept": "application/json"})
+        t.raise_for_status()
+        token = t.json()
+        r = requests.post(f"{token.get('base_url') or 'https://v3.fal.media'}/files/upload", data=data,
+                          timeout=UPLOAD_TIMEOUT, headers={"Authorization": f"{token['token_type']} {token['token']}",
+                                                           "Content-Type": content_type, "X-Fal-File-Name": file_name})
+        r.raise_for_status()
+        return r.json()["access_url"]
+    except (requests.RequestException, KeyError, ValueError) as e:
+        problems.append(f"CDN: {type(e).__name__}: {str(e)[:120]}")
+    try:
+        r = requests.post(f"{FAL_REST}/storage/upload/initiate?storage_type=gcs", headers=key, timeout=60,
+                          json={"file_name": file_name, "content_type": content_type})
+        r.raise_for_status()
+        target = r.json()
+        requests.put(target["upload_url"], data=data, headers={"Content-Type": content_type},
+                     timeout=UPLOAD_TIMEOUT).raise_for_status()
+        return target["file_url"]
+    except (requests.RequestException, KeyError, ValueError) as e:
+        problems.append(f"storage: {type(e).__name__}: {str(e)[:120]}")
+    raise RuntimeError(f"The picture could not be uploaded to fal.ai ({'; '.join(problems)}). Nothing was generated; "
+                       "check the internet connection and try again")
+
+
+def fal_image_url(project: Path, item: dict) -> str:
+    """A URL fal.ai can read one of the project's AI images from: where fal.ai put it when it was made, while that
+    still answers, else the picture uploaded from the project (and remembered, so it is uploaded once)."""
+    url = item.get("fal_url")
+    if url:
+        try:
+            r = common.HTTP.get(url, stream=True, timeout=30)
+            alive = r.status_code == 200
+            r.close()
+            if alive:
+                return url
+        except requests.RequestException:
+            pass
+        common.log("  fal.ai no longer has this picture, so it is uploaded again")
+    data = image_jpeg(project / "ai" / item["file"])
+    common.log(f"  Uploading the picture to fal.ai ({len(data) // 1024} KB; a slow connection can take a minute or two)")
+    url = fal_upload(data, "image/jpeg", f"{item['id'].split(':')[-1]}.jpg")
+    items = ai_items(project)
+    for it in items:
+        if it["id"] == item["id"]:
+            it["fal_url"] = url
+    common.save_json(project / "ai" / "index.json", items)
+    return url
 
 
 ANIMATE_MOTION = "Slow, steady camera push-in with gentle natural motion, no cuts"
@@ -956,8 +1023,8 @@ def generate_ai_visual(project: Path, prompt: str, kind: str = "image", count: i
         common.log(f"Generating {count} AI image(s) with {model} (about ${price * count:.2f})")
     elif still:
         model, price = config.AI_ANIMATE_MODEL, config.AI_ANIMATE_COST
-        args, rounds = fal_video_request(model, prompt, image_data_uri(project / "ai" / still["file"])), 1
         common.log(f"Animating an AI image into a 5-second clip with {model} (about ${price:.2f}); this can take minutes")
+        args, rounds = fal_video_request(model, prompt, fal_image_url(project, still)), 1
     else:
         model, price = config.AI_VIDEO_MODEL, config.AI_VIDEO_COST
         args, rounds = fal_video_request(model, prompt), 1
@@ -990,7 +1057,8 @@ def generate_ai_visual(project: Path, prompt: str, kind: str = "image", count: i
             item = {"id": f"ai:{gid}", "kind": kind, "file": dest.name, "thumb": thumb, "prompt": prompt, "model": model,
                     "created": datetime.now().isoformat(timespec="seconds"), "source": "ai", "provider": "AI (fal.ai)",
                     "credit": f"AI-generated {kind} ({model} via fal.ai)", **({"duration": 5} if kind == "video" else {}),
-                    **({"from": still["id"]} if still else {})}
+                    **({"from": still["id"]} if still else {}),
+                    "fal_url": url}   # (where fal.ai keeps it: animating it later needs no upload)
             items.append(item)
             new.append(item)
         common.save_json(folder / "index.json", items)

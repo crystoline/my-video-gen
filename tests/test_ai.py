@@ -17,25 +17,40 @@ class Resp:
     def json(self):
         return self.data
 
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise pl.requests.HTTPError(f"{self.status_code} error")
+
+    def close(self):
+        pass
+
 
 @pytest.fixture()
 def fal(monkeypatch):
-    """A fake fal.ai queue: the submission, two status polls and the result (later requests finish at once)."""
+    """A fake fal.ai: the queue (the submission, two status polls and the result; later requests finish at once),
+    its file storage (uploads), and its files (those in state["gone"] have expired)."""
     monkeypatch.setattr(pl, "FAL_KEY", "fal-secret")
     monkeypatch.setattr(pl, "AI_VISUALS", "images")
     monkeypatch.setattr(pl, "AI_IMAGE_MODEL", "fal-ai/flux/dev")   # several images per request
     monkeypatch.setattr(pl.time, "sleep", lambda s: None)
-    calls = {"posts": [], "gets": []}
+    calls = {"posts": [], "gets": [], "uploads": []}
     state = {"result": {"images": [{"url": "https://v3.fal.media/files/a.jpg"}, {"url": "https://v3.fal.media/files/b.png"}]},
-             "statuses": [{"status": "IN_QUEUE", "queue_position": 2}, {"status": "COMPLETED"}]}
+             "statuses": [{"status": "IN_QUEUE", "queue_position": 2}, {"status": "COMPLETED"}], "gone": set()}
 
-    def post(url, headers=None, json=None, timeout=None):
+    def post(url, headers=None, json=None, timeout=None, data=None):
+        if "/storage/auth/token" in url:
+            return Resp({"token": "cdn-token", "token_type": "Bearer", "base_url": "https://v3.fal.media"})
+        if url.endswith("/files/upload"):
+            calls["uploads"].append((url, headers, data))
+            return Resp({"access_url": f"https://v3.fal.media/files/uploaded{len(calls['uploads'])}.jpg"})
         calls["posts"].append((url, headers, json))
         return Resp({"request_id": "r1", "status_url": "https://queue.fal.run/fal-ai/flux/requests/r1/status",
                      "response_url": "https://queue.fal.run/fal-ai/flux/requests/r1"})
 
     def get(url, headers=None, timeout=None, **kw):
         calls["gets"].append((url, headers))
+        if url in state["gone"]:
+            return Resp({}, 404)
         if url.endswith("/status"):
             return Resp(state["statuses"].pop(0) if state["statuses"] else {"status": "COMPLETED"})
         return Resp(state["result"])
@@ -57,6 +72,24 @@ def test_fal_queue_protocol(fal):
     fal.state["statuses"] = [{"status": "COMPLETED", "error": "NSFW content detected"}]
     with pytest.raises(RuntimeError, match="NSFW"):
         pl.fal_run("fal-ai/flux/dev", {"prompt": "x"})
+
+
+def test_a_request_that_does_not_get_through_says_whether_it_may_have_been_made(fal, monkeypatch):
+    def stalls(*a, **kw):
+        raise pl.requests.ConnectionError("('Connection aborted.', TimeoutError('The write operation timed out'))")
+
+    monkeypatch.setattr(pl.requests, "post", stalls)
+    with pytest.raises(RuntimeError, match="could not be sent to fal.ai.*Nothing was generated"):
+        pl.fal_run("fal-ai/flux/dev", {"prompt": "x"})
+
+    def no_answer(*a, **kw):
+        raise pl.requests.ReadTimeout("read timed out")
+
+    monkeypatch.setattr(pl.requests, "post", no_answer)
+    with pytest.raises(RuntimeError, match="may still have been accepted"):
+        pl.fal_run("fal-ai/flux/dev", {"prompt": "x"})
+    with pytest.raises(RuntimeError, match="could not be uploaded to fal.ai"):   # both storage routes fail
+        pl.fal_upload(b"jpeg", "image/jpeg", "x.jpg")
 
 
 def test_generated_images_are_kept_in_the_project(fal, tmp_path):
@@ -126,13 +159,24 @@ def test_an_ai_image_can_be_animated_into_a_silent_clip(client, fakes, fal, monk
     run_job(client, slug, action="generate_visual", scene=0, source=still["id"], prompt="Waves roll in")
     endpoint, _, body = fal.calls["posts"][-1]
     assert endpoint == "https://queue.fal.run/fal-ai/kling-video/v3/pro/image-to-video"
-    assert body["start_image_url"].startswith("data:image/jpeg;base64,") and body["generate_audio"] is False
+    # A fresh image is read from where fal.ai put it: nothing is uploaded, so the request stays small
+    assert still["fal_url"] == "https://v3.fal.media/files/a.jpg" and not fal.calls["uploads"]
+    assert body["start_image_url"] == still["fal_url"] and body["generate_audio"] is False
     assert body["duration"] == "5" and "aspect_ratio" not in body
     assert body["prompt"] == "Waves roll in. The picture: a lava river at night"
     made = pl.ai_items(P)[-1]
     assert made["kind"] == "video" and made["from"] == still["id"] and made["model"] == pl.AI_ANIMATE_MODEL
     cost = pl.load_costs(P)[-1]
     assert (cost["task"], cost["usd"]) == ("video", pytest.approx(0.56))
+
+    # Once fal.ai has let the picture expire, it is uploaded (as a JPEG of at most 1920 px) and remembered
+    fal.state["gone"].add(still["fal_url"])
+    run_job(client, slug, action="generate_visual", scene=0, source=still["id"], prompt="")
+    [(upload_url, upload_headers, data)] = fal.calls["uploads"]
+    assert upload_url == "https://v3.fal.media/files/upload" and upload_headers["Authorization"] == "Bearer cdn-token"
+    assert data[:2] == b"\xff\xd8" and fal.calls["posts"][-1][2]["start_image_url"] == "https://v3.fal.media/files/uploaded1.jpg"
+    assert fal.calls["posts"][-1][2]["prompt"].startswith(pl.ANIMATE_MOTION)
+    assert next(i for i in pl.ai_items(P) if i["id"] == still["id"])["fal_url"].endswith("uploaded1.jpg")
     # A clip cannot be animated again, and animating needs video clips switched on
     assert client.post(url, headers=H, json={"action": "generate_visual", "scene": 0,
                                              "source": made["id"]}).status_code == 400

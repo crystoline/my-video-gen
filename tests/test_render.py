@@ -40,13 +40,13 @@ def test_the_quick_join_matches_a_full_re_encode_and_redoes_only_what_changed(tm
               for k, p in enumerate(("testsrc2", "testsrc", "smptebars", "testsrc2"))]
     timeline = [{"frames": f, "duration": f / pl.FPS} for f in (61, 47, 75, 52)]   # odd lengths on purpose
     xf = pl.render_segments(tmp_path, timeline, assets)
-    assert xf == 15 and any("3 at a time" in line for line in logs)
+    assert xf == [{"effect": "fade", "frames": 15}] * 3 and any("3 at a time" in line for line in logs)
     fast, slow = tmp_path / "fast.mp4", tmp_path / "slow.mp4"
     pl.join_segments(tmp_path / "segments", timeline, xf, fast)
     pl._join_chain(tmp_path / "segments", timeline, xf, slow)
     total = sum(t["frames"] for t in timeline)
     assert pl.video_frames(fast) == pl.video_frames(slow) == total
-    assert any("3 of 3 fades re-made" in line for line in logs) and not any("slow way" in line for line in logs)
+    assert any("3 of 3 transitions re-made" in line for line in logs) and not any("slow way" in line for line in logs)
     psnr = frame_psnr(fast, slow)   # (the psnr filter may not report the very last frame)
     assert len(psnr) >= total - 1 and min(psnr) > 30, (len(psnr), min(psnr))
     # The test clips mix colour tags (smptebars is tagged BT.601, the others are not); every scene must come
@@ -64,7 +64,7 @@ def test_the_quick_join_matches_a_full_re_encode_and_redoes_only_what_changed(tm
     assert [line for line in logs if "re-rendering" in line or "Rendering scene" in line] == [
         logs[0]] and "Scene 3 has a new visual" in logs[0]
     pl.join_segments(tmp_path / "segments", timeline, xf, fast)
-    assert any("2 of 3 fades re-made" in line for line in logs) and pl.video_frames(fast) == total
+    assert any("2 of 3 transitions re-made" in line for line in logs) and pl.video_frames(fast) == total
     pl._join_chain(tmp_path / "segments", timeline, xf, slow)
     assert min(frame_psnr(fast, slow)) > 30
 

@@ -117,6 +117,39 @@ def crossfade_frames() -> int:
     return round(config.CROSSFADE * config.FPS)
 
 
+def transition_setting(scene: dict | None) -> str | None:
+    """A scene's own transition (script.json "transition", how it appears after the scene before it), or None
+    when it uses the default."""
+    value = (scene or {}).get("transition")
+    return value if value in config.TRANSITIONS else None
+
+
+def scene_joins(scenes: list[dict] | None, n: int) -> list[dict]:
+    """How each of n scenes gives way to the next: one {"effect", "frames"} per boundary (n - 1). The effect is
+    the next scene's own transition or TRANSITION; cuts, and every boundary when CROSSFADE is 0, have no frames."""
+    length = crossfade_frames() if n > 1 else 0
+    default = config.TRANSITION if config.TRANSITION in config.TRANSITIONS else "fade"
+    joins = []
+    for i in range(1, n):
+        effect = transition_setting(scenes[i] if scenes and i < len(scenes) else None) or default
+        # (xfade lists its transitions like options; some arrived after FFmpeg 4.3)
+        if effect not in ("fade", "cut") and length and not common.ffmpeg_filter_has_option("xfade", effect):
+            common.log(f"Note: this FFmpeg has no '{effect}' transition, so scene {i + 1} cross-fades instead")
+            effect = "fade"
+        joins.append({"effect": effect, "frames": length} if length and effect != "cut" else {"effect": "cut", "frames": 0})
+    return joins
+
+
+def describe_joins(joins: list[dict]) -> str:
+    moving = [j for j in joins if j["frames"]]
+    if not moving:
+        return "hard cuts"
+    names = sorted({config.TRANSITIONS.get(j["effect"], j["effect"]).lower() for j in moving})
+    cuts = len(joins) - len(moving)
+    return (f"{moving[0]['frames'] / config.FPS:.2f}s transitions ({', '.join(names)})"
+            + (f" and {cuts} cut{'s' if cuts > 1 else ''}" if cuts else ""))
+
+
 def packet_count(path: Path) -> int | None:
     out = common.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets",
                "-show_entries", "stream=nb_read_packets", "-of", "default=nw=1:nk=1", path])
@@ -129,14 +162,19 @@ def _file_sig(path: Path) -> list[int]:
     return [st.st_mtime_ns, st.st_size]
 
 
-def fade_cuts(i: int, n: int, frames: int, xf: int) -> list[int]:
-    """Frame numbers where scene i's segment is cut: after the fade-in it shares with the scene
-    before it (the first xf frames) and where its fade-out into the next scene starts."""
-    return ([xf] if i > 0 else []) + ([frames] if i < n - 1 else [])
+def edge_frames(joins: list[dict], i: int) -> tuple[int, int]:
+    """Frames scene i shares with the scene before it (its head) and with the one after it (its tail)."""
+    return (joins[i - 1]["frames"] if i > 0 else 0), (joins[i]["frames"] if i < len(joins) else 0)
 
 
-def _join_chain(seg_dir: Path, timeline: list[dict], xf: int, out: Path) -> None:
-    """Cross-fade every segment in one filter graph. Re-encodes the whole video; only used as a fallback."""
+def fade_cuts(frames: int, xf_in: int, xf_out: int) -> list[int]:
+    """Frame numbers where a scene's segment is cut: after the transition it shares with the scene before it
+    (the first xf_in frames) and where its transition into the next scene starts (none at cuts)."""
+    return ([xf_in] if xf_in else []) + ([frames] if xf_out else [])
+
+
+def _join_chain(seg_dir: Path, timeline: list[dict], joins: list[dict], out: Path) -> None:
+    """Join every segment in one filter graph. Re-encodes the whole video; only used as a fallback."""
     n = len(timeline)
     inputs, chain = [], []
     for i in range(n):
@@ -146,17 +184,24 @@ def _join_chain(seg_dir: Path, timeline: list[dict], xf: int, out: Path) -> None
     for i in range(1, n):
         offset += timeline[i - 1]["frames"]
         label = "[v]" if i == n - 1 else f"[x{i}]"
-        chain.append(f"{prev}[s{i}]xfade=transition=fade:duration={xf / config.FPS:.6f}:offset={offset / config.FPS:.6f}{label}")
+        j = joins[i - 1]
+        if j["frames"]:
+            chain.append(f"{prev}[s{i}]xfade=transition={j['effect']}:duration={j['frames'] / config.FPS:.6f}"
+                         f":offset={offset / config.FPS:.6f}{label}")
+        else:
+            # (concat outputs a microsecond time base; xfade needs both of its inputs on the same one)
+            chain.append(f"{prev}[s{i}]concat=n=2:v=1:a=0,settb=1/{config.FPS}{label}")
         prev = label
     common.run(["ffmpeg", "-y", *inputs, "-filter_complex", ";".join(chain), "-map", "[v]", *config.ENCODE, out])
 
 
 def _split_segment(seg: Path, cuts: list[int], dests: list[Path], expect: list[int]) -> None:
-    """Cut a segment at its keyframes without re-encoding."""
+    """Cut a segment at its keyframes without re-encoding (with no cuts, it is just repackaged as one piece)."""
     parts = dests[0].parent
     pattern = parts / f"split_{seg.stem}_%d.ts"
-    common.run(["ffmpeg", "-y", "-i", seg, "-map", "0:v", "-c", "copy", "-f", "segment",
-         "-segment_frames", ",".join(map(str, cuts)), "-reset_timestamps", "1", "-segment_format", "mpegts", pattern])
+    where = ["-segment_frames", ",".join(map(str, cuts))] if cuts else ["-segment_time", "100000"]
+    common.run(["ffmpeg", "-y", "-i", seg, "-map", "0:v", "-c", "copy", "-f", "segment", *where,
+                "-reset_timestamps", "1", "-segment_format", "mpegts", pattern])
     pieces = [parts / f"split_{seg.stem}_{k}.ts" for k in range(len(dests))]
     try:
         counts = [packet_count(p) if p.exists() else None for p in pieces]
@@ -169,20 +214,20 @@ def _split_segment(seg: Path, cuts: list[int], dests: list[Path], expect: list[i
             leftover.unlink()
 
 
-def _make_fade(tail: Path, head: Path, xf: int, out: Path) -> None:
+def _make_fade(tail: Path, head: Path, xf: int, out: Path, effect: str = "fade") -> None:
     tmp = out.with_name(out.stem + ".part.ts")
     common.run(["ffmpeg", "-y", "-i", tail, "-i", head, "-filter_complex",
          f"[0:v]settb=AVTB,fps={config.FPS}[a];[1:v]settb=AVTB,fps={config.FPS}[b];"
-         f"[a][b]xfade=transition=fade:duration={xf / config.FPS:.6f}:offset=0,{TAG_BT709}[v]",
+         f"[a][b]xfade=transition={effect}:duration={xf / config.FPS:.6f}:offset=0,{TAG_BT709}[v]",
          "-map", "[v]", "-frames:v", xf, *config.ENCODE, "-f", "mpegts", tmp])
     tmp.replace(out)
 
 
-def _join_pieces(seg_dir: Path, timeline: list[dict], xf: int, out: Path) -> None:
-    """Cross-fades without re-encoding the whole video: each segment is cut at its keyframes into
-    head / body / tail, only the short fades (tail of one scene + head of the next) are encoded, and
+def _join_pieces(seg_dir: Path, timeline: list[dict], joins: list[dict], out: Path) -> None:
+    """Transitions without re-encoding the whole video: each segment is cut at its keyframes into
+    head / body / tail, only the short transitions (tail of one scene + head of the next) are encoded, and
     everything is concatenated as is. Pieces are cached, so after changing one scene only its own
-    pieces and its two fades are redone."""
+    pieces and its two transitions are redone. At a cut, one body simply follows the other."""
     n = len(timeline)
     parts = seg_dir / "parts"
     parts.mkdir(exist_ok=True)
@@ -192,87 +237,101 @@ def _join_pieces(seg_dir: Path, timeline: list[dict], xf: int, out: Path) -> Non
     body_frames = []
     for i, tl in enumerate(timeline):
         seg = seg_dir / f"seg_{i:02d}.mp4"
-        cuts = fade_cuts(i, n, tl["frames"], xf)
-        names = (["head"] if i > 0 else []) + ["body"] + (["tail"] if i < n - 1 else [])
+        xf_in, xf_out = edge_frames(joins, i)
+        cuts = fade_cuts(tl["frames"], xf_in, xf_out)
+        names = (["head"] if xf_in else []) + ["body"] + (["tail"] if xf_out else [])
         dests = [parts / f"seg_{i:02d}_{name}.ts" for name in names]
-        start = xf if i > 0 else 0
-        expect = ([xf] if i > 0 else []) + [tl["frames"] - start] + ([xf] if i < n - 1 else [])
+        expect = ([xf_in] if xf_in else []) + [tl["frames"] - xf_in] + ([xf_out] if xf_out else [])
         sig = {"seg": _file_sig(seg), "cuts": cuts}
         keep.update(d.name for d in dests)
-        body_frames.append(tl["frames"] - start)
+        body_frames.append(tl["frames"] - xf_in)
         if index.get(seg.stem) != sig or not all(d.exists() for d in dests):
             _split_segment(seg, cuts, dests, expect)
             index[seg.stem] = sig
             common.save_json(index_path, index)
-    fades = 0
-    for i in range(n - 1):
+    made = 0
+    for i, j in enumerate(joins):
+        if not j["frames"]:
+            continue
         tail, head = parts / f"seg_{i:02d}_tail.ts", parts / f"seg_{i + 1:02d}_head.ts"
         fade = parts / f"fade_{i:02d}.ts"
-        sig = {"tail": _file_sig(tail), "head": _file_sig(head), "xf": xf}
+        sig = {"tail": _file_sig(tail), "head": _file_sig(head), "xf": j["frames"]}
+        if j["effect"] != "fade":   # (only then, so fades made before transitions could vary stay cached)
+            sig["effect"] = j["effect"]
         keep.add(fade.name)
         if index.get(fade.stem) != sig or not fade.exists():
-            _make_fade(tail, head, xf, fade)
+            _make_fade(tail, head, j["frames"], fade, j["effect"])
             index[fade.stem] = sig
             common.save_json(index_path, index)
-            fades += 1
+            made += 1
     lines = ["ffconcat version 1.0"]
     for i in range(n):
         lines += [f"file 'seg_{i:02d}_body.ts'", f"duration {body_frames[i] / config.FPS:.6f}"]
-        if i < n - 1:
-            lines += [f"file 'fade_{i:02d}.ts'", f"duration {xf / config.FPS:.6f}"]
+        if i < n - 1 and joins[i]["frames"]:
+            lines += [f"file 'fade_{i:02d}.ts'", f"duration {joins[i]['frames'] / config.FPS:.6f}"]
     (parts / "join.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     keep.add("join.txt")
-    common.log(f"Joining {n} scenes with {xf / config.FPS:.2f}s cross-fades ({fades} of {n - 1} fades re-made)")
+    common.log(f"Joining {n} scenes with {describe_joins(joins)} "
+               f"({made} of {sum(1 for j in joins if j['frames'])} transitions re-made)")
     common.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", parts / "join.txt", "-map", "0:v", "-c", "copy", out])
     for f in parts.iterdir():   # pieces of scenes that no longer exist
         if f.name not in keep:
             f.unlink()
 
 
-def join_segments(seg_dir: Path, timeline: list[dict], xf: int, out: Path) -> None:
+JOIN_RECORD = "join.json"   # in the segments folder: the transitions the joined video was made with
+
+
+def join_segments(seg_dir: Path, timeline: list[dict], joins: list[dict], out: Path) -> None:
+    """Join the scenes' segments into one video with the transitions from scene_joins."""
     n = len(timeline)
-    if xf == 0:
+    common.save_json(seg_dir / JOIN_RECORD, None)   # until this join succeeds, the next render joins again
+    if not any(j["frames"] for j in joins):
         # Hard cuts: concatenate without re-encoding (relative paths, resolved from the list file's folder)
         (seg_dir / "list.txt").write_text(
             "".join(f"file 'seg_{i:02d}.mp4'\n" for i in range(n)), encoding="utf-8")
         common.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", seg_dir / "list.txt", "-c", "copy", out])
+        common.save_json(seg_dir / JOIN_RECORD, joins)
         return
-    # Every segment except the last was rendered xf frames longer, and each cross-fade consumes
+    # Every segment was rendered longer by its transition into the next scene, and each transition consumes
     # exactly those frames, so the result is as long as the narration.
-    if all(t["frames"] > xf for t in timeline[1:]):
+    if all(t["frames"] > edge_frames(joins, i)[0] for i, t in enumerate(timeline)):
         try:
-            _join_pieces(seg_dir, timeline, xf, out)
+            _join_pieces(seg_dir, timeline, joins, out)
             if common.video_frames(out) == sum(t["frames"] for t in timeline):
+                common.save_json(seg_dir / JOIN_RECORD, joins)
                 return
             common.log("Note: the quick join came out the wrong length; joining again the slow way")
         except RuntimeError as e:
             common.log(f"Note: the quick join failed ({str(e).splitlines()[0][:200]}); joining the slow way")
-    common.log(f"Joining {n} scenes with {xf / config.FPS:.2f}s cross-fades (one re-encode of the whole video)")
-    _join_chain(seg_dir, timeline, xf, out)
+    common.log(f"Joining {n} scenes with {describe_joins(joins)} (one re-encode of the whole video)")
+    _join_chain(seg_dir, timeline, joins, out)
+    common.save_json(seg_dir / JOIN_RECORD, joins)
 
 
 def render_segments(project: Path, timeline: list[dict], assets: list[dict], seg_dir: Path | None = None,
                     size: tuple[int, int] | None = None, zoom: list[int] | None = None,
-                    callouts: list | None = None, scenes: list[dict] | None = None) -> int:
+                    callouts: list | None = None, scenes: list[dict] | None = None) -> list[dict]:
     """Render each scene that is missing, has the wrong length, or whose visual was swapped, several at
-    a time. Returns the cross-fade length in frames. `zoom` sets each scene's zoom direction (by default
-    its position). `scenes` are the script's scenes for these visuals (for each scene's number of shots)."""
+    a time. Returns how the scenes join (scene_joins), for join_segments. `zoom` sets each scene's zoom direction
+    (by default its position). `scenes` are the script's scenes for these visuals (their shots and transitions)."""
     seg_dir = seg_dir or project / "segments"
     seg_dir.mkdir(parents=True, exist_ok=True)
     size = tuple(size or (config.W, config.H))
     n = len(assets)
     zoom = zoom or list(range(n))
     settings = [visuals.shot_setting(s) for s in scenes] if scenes else [None] * n
-    xf = crossfade_frames() if n > 1 else 0
+    joins = scene_joins(scenes, n)
     index_path = seg_dir / "render.json"
     index = common.load_json(index_path) if index_path.exists() else {}
     todo = []
     for i, (tl, asset) in enumerate(zip(timeline, assets)):
         out = seg_dir / f"seg_{i:02d}.mp4"
-        want = tl["frames"] + (xf if i < n - 1 else 0)
+        xf_in, xf_out = edge_frames(joins, i)
+        want = tl["frames"] + xf_out   # the transition into the next scene shows this one's extra frames
         shots = visuals.scene_shots(asset, tl["duration"], settings[i])
         sigs = [[Path(s["path"]).name, *_file_sig(Path(s["path"]))] for s in shots]
-        key = {"frames": want, "keyframes": fade_cuts(i, n, tl["frames"], xf) if xf else [],
+        key = {"frames": want, "keyframes": fade_cuts(tl["frames"], xf_in, xf_out),
                "asset": sigs[0] if len(sigs) == 1 else sigs, "zoom": zoom[i] % 2, "size": list(size),
                "v": RENDER_VERSION}
         callout = (callouts or [None] * n)[i] if common.ffmpeg_has_filter("subtitles") else None
@@ -320,12 +379,18 @@ def render_segments(project: Path, timeline: list[dict], assets: list[dict], seg
             extra.unlink()
             index.pop(extra.stem, None)
             common.save_json(index_path, index)
-    return xf
+    return joins
 
 
-def join_needed(seg_dir: Path, timeline: list[dict], video_only: Path) -> bool:
-    """Skip the join when no segment changed since the last one."""
+def join_needed(seg_dir: Path, timeline: list[dict], video_only: Path, joins: list[dict]) -> bool:
+    """Skip the join when no segment and no transition changed since the last one."""
     if not video_only.exists() or common.video_frames(video_only) != sum(t["frames"] for t in timeline):
+        return True
+    record = seg_dir / JOIN_RECORD
+    if record.exists():
+        if common.load_json(record) != joins:
+            return True
+    elif any(j["effect"] not in ("fade", "cut") for j in joins):   # joined before transitions could vary
         return True
     joined = video_only.stat().st_mtime
     return any((seg_dir / f"seg_{i:02d}.mp4").stat().st_mtime > joined for i in range(len(timeline)))
@@ -521,10 +586,10 @@ def preview_mix(project: Path, out: Path, seconds: float = 45, tone: str | None 
 def assemble(project: Path, timeline: list[dict], assets: list[dict], script: dict | None = None) -> Path:
     n = len(assets)
     callouts = scene_callouts(project, script, timeline) if script else None
-    xf = render_segments(project, timeline, assets, callouts=callouts, scenes=script["scenes"] if script else None)
+    joins = render_segments(project, timeline, assets, callouts=callouts, scenes=script["scenes"] if script else None)
     video_only = project / "video_only.mp4"
-    if join_needed(project / "segments", timeline, video_only):
-        join_segments(project / "segments", timeline, xf, video_only)
+    if join_needed(project / "segments", timeline, video_only, joins):
+        join_segments(project / "segments", timeline, joins, video_only)
     narration = concat_narration(project, n, project / "narration.wav")
     final = project / "final.mp4"
     mix_final(video_only, narration, final, project_music(project))
@@ -565,10 +630,12 @@ def video_inputs(project: Path, script: dict) -> dict:
             "visual": [a.get("id"), _version(a.get("path")), [s and s.get("id") for s in a.get("shots") or []]],
             "callout": _digest([callout["text"], callout.get("anchor")]) if callout.get("text") else None,
             "shots": visuals.shot_setting(scene),
+            "transition": transition_setting(scene) if i > 0 else None,   # (nothing comes before the first scene)
         })
     music = project_music(project, save=False)
     return {"scenes": scenes, "settings": {
-        "crossfade": config.CROSSFADE, "voice_tone": config.VOICE_TONE, "music": [music.name, _version(music)] if music else None,
+        "crossfade": config.CROSSFADE, "transition": config.TRANSITION,
+        "voice_tone": config.VOICE_TONE, "music": [music.name, _version(music)] if music else None,
         "music_volume": config.MUSIC_VOLUME, "music_ducking": config.MUSIC_DUCKING, "callouts": config.CALLOUTS,
         "shot_seconds": config.SHOT_SECONDS, "renderer": RENDER_VERSION}}
 
@@ -607,10 +674,13 @@ def _scene_list(numbers: list[int]) -> str:
     return f"scene{'s' if len(numbers) > 1 else ''} {shown}"
 
 
-SETTING_CHANGES = {"crossfade": "Cross-fade length changed", "voice_tone": "Voice tone changed",
+SETTING_CHANGES = {"crossfade": "Transition length changed", "transition": "Default transition changed",
+                   "voice_tone": "Voice tone changed",
                    "music": "Music track changed", "music_volume": "Music level changed",
                    "music_ducking": "Music ducking changed", "shot_seconds": "Extra shots setting changed",
                    "renderer": "MyVideoGen's renderer was updated"}
+# What a setting recorded before it existed was in effect, so older renders are not flagged for it
+SETTINGS_BEFORE = {"transition": "fade"}
 
 
 def video_changes(old: dict, new: dict) -> list[str]:
@@ -624,7 +694,7 @@ def video_changes(old: dict, new: dict) -> list[str]:
         reasons.append("Scenes were reordered")
     else:
         for part, label in (("narration", "Narration changed"), ("visual", "Visuals changed"),
-                            ("callout", "On-screen text changed")):
+                            ("callout", "On-screen text changed"), ("transition", "Transition changed")):
             keys = {"narration": ("narration", "audio"), "visual": ("visual", "shots")}.get(part, (part,))
             changed = [i + 1 for i, (a, b) in enumerate(zip(o, n)) if any(a.get(k) != b.get(k) for k in keys)]
             if changed:
@@ -632,7 +702,8 @@ def video_changes(old: dict, new: dict) -> list[str]:
     os_, ns = old.get("settings") or {}, new["settings"]
     if os_.get("callouts") != ns["callouts"]:
         reasons.append(f"On-screen text was switched {'on' if ns['callouts'] else 'off'}")
-    reasons += [label for key, label in SETTING_CHANGES.items() if os_.get(key) != ns[key]]
+    reasons += [label for key, label in SETTING_CHANGES.items()
+                if os_.get(key, SETTINGS_BEFORE.get(key)) != ns.get(key, SETTINGS_BEFORE.get(key))]
     return reasons
 
 
@@ -960,12 +1031,12 @@ def make_short(project: Path, script: dict, timeline: list[dict], assets: list[d
     sub_tl = [timeline[i] for i in scenes]
     seg_dir = d / "segments"
     all_callouts = scene_callouts(project, script, timeline)
-    xf = render_segments(project, sub_tl, [assets[i] for i in scenes], seg_dir=seg_dir,
-                         size=(SHORT_W, SHORT_H), zoom=scenes, callouts=[all_callouts[i] for i in scenes],
-                         scenes=[script["scenes"][i] for i in scenes])
+    joins = render_segments(project, sub_tl, [assets[i] for i in scenes], seg_dir=seg_dir,
+                            size=(SHORT_W, SHORT_H), zoom=scenes, callouts=[all_callouts[i] for i in scenes],
+                            scenes=[script["scenes"][i] for i in scenes])
     video_only = d / "video_only.mp4"
-    if join_needed(seg_dir, sub_tl, video_only):
-        join_segments(seg_dir, sub_tl, xf, video_only)
+    if join_needed(seg_dir, sub_tl, video_only, joins):
+        join_segments(seg_dir, sub_tl, joins, video_only)
     (d / "narration.txt").write_text("".join(f"file '../audio/scene_{i:02d}.wav'\n" for i in scenes), encoding="utf-8")
     common.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", d / "narration.txt", "-c", "copy", d / "narration.wav"])
     subtitles = None

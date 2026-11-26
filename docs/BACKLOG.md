@@ -15,7 +15,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-009 | Split `pipeline.py` into stage modules | Roadmap: split before the next features | P2 | 5 | DONE |
 | TASK-010 | Track what each video has cost | Roadmap: total cost per video | P2 | 5 | DONE |
 | TASK-011 | A scene's own number of visuals | Shape each scene's look and sound | P1 | 2 | DONE |
-| TASK-012 | A transition per scene, with a default | Shape each scene's look and sound | P1 | 5 | TODO |
+| TASK-012 | A transition per scene, with a default | Shape each scene's look and sound | P1 | 5 | DONE |
 | TASK-013 | Music cues: a scene can change the music | Shape each scene's look and sound | P1 | 5 | TODO |
 
 ## TASK-001: Persistent job history and failure recovery
@@ -135,3 +135,19 @@ Extra shots existed, but only long scenes got them, and only through the global 
 Assumption: shots beyond the chosen number are kept in `assets.json` (so going back to more shots restores them) and still appear in the description's credits, as they did when `SHOT_SECONDS` changed.
 
 Verification: VERIFIED for the server, fetching, rendering and staleness (`tests/test_shots.py`, `tests/test_staleness.py`). The Visuals card control was syntax-checked, not exercised in a browser.
+
+## TASK-012: A transition per scene, with a default
+
+Every scene cross-faded into the next; only the length (`CROSSFADE`) could change, and 0 meant hard cuts everywhere.
+
+- [x] A scene can choose how it appears after the scene before it (`"transition"` in `script.json`): a cut or one of 15 FFmpeg xfade effects (cross-fade, dip to black or white, wipes, slides, smooth slides, circles, zoom, blur, pixelate, radial).
+- [x] Scenes without their own use `TRANSITION` (Settings, default cross-fade). `CROSSFADE` is every transition's length; 0 still cuts everywhere.
+- [x] The quick join handles a different transition at each boundary, including cuts (no extra frames, no encoded piece); the full re-encode fallback gives the same video.
+- [x] Choosing another effect of the same length re-renders no scene and re-makes only that transition; switching to or from a cut re-renders the two scenes it joins.
+- [x] An effect this FFmpeg lacks falls back to a cross-fade with a note.
+- [x] The render record names "Transition changed (scene N)" and "Default transition changed"; renders from before the change stay current.
+- [x] The Visuals tab's cards have **Transition in** (from the second scene), and Settings has the default next to the length.
+
+Assumptions: the transition belongs to the scene that appears (as in most editors), so the first scene has none, and neither does the first scene of a Short. All transitions share one length. "Cross-fade length changed" now reads "Transition length changed".
+
+Verification: VERIFIED for choosing, rendering, both joins, caching, the visible effect, saving and staleness (`tests/test_transitions.py`, plus the updated `tests/test_render.py`, `tests/test_shots.py` and `tests/test_staleness.py`). The Visuals card and Settings controls were syntax-checked, not exercised in a browser.

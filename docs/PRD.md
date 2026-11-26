@@ -61,7 +61,7 @@ The primary user is a solo creator running faceless explainer channels who wants
 | P1 | Build a preview after script approval | Offer one browser action to generate narration, find missing visuals and render a local MP4. Show the estimated usage up front, report the current stage, and resume a failed stage with completed outputs reused. | Shipped. "Approve and build preview" (also offered at the voiceover and visuals steps) runs voiceover, missing visuals and render as one job, after the combined estimate. The job reports its step, and a failed build names the step and resumes from it with finished work reused. |
 | P1 | Review visuals quickly | Show missing, fallback and creator-selected shots by scene with preview, source and licence. Fetch missing shots while preserving creator selections. | Shipped. Each visual records its provider, licence and how it was chosen (automatic, fallback search, Claude's pick, your pick, your file, AI-generated, chart). The Visuals tab counts shots in each group and filters scenes by them, and each card shows provider, licence and choice. Fetching missing visuals keeps creator selections. Visuals saved earlier show "not recorded". |
 | P1 | Reuse a channel workflow | Apply the channel's length, voice, language and music defaults on creation. Add reusable visual and output preferences when repeated overrides show a need. | Partial. Several channel defaults ship today. |
-| P1 | Shape each scene's look and sound | Per scene, set how many visuals it shows, the transition into it (a default from Settings when unset) and a music cue that changes the track or silences it from that scene on. Changes mark the render outdated and re-render only what they affect. | In progress. Visuals per scene ship (TASK-011). |
+| P1 | Shape each scene's look and sound | Per scene, set how many visuals it shows, the transition into it (a default from Settings when unset) and a music cue that changes the track or silences it from that scene on. Changes mark the render outdated and re-render only what they affect. | In progress. Visuals and transitions per scene ship (TASK-011, TASK-012). |
 
 ![Video pipeline: 9 steps, 2 human checkpoints](images/pipeline.png)
 
@@ -97,7 +97,7 @@ FR-1 through FR-32 describe existing pipeline capabilities.
 
 ### Render and outputs
 
-- **FR-18** Render 1920×1080 at 30 fps (H.264, CRF 20), with slow zooms on stills and cross-fades (`CROSSFADE`, default 0.5 s). Scenes render in parallel (`RENDER_JOBS`); a change re-renders only that scene and its fades.
+- **FR-18** Render 1920×1080 at 30 fps (H.264, CRF 20), with slow zooms on stills and transitions of `CROSSFADE` seconds (default 0.5 s): a cut or one of 15 FFmpeg effects, chosen per scene or taken from `TRANSITION` (default cross-fade). Scenes render in parallel (`RENDER_JOBS`); a change re-renders only that scene and its transitions.
 - **FR-19** Write word-accurate captions, at most 8 words or 42 characters per cue.
 - **FR-20** Suggest chapters (`AUTO_CHAPTERS`) and add them to the description only when they meet YouTube's rules: at least 3, the first at 0:00, each at least 10 seconds.
 - **FR-21** Make a thumbnail from a chosen frame and the thumbnail text.

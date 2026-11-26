@@ -583,6 +583,11 @@ def clean_script(new: dict, old: dict) -> dict:
             if isinstance(shots, bool) or not isinstance(shots, int) or not 1 <= shots <= pl.MAX_SHOTS:
                 raise ValueError(f"Scene {k}: the number of visuals must be 1 to {pl.MAX_SHOTS}")
             scene["shots"] = shots
+        transition = s.get("transition")
+        if transition is not None:   # how the scene appears after the one before it; absent = the default
+            if not isinstance(transition, str) or transition not in pl.TRANSITIONS:
+                raise ValueError(f"Scene {k}: unknown transition {str(transition)[:40]!r}")
+            scene["transition"] = transition
         out_scenes.append(scene)
     tags = new.get("tags", [])
     if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
@@ -1757,7 +1762,8 @@ def api_requeue():
 SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings are editable here, never keys
     "MUSIC_PATH": "path", "MUSIC_VOLUME": "float", "MUSIC_DUCKING": "bool", "VOICE_TONE": "choice",
     "VOICE_STABILITY": "float", "VOICE_SIMILARITY": "float", "VOICE_STYLE": "float",
-    "VOICE_SPEAKER_BOOST": "bool", "VOICE_SPEED": "float", "CROSSFADE": "float", "SHOT_SECONDS": "float",
+    "VOICE_SPEAKER_BOOST": "bool", "VOICE_SPEED": "float", "CROSSFADE": "float", "TRANSITION": "choice",
+    "SHOT_SECONDS": "float",
     "AUTO_CHAPTERS": "bool", "CAPTION_LANGUAGES": "languages", "CALLOUTS": "bool",
     "VISUAL_PROVIDERS": "providers", "ALLOW_SHARE_ALIKE": "bool", "AUTO_PICK": "choice",
     "AI_VISUALS": "choice", "AI_IMAGE_MODEL": "text", "AI_VIDEO_MODEL": "text", "AI_IMAGE_COST": "float",
@@ -1787,7 +1793,8 @@ def current_settings() -> dict:
             "VOICE_TONE": pl.VOICE_TONE, "VOICE_STABILITY": pl.VOICE_STABILITY,
             "VOICE_SIMILARITY": pl.VOICE_SIMILARITY, "VOICE_STYLE": pl.VOICE_STYLE,
             "VOICE_SPEAKER_BOOST": pl.VOICE_SPEAKER_BOOST, "VOICE_SPEED": pl.VOICE_SPEED,
-            "CROSSFADE": pl.CROSSFADE, "SHOT_SECONDS": pl.SHOT_SECONDS, "AUTO_CHAPTERS": pl.AUTO_CHAPTERS,
+            "CROSSFADE": pl.CROSSFADE, "TRANSITION": pl.TRANSITION,
+            "SHOT_SECONDS": pl.SHOT_SECONDS, "AUTO_CHAPTERS": pl.AUTO_CHAPTERS,
             "CAPTION_LANGUAGES": pl.CAPTION_LANGUAGES, "CALLOUTS": pl.CALLOUTS,
             "VISUAL_PROVIDERS": pl.VISUAL_PROVIDERS,
             "ALLOW_SHARE_ALIKE": pl.ALLOW_SHARE_ALIKE, "AUTO_PICK": pl.AUTO_PICK, "AI_VISUALS": pl.AI_VISUALS,
@@ -1928,6 +1935,7 @@ def api_status():
         "ffmpeg": ffmpeg, "xfade": pl.ffmpeg_has_filter("xfade"),
         "settings": current_settings(), "music_files": music_files, "music_library": music["library"],
         "voice_tones": list(pl.VOICE_TONES), "max_shots": pl.MAX_SHOTS,
+        "transitions": [[k, label] for k, label in pl.TRANSITIONS.items()],
         "problems": pl.settings_problems(), "projects_dir": str(pl.PROJECTS_DIR),
         "stock_providers": pl.stock_providers(), "providers": providers_status(),
         "channels": {"default": (ch := pl.load_channels())["default"],
@@ -1953,6 +1961,8 @@ def api_save_settings():
                 raise ValueError(f"{key} must be a number")
         elif kind == "choice":
             updates[key] = str(value).strip().lower()
+            if key == "TRANSITION" and updates[key] not in pl.TRANSITIONS:
+                raise ValueError(f"Unknown transition: {updates[key]}")
         elif kind == "text":
             updates[key] = " ".join(str(value or "").split())[:200]
         elif kind == "languages":

@@ -44,13 +44,22 @@ VOICE_TONES = {
 
 DEFAULT_PROVIDERS = "pexels,pixabay,unsplash,wikimedia,openverse,smithsonian,nasa"
 
+# How one scene gives way to the next: a cut, or one of FFmpeg's xfade transitions (name: label). Each scene can
+# choose its own (script.json "transition", the way it appears); the rest use TRANSITION. All last CROSSFADE seconds.
+TRANSITIONS = {
+    "fade": "Cross-fade", "cut": "Cut", "fadeblack": "Dip to black", "fadewhite": "Dip to white",
+    "wipeleft": "Wipe left", "wiperight": "Wipe right", "slideleft": "Slide left", "slideright": "Slide right",
+    "smoothleft": "Smooth left", "smoothright": "Smooth right", "circleopen": "Circle open",
+    "circleclose": "Circle close", "zoomin": "Zoom in", "hblur": "Blur", "pixelize": "Pixelate", "radial": "Radial",
+}
+
 
 def configure() -> None:
     """Read settings from the environment (.env). Called at import, and again by the web UI after it saves settings."""
     global ANTHROPIC_MODEL, FACTCHECK_MODEL, FACTCHECK_SEARCHES, ELEVENLABS_API_KEY, ELEVENLABS_VOICE_ID
     global ELEVENLABS_MODEL, ELEVENLABS_COST_PER_1K
     global VOICE_STABILITY, VOICE_SIMILARITY, VOICE_STYLE, VOICE_SPEAKER_BOOST, VOICE_SPEED
-    global VOICE_TONE, PEXELS_API_KEY, PIXABAY_API_KEY, MUSIC_PATH, MUSIC_VOLUME, MUSIC_DUCKING, CROSSFADE
+    global VOICE_TONE, PEXELS_API_KEY, PIXABAY_API_KEY, MUSIC_PATH, MUSIC_VOLUME, MUSIC_DUCKING, CROSSFADE, TRANSITION
     global UNSPLASH_ACCESS_KEY, SMITHSONIAN_API_KEY, VISUAL_PROVIDERS, ALLOW_SHARE_ALIKE, AUTO_PICK, VISION_MODEL
     global FAL_KEY, AI_VISUALS, AI_IMAGE_MODEL, AI_VIDEO_MODEL, AI_IMAGE_COST, AI_VIDEO_COST
     global RENDER_JOBS, SHOT_SECONDS, AUTO_CHAPTERS, CAPTION_LANGUAGES, CALLOUTS, YT_CLIENT_SECRETS, YT_TOKEN, THUMB_FONT, PROJECTS_DIR, MAX_ATTEMPTS
@@ -90,7 +99,8 @@ def configure() -> None:
     MUSIC_PATH = _path("MUSIC_PATH", "") if os.getenv("MUSIC_PATH") else None
     MUSIC_VOLUME = float(os.getenv("MUSIC_VOLUME", "0.10"))
     MUSIC_DUCKING = _flag("MUSIC_DUCKING", True)
-    CROSSFADE = float(os.getenv("CROSSFADE", "0.5"))
+    CROSSFADE = float(os.getenv("CROSSFADE", "0.5"))   # every transition's length in seconds; 0 = hard cuts
+    TRANSITION = (os.getenv("TRANSITION") or "fade").strip().lower()   # for scenes without their own (TRANSITIONS)
     RENDER_JOBS = int(os.getenv("RENDER_JOBS") or 0)   # scenes rendered at once; 0 = automatic
     SHOT_SECONDS = float(os.getenv("SHOT_SECONDS") or 0)   # a long scene gets a new shot about this often; 0 = off
     AUTO_CHAPTERS = _flag("AUTO_CHAPTERS", True)   # Claude suggests chapters at render time if there are none

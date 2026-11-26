@@ -483,7 +483,8 @@ async function saveDraft() {
   const script = {
     title: d.title || "", description: d.description || "", tags: d.tags || [], thumbnail_text: d.thumbnail_text || "",
     scenes: d.scenes.map(s => ({ narration: s.narration, visual: { source: s.visual.source, query: s.visual.query },
-      callout: s.callout && s.callout.text ? s.callout : null, chart: s.chart || null, shots: s.shots || null })),
+      callout: s.callout && s.callout.text ? s.callout : null, chart: s.chart || null, shots: s.shots || null,
+      transition: s.transition || null })),
   };
   const ti = d._thumbScene ? d.scenes.indexOf(d._thumbScene) : -1;
   if (ti >= 0) script.thumbnail_scene = ti;
@@ -982,7 +983,7 @@ function visualCard(s, i) {
         a ? h("button", { class: "small", disabled: isThumb, onclick: () => {
           d._thumbScene = s; markDirty(); renderProject();
         } }, "Use for thumbnail") : null),
-      sceneEditRow(s, auto),
+      sceneEditRow(s, auto, i),
       h("div", { class: "row" },
         s.chart ? chip(`chart: ${s.chart.title || "untitled"}`, a && a.source === "chart" ? "ok" : "accent") : null,
         h("button", { class: "small", onclick: () => openChartEditor(s) }, s.chart ? "Edit chart" : "Make a chart"),
@@ -991,14 +992,25 @@ function visualCard(s, i) {
 }
 
 // How a scene is put together, saved with the script: how many visuals it shows (split evenly over the scene)
-function sceneEditRow(s, auto) {
-  const max = (S.status && S.status.max_shots) || 6;
+// and, after the first scene, how it appears (its transition; empty = the default from Settings)
+function sceneEditRow(s, auto, i) {
+  const st = S.status || {};
+  const max = st.max_shots || 6;
+  const transitions = st.transitions || [];
+  const settings = st.settings || {};
+  const defaultName = (transitions.find(([k]) => k === settings.TRANSITION) || [null, "Cross-fade"])[1];
   const label = (text, control) => h("label", { class: "row", style: "gap:.35rem" }, h("span", { class: "muted small" }, text), control);
   return h("div", { class: "row" },
     label("Visuals", h("select", { title: "How many different visuals this scene shows, one after another",
       onchange: e => { s.shots = Number(e.target.value) || null; markDirty(); renderProject(); } },
       h("option", { value: "", selected: s.shots ? null : true }, `Automatic (${auto})`),
-      Array.from({ length: max }, (_, k) => h("option", { value: k + 1, selected: s.shots === k + 1 ? true : null }, String(k + 1))))));
+      Array.from({ length: max }, (_, k) => h("option", { value: k + 1, selected: s.shots === k + 1 ? true : null }, String(k + 1))))),
+    i > 0 ? label("Transition in", h("select", {
+      title: Number(settings.CROSSFADE) > 0 ? `How this scene appears after scene ${i}`
+        : "The transition length in Settings is 0, so every scene cuts until you raise it",
+      onchange: e => { s.transition = e.target.value || null; markDirty(); } },
+      h("option", { value: "", selected: s.transition ? null : true }, `Default (${defaultName})`),
+      transitions.map(([k, name]) => h("option", { value: k, selected: s.transition === k ? true : null }, name)))) : null);
 }
 
 // A small editor for a scene's bar chart (title, unit, bars). Saved with the script.
@@ -1616,7 +1628,11 @@ function renderSettings(voiced) {
           h("span", { style: "margin:0" }, "Speaker boost (off can sound less harsh)"))),
       h("p", { class: "muted small" }, "These only affect narration generated after you save. To hear them on an existing scene, use Re-voice on the Script tab (it costs that scene's characters).")),
     h("div", { class: "panel stack" }, h("h2", {}, "Video"),
-      h("label", {}, h("span", {}, "Cross-fade between scenes in seconds (0 = hard cuts)"), num("CROSSFADE", 0, 2, 0.1)),
+      h("div", { class: "field-grid" },
+        h("label", {}, h("span", {}, "Transition between scenes (each scene can choose its own on the Visuals tab)"),
+          h("select", { onchange: e => { vals.TRANSITION = e.target.value; } },
+            (st.transitions || []).map(([k, name]) => h("option", { value: k, selected: v.TRANSITION === k ? true : null }, name)))),
+        h("label", {}, h("span", {}, "Transition length in seconds (0 = hard cuts everywhere)"), num("CROSSFADE", 0, 2, 0.1))),
       h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.CALLOUTS, onchange: e => { vals.CALLOUTS = e.target.checked; } }),
         h("span", { style: "margin:0" }, "Show each scene's on-screen text (set on the Script tab) in the video")),
       h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.AUTO_CHAPTERS, onchange: e => { vals.AUTO_CHAPTERS = e.target.checked; } }),

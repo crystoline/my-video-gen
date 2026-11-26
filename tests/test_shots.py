@@ -114,7 +114,7 @@ def test_a_scene_with_three_shots_renders_as_one_exact_segment(tmp_path, monkeyp
     timeline = [{"frames": 120, "duration": 4.0}, {"frames": 60, "duration": 2.0}]
     xf = pl.render_segments(tmp_path, timeline, [scene0, scene1])
     seg = tmp_path / "segments" / "seg_00.mp4"
-    assert pl.video_frames(seg) == 120 + xf
+    assert pl.video_frames(seg) == 120 + xf[0]["frames"]
     r, g, b = mean_color(seg, 0.3)
     assert r > 150 and g < 90                                            # shot 1: red
     r, g, b = mean_color(seg, 1.9)

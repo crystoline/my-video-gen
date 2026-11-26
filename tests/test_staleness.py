@@ -50,7 +50,7 @@ def test_a_fresh_render_is_ready_and_each_change_is_named(client, fakes):
 
     os.environ["CROSSFADE"] = "1.0"
     pl.configure()
-    assert project(client, slug)["video_changes"] == ["On-screen text changed (scene 2)", "Cross-fade length changed"]
+    assert project(client, slug)["video_changes"] == ["On-screen text changed (scene 2)", "Transition length changed"]
     os.environ["CALLOUTS"] = "false"
     pl.configure()
     assert "On-screen text was switched off" in project(client, slug)["video_changes"]

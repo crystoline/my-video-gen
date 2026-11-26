@@ -169,13 +169,13 @@ STAGES = {
     "create": ("Script", "script"), "rewrite": ("Script", "script"), "factcheck": ("Fact-check", "script"),
     "extras": ("On-screen text", "script"), "voiceover": ("Voiceover", "script"), "revoice": ("Voiceover", "script"),
     "visuals": ("Visuals", "visuals"), "find_visual": ("Visuals", "visuals"), "pick_visual": ("Visuals", "visuals"),
-    "generate_visual": ("Visuals", "visuals"), "use_chart": ("Visuals", "visuals"),
+    "generate_visual": ("Visuals", "visuals"), "use_chart": ("Visuals", "visuals"), "write_prompt": ("Visuals", "visuals"),
     "render": ("Render", "video"), "thumbnail": ("Thumbnail", "video"), "preview": ("Sound preview", "video"),
     "chapters": ("Chapters", "video"), "translate": ("Translations", "video"), "dub": ("Dubbed version", "video"),
     "upload": ("Upload", "video"), "short": ("Short", "short"), "upload_short": ("Short upload", "short"),
     "build": ("Build", "video"),
 }
-SCENE_VISUAL_ACTIONS = {"find_visual", "pick_visual", "generate_visual", "use_chart"}
+SCENE_VISUAL_ACTIONS = {"find_visual", "pick_visual", "generate_visual", "use_chart", "write_prompt"}
 # A job that succeeds also settles earlier failures of these actions (a render fetches missing visuals and needs
 # the voiceover done, so it also completes a build; a build does all three)
 SETTLES = {"voiceover": {"revoice"}, "render": {"visuals", "build"},
@@ -551,7 +551,9 @@ def list_projects() -> list[dict]:
 # ----------------------------------------------------------------------------
 # Script editing (with files following their scenes when scenes are moved, added or deleted)
 # ----------------------------------------------------------------------------
-def clean_script(new: dict, old: dict) -> dict:
+def clean_script(new: dict, old: dict, origin: list | None = None) -> dict:
+    """The script as saved from the browser, checked. `origin` maps each new scene to its old index (None: same order),
+    so a page loaded before Claude wrote a scene's image prompt keeps that prompt when it saves."""
     def text(value, name, limit=None, required=False):
         if not isinstance(value, str):
             raise ValueError(f"{name} must be text")
@@ -576,6 +578,13 @@ def clean_script(new: dict, old: dict) -> dict:
         scene = {"narration": text(s.get("narration"), f"Scene {k} narration", 2000, True),
                  "visual": {"source": source,
                             "query": text(visual.get("query", ""), f"Scene {k} visual search", 100, True)}}
+        prompt = visual.get("prompt")   # the AI image prompt (written by Claude); absent = keep the saved one
+        if prompt is None:
+            o = origin[k - 1] if isinstance(origin, list) and k - 1 < len(origin) else (k - 1 if origin is None else None)
+            if isinstance(o, int) and not isinstance(o, bool) and 0 <= o < len(old.get("scenes") or []):
+                prompt = (old["scenes"][o].get("visual") or {}).get("prompt")
+        if prompt:
+            scene["visual"]["prompt"] = text(prompt, f"Scene {k} AI image prompt", 1500)
         callout, chart = pl.clean_callout(s.get("callout")), pl.clean_chart(s.get("chart"))
         if callout:
             scene["callout"] = callout
@@ -611,6 +620,9 @@ def clean_script(new: dict, old: dict) -> dict:
            "topic": old.get("topic", "")}
     if thumb_scene is not None:
         out["thumbnail_scene"] = thumb_scene
+    style = new.get("image_style", old.get("image_style"))   # the look all the video's AI images share
+    if style:
+        out["image_style"] = text(style, "AI image style", 300)
     chapters = pl.clean_chapters(new.get("chapters") if isinstance(new.get("chapters"), list) else [], len(out_scenes))
     if chapters:
         out["chapters"] = chapters
@@ -859,6 +871,15 @@ def job_extras(slug: str) -> None:
     pl.save_json(p / "script.json", script)
     pl.log(f"Suggested {added['callouts']} on-screen text(s) and {added['charts']} chart(s); "
            "scenes that already had them were left alone")
+
+
+def job_write_prompt(slug: str, scene: int) -> None:
+    """Claude writes (or rewrites) one scene's AI image prompt, in the video's image style."""
+    p = pl.PROJECTS_DIR / slug
+    script = need_script(p)
+    pl.write_image_prompts(script, [scene], pl.get_channel(pl.load_meta(p).get("channel")))
+    pl.save_json(p / "script.json", script)
+    pl.log(f"Scene {scene + 1}'s image prompt: {script['scenes'][scene]['visual'].get('prompt', '')}")
 
 
 def job_use_chart(slug: str, scene: int) -> None:
@@ -1141,8 +1162,8 @@ def api_save_script(slug):
     require_idle(slug)
     data = body()
     old = need_script(p)
-    new = clean_script(data.get("script") or {}, old)
     origin = data.get("origin")
+    new = clean_script(data.get("script") or {}, old, origin)
     if origin is not None:
         if len(origin) != len(new["scenes"]):
             raise ValueError("Scene order does not match the scenes; reload the page and try again")
@@ -1170,7 +1191,7 @@ NEEDS = {
     "voiceover": ("elevenlabs", "ffmpeg"), "revoice": ("elevenlabs", "ffmpeg"), "build": ("elevenlabs", "ffmpeg"),
     "render": ("ffmpeg",), "short": ("ffmpeg",), "preview": ("ffmpeg",), "thumbnail": ("ffmpeg",),
     "create": ("claude",), "factcheck": ("claude",), "rewrite": ("claude",), "extras": ("claude",),
-    "chapters": ("claude",), "translate": ("claude",), "dub": ("claude",),
+    "chapters": ("claude",), "translate": ("claude",), "dub": ("claude",), "write_prompt": ("claude",),
     "upload": ("youtube",), "upload_short": ("youtube",),
 }
 
@@ -1214,7 +1235,7 @@ def setup_problems(p: Path, action: str) -> list[str]:
 # Rough Claude costs in USD per call, used until calls of that kind are recorded with the model now set; then
 # the average of the latest recorded ones is used (costs.json, see videogen/costs.py)
 CLAUDE_COST = {"write": 0.03, "plan": 0.01, "research": 0.03, "search": 0.01, "factcheck": 0.01, "pick": 0.01,
-               "chapters": 0.01, "extras": 0.01, "translate": 0.01}
+               "chapters": 0.01, "extras": 0.01, "translate": 0.01, "prompts": 0.01}
 
 
 def claude_cost(task: str, recorded: list[dict], searches: int = 0) -> float:
@@ -1241,6 +1262,10 @@ def visual_costs(script: dict, scenes: list[int], recorded: list[dict], shots: i
     ai = [i for i in scenes if (script["scenes"][i].get("visual") or {}).get("source") == "ai"] \
         if pl.ai_enabled() else []
     out = []
+    unwritten = [i for i in ai if not ((script["scenes"][i].get("visual") or {}).get("prompt") or "").strip()]
+    if unwritten and pl.CLAUDE_IMAGE_PROMPTS and os.getenv("ANTHROPIC_API_KEY"):   # one call for all of them
+        out.append(_cost("Claude", f"write the image prompts for {_count(len(unwritten), 'scene')}",
+                         claude_cost("prompts", recorded)))
     if ai:
         out.append(_cost("fal.ai", f"{_count(len(ai), 'AI image')} for scenes set to AI-generated",
                          len(ai) * pl.AI_IMAGE_COST))
@@ -1304,6 +1329,8 @@ def estimate_costs(p: Path, script: dict, action: str, data: dict) -> list[dict]
         items.append(_cost("Claude", "suggest chapters for the description", claude_cost("chapters", recorded)))
     if action == "find_visual":
         items += visual_costs(script, [scene], recorded)
+    elif action == "write_prompt":
+        items.append(_cost("Claude", f"write the image prompt for scene {scene + 1}", claude_cost("prompts", recorded)))
     elif action == "generate_visual":
         video = data.get("kind") == "video"
         count = 1 if video else min(max(int(data.get("count") or 1), 1), 4)
@@ -1402,6 +1429,9 @@ def api_start_job(slug):
     elif action == "find_visual":
         i = scene_index()
         job = start(f"Find another visual for scene {i + 1}", job_find_visual, slug=slug, scene=i)
+    elif action == "write_prompt":
+        i = scene_index()
+        job = start(f"Write the image prompt for scene {i + 1}", job_write_prompt, slug=slug, scene=i)
     elif action == "use_chart":
         i = scene_index()
         if not script["scenes"][i].get("chart"):
@@ -1617,7 +1647,9 @@ def api_candidates(slug, scene):
     return jsonify({"query": query, "source": source, "page": page, "results": out, "errors": errors,
                     "scene_seconds": timeline[scene]["duration"] if scene < len(timeline) else None,
                     "stock_providers": pl.stock_providers(),
-                    "ai_prompt": pl.ai_prompt(dict(script["scenes"][scene], visual=dict(visual, query=query)))})
+                    "ai_prompt": pl.ai_prompt(dict(script["scenes"][scene], visual=dict(visual, query=query)),
+                                              script.get("image_style")),
+                    "ai_prompt_written": bool((visual.get("prompt") or "").strip())})
 
 
 @app.post("/api/projects/<slug>/scenes/<int:scene>/rank")
@@ -1786,7 +1818,8 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "AUTO_CHAPTERS": "bool", "CAPTION_LANGUAGES": "languages", "CALLOUTS": "bool",
     "VISUAL_PROVIDERS": "providers", "ALLOW_SHARE_ALIKE": "bool", "AUTO_PICK": "choice",
     "AI_VISUALS": "choice", "AI_IMAGE_MODEL": "text", "AI_VIDEO_MODEL": "text", "AI_IMAGE_COST": "float",
-    "AI_VIDEO_COST": "float", "AI_ANIMATE_MODEL": "text", "AI_ANIMATE_COST": "float", "ELEVENLABS_COST_PER_1K": "float",
+    "AI_VIDEO_COST": "float", "AI_ANIMATE_MODEL": "text", "AI_ANIMATE_COST": "float", "CLAUDE_IMAGE_PROMPTS": "bool",
+    "ELEVENLABS_COST_PER_1K": "float",
 }
 
 
@@ -1820,6 +1853,7 @@ def current_settings() -> dict:
             "AI_IMAGE_MODEL": pl.AI_IMAGE_MODEL, "AI_VIDEO_MODEL": pl.AI_VIDEO_MODEL,
             "AI_IMAGE_COST": pl.AI_IMAGE_COST, "AI_VIDEO_COST": pl.AI_VIDEO_COST,
             "AI_ANIMATE_MODEL": pl.AI_ANIMATE_MODEL, "AI_ANIMATE_COST": pl.AI_ANIMATE_COST,
+            "CLAUDE_IMAGE_PROMPTS": pl.CLAUDE_IMAGE_PROMPTS,
             "ELEVENLABS_COST_PER_1K": pl.ELEVENLABS_COST_PER_1K}
 
 

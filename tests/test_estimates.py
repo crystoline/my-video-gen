@@ -41,13 +41,16 @@ def test_render_includes_the_paid_work_it_triggers(client, fakes):
     settings(AUTO_CHAPTERS="true", AI_VISUALS="images", FAL_KEY="fal-test", AI_IMAGE_COST="0.03", AUTO_PICK="auto")
     e = estimate(client, slug, action="render")
     assert [(i["service"], i["what"], i["usd"]) for i in e["items"]] == [
+        ("Claude", "write the image prompts for 1 scene", 0.01),
         ("fal.ai", "1 AI image for scenes set to AI-generated", 0.03),
         ("Claude", "picks 3 visuals from search previews", 0.03),
         ("Claude", "suggest chapters for the description", 0.01)]
-    assert e["usd"] == 0.07 and e["text"].endswith("Estimated spend: about $0.07")
-    assert [i["service"] for i in estimate(client, slug, action="visuals")["items"]] == ["fal.ai", "Claude"], \
+    assert e["usd"] == 0.08 and e["text"].endswith("Estimated spend: about $0.08")
+    assert [i["service"] for i in estimate(client, slug, action="visuals")["items"]] == ["Claude", "fal.ai", "Claude"], \
         "fetching visuals does not suggest chapters"
-    assert estimate(client, slug, action="find_visual", scene=1)["items"][0]["service"] == "fal.ai"
+    assert [i["service"] for i in estimate(client, slug, action="find_visual", scene=1)["items"]] == ["Claude", "fal.ai"]
+    settings(CLAUDE_IMAGE_PROMPTS="false")   # without Claude's prompts, only the image is paid for
+    assert [i["service"] for i in estimate(client, slug, action="find_visual", scene=1)["items"]] == ["fal.ai"]
 
 
 def test_claude_steps_and_translations_are_estimated(client, fakes):

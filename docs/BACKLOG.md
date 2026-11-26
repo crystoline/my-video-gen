@@ -18,7 +18,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-012 | A transition per scene, with a default | Shape each scene's look and sound | P1 | 5 | DONE |
 | TASK-013 | Music cues: a scene can change the music | Shape each scene's look and sound | P1 | 5 | DONE |
 | TASK-014 | fal.ai inputs per model, and animating a still | Review visuals quickly (AI visuals) | P1 | 3 | DONE |
-| TASK-015 | Claude writes the prompts for AI images | Review visuals quickly (AI visuals) | P1 | 3 | TODO |
+| TASK-015 | Claude writes the prompts for AI images | Review visuals quickly (AI visuals) | P1 | 3 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -180,5 +180,20 @@ Every fal.ai model got FLUX's input (`image_size: landscape_16_9`, `num_images`)
 Assumption: input shapes come from fal.ai's model pages (November 2026); no real fal.ai call was made. fal.ai documents data URIs as file inputs.
 
 Verification: VERIFIED for the inputs per model, repeated requests, animating through the API, its estimate and validation, and the settings (`tests/test_ai.py`, with fal.ai faked). The picker's **Animate…** button and the Settings fields were syntax-checked, not exercised in a browser.
+
+## TASK-015: Claude writes the prompts for AI images
+
+An AI scene's prompt was its 2-5 search words plus a fixed style line, so pictures were generic and looked different from one scene to the next.
+
+- [x] Before images are made for scenes set to AI-generated, Claude reads the whole narration and writes each missing prompt (40-80 words on what the camera sees) and, once per video, a style line every image shares. One call covers all the scenes a fetch needs; "Next result" on one scene writes only that one.
+- [x] Prompts are saved in `script.json` (`visual.prompt` per scene, `image_style` for the video); the image gets the prompt, then the style, then "No text, no watermark." A video's style is kept when more prompts are written.
+- [x] The rules ask for concrete, period-true scenes with varied shots, no text or logos, no identifiable real person's face, and no scene passed off as an authentic photograph.
+- [x] **Write with Claude** / **Rewrite with Claude** in the picker's AI panel does one scene again; the box shows the full prompt to edit before generating.
+- [x] `CLAUDE_IMAGE_PROMPTS` (Settings, on by default) switches it off; without Claude, or if Claude fails, the search words are the prompt and the visuals still come.
+- [x] Estimates name the Claude call; a page loaded before the prompts were written keeps them when it saves, and prompts follow their scenes when scenes move.
+
+Assumptions: the writer model (`ANTHROPIC_MODEL`) writes the prompts. The prompt box's edits are used for that generation only; the saved prompt changes through Claude or `script.json`.
+
+Verification: VERIFIED for the writing (with Claude faked), the prompt sent to fal.ai, the single call per fetch, the fallback, saving, moving, estimates and the setting (`tests/test_ai_prompts.py`, updated `tests/test_ai.py` and `tests/test_estimates.py`). No real Claude call was made, so the prompts' quality has not been judged on real images; the picker buttons were syntax-checked, not exercised in a browser.
 
 Verification: VERIFIED for the sections, the music bed (which track plays where, silence, levelling, length), a full render and Short with cues, saving and staleness (`tests/test_music_cues.py`, plus the updated `tests/test_music.py`). The Visuals card control and the Video tab link were syntax-checked, not exercised in a browser; the cross-fades have not been listened to by ear.

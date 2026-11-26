@@ -25,7 +25,7 @@ TASK_LABELS = {
     "write": "Writing the script", "plan": "Planning visuals for your script",
     "research": "Fact-check research (with web search)", "factcheck": "Fact-check fixes",
     "pick": "Picking visuals from previews", "chapters": "Chapters", "extras": "On-screen text and charts",
-    "translate": "Translations", "topics": "Topic ideas", "narrate": "Narration",
+    "translate": "Translations", "topics": "Topic ideas", "narrate": "Narration", "prompts": "AI image prompts",
     "image": "AI images", "video": "AI video clips",
 }
 SERVICES = ("Claude", "ElevenLabs", "fal.ai")

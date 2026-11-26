@@ -1,6 +1,6 @@
 """The script: Claude writes it from a topic, or plans the visuals for a script you wrote, then
 fact-checks it and writes review.md. Also the other writing about a script: chapters, on-screen text and
-charts, and translations (with dubbed versions).
+charts, translations (with dubbed versions), and the prompts for AI-generated images.
 """
 
 from __future__ import annotations
@@ -611,3 +611,60 @@ def suggest_extras(script: dict) -> dict:
                 script["scenes"][c.scene]["chart"] = chart
                 added["charts"] += 1
     return added
+
+
+# ----------------------------------------------------------------------------
+# Prompts for AI-generated images: one per scene (the scene's visual "prompt"), plus the look all of a video's
+# images share (the script's "image_style"), which is added after each prompt when the image is made
+# ----------------------------------------------------------------------------
+class ImagePrompt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scene: int = Field(description="The scene's number as listed")
+    prompt: str = Field(description="What the camera sees, 40 to 80 words")
+
+
+class ImagePrompts(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    style: str = Field(description="One line on the look every image of this video shares, without subject matter")
+    prompts: List[ImagePrompt]
+
+
+IMAGE_PROMPT_SYSTEM = """You are the art director of a faceless documentary YouTube channel. Each scene of a video is narrated over one photorealistic 16:9 still made by an AI image model, and you write the prompts for that model.
+
+A prompt describes only what the camera sees, in 40 to 80 words: the subject and what it is doing, the setting with details true to its place and period, the shot size (wide, medium or close-up) and camera angle, the light and time of day, and the atmosphere. Use concrete, visible things, and turn an abstract idea in the narration into a literal scene that shows it. Vary shot sizes and angles from one scene to the next. Never quote the narration, and never ask for text, captions, labels, logos, writing on signs, or watermarks.
+
+Never show a real, identifiable person's face: show people from behind, at a distance, in silhouette, or as anonymous figures who are not the focus. Do not present a scene as an authentic photograph of a real event; reconstruct it as a scene.
+
+The style is one line on the look all of the video's images share (photographic medium, lens and depth of field, colour palette, grain, mood of the light), with no subject matter. It is added after every prompt, so do not repeat it in the prompts."""
+
+
+def write_image_prompts(script: dict, scenes: list[int], channel: dict | None = None) -> int:
+    """Claude writes the image prompt of each of these scenes (their visual "prompt"), and the video's image style
+    if it has none yet, from the whole narration. Changes `script` in place; returns how many prompts it wrote."""
+    channel = channel or channels.get_channel(None)
+    style = (script.get("image_style") or "").strip()
+    numbered = "\n".join(f"{k}. {s['narration'].strip()} (search words: {(s.get('visual') or {}).get('query', '')})"
+                         for k, s in enumerate(script["scenes"], start=1))
+    wanted = sorted({i for i in scenes if 0 <= i < len(script["scenes"])})
+    if not wanted:
+        return 0
+    prompt = f"""Video title: {script.get('title', '')}
+{f"Channel guidance for visuals: {channel['visuals']}" if channel.get('visuals') else ''}
+{f"The video's style is already chosen; return it unchanged: {style}" if style else "Choose the style for this video."}
+
+The narration, scene by scene:
+{numbered}
+
+Write one prompt for each of these scenes: {', '.join(str(i + 1) for i in wanted)}."""
+    plan = claude.claude_json(config.ANTHROPIC_MODEL, IMAGE_PROMPT_SYSTEM, prompt, ImagePrompts, max_tokens=8000,
+                              task="prompts")
+    if not style and plan.style.strip():
+        script["image_style"] = " ".join(plan.style.split())[:300]
+    written = 0
+    for p in plan.prompts:
+        i = p.scene - 1
+        text = " ".join(p.prompt.split())[:1500]
+        if i in wanted and text:
+            script["scenes"][i].setdefault("visual", {})["prompt"] = text
+            written += 1
+    return written

@@ -184,7 +184,7 @@ def test_generating_and_picking_in_the_web_ui(client, fakes, fal):
     run_job(client, slug, action="generate_visual", scene=1, prompt="a lava river", count=2)
     r = client.get(f"/api/projects/{slug}/scenes/1/candidates?source=ai").get_json()
     assert len(r["results"]) == 2 and r["results"][0]["thumb"].startswith(f"/files/{slug}/ai/")
-    assert r["ai_prompt"].endswith("no text, no watermark.")
+    assert r["ai_prompt"].endswith("No text, no watermark.")
     picked = r["results"][1]["id"]
     run_job(client, slug, action="pick_visual", scene=1, candidate=picked, query="")
     m = pl.load_json(P / "assets.json")

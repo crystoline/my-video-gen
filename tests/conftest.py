@@ -31,7 +31,7 @@ TEST_ENV = {
     "PEXELS_API_KEY": "", "PIXABAY_API_KEY": "", "UNSPLASH_ACCESS_KEY": "", "SMITHSONIAN_API_KEY": "",
     "VISUAL_PROVIDERS": "", "ALLOW_SHARE_ALIKE": "", "AUTO_PICK": "", "ANTHROPIC_VISION_MODEL": "",
     "FAL_KEY": "", "AI_VISUALS": "", "AI_IMAGE_MODEL": "", "AI_VIDEO_MODEL": "", "AI_IMAGE_COST": "", "AI_VIDEO_COST": "",
-    "AI_ANIMATE_MODEL": "", "AI_ANIMATE_COST": "",
+    "AI_ANIMATE_MODEL": "", "AI_ANIMATE_COST": "", "CLAUDE_IMAGE_PROMPTS": "",
     "ANTHROPIC_API_KEY": "test-not-a-real-key", "ELEVENLABS_API_KEY": "test-not-a-real-key",
     "ELEVENLABS_VOICE_ID": "test-voice", "ELEVENLABS_COST_PER_1K": "", "ANTHROPIC_MODEL": "claude-sonnet-5-5",
     "ANTHROPIC_FACTCHECK_MODEL": "claude-opus-5-5",
@@ -86,6 +86,7 @@ def fakes(monkeypatch):
     monkeypatch.setattr(pl, "write_script", f.write_script)
     monkeypatch.setattr(pl, "fact_check", f.fact_check)
     monkeypatch.setattr(pl, "plan_visuals", f.plan_visuals)
+    monkeypatch.setattr(pl, "write_image_prompts", f.write_image_prompts)
     monkeypatch.setattr(pl, "find_visual", f.find_visual)
     monkeypatch.setattr(pl, "download", f.download)
     monkeypatch.setattr(pl, "tts", f.tts)

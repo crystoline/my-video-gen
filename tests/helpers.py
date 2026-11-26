@@ -37,6 +37,7 @@ class Fakes:
         self.factchecks = 0
         self.channels_used: list = []
         self.voices: list = []
+        self.prompt_calls: list = []
 
     def write_script(self, topic, minutes, previous, channel=None):
         self.channels_used.append((channel or {}).get("id"))
@@ -56,6 +57,13 @@ class Fakes:
         (project_dir / "factcheck_notes.md").write_text("Full notes", encoding="utf-8")
         return {"issues": [{"scene": 2, "problem": "Wrong number", "fixed_narration": "Corrected scene two.",
                             "source": "https://example.org"}], "claims_to_verify": ["Check this"], "searches": 3}
+
+    def write_image_prompts(self, script, scenes, channel=None):
+        self.prompt_calls.append(list(scenes))
+        script.setdefault("image_style", "Fake style: photorealistic, 35 mm, muted colours.")
+        for i in scenes:
+            script["scenes"][i]["visual"]["prompt"] = f"Written prompt for scene {i + 1}"
+        return len(scenes)
 
     def find_visual(self, scene, used, min_seconds):
         self.visuals += 1

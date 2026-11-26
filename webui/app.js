@@ -482,7 +482,9 @@ async function saveDraft() {
   const d = S.draft;
   const script = {
     title: d.title || "", description: d.description || "", tags: d.tags || [], thumbnail_text: d.thumbnail_text || "",
-    scenes: d.scenes.map(s => ({ narration: s.narration, visual: { source: s.visual.source, query: s.visual.query },
+    image_style: d.image_style,   // (Claude's look for the video's AI images; passed through as loaded)
+    scenes: d.scenes.map(s => ({ narration: s.narration,
+      visual: { source: s.visual.source, query: s.visual.query, prompt: s.visual.prompt },
       callout: s.callout && s.callout.text ? s.callout : null, chart: s.chart || null, shots: s.shots || null,
       transition: s.transition || null, music: s.music || null })),
   };
@@ -1089,10 +1091,29 @@ async function openPicker(i, shot) {
     } catch (e) { toast(e.message, true); }
   } }, "Generate");
   aiKind.addEventListener("change", () => { aiCount.disabled = aiKind.value === "video"; });
+  // Claude writes (or rewrites) this scene's prompt from the narration, in the look of the video's other AI images
+  const promptNote = h("span", { class: "muted small" });
+  const writeButton = h("button", { class: "small", type: "button", hidden: !S.status.keys.anthropic, onclick: async () => {
+    try {
+      const body = { action: "write_prompt", scene: i };
+      const est = await api("POST", `/api/projects/${encodeURIComponent(slug)}/estimate`, body);
+      if (!confirm(`Claude writes the image prompt for scene ${i + 1} from the narration.\n\nThis uses:\n${est.text}`)) return;
+      const job = await api("POST", `/api/projects/${encodeURIComponent(slug)}/jobs`, body);
+      writeButton.disabled = true;
+      promptNote.replaceChildren(h("span", { class: "row" }, h("span", { class: "spinner" }), "Claude is writing the prompt…"));
+      follow(job, null, async j => {
+        writeButton.disabled = false;
+        if (j.status !== "done") { promptNote.textContent = j.error || ""; return; }
+        await loadProject(true);   // the saved script now has the prompt, so the page's copy must too
+        if (!closed) { aiPrompt.value = ""; search(1); }
+      });
+    } catch (e) { toast(e.message, true); }
+  } }, "Write with Claude");
   const aiOn = st.AI_VISUALS !== "off" && S.status.keys.fal;
   const aiBox = h("div", { class: "stack", hidden: true },
     aiOn ? h("div", { class: "stack" },
       h("label", {}, h("span", {}, "What should the AI make? (Everything generated is kept in this video's ai folder, so you can pick it again later.)"), aiPrompt),
+      h("div", { class: "row" }, writeButton, promptNote),
       h("div", { class: "row" }, aiKind, h("label", { class: "row" }, h("span", { class: "muted small", style: "margin:0" }, "How many"), aiCount), aiButton,
         h("span", { class: "muted small" }, "AI visuals are disclosed to YouTube automatically when the video is uploaded.")))
       : h("div", { class: "callout warn panel" }, S.status.keys.fal ? "AI visuals are switched off. Turn them on in Settings." : "Add FAL_KEY (from fal.ai) to .env and turn AI visuals on in Settings to generate images here."));
@@ -1132,6 +1153,9 @@ async function openPicker(i, shot) {
       const shown = grid.children.length;
       if (src.value === "ai") {
         if (!aiPrompt.value) aiPrompt.value = r.ai_prompt || "";
+        writeButton.textContent = r.ai_prompt_written ? "Rewrite with Claude" : "Write with Claude";
+        promptNote.textContent = r.ai_prompt_written ? "Written by Claude from the narration; edit it here before generating if you like."
+          : S.status.keys.anthropic ? "From the search words. Claude can write a fuller description from the narration." : "";
         status.replaceChildren(shown ? `${shown} generated so far. Click one to use it for scene ${i + 1}.` : "Nothing generated for this video yet.");
         more.hidden = true;
         return;
@@ -1791,6 +1815,9 @@ function aiPanel(vals) {
       h("label", {}, h("span", {}, "Price per 5-second clip, USD"), money("AI_VIDEO_COST")),
       h("label", {}, h("span", {}, "Animation model, from one of your AI images (image-to-video)"), text("AI_ANIMATE_MODEL")),
       h("label", {}, h("span", {}, "Price per animated 5-second clip, USD"), money("AI_ANIMATE_COST"))),
+    h("label", { class: "row" }, h("input", { type: "checkbox", checked: vals.CLAUDE_IMAGE_PROMPTS,
+      onchange: e => { vals.CLAUDE_IMAGE_PROMPTS = e.target.checked; } }),
+      h("span", { style: "margin:0" }, "Claude writes the image prompts for scenes set to AI-generated, from the narration, with one look for the whole video (about a cent per video). Off: the visual search words are the prompt.")),
     h("p", { class: "muted small" }, "Generate visuals from the picker's “AI-generated” source, or set a scene's source to AI-generated so “Fetch visuals” makes an image for it (never a video). ",
       "With video clips on, each AI image in the picker can be animated into a clip, which usually looks more real than a clip made from words alone. ",
       "Tuned for FLUX.2 (fal-ai/flux-2-pro, 1920×1080), Seedream 4.5 (2560×1440), Nano Banana Pro (16:9, 2K) and Kling clips without sound; other models get FLUX's standard 16:9 size. ",

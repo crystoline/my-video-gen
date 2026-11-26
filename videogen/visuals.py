@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 import requests
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import config, common, costs, claude
+from . import config, common, costs, claude, channels, writer
 
 
 # Each provider has a *_candidates function that lists its usable results with preview images (the web UI's
@@ -678,21 +678,26 @@ def gather_visuals(project: Path, script: dict, timeline: list[dict]) -> list[di
     manifest = common.load_manifest(project)
     used = {a["id"] for a in manifest if a} | {s["id"] for a in manifest if a for s in a.get("shots") or [] if s} \
         | rejected_assets(project)
-    for i, scene in enumerate(script["scenes"]):
-        if i < len(manifest) and manifest[i] and Path(manifest[i]["path"]).exists():
-            continue
+    missing = [i for i in range(len(script["scenes"]))
+               if not (i < len(manifest) and manifest[i] and Path(manifest[i]["path"]).exists())]
+    if ai_enabled():
+        ensure_ai_prompts(project, script, missing)   # (one Claude call for all the AI scenes still to make)
+    for i in missing:
+        scene = script["scenes"][i]
         common.log(f"Visual {i + 1}/{len(script['scenes'])}: {scene.get('visual', {}).get('query')}")
-        fetch_into(project, manifest, i, scene, used, timeline[i]["duration"])
+        fetch_into(project, manifest, i, scene, used, timeline[i]["duration"], style=script.get("image_style"))
     gather_shots(project, script, timeline, manifest, used)
     return manifest[:len(script["scenes"])]
 
 
-def fetch_into(project: Path, manifest: list, i: int, scene: dict, used: set, min_seconds: float) -> dict:
+def fetch_into(project: Path, manifest: list, i: int, scene: dict, used: set, min_seconds: float,
+               style: str | None = None) -> dict:
     """Find and download a visual for scene i, moving on to the next result if a download is broken.
-    Scenes set to "ai" get a newly generated image when AI visuals are on, and a stock photo otherwise."""
+    Scenes set to "ai" get a newly generated image (in the video's image `style`) when AI visuals are on, and a
+    stock photo otherwise."""
     if (scene.get("visual") or {}).get("source") == "ai":
         if ai_enabled():
-            item = generate_ai_visual(project, ai_prompt(scene), "image", 1)[0]
+            item = generate_ai_visual(project, ai_prompt(scene, style), "image", 1)[0]
             return use_visual(project, i, item, manifest=manifest, chosen="ai")
         common.log(f"  Scene {i + 1} is set to an AI image, but AI visuals are off in Settings; using a stock photo")
         scene = dict(scene, visual=dict(scene["visual"], source="stock_photo"))
@@ -757,7 +762,10 @@ def refetch_visual(project: Path, script: dict, timeline: list[dict], i: int) ->
     old = manifest[i] if i < len(manifest) else None
     used = {a["id"] for a in manifest if a} | rejected_assets(project)
     common.log(f"Searching for another visual for scene {i + 1}: {script['scenes'][i]['visual']['query']}")
-    asset = fetch_into(project, manifest, i, script["scenes"][i], used, timeline[i]["duration"])
+    if ai_enabled():
+        ensure_ai_prompts(project, script, [i])
+    asset = fetch_into(project, manifest, i, script["scenes"][i], used, timeline[i]["duration"],
+                       style=script.get("image_style"))
     if old:
         reject_asset(project, old["id"])
     common.log(f"Scene {i + 1} now uses: {asset['credit']}")
@@ -804,7 +812,8 @@ def use_visual(project: Path, i: int, picked: dict, manifest: list | None = None
 # AI-generated visuals (fal.ai). Generated files are kept in the project's ai/ folder, so each one is paid once
 # and can be picked (again) later.
 # ----------------------------------------------------------------------------
-AI_STYLE = " Photorealistic, cinematic documentary style, natural lighting, no text, no watermark."
+AI_STYLE = "Photorealistic, cinematic documentary style, natural lighting."   # when the video has no style of its own
+AI_CLEAN = "No text, no watermark."
 
 
 def ai_enabled(kind: str = "image") -> bool:
@@ -813,10 +822,33 @@ def ai_enabled(kind: str = "image") -> bool:
     return kind == "image" or config.AI_VISUALS == "images_and_video"
 
 
-def ai_prompt(scene: dict) -> str:
-    """A prompt from the scene's visual search words (the narration adds context)."""
-    query = ((scene.get("visual") or {}).get("query") or "").strip()
-    return f"{query or scene.get('narration', '')[:200]}.{AI_STYLE}"
+def ai_prompt(scene: dict, style: str | None = None) -> str:
+    """The prompt for a scene's AI image: the description written for it (its visual "prompt", usually Claude's),
+    else its visual search words (or the start of its narration), then the video's image style (or AI_STYLE)."""
+    visual = scene.get("visual") or {}
+    what = ((visual.get("prompt") or "").strip() or (visual.get("query") or "").strip()
+            or scene.get("narration", "")[:200].strip())
+    return " ".join(f"{what.rstrip('.')}. {(style or '').strip() or AI_STYLE} {AI_CLEAN}".split())
+
+
+def ensure_ai_prompts(project: Path, script: dict, scenes: list[int]) -> int:
+    """With CLAUDE_IMAGE_PROMPTS on and a Claude key set, Claude writes the image prompts that these scenes, if set
+    to AI-generated, still lack, and they are saved in script.json. Returns how many it wrote. If Claude is
+    unavailable the scenes keep their search words as the prompt, so the visuals still come."""
+    todo = [i for i in scenes if (script["scenes"][i].get("visual") or {}).get("source") == "ai"
+            and not (script["scenes"][i]["visual"].get("prompt") or "").strip()]
+    if not todo or not config.CLAUDE_IMAGE_PROMPTS or not os.getenv("ANTHROPIC_API_KEY"):
+        return 0
+    common.log(f"Claude is writing the image prompt{'s' if len(todo) > 1 else ''} for scene"
+               f"{'s' if len(todo) > 1 else ''} {', '.join(str(i + 1) for i in todo)}")
+    try:
+        written = writer.write_image_prompts(script, todo, channels.get_channel(common.load_meta(project).get("channel")))
+    except Exception as e:   # Claude unavailable: the search words still make a picture
+        common.log(f"  Claude could not write the image prompts ({type(e).__name__}: {str(e)[:150]}); "
+                   "using the visual search words instead")
+        return 0
+    common.save_json(project / "script.json", script)
+    return written
 
 
 def fal_run(model: str, arguments: dict, timeout: float = 900) -> dict:

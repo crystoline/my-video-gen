@@ -17,6 +17,8 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-011 | A scene's own number of visuals | Shape each scene's look and sound | P1 | 2 | DONE |
 | TASK-012 | A transition per scene, with a default | Shape each scene's look and sound | P1 | 5 | DONE |
 | TASK-013 | Music cues: a scene can change the music | Shape each scene's look and sound | P1 | 5 | DONE |
+| TASK-014 | fal.ai inputs per model, and animating a still | Review visuals quickly (AI visuals) | P1 | 3 | DONE |
+| TASK-015 | Claude writes the prompts for AI images | Review visuals quickly (AI visuals) | P1 | 3 | TODO |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -164,5 +166,19 @@ The creator asked for separate music per scene. Scenes last 10 to 30 seconds, so
 - [x] The Visuals tab's cards have **Music from here**, and the Video tab's music picker links to the scenes that change the music.
 
 Assumptions: a track that returns at a later cue starts again from its beginning. Consecutive scenes cueing the same track play it on without restarting.
+
+## TASK-014: fal.ai inputs per model, and animating a still
+
+Every fal.ai model got FLUX's input (`image_size: landscape_16_9`, `num_images`), so better models either ignored the shape (square pictures), refused the size, or came out small; Kling 2.6 and 3 clips were billed for sound the render drops; and clips could only come from words.
+
+- [x] Each model family gets the input it understands, matched on the model id: FLUX.2 at 1920×1080 (one image per request, asked again for more), Seedream 4.5 at 2560×1440, Nano Banana Pro at 16:9 2K, other models FLUX's standard 16:9 size.
+- [x] Kling 2.6 and 3 are asked for silent clips; clips from words are 16:9.
+- [x] An AI image of the video can be animated into a 5-second clip (`AI_ANIMATE_MODEL`, `AI_ANIMATE_COST`, in Settings): the picture goes to fal.ai as a JPEG data URI, under the field name the model version uses; the prompt says how it should move, then what the picture shows. The clip records the image it came from.
+- [x] Requests that make one image each are recorded and saved one by one, so a failure part-way loses nothing already paid for.
+- [x] The default image model is FLUX.2 [pro] at $0.045 per image (was FLUX.1 [dev] at $0.025).
+
+Assumption: input shapes come from fal.ai's model pages (November 2026); no real fal.ai call was made. fal.ai documents data URIs as file inputs.
+
+Verification: VERIFIED for the inputs per model, repeated requests, animating through the API, its estimate and validation, and the settings (`tests/test_ai.py`, with fal.ai faked). The picker's **Animate…** button and the Settings fields were syntax-checked, not exercised in a browser.
 
 Verification: VERIFIED for the sections, the music bed (which track plays where, silence, levelling, length), a full render and Short with cues, saving and staleness (`tests/test_music_cues.py`, plus the updated `tests/test_music.py`). The Visuals card control and the Video tab link were syntax-checked, not exercised in a browser; the cross-fades have not been listened to by ear.

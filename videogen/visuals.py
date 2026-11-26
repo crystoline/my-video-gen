@@ -856,51 +856,114 @@ def ai_items(project: Path) -> list[dict]:
     return common.load_json(path) if path.exists() else []
 
 
-def generate_ai_visual(project: Path, prompt: str, kind: str = "image", count: int = 1) -> list[dict]:
-    """Generate images (or one video clip) for a project and keep them in ai/. Returns the new items."""
+# fal.ai's models differ in how they take a picture's shape and how many pictures they make per request, so each
+# family gets its own input, matched on the model id; others get the original FLUX input. Stills come out 16:9 and
+# at least 1080p where the model allows it, and clips silent: the render drops their sound, which costs extra.
+def fal_image_request(model: str, prompt: str, count: int) -> tuple[dict, int]:
+    """The input that makes `count` 16:9 images with this model, and how many requests that takes (some models
+    make one image per request)."""
+    m = model.lower()
+    if "nano-banana" in m or "gemini" in m:
+        return {"prompt": prompt, "aspect_ratio": "16:9", "resolution": "2K", "num_images": count}, 1
+    if "seedream" in m:   # (its sizes start at 2560 x 1440)
+        return {"prompt": prompt, "image_size": {"width": 2560, "height": 1440}, "num_images": count}, 1
+    if "flux-2" in m:
+        return {"prompt": prompt, "image_size": {"width": 1920, "height": 1080}}, count
+    return {"prompt": prompt, "image_size": "landscape_16_9", "num_images": count}, 1
+
+
+def fal_video_request(model: str, prompt: str, image: str | None = None) -> dict:
+    """The input for a silent 5-second clip with this model: from the prompt alone, or animating `image` (a URL)."""
+    m = model.lower()
+    args = {"prompt": prompt, "duration": "5"}
+    if image:   # (the clip takes the picture's shape)
+        args["start_image_url" if re.search(r"kling-video/(v2\.6|v3|o1)", m) else "image_url"] = image
+    else:
+        args["aspect_ratio"] = "16:9"
+    if re.search(r"kling-video/(v2\.6|v3)", m):   # these make sound unless told not to
+        args["generate_audio"] = False
+    return args
+
+
+def image_data_uri(path: Path, max_width: int = 1920) -> str:
+    """A picture as a JPEG data URI, at most max_width wide: fal.ai takes these wherever it takes a file's URL."""
+    from PIL import Image
+    with Image.open(path) as img:
+        img = img.convert("RGB")
+        if img.width > max_width:
+            img = img.resize((max_width, round(img.height * max_width / img.width)))
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=90)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+ANIMATE_MOTION = "Slow, steady camera push-in with gentle natural motion, no cuts"
+
+
+def animation_prompt(motion: str, picture: str) -> str:
+    """The prompt for animating a still: how it should move (or a slow push-in), then what the picture shows."""
+    return " ".join(f"{(motion or ANIMATE_MOTION).strip().rstrip('.')}. The picture: {picture}".split())[:1500]
+
+
+def generate_ai_visual(project: Path, prompt: str, kind: str = "image", count: int = 1,
+                       source: str | None = None) -> list[dict]:
+    """Generate images (or one video clip) for a project and keep them in ai/. Returns the new items. `source` is
+    the id of one of the project's AI images to animate into the clip (with AI_ANIMATE_MODEL)."""
     if not ai_enabled(kind):
         raise RuntimeError("AI video clips are switched off in Settings" if kind == "video" and ai_enabled()
                            else "AI visuals are switched off in Settings, or FAL_KEY is not set in .env")
     prompt = " ".join(prompt.split())[:1500]
+    still = None
+    if source:
+        still = next((x for x in ai_items(project) if x["id"] == source and x["kind"] == "image"), None)
+        if kind != "video" or not still or not (project / "ai" / still["file"]).is_file():
+            raise RuntimeError("Only an image generated for this video can be animated")
     if kind == "image":
-        model, args = config.AI_IMAGE_MODEL, {"prompt": prompt, "image_size": "landscape_16_9", "num_images": count}
-        common.log(f"Generating {count} AI image(s) with {model} (about ${config.AI_IMAGE_COST * count:.2f})")
+        model, price = config.AI_IMAGE_MODEL, config.AI_IMAGE_COST
+        args, rounds = fal_image_request(model, prompt, count)
+        common.log(f"Generating {count} AI image(s) with {model} (about ${price * count:.2f})")
+    elif still:
+        model, price = config.AI_ANIMATE_MODEL, config.AI_ANIMATE_COST
+        args, rounds = fal_video_request(model, prompt, image_data_uri(project / "ai" / still["file"])), 1
+        common.log(f"Animating an AI image into a 5-second clip with {model} (about ${price:.2f}); this can take minutes")
     else:
-        model, args = config.AI_VIDEO_MODEL, {"prompt": prompt, "aspect_ratio": "16:9", "duration": "5"}
-        common.log(f"Generating a 5-second AI video clip with {model} (about ${config.AI_VIDEO_COST:.2f}); this can take minutes")
-    result = fal_run(model, args)
-    urls = [im["url"] for im in result.get("images") or [] if im.get("url")] if kind == "image" else \
-        [(result.get("video") or {}).get("url")]
-    made = len([u for u in urls if u])
-    if made:   # billed once generated, even if a download below fails
-        price = config.AI_IMAGE_COST if kind == "image" else config.AI_VIDEO_COST
-        costs.record_cost("fal.ai", kind, f"{made} AI {kind}{'s' if made != 1 else ''} with {model}", usd=made * price,
-                          project=project, model=model, count=made)
+        model, price = config.AI_VIDEO_MODEL, config.AI_VIDEO_COST
+        args, rounds = fal_video_request(model, prompt), 1
+        common.log(f"Generating a 5-second AI video clip with {model} (about ${price:.2f}); this can take minutes")
     folder = project / "ai"
     folder.mkdir(parents=True, exist_ok=True)
-    items, new = ai_items(project), []
-    for url in filter(None, urls):
-        gid = uuid.uuid4().hex[:10]
-        suffix = Path(urlparse(url).path).suffix.lower()
-        suffix = suffix if suffix in ((".jpg", ".jpeg", ".png", ".webp") if kind == "image" else (".mp4", ".webm", ".mov")) \
-            else (".jpg" if kind == "image" else ".mp4")
-        dest = folder / f"{gid}{suffix}"
-        common.download(url, dest)
-        thumb = dest.name
-        if kind == "video":
-            try:
-                common.run(["ffmpeg", "-y", "-ss", "1", "-i", dest, "-frames:v", "1", "-vf", "scale=640:-2", folder / f"{gid}.jpg"])
-                thumb = f"{gid}.jpg"
-            except RuntimeError:
-                thumb = None
-        item = {"id": f"ai:{gid}", "kind": kind, "file": dest.name, "thumb": thumb, "prompt": prompt, "model": model,
-                "created": datetime.now().isoformat(timespec="seconds"), "source": "ai", "provider": "AI (fal.ai)",
-                "credit": f"AI-generated {kind} ({model} via fal.ai)", **({"duration": 5} if kind == "video" else {})}
-        items.append(item)
-        new.append(item)
+    new = []
+    for _ in range(rounds):   # each request's files are kept before the next one, so a failure loses nothing paid for
+        result = fal_run(model, args)
+        urls = [im["url"] for im in result.get("images") or [] if im.get("url")] if kind == "image" else \
+            [u for u in [(result.get("video") or {}).get("url")] if u]
+        if urls:   # billed once generated, even if a download below fails
+            what = f"{len(urls)} AI {kind}{'s' if len(urls) != 1 else ''} with {model}" + (" from an image" if still else "")
+            costs.record_cost("fal.ai", kind, what, usd=len(urls) * price, project=project, model=model, count=len(urls))
+        items = ai_items(project)
+        for url in urls:
+            gid = uuid.uuid4().hex[:10]
+            suffix = Path(urlparse(url).path).suffix.lower()
+            suffix = suffix if suffix in ((".jpg", ".jpeg", ".png", ".webp") if kind == "image" else (".mp4", ".webm", ".mov")) \
+                else (".jpg" if kind == "image" else ".mp4")
+            dest = folder / f"{gid}{suffix}"
+            common.download(url, dest)
+            thumb = dest.name
+            if kind == "video":
+                try:
+                    common.run(["ffmpeg", "-y", "-ss", "1", "-i", dest, "-frames:v", "1", "-vf", "scale=640:-2", folder / f"{gid}.jpg"])
+                    thumb = f"{gid}.jpg"
+                except RuntimeError:
+                    thumb = None
+            item = {"id": f"ai:{gid}", "kind": kind, "file": dest.name, "thumb": thumb, "prompt": prompt, "model": model,
+                    "created": datetime.now().isoformat(timespec="seconds"), "source": "ai", "provider": "AI (fal.ai)",
+                    "credit": f"AI-generated {kind} ({model} via fal.ai)", **({"duration": 5} if kind == "video" else {}),
+                    **({"from": still["id"]} if still else {})}
+            items.append(item)
+            new.append(item)
+        common.save_json(folder / "index.json", items)
     if not new:
         raise RuntimeError("fal.ai returned no file")
-    common.save_json(folder / "index.json", items)
     common.log(f"Generated {len(new)} AI {kind}(s); they are kept in the project's ai folder")
     return new
 

@@ -171,6 +171,8 @@ audio.mini { height: 32px; max-width: 280px; }
   border-radius: 8px; background: var(--panel);
 }
 .pcard.current { border-color: var(--ok); border-width: 2px; }
+.pwrap { display: flex; flex-direction: column; gap: .3rem; }
+.pwrap > .pcard { flex: 1; }
 .pcard.dim { opacity: .55; }
 .pcard.dim:hover { opacity: 1; }
 .pmedia { position: relative; aspect-ratio: 16 / 9; background: #000; color: #aaa; display: flex; align-items: center; justify-content: center; font-size: .8rem; }

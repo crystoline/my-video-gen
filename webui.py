@@ -801,8 +801,8 @@ def job_find_visual(slug: str, scene: int) -> None:
     pl.refetch_visual(p, script, timeline_for(p, script), scene)
 
 
-def job_generate_visual(slug: str, prompt: str, kind: str, count: int) -> None:
-    pl.generate_ai_visual(pl.PROJECTS_DIR / slug, prompt, kind, count)
+def job_generate_visual(slug: str, prompt: str, kind: str, count: int, source: str | None = None) -> None:
+    pl.generate_ai_visual(pl.PROJECTS_DIR / slug, prompt, kind, count, source=source)
 
 
 def job_pick_visual(slug: str, scene: int, candidate: dict, query: str, shot: int = 1) -> None:
@@ -1307,8 +1307,11 @@ def estimate_costs(p: Path, script: dict, action: str, data: dict) -> list[dict]
     elif action == "generate_visual":
         video = data.get("kind") == "video"
         count = 1 if video else min(max(int(data.get("count") or 1), 1), 4)
-        items.append(_cost("fal.ai", "a 5-second AI video clip" if video else _count(count, "AI image"),
-                           pl.AI_VIDEO_COST if video else count * pl.AI_IMAGE_COST))
+        if data.get("source"):
+            items.append(_cost("fal.ai", "animate an AI image into a 5-second clip", pl.AI_ANIMATE_COST))
+        else:
+            items.append(_cost("fal.ai", "a 5-second AI video clip" if video else _count(count, "AI image"),
+                               pl.AI_VIDEO_COST if video else count * pl.AI_IMAGE_COST))
     elif action in ("factcheck", "rewrite"):
         if action == "rewrite":
             items.append(_cost("Claude", "write a new script", claude_cost("write", recorded)))
@@ -1349,7 +1352,7 @@ def estimate_summary(items: list[dict]) -> dict:
 
 # Request fields kept with a job, so "Try again" can repeat the request exactly
 RETRY_FIELDS = ("action", "scene", "minutes", "language", "kind", "prompt", "count", "candidate", "query", "shot",
-                "seconds", "privacy", "publish_at", "synthetic")
+                "seconds", "privacy", "publish_at", "synthetic", "source")
 
 
 def publish_time(value) -> str | None:
@@ -1411,16 +1414,24 @@ def api_start_job(slug):
         job = start(f"Make a {pl.LANGUAGES[language]} version", job_dub, slug=slug, language=language)
     elif action == "generate_visual":
         i = scene_index()
-        kind = data.get("kind", "image")
+        source = str(data.get("source") or "")   # an AI image of this video to animate into a clip
+        kind = "video" if source else data.get("kind", "image")
         if kind not in ("image", "video") or not pl.ai_enabled(kind):
             raise ValueError("AI videos are switched off in Settings" if kind == "video" and pl.ai_enabled()
                              else "AI visuals are switched off in Settings, or FAL_KEY is not in .env")
         prompt = " ".join(str(data.get("prompt") or "").split())[:1500]
+        if source:
+            still = next((x for x in pl.ai_items(p) if x["id"] == source and x["kind"] == "image"), None)
+            if not still:
+                raise ValueError("Only an image generated for this video can be animated")
+            prompt = pl.animation_prompt(prompt, still.get("prompt") or "")   # (prompt: how it should move)
         if not prompt:
             raise ValueError("Describe what the AI should make")
         count = 1 if kind == "video" else min(max(int(data.get("count") or 1), 1), 4)
-        job = start(f"Generate AI {kind}{'s' if count > 1 else ''} for scene {i + 1}",
-                      job_generate_visual, slug=slug, prompt=prompt, kind=kind, count=count)
+        label = f"Animate an AI image for scene {i + 1}" if source else \
+            f"Generate AI {kind}{'s' if count > 1 else ''} for scene {i + 1}"
+        job = start(label, job_generate_visual, slug=slug, prompt=prompt, kind=kind, count=count,
+                    source=source or None)
     elif action == "pick_visual":
         i = scene_index()
         cid = str(data.get("candidate", ""))
@@ -1775,7 +1786,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "AUTO_CHAPTERS": "bool", "CAPTION_LANGUAGES": "languages", "CALLOUTS": "bool",
     "VISUAL_PROVIDERS": "providers", "ALLOW_SHARE_ALIKE": "bool", "AUTO_PICK": "choice",
     "AI_VISUALS": "choice", "AI_IMAGE_MODEL": "text", "AI_VIDEO_MODEL": "text", "AI_IMAGE_COST": "float",
-    "AI_VIDEO_COST": "float", "ELEVENLABS_COST_PER_1K": "float",
+    "AI_VIDEO_COST": "float", "AI_ANIMATE_MODEL": "text", "AI_ANIMATE_COST": "float", "ELEVENLABS_COST_PER_1K": "float",
 }
 
 
@@ -1808,6 +1819,7 @@ def current_settings() -> dict:
             "ALLOW_SHARE_ALIKE": pl.ALLOW_SHARE_ALIKE, "AUTO_PICK": pl.AUTO_PICK, "AI_VISUALS": pl.AI_VISUALS,
             "AI_IMAGE_MODEL": pl.AI_IMAGE_MODEL, "AI_VIDEO_MODEL": pl.AI_VIDEO_MODEL,
             "AI_IMAGE_COST": pl.AI_IMAGE_COST, "AI_VIDEO_COST": pl.AI_VIDEO_COST,
+            "AI_ANIMATE_MODEL": pl.AI_ANIMATE_MODEL, "AI_ANIMATE_COST": pl.AI_ANIMATE_COST,
             "ELEVENLABS_COST_PER_1K": pl.ELEVENLABS_COST_PER_1K}
 
 

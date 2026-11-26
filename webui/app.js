@@ -1162,7 +1162,7 @@ async function openPicker(i, shot) {
       media.addEventListener("mouseleave", () => { if (vid) { vid.remove(); vid = null; } });
     }
     const short = c.kind === "video" && sceneSeconds && c.duration && c.duration < sceneSeconds;
-    return h("button", { class: "pcard" + (c.current ? " current" : ""), title: c.credit, onclick: () => pick(c) },
+    const el = h("button", { class: "pcard" + (c.current ? " current" : ""), title: c.credit, onclick: () => pick(c) },
       media,
       h("div", { class: "pinfo" },
         chip(c.provider),
@@ -1171,6 +1171,22 @@ async function openPicker(i, shot) {
         c.used_in ? chip(`in scene ${c.used_in}`, "warn") : null,
         c.rejected && !c.current ? chip("skipped before") : null),
       h("div", { class: "pcredit muted small" }, c.title || c.credit));
+    // One of this video's AI images can be animated into a 5-second clip (image-to-video)
+    if (src.value !== "ai" || c.kind !== "image" || st.AI_VISUALS !== "images_and_video") return el;
+    return h("div", { class: "pwrap" }, el,
+      h("button", { class: "small", type: "button", title: "Make a 5-second clip that starts from this image", onclick: () => animate(c) }, "Animate…"));
+  }
+
+  async function animate(c) {
+    const motion = prompt(`Animate this image into a 5-second clip with fal.ai (about $${Number(st.AI_ANIMATE_COST).toFixed(2)}). ` +
+      "How should it move? (Leave as is for a slow camera push-in.)", "Slow, steady camera push-in with gentle natural motion");
+    if (motion === null) return;
+    try {
+      const job = await api("POST", `/api/projects/${encodeURIComponent(slug)}/jobs`,
+        { action: "generate_visual", scene: i, kind: "video", source: c.id, prompt: motion });
+      status.replaceChildren(h("span", { class: "row" }, h("span", { class: "spinner" }), "Animating… (this takes a few minutes; the clip appears here when it is ready)"));
+      follow(job, null, j => { if (!closed && j.status === "done") search(1); else if (!closed) status.textContent = j.error || ""; });
+    } catch (e) { toast(e.message, true); }
   }
 
   function pick(c) {
@@ -1771,9 +1787,13 @@ function aiPanel(vals) {
     h("div", { class: "field-grid" },
       h("label", {}, h("span", {}, "Image model (fal.ai model id)"), text("AI_IMAGE_MODEL")),
       h("label", {}, h("span", {}, "Price per image, USD (shown before generating)"), money("AI_IMAGE_COST")),
-      h("label", {}, h("span", {}, "Video model (fal.ai model id)"), text("AI_VIDEO_MODEL")),
-      h("label", {}, h("span", {}, "Price per 5-second clip, USD"), money("AI_VIDEO_COST"))),
+      h("label", {}, h("span", {}, "Video model, from a prompt (fal.ai model id)"), text("AI_VIDEO_MODEL")),
+      h("label", {}, h("span", {}, "Price per 5-second clip, USD"), money("AI_VIDEO_COST")),
+      h("label", {}, h("span", {}, "Animation model, from one of your AI images (image-to-video)"), text("AI_ANIMATE_MODEL")),
+      h("label", {}, h("span", {}, "Price per animated 5-second clip, USD"), money("AI_ANIMATE_COST"))),
     h("p", { class: "muted small" }, "Generate visuals from the picker's “AI-generated” source, or set a scene's source to AI-generated so “Fetch visuals” makes an image for it (never a video). ",
+      "With video clips on, each AI image in the picker can be animated into a clip, which usually looks more real than a clip made from words alone. ",
+      "Tuned for FLUX.2 (fal-ai/flux-2-pro, 1920×1080), Seedream 4.5 (2560×1440), Nano Banana Pro (16:9, 2K) and Kling clips without sound; other models get FLUX's standard 16:9 size. ",
       "Every generation asks first and shows its price; check fal.ai's pricing page if you change models. Videos with AI visuals are always marked as containing synthetic media when uploaded."));
 }
 

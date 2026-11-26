@@ -61,7 +61,7 @@ def configure() -> None:
     global VOICE_STABILITY, VOICE_SIMILARITY, VOICE_STYLE, VOICE_SPEAKER_BOOST, VOICE_SPEED
     global VOICE_TONE, PEXELS_API_KEY, PIXABAY_API_KEY, MUSIC_PATH, MUSIC_VOLUME, MUSIC_DUCKING, CROSSFADE, TRANSITION
     global UNSPLASH_ACCESS_KEY, SMITHSONIAN_API_KEY, VISUAL_PROVIDERS, ALLOW_SHARE_ALIKE, AUTO_PICK, VISION_MODEL
-    global FAL_KEY, AI_VISUALS, AI_IMAGE_MODEL, AI_VIDEO_MODEL, AI_IMAGE_COST, AI_VIDEO_COST
+    global FAL_KEY, AI_VISUALS, AI_IMAGE_MODEL, AI_VIDEO_MODEL, AI_IMAGE_COST, AI_VIDEO_COST, AI_ANIMATE_MODEL, AI_ANIMATE_COST
     global RENDER_JOBS, SHOT_SECONDS, AUTO_CHAPTERS, CAPTION_LANGUAGES, CALLOUTS, YT_CLIENT_SECRETS, YT_TOKEN, THUMB_FONT, PROJECTS_DIR, MAX_ATTEMPTS
     ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
     FACTCHECK_MODEL = os.getenv("ANTHROPIC_FACTCHECK_MODEL", "claude-opus-5-5")
@@ -92,10 +92,13 @@ def configure() -> None:
     # AI-generated visuals through fal.ai: off, images, or images_and_video
     FAL_KEY = os.getenv("FAL_KEY", "")
     AI_VISUALS = (os.getenv("AI_VISUALS") or "off").strip().lower()
-    AI_IMAGE_MODEL = (os.getenv("AI_IMAGE_MODEL") or "fal-ai/flux/dev").strip()
+    AI_IMAGE_MODEL = (os.getenv("AI_IMAGE_MODEL") or "fal-ai/flux-2-pro").strip()
     AI_VIDEO_MODEL = (os.getenv("AI_VIDEO_MODEL") or "fal-ai/kling-video/v2.5-turbo/pro/text-to-video").strip()
-    AI_IMAGE_COST = float(os.getenv("AI_IMAGE_COST") or 0.025)   # USD per image, shown before generating
+    # Image-to-video: turns one of the video's AI images into a 5-second clip
+    AI_ANIMATE_MODEL = (os.getenv("AI_ANIMATE_MODEL") or "fal-ai/kling-video/v2.5-turbo/pro/image-to-video").strip()
+    AI_IMAGE_COST = float(os.getenv("AI_IMAGE_COST") or 0.045)   # USD per image, shown before generating
     AI_VIDEO_COST = float(os.getenv("AI_VIDEO_COST") or 0.35)    # USD per 5-second clip
+    AI_ANIMATE_COST = float(os.getenv("AI_ANIMATE_COST") or 0.35)   # USD per animated 5-second clip
     MUSIC_PATH = _path("MUSIC_PATH", "") if os.getenv("MUSIC_PATH") else None
     MUSIC_VOLUME = float(os.getenv("MUSIC_VOLUME", "0.10"))
     MUSIC_DUCKING = _flag("MUSIC_DUCKING", True)

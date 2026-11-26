@@ -20,9 +20,10 @@ class Resp:
 
 @pytest.fixture()
 def fal(monkeypatch):
-    """A fake fal.ai queue: the submission, two status polls and the result."""
+    """A fake fal.ai queue: the submission, two status polls and the result (later requests finish at once)."""
     monkeypatch.setattr(pl, "FAL_KEY", "fal-secret")
     monkeypatch.setattr(pl, "AI_VISUALS", "images")
+    monkeypatch.setattr(pl, "AI_IMAGE_MODEL", "fal-ai/flux/dev")   # several images per request
     monkeypatch.setattr(pl.time, "sleep", lambda s: None)
     calls = {"posts": [], "gets": []}
     state = {"result": {"images": [{"url": "https://v3.fal.media/files/a.jpg"}, {"url": "https://v3.fal.media/files/b.png"}]},
@@ -36,7 +37,7 @@ def fal(monkeypatch):
     def get(url, headers=None, timeout=None, **kw):
         calls["gets"].append((url, headers))
         if url.endswith("/status"):
-            return Resp(state["statuses"].pop(0))
+            return Resp(state["statuses"].pop(0) if state["statuses"] else {"status": "COMPLETED"})
         return Resp(state["result"])
 
     monkeypatch.setattr(pl.requests, "post", post)
@@ -70,6 +71,74 @@ def test_generated_images_are_kept_in_the_project(fal, tmp_path):
     assert cost["usd"] == pytest.approx(2 * pl.AI_IMAGE_COST)
     with pytest.raises(RuntimeError, match="video clips are switched off"):
         pl.generate_ai_visual(tmp_path, "x", "video")
+
+
+def test_each_model_family_gets_the_input_it_understands():
+    for model, args, rounds in (
+            ("fal-ai/flux/dev", {"prompt": "p", "image_size": "landscape_16_9", "num_images": 3}, 1),
+            ("fal-ai/flux-2-pro", {"prompt": "p", "image_size": {"width": 1920, "height": 1080}}, 3),   # one per request
+            ("fal-ai/bytedance/seedream/v4.5/text-to-image",
+             {"prompt": "p", "image_size": {"width": 2560, "height": 1440}, "num_images": 3}, 1),
+            ("fal-ai/nano-banana-pro", {"prompt": "p", "aspect_ratio": "16:9", "resolution": "2K", "num_images": 3}, 1)):
+        assert pl.fal_image_request(model, "p", 3) == (args, rounds), model
+    # Clips are 16:9 and silent: Kling 2.6 and 3 make sound unless told not to (it costs more, and the render drops it)
+    assert pl.fal_video_request("fal-ai/kling-video/v2.5-turbo/pro/text-to-video", "p") == {
+        "prompt": "p", "duration": "5", "aspect_ratio": "16:9"}
+    assert pl.fal_video_request("fal-ai/kling-video/v3/pro/text-to-video", "p") == {
+        "prompt": "p", "duration": "5", "aspect_ratio": "16:9", "generate_audio": False}
+    # Animating a still: the clip takes the picture's shape; the field naming it differs between versions
+    assert pl.fal_video_request("fal-ai/kling-video/v2.5-turbo/pro/image-to-video", "p", "data:x") == {
+        "prompt": "p", "duration": "5", "image_url": "data:x"}
+    assert pl.fal_video_request("fal-ai/kling-video/v2.6/pro/image-to-video", "p", "data:x") == {
+        "prompt": "p", "duration": "5", "start_image_url": "data:x", "generate_audio": False}
+    assert pl.fal_video_request("fal-ai/kling-video/v3/pro/image-to-video", "p", "data:x")["start_image_url"] == "data:x"
+
+
+def test_a_model_that_makes_one_image_per_request_is_asked_again(fal, tmp_path, monkeypatch):
+    monkeypatch.setattr(pl, "AI_IMAGE_MODEL", "fal-ai/flux-2-pro")
+    fal.state["result"] = {"images": [{"url": "https://v3.fal.media/files/one.jpg"}]}
+    items = pl.generate_ai_visual(tmp_path, "a lava river", "image", 2)
+    assert len(items) == 2 and len(fal.calls["posts"]) == 2 and len(pl.ai_items(tmp_path)) == 2
+    assert fal.calls["posts"][1][2] == {"prompt": "a lava river", "image_size": {"width": 1920, "height": 1080}}
+    assert [c["count"] for c in pl.load_costs(tmp_path)] == [1, 1]   # each request is recorded as it is billed
+
+
+@needs_ffmpeg
+def test_an_ai_image_can_be_animated_into_a_silent_clip(client, fakes, fal, monkeypatch, tmp_path):
+    monkeypatch.setattr(pl, "AI_VISUALS", "images_and_video")
+    monkeypatch.setattr(pl, "AI_ANIMATE_MODEL", "fal-ai/kling-video/v3/pro/image-to-video")
+    monkeypatch.setattr(pl, "AI_ANIMATE_COST", 0.56)
+    slug, P = new_project(client)
+    run_job(client, slug, action="generate_visual", scene=0, prompt="a lava river at night", count=1)
+    still = pl.ai_items(P)[0]
+    url = f"/api/projects/{slug}/jobs"
+    assert client.post(url, headers=H, json={"action": "generate_visual", "scene": 0,
+                                             "source": "ai:nothere"}).status_code == 400
+    e = client.post(f"/api/projects/{slug}/estimate", headers=H,
+                    json={"action": "generate_visual", "scene": 0, "source": still["id"]}).get_json()
+    assert [(i["service"], i["usd"]) for i in e["items"]] == [("fal.ai", 0.56)]
+
+    clip = tmp_path / "clip.mp4"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=2:size=640x360:rate=24",
+                    "-pix_fmt", "yuv420p", str(clip)], check=True)
+    fal.state["result"] = {"video": {"url": "https://v3.fal.media/files/clip.mp4"}}
+    monkeypatch.setattr(pl, "download", lambda url, dest: dest.write_bytes(clip.read_bytes()))
+    run_job(client, slug, action="generate_visual", scene=0, source=still["id"], prompt="Waves roll in")
+    endpoint, _, body = fal.calls["posts"][-1]
+    assert endpoint == "https://queue.fal.run/fal-ai/kling-video/v3/pro/image-to-video"
+    assert body["start_image_url"].startswith("data:image/jpeg;base64,") and body["generate_audio"] is False
+    assert body["duration"] == "5" and "aspect_ratio" not in body
+    assert body["prompt"] == "Waves roll in. The picture: a lava river at night"
+    made = pl.ai_items(P)[-1]
+    assert made["kind"] == "video" and made["from"] == still["id"] and made["model"] == pl.AI_ANIMATE_MODEL
+    cost = pl.load_costs(P)[-1]
+    assert (cost["task"], cost["usd"]) == ("video", pytest.approx(0.56))
+    # A clip cannot be animated again, and animating needs video clips switched on
+    assert client.post(url, headers=H, json={"action": "generate_visual", "scene": 0,
+                                             "source": made["id"]}).status_code == 400
+    monkeypatch.setattr(pl, "AI_VISUALS", "images")
+    assert client.post(url, headers=H, json={"action": "generate_visual", "scene": 0,
+                                             "source": still["id"]}).status_code == 400
 
 
 @needs_ffmpeg
@@ -130,5 +199,6 @@ def test_ai_settings_are_validated(client):
                                                      "AI_IMAGE_MODEL": "fal-ai/flux-pro/v1.1"})
     assert r.status_code == 200, r.get_json()
     assert pl.AI_VISUALS == "images_and_video" and pl.AI_IMAGE_COST == 0.03 and pl.AI_IMAGE_MODEL == "fal-ai/flux-pro/v1.1"
-    for bad in ({"AI_VISUALS": "everything"}, {"AI_VIDEO_COST": -1}, {"AI_IMAGE_MODEL": "rm -rf /"}):
+    for bad in ({"AI_VISUALS": "everything"}, {"AI_VIDEO_COST": -1}, {"AI_IMAGE_MODEL": "rm -rf /"},
+                {"AI_ANIMATE_MODEL": "not a model"}, {"AI_ANIMATE_COST": -1}):
         assert client.put("/api/settings", headers=H, json=bad).status_code == 400, bad

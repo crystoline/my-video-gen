@@ -483,7 +483,7 @@ async function saveDraft() {
   const script = {
     title: d.title || "", description: d.description || "", tags: d.tags || [], thumbnail_text: d.thumbnail_text || "",
     scenes: d.scenes.map(s => ({ narration: s.narration, visual: { source: s.visual.source, query: s.visual.query },
-      callout: s.callout && s.callout.text ? s.callout : null, chart: s.chart || null })),
+      callout: s.callout && s.callout.text ? s.callout : null, chart: s.chart || null, shots: s.shots || null })),
   };
   const ti = d._thumbScene ? d.scenes.indexOf(d._thumbScene) : -1;
   if (ti >= 0) script.thumbnail_scene = ti;
@@ -944,14 +944,17 @@ function visualCard(s, i) {
   if (!a || !a.url) view = h("div", { class: "media" }, "No visual yet");
   else if (a.kind === "video") view = h("div", { class: "media" }, media("video", { src: a.url, muted: true, loop: true, controls: true, preload: "metadata" }));
   else view = h("div", { class: "media" }, media("img", { src: a.url, alt: "", loading: "lazy" }));
-  const wanted = info ? info.shots_wanted || 1 : 1;
+  // The scene's own number of visuals (draft, so a change shows at once), else automatic (SHOT_SECONDS)
+  const auto = info ? info.shots_auto || 1 : 1;
+  const wanted = s.shots || auto;
+  const missingShot = s.visual.source === "ai" ? "pick or generate" : "fetched at render";
   const extras = a && wanted > 1 ? h("div", { class: "shots" },
     Array.from({ length: wanted - 1 }, (_, k) => {
       const sh = (a.shots || [])[k];
       const n = k + 2;
       return h("div", { class: "shot" },
         h("div", { class: "smedia" }, sh && sh.url ? (sh.kind === "video" ? media("video", { src: sh.url, muted: true, preload: "metadata" })
-          : media("img", { src: sh.url, alt: "", loading: "lazy" })) : h("span", { class: "muted small" }, "fetched at render")),
+          : media("img", { src: sh.url, alt: "", loading: "lazy" })) : h("span", { class: "muted small" }, missingShot)),
         sh && sh.url ? h("span", { class: "muted small", title: [sh.provider, sh.license, sh.credit].filter(Boolean).join(" · ") },
           shotGroup(sh)) : null,
         h("button", { class: "small", title: sh ? sh.credit : "", onclick: () => openPicker(i, n) }, `Shot ${n}…`));
@@ -979,11 +982,23 @@ function visualCard(s, i) {
         a ? h("button", { class: "small", disabled: isThumb, onclick: () => {
           d._thumbScene = s; markDirty(); renderProject();
         } }, "Use for thumbnail") : null),
+      sceneEditRow(s, auto),
       h("div", { class: "row" },
         s.chart ? chip(`chart: ${s.chart.title || "untitled"}`, a && a.source === "chart" ? "ok" : "accent") : null,
         h("button", { class: "small", onclick: () => openChartEditor(s) }, s.chart ? "Edit chart" : "Make a chart"),
         s.chart ? h("button", { class: "small", onclick: () => startJob("use_chart", { scene: i }) },
           a && a.source === "chart" ? "Redraw chart" : "Use chart as visual") : null)));
+}
+
+// How a scene is put together, saved with the script: how many visuals it shows (split evenly over the scene)
+function sceneEditRow(s, auto) {
+  const max = (S.status && S.status.max_shots) || 6;
+  const label = (text, control) => h("label", { class: "row", style: "gap:.35rem" }, h("span", { class: "muted small" }, text), control);
+  return h("div", { class: "row" },
+    label("Visuals", h("select", { title: "How many different visuals this scene shows, one after another",
+      onchange: e => { s.shots = Number(e.target.value) || null; markDirty(); renderProject(); } },
+      h("option", { value: "", selected: s.shots ? null : true }, `Automatic (${auto})`),
+      Array.from({ length: max }, (_, k) => h("option", { value: k + 1, selected: s.shots === k + 1 ? true : null }, String(k + 1))))));
 }
 
 // A small editor for a scene's bar chart (title, unit, bars). Saved with the script.

@@ -253,15 +253,16 @@ def join_segments(seg_dir: Path, timeline: list[dict], xf: int, out: Path) -> No
 
 def render_segments(project: Path, timeline: list[dict], assets: list[dict], seg_dir: Path | None = None,
                     size: tuple[int, int] | None = None, zoom: list[int] | None = None,
-                    callouts: list | None = None) -> int:
+                    callouts: list | None = None, scenes: list[dict] | None = None) -> int:
     """Render each scene that is missing, has the wrong length, or whose visual was swapped, several at
     a time. Returns the cross-fade length in frames. `zoom` sets each scene's zoom direction (by default
-    its position)."""
+    its position). `scenes` are the script's scenes for these visuals (for each scene's number of shots)."""
     seg_dir = seg_dir or project / "segments"
     seg_dir.mkdir(parents=True, exist_ok=True)
     size = tuple(size or (config.W, config.H))
     n = len(assets)
     zoom = zoom or list(range(n))
+    settings = [visuals.shot_setting(s) for s in scenes] if scenes else [None] * n
     xf = crossfade_frames() if n > 1 else 0
     index_path = seg_dir / "render.json"
     index = common.load_json(index_path) if index_path.exists() else {}
@@ -269,7 +270,7 @@ def render_segments(project: Path, timeline: list[dict], assets: list[dict], seg
     for i, (tl, asset) in enumerate(zip(timeline, assets)):
         out = seg_dir / f"seg_{i:02d}.mp4"
         want = tl["frames"] + (xf if i < n - 1 else 0)
-        shots = visuals.scene_shots(asset, tl["duration"])
+        shots = visuals.scene_shots(asset, tl["duration"], settings[i])
         sigs = [[Path(s["path"]).name, *_file_sig(Path(s["path"]))] for s in shots]
         key = {"frames": want, "keyframes": fade_cuts(i, n, tl["frames"], xf) if xf else [],
                "asset": sigs[0] if len(sigs) == 1 else sigs, "zoom": zoom[i] % 2, "size": list(size),
@@ -286,21 +287,21 @@ def render_segments(project: Path, timeline: list[dict], assets: list[dict], seg
             common.log(f"Scene {i + 1} changed length ({have['frames']} -> {want} frames), re-rendering")
         else:
             common.log(f"Rendering scene {i + 1}/{n} ({asset['kind']}, {tl['duration']:.1f}s)")
-        todo.append((i, asset, want, out, key))
+        todo.append((i, asset, want, out, key, shots))
     if todo:
         workers = min(render_jobs(), len(todo))
         if workers > 1:
             common.log(f"Rendering {len(todo)} scene(s), {workers} at a time")
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {}
-            for i, asset, want, out, key in todo:
+            for i, asset, want, out, key, shots in todo:
                 overlay = None
                 if key.get("callout"):
                     text, start, end = key["callout"]
                     overlay = write_callout_ass({"text": text, "start": start, "end": end},
                                                 seg_dir / f"callout_{i:02d}.ass", size).name
                 futures[pool.submit(render_scene, asset, want, out, zoom[i], size, key["keyframes"],
-                                    visuals.scene_shots(asset, timeline[i]["duration"]), overlay)] = (i, out, key)
+                                    shots, overlay)] = (i, out, key)
             try:
                 for done, future in enumerate(as_completed(futures), start=1):
                     future.result()
@@ -520,7 +521,7 @@ def preview_mix(project: Path, out: Path, seconds: float = 45, tone: str | None 
 def assemble(project: Path, timeline: list[dict], assets: list[dict], script: dict | None = None) -> Path:
     n = len(assets)
     callouts = scene_callouts(project, script, timeline) if script else None
-    xf = render_segments(project, timeline, assets, callouts=callouts)
+    xf = render_segments(project, timeline, assets, callouts=callouts, scenes=script["scenes"] if script else None)
     video_only = project / "video_only.mp4"
     if join_needed(project / "segments", timeline, video_only):
         join_segments(project / "segments", timeline, xf, video_only)
@@ -563,6 +564,7 @@ def video_inputs(project: Path, script: dict) -> dict:
             "audio": _version(voice.audio_files(project, i)["mp3"]),
             "visual": [a.get("id"), _version(a.get("path")), [s and s.get("id") for s in a.get("shots") or []]],
             "callout": _digest([callout["text"], callout.get("anchor")]) if callout.get("text") else None,
+            "shots": visuals.shot_setting(scene),
         })
     music = project_music(project, save=False)
     return {"scenes": scenes, "settings": {
@@ -623,7 +625,7 @@ def video_changes(old: dict, new: dict) -> list[str]:
     else:
         for part, label in (("narration", "Narration changed"), ("visual", "Visuals changed"),
                             ("callout", "On-screen text changed")):
-            keys = ("narration", "audio") if part == "narration" else (part,)
+            keys = {"narration": ("narration", "audio"), "visual": ("visual", "shots")}.get(part, (part,))
             changed = [i + 1 for i, (a, b) in enumerate(zip(o, n)) if any(a.get(k) != b.get(k) for k in keys)]
             if changed:
                 reasons.append(f"{label} ({_scene_list(changed)})")
@@ -959,7 +961,8 @@ def make_short(project: Path, script: dict, timeline: list[dict], assets: list[d
     seg_dir = d / "segments"
     all_callouts = scene_callouts(project, script, timeline)
     xf = render_segments(project, sub_tl, [assets[i] for i in scenes], seg_dir=seg_dir,
-                         size=(SHORT_W, SHORT_H), zoom=scenes, callouts=[all_callouts[i] for i in scenes])
+                         size=(SHORT_W, SHORT_H), zoom=scenes, callouts=[all_callouts[i] for i in scenes],
+                         scenes=[script["scenes"][i] for i in scenes])
     video_only = d / "video_only.mp4"
     if join_needed(seg_dir, sub_tl, video_only):
         join_segments(seg_dir, sub_tl, xf, video_only)

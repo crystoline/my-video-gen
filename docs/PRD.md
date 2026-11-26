@@ -61,6 +61,7 @@ The primary user is a solo creator running faceless explainer channels who wants
 | P1 | Build a preview after script approval | Offer one browser action to generate narration, find missing visuals and render a local MP4. Show the estimated usage up front, report the current stage, and resume a failed stage with completed outputs reused. | Shipped. "Approve and build preview" (also offered at the voiceover and visuals steps) runs voiceover, missing visuals and render as one job, after the combined estimate. The job reports its step, and a failed build names the step and resumes from it with finished work reused. |
 | P1 | Review visuals quickly | Show missing, fallback and creator-selected shots by scene with preview, source and licence. Fetch missing shots while preserving creator selections. | Shipped. Each visual records its provider, licence and how it was chosen (automatic, fallback search, Claude's pick, your pick, your file, AI-generated, chart). The Visuals tab counts shots in each group and filters scenes by them, and each card shows provider, licence and choice. Fetching missing visuals keeps creator selections. Visuals saved earlier show "not recorded". |
 | P1 | Reuse a channel workflow | Apply the channel's length, voice, language and music defaults on creation. Add reusable visual and output preferences when repeated overrides show a need. | Partial. Several channel defaults ship today. |
+| P1 | Shape each scene's look and sound | Per scene, set how many visuals it shows, the transition into it (a default from Settings when unset) and a music cue that changes the track or silences it from that scene on. Changes mark the render outdated and re-render only what they affect. | In progress. Visuals per scene ship (TASK-011). |
 
 ![Video pipeline: 9 steps, 2 human checkpoints](images/pipeline.png)
 
@@ -91,7 +92,7 @@ FR-1 through FR-32 describe existing pipeline capabilities.
 - **FR-13** Show a picker of about a dozen results with previews; download only the one chosen. Support next result, upload your own image or clip, and reject a result.
 - **FR-14** Let Claude rank up to 12 previews against the narration (`AUTO_PICK`: off, rank in the picker, or auto for every fetch).
 - **FR-15** Generate AI images or clips through fal.ai (`AI_VISUALS`), show the price first, keep results in the project's `ai` folder, and mark the upload as synthetic media.
-- **FR-16** Give long scenes extra shots, one about every `SHOT_SECONDS`, at most 3 per scene.
+- **FR-16** Give long scenes extra shots, one about every `SHOT_SECONDS`, at most 3 per scene. A scene can instead set its own number of visuals, 1 to 6, shown one after another and split evenly.
 - **FR-17** Show a per-scene callout timed to a chosen word, and suggest bar charts where narration compares amounts; a chart can become the scene's visual (`CALLOUTS`).
 
 ### Render and outputs

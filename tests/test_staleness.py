@@ -70,6 +70,16 @@ def test_reordering_scenes_and_swapping_a_visual_are_named(client, fakes):
     assert project(client, slug)["video_changes"] == ["Visuals changed (scene 3)"]
 
 
+def test_a_scenes_number_of_visuals_is_part_of_the_video(client, fakes):
+    slug, P = rendered_project(client)
+    script = project(client, slug)["script"]
+    script["scenes"][2]["shots"] = 2
+    p = save(client, slug, script)
+    assert p["video"] == "outdated" and p["video_changes"] == ["Visuals changed (scene 3)"]
+    del script["scenes"][2]["shots"]
+    assert save(client, slug, script)["video"] == "ready"
+
+
 def test_the_thumbnail_names_its_own_changes(client, fakes):
     slug, P = rendered_project(client)
     script = project(client, slug)["script"]

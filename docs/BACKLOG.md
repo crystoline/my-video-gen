@@ -14,6 +14,9 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-008 | Reusable visual and output preferences per channel | Reuse a channel workflow | P1 | – | DEFERRED |
 | TASK-009 | Split `pipeline.py` into stage modules | Roadmap: split before the next features | P2 | 5 | DONE |
 | TASK-010 | Track what each video has cost | Roadmap: total cost per video | P2 | 5 | DONE |
+| TASK-011 | A scene's own number of visuals | Shape each scene's look and sound | P1 | 2 | DONE |
+| TASK-012 | A transition per scene, with a default | Shape each scene's look and sound | P1 | 5 | TODO |
+| TASK-013 | Music cues: a scene can change the music | Shape each scene's look and sound | P1 | 5 | TODO |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -118,3 +121,17 @@ The PRD's roadmap: total cost per video (Claude, ElevenLabs, fal.ai, web searche
 Assumptions: prices are list prices as of November 2026 and leave out discounts, taxes, fast mode and Batch rates (MyVideoGen uses none of them). Narration is priced when shown rather than when recorded, because the price per character is the creator's own figure from their plan; setting it later prices earlier narration too. A job's spend line counts the calls recorded in its own project during the job.
 
 Verification: VERIFIED for recording, pricing, totals, the job line, the command-line line and the estimates (`tests/test_costs.py`, the fal.ai check in `tests/test_ai.py`; full suite 146 passed). No real Claude, ElevenLabs or fal.ai call was made: the tests use fake responses with set token counts. The project-page panel, card totals, Videos total and the new Settings field were syntax-checked, not exercised in a browser.
+
+## TASK-011: A scene's own number of visuals
+
+Extra shots existed, but only long scenes got them, and only through the global `SHOT_SECONDS`. The creator wants to choose per scene.
+
+- [x] A scene can set how many visuals it shows, 1 to 6 (`"shots"` in `script.json`); without it, `SHOT_SECONDS` decides as before (at most 3).
+- [x] The visuals are shown one after another, split evenly over the scene, in one rendered segment.
+- [x] Missing extra shots are fetched from the scene's search with the other visuals and counted in the estimate; scenes set to AI-generated get only the shots the creator generates and picks.
+- [x] Any shot up to the sixth can be picked in the Visuals tab, where each card has a **Visuals** choice (Automatic, or 1 to 6).
+- [x] Changing the number marks the video outdated as "Visuals changed (scene N)"; renders from before the change stay current.
+
+Assumption: shots beyond the chosen number are kept in `assets.json` (so going back to more shots restores them) and still appear in the description's credits, as they did when `SHOT_SECONDS` changed.
+
+Verification: VERIFIED for the server, fetching, rendering and staleness (`tests/test_shots.py`, `tests/test_staleness.py`). The Visuals card control was syntax-checked, not exercised in a browser.

@@ -13,6 +13,39 @@ def test_how_many_shots_a_scene_gets(monkeypatch):
     assert pl.shots_wanted(40) == 1                       # off by default
     monkeypatch.setattr(pl, "SHOT_SECONDS", 10)
     assert [pl.shots_wanted(d) for d in (6, 12, 21, 29, 35, 90)] == [1, 1, 2, 2, 3, 3]
+    # A scene's own number of visuals wins over SHOT_SECONDS, whatever the scene's length
+    assert pl.shots_wanted(6, 4) == 4 and pl.shots_wanted(90, 1) == 1
+    assert [pl.shot_setting(s) for s in ({"shots": 2}, {"shots": 9}, {"shots": 0}, {"shots": True}, {"shots": "2"},
+                                         {}, None)] == [2, pl.MAX_SHOTS, None, None, None, None, None]
+
+
+def test_a_scene_can_set_its_own_number_of_visuals(client, fakes):
+    slug, P = new_project(client)   # SHOT_SECONDS is off, so every scene shows one visual
+    p = project(client, slug)
+    assert [(i["shots_wanted"], i["shots_auto"]) for i in p["scene_info"]] == [(1, 1)] * 4
+    script = p["script"]
+    for bad in (0, pl.MAX_SHOTS + 1, True, "2"):
+        script["scenes"][0]["shots"] = bad
+        r = client.put(f"/api/projects/{slug}/script", headers=H, json={"script": script})
+        assert r.status_code == 400 and "number of visuals" in r.get_json()["error"], bad
+    script["scenes"][0]["shots"] = 4
+    script["scenes"][1]["shots"] = None   # automatic
+    r = client.put(f"/api/projects/{slug}/script", headers=H, json={"script": script})
+    assert r.status_code == 200, r.get_json()
+    p = r.get_json()
+    assert p["script"]["scenes"][0]["shots"] == 4 and "shots" not in p["script"]["scenes"][1]
+    assert (p["scene_info"][0]["shots_wanted"], p["scene_info"][0]["shots_auto"]) == (4, 1)
+
+    run_job(client, slug, action="visuals")
+    m = pl.load_json(P / "assets.json")
+    assert len(m[0]["shots"]) == 3 and not any(a.get("shots") for a in m[1:])
+    assert (P / "assets" / "scene_00_s4.png").exists()
+    import webui as wu
+    with wu._candidates_lock:
+        wu.CANDIDATES["x:four"] = {"kind": "image", "url": "https://cdn/4.png", "id": "x:four", "credit": "Four",
+                                   "source": "stock_photo", "provider": "Test"}
+    run_job(client, slug, action="pick_visual", scene=0, candidate="x:four", shot=4)
+    assert pl.load_json(P / "assets.json")[0]["shots"][2]["id"] == "x:four"
 
 
 def test_long_scenes_get_extra_shots_that_survive_changes(client, fakes, monkeypatch):
@@ -99,3 +132,22 @@ def test_a_scene_with_three_shots_renders_as_one_exact_segment(tmp_path, monkeyp
     assert any("Scene 1 has a new visual" in line for line in logs)
     probe = json.loads(pl.run(["ffprobe", "-v", "error", "-show_entries", "stream=color_space", "-of", "json", seg]))
     assert probe["streams"][0]["color_space"] == "bt709"
+
+
+@needs_ffmpeg
+def test_a_scenes_own_number_of_visuals_decides_what_it_shows(tmp_path):
+    (tmp_path / "assets").mkdir()
+    red = solid(tmp_path / "assets" / "scene_00.png", (220, 30, 30))
+    blue = solid(tmp_path / "assets" / "scene_00_s2.png", (30, 30, 220))
+    green = solid(tmp_path / "assets" / "scene_00_s3.png", (30, 200, 30))
+    scene0 = dict(red, shots=[blue, green])
+    timeline = [{"frames": 60, "duration": 2.0}]
+    seg = tmp_path / "segments" / "seg_00.mp4"
+    pl.render_segments(tmp_path, timeline, [scene0], size=(320, 180), scenes=[{"shots": 2}])
+    r, g, b = mean_color(seg, 0.4)
+    assert r > 150 and b < 90                                            # first half: the main visual
+    r, g, b = mean_color(seg, 1.6)
+    assert b > 150 and r < 90                                            # second half: shot 2 (shot 3 unused)
+    pl.render_segments(tmp_path, timeline, [scene0], size=(320, 180), scenes=[{}])   # back to automatic: one
+    r, g, b = mean_color(seg, 1.6)
+    assert r > 150 and b < 90

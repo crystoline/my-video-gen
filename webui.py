@@ -456,7 +456,9 @@ def project_state(slug: str, detail: bool = False) -> dict:
                 provenance(asset), query=asset.get("query"), url=file_url(slug, Path(asset["path"])),
                 shots=[None if not s else dict(provenance(s), url=file_url(slug, Path(s["path"])))
                        for s in asset.get("shots") or []]),
-            "shots_wanted": pl.shots_wanted(scene_tl[i]["duration"]) if i < len(scene_tl) else 1,
+            # The visuals this scene shows (its own setting or automatic), and what automatic would give
+            "shots_wanted": pl.shots_wanted(scene_tl[i]["duration"] if i < len(scene_tl) else 0, pl.shot_setting(scene)),
+            "shots_auto": pl.shots_wanted(scene_tl[i]["duration"]) if i < len(scene_tl) else 1,
         })
     check_path = p / "factcheck.json"
     notes_path = p / "factcheck_notes.md"
@@ -576,6 +578,11 @@ def clean_script(new: dict, old: dict) -> dict:
             scene["callout"] = callout
         if chart:
             scene["chart"] = chart
+        shots = s.get("shots")
+        if shots is not None:   # the number of visuals the scene shows; absent = automatic
+            if isinstance(shots, bool) or not isinstance(shots, int) or not 1 <= shots <= pl.MAX_SHOTS:
+                raise ValueError(f"Scene {k}: the number of visuals must be 1 to {pl.MAX_SHOTS}")
+            scene["shots"] = shots
         out_scenes.append(scene)
     tags = new.get("tags", [])
     if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
@@ -1232,15 +1239,16 @@ def visual_costs(script: dict, scenes: list[int], recorded: list[dict], shots: i
 
 
 def missing_shots(p: Path, script: dict, manifest: list) -> int:
-    """Extra shots a render will fetch for long scenes (SHOT_SECONDS)."""
+    """Extra shots a render will fetch (scenes set to several visuals, and long scenes with SHOT_SECONDS)."""
     timeline = timeline_for(p, script)
     count = 0
     for i, scene in enumerate(script["scenes"]):
         a = manifest[i] if i < len(manifest) else None
         if not a or (scene.get("visual") or {}).get("source") == "ai" or i >= len(timeline):
             continue
-        have = [s for s in a.get("shots") or [] if s and Path(s.get("path", "")).exists()]
-        count += max(0, pl.shots_wanted(timeline[i]["duration"]) - 1 - len(have))
+        wanted = pl.shots_wanted(timeline[i]["duration"], pl.shot_setting(scene))
+        have = [s for s in (a.get("shots") or [])[:wanted - 1] if s and Path(s.get("path", "")).exists()]
+        count += max(0, wanted - 1 - len(have))
     return count
 
 
@@ -1409,7 +1417,7 @@ def api_start_job(slug):
             raise ValueError("That search result has expired (the web UI may have restarted). Search again.")
         query = " ".join(str(data.get("query") or "").split())[:100]
         shot = data.get("shot") or 1
-        if shot not in (1, 2, 3):
+        if isinstance(shot, bool) or not isinstance(shot, int) or not 1 <= shot <= pl.MAX_SHOTS:
             raise ValueError("Unknown shot")
         job = start(f"Use the picked visual for scene {i + 1}" + (f", shot {shot}" if shot > 1 else ""),
                       job_pick_visual, slug=slug, scene=i, candidate=dict(candidate), query=query, shot=shot)
@@ -1919,7 +1927,7 @@ def api_status():
         "models": {"writer": pl.ANTHROPIC_MODEL, "factcheck": pl.FACTCHECK_MODEL, "voice": pl.ELEVENLABS_MODEL},
         "ffmpeg": ffmpeg, "xfade": pl.ffmpeg_has_filter("xfade"),
         "settings": current_settings(), "music_files": music_files, "music_library": music["library"],
-        "voice_tones": list(pl.VOICE_TONES),
+        "voice_tones": list(pl.VOICE_TONES), "max_shots": pl.MAX_SHOTS,
         "problems": pl.settings_problems(), "projects_dir": str(pl.PROJECTS_DIR),
         "stock_providers": pl.stock_providers(), "providers": providers_status(),
         "channels": {"default": (ch := pl.load_channels())["default"],

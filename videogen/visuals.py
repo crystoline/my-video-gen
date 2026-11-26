@@ -575,22 +575,34 @@ def find_visual(scene: dict, used: set, min_seconds: float) -> dict:
     raise RuntimeError(f"No visual found for scene: {query}")
 
 
-def shots_wanted(duration: float) -> int:
-    """How many different visuals a scene shows: one, or with SHOT_SECONDS set, one per that many seconds (max 3)."""
+MAX_SHOTS = 6   # the most visuals one scene can show
+
+
+def shot_setting(scene: dict | None) -> int | None:
+    """A scene's own number of visuals (script.json "shots"), or None when the scene leaves it automatic."""
+    value = (scene or {}).get("shots")
+    return min(MAX_SHOTS, value) if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else None
+
+
+def shots_wanted(duration: float, setting: int | None = None) -> int:
+    """How many different visuals a scene shows: its own setting (see shot_setting) when it has one; otherwise one,
+    or with SHOT_SECONDS set, one per that many seconds (max 3)."""
+    if setting:
+        return setting
     if config.SHOT_SECONDS <= 0:
         return 1
     return min(3, max(1, int(duration // config.SHOT_SECONDS)))
 
 
-def scene_shots(asset: dict, duration: float) -> list[dict]:
+def scene_shots(asset: dict, duration: float, setting: int | None = None) -> list[dict]:
     """The visuals a scene shows, in order: its main visual plus the extra shots it needs and has."""
     extras = [s for s in (asset.get("shots") or []) if s and Path(s.get("path", "")).exists()]
-    return [asset] + extras[:shots_wanted(duration) - 1]
+    return [asset] + extras[:shots_wanted(duration, setting) - 1]
 
 
 def store_shot(project: Path, manifest: list, i: int, shot: int, asset: dict, download_from: str | None = None,
                copy_from: Path | None = None) -> None:
-    """Save extra shot number `shot` (2 or 3) of scene i as assets/scene_XX_sN.<ext>."""
+    """Save extra shot number `shot` (2 to MAX_SHOTS) of scene i as assets/scene_XX_sN.<ext>."""
     asset_dir = project / "assets"
     asset_dir.mkdir(exist_ok=True)
     source = download_from or str(copy_from)
@@ -624,9 +636,10 @@ def store_shot(project: Path, manifest: list, i: int, shot: int, asset: dict, do
 
 
 def gather_shots(project: Path, script: dict, timeline: list[dict], manifest: list, used: set) -> None:
-    """Fetch the extra shots that long scenes need (SHOT_SECONDS), from the same search as their main visual."""
+    """Fetch the extra shots scenes need (their own number of visuals, or SHOT_SECONDS for long scenes), from the
+    same search as their main visual."""
     for i, scene in enumerate(script["scenes"]):
-        want = shots_wanted(timeline[i]["duration"])
+        want = shots_wanted(timeline[i]["duration"], shot_setting(scene))
         if want < 2 or i >= len(manifest) or not manifest[i]:
             continue
         if (scene.get("visual") or {}).get("source") == "ai":
@@ -753,7 +766,7 @@ def refetch_visual(project: Path, script: dict, timeline: list[dict], i: int) ->
 
 def use_visual(project: Path, i: int, picked: dict, manifest: list | None = None, shot: int = 1,
                chosen: str = "you") -> dict:
-    """Use a picked result for scene i (shot 1 = its main visual, 2 or 3 = an extra shot): a search result
+    """Use a picked result for scene i (shot 1 = its main visual, 2 to MAX_SHOTS = an extra shot): a search result
     (downloaded; NASA results get their full-size image looked up first) or an AI-generated file in ai/.
     `chosen` records who picked it (see ASSET_FIELDS): the creator unless said otherwise."""
     local = project / "ai" / picked["file"] if picked.get("file") else None

@@ -25,7 +25,7 @@ TMP = Path(tempfile.mkdtemp(prefix="mvg-tests-"))
 TEST_ENV = {
     "PROJECTS_DIR": str(TMP / "projects"),
     "MUSIC_PATH": "", "MUSIC_VOLUME": "0.1", "MUSIC_DUCKING": "true", "VOICE_TONE": "soft", "CROSSFADE": "0.5",
-    "TRANSITION": "",
+    "TRANSITION": "", "SCENE_PAUSE": "", "END_PAUSE": "",
     "VOICE_STABILITY": "0.5", "VOICE_SIMILARITY": "0.75", "VOICE_STYLE": "0", "VOICE_SPEAKER_BOOST": "true",
     "VOICE_SPEED": "1.0", "RENDER_JOBS": "", "SHOT_SECONDS": "", "AUTO_CHAPTERS": "false",
     "PEXELS_API_KEY": "", "PIXABAY_API_KEY": "", "UNSPLASH_ACCESS_KEY": "", "SMITHSONIAN_API_KEY": "",

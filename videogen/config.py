@@ -63,6 +63,7 @@ def configure() -> None:
     global UNSPLASH_ACCESS_KEY, SMITHSONIAN_API_KEY, VISUAL_PROVIDERS, ALLOW_SHARE_ALIKE, AUTO_PICK, VISION_MODEL
     global FAL_KEY, AI_VISUALS, AI_IMAGE_MODEL, AI_VIDEO_MODEL, AI_IMAGE_COST, AI_VIDEO_COST, AI_ANIMATE_MODEL, AI_ANIMATE_COST
     global CLAUDE_IMAGE_PROMPTS
+    global SCENE_PAUSE, END_PAUSE
     global RENDER_JOBS, SHOT_SECONDS, AUTO_CHAPTERS, CAPTION_LANGUAGES, CALLOUTS, YT_CLIENT_SECRETS, YT_TOKEN, THUMB_FONT, PROJECTS_DIR, MAX_ATTEMPTS
     ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
     FACTCHECK_MODEL = os.getenv("ANTHROPIC_FACTCHECK_MODEL", "claude-opus-5-5")
@@ -106,6 +107,11 @@ def configure() -> None:
     MUSIC_PATH = _path("MUSIC_PATH", "") if os.getenv("MUSIC_PATH") else None
     MUSIC_VOLUME = float(os.getenv("MUSIC_VOLUME", "0.10"))
     MUSIC_DUCKING = _flag("MUSIC_DUCKING", True)
+    # Seconds of quiet after each scene's narration before the next one starts (its transition starts here)
+    SCENE_PAUSE = float(os.getenv("SCENE_PAUSE") or 0.75)
+    # The ending: seconds the last picture stays after the narration, fading to black with the music over its last
+    # 2 seconds; 0 = the video stops after the usual pause
+    END_PAUSE = float(os.getenv("END_PAUSE") or 2.5)
     CROSSFADE = float(os.getenv("CROSSFADE", "0.5"))   # every transition's length in seconds; 0 = hard cuts
     TRANSITION = (os.getenv("TRANSITION") or "fade").strip().lower()   # for scenes without their own (TRANSITIONS)
     RENDER_JOBS = int(os.getenv("RENDER_JOBS") or 0)   # scenes rendered at once; 0 = automatic
@@ -127,7 +133,6 @@ configure()
 
 VOICE_LUFS = -14.0         # narration loudness in the final mix (YouTube's reference level)
 W, H, FPS = 1920, 1080, 30
-SCENE_PAD = 0.35           # seconds of breathing room after each narrated scene
 WORDS_PER_MINUTE = 150
 HTTP_TIMEOUT = 60
 MAX_CUE_WORDS, MAX_CUE_CHARS = 8, 42   # caption cue size

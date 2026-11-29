@@ -116,6 +116,7 @@ def test_a_scene_can_set_its_own_number_of_visuals(client, fakes):
 
 def test_long_scenes_get_extra_shots_that_survive_changes(client, fakes, monkeypatch):
     monkeypatch.setattr(pl, "SHOT_SECONDS", 1.5)   # the fake narration lasts about 4 s per scene: 3 pictures each
+    monkeypatch.setattr(pl, "END_PAUSE", 0)   # (the ending would make the last scene longer, so it would get more)
     slug, P = new_project(client)
     run_job(client, slug, action="visuals")
     m = pl.load_json(P / "assets.json")

@@ -64,15 +64,17 @@ def _shot_chain(asset: dict, frames: int, w: int, h: int, index: int) -> str:
 
 def render_scene(asset: dict, frames: int, out: Path, index: int, size: tuple[int, int] | None = None,
                  keyframes: tuple[int, ...] | list[int] = (), shots: list[dict] | None = None,
-                 overlay: str | None = None, counts: list[int] | None = None) -> None:
+                 overlay: str | None = None, counts: list[int] | None = None, fade_out: int = 0) -> None:
     """Render one scene's visual to exactly `frames` frames. `keyframes` are frame numbers where the
     segment will later be cut without re-encoding (where its cross-fades start and end). With `shots`
     (several visuals), the scene shows each in turn as one segment, for `counts` frames each (by default
     visuals.split_frames). `overlay` names a subtitle file in the segment's folder (the scene's on-screen
-    callout) to burn in."""
+    callout) to burn in. With `fade_out`, the last that many frames fade to black (the video's ending)."""
     w, h = size or (config.W, config.H)
     out = Path(out).resolve()   # FFmpeg runs in the segment folder when there is an overlay
     burn = f",subtitles={overlay}" if overlay else ""
+    if fade_out:   # (after the callout, so its text fades with the picture)
+        burn += f",fade=t=out:s={frames - fade_out}:n={fade_out}"
     if shots and len(shots) > 1:
         n = len(shots)
         counts = counts or visuals.split_frames(frames, shots)
@@ -313,10 +315,11 @@ def join_segments(seg_dir: Path, timeline: list[dict], joins: list[dict], out: P
 
 def render_segments(project: Path, timeline: list[dict], assets: list[dict], seg_dir: Path | None = None,
                     size: tuple[int, int] | None = None, zoom: list[int] | None = None,
-                    callouts: list | None = None, scenes: list[dict] | None = None) -> list[dict]:
+                    callouts: list | None = None, scenes: list[dict] | None = None, ending: int = 0) -> list[dict]:
     """Render each scene that is missing, has the wrong length, or whose visual was swapped, several at
     a time. Returns how the scenes join (scene_joins), for join_segments. `zoom` sets each scene's zoom direction
-    (by default its position). `scenes` are the script's scenes for these visuals (their shots and transitions)."""
+    (by default its position). `scenes` are the script's scenes for these visuals (their shots and transitions).
+    `ending` is how many frames at the end of the last scene fade to black."""
     seg_dir = seg_dir or project / "segments"
     seg_dir.mkdir(parents=True, exist_ok=True)
     size = tuple(size or (config.W, config.H))
@@ -338,6 +341,8 @@ def render_segments(project: Path, timeline: list[dict], assets: list[dict], seg
                "v": RENDER_VERSION}
         if len(shots) > 1:   # how long each visual is on screen (only scenes with several have this in their key)
             key["split"] = visuals.split_frames(want, shots)
+        if ending and i == n - 1:
+            key["fade_out"] = min(ending, want)
         callout = (callouts or [None] * n)[i] if common.ffmpeg_has_filter("subtitles") else None
         if callout:   # (only in the key when there is one, so scenes without callouts keep their cache)
             key["callout"] = [callout["text"], callout["start"], callout["end"]]
@@ -364,7 +369,7 @@ def render_segments(project: Path, timeline: list[dict], assets: list[dict], seg
                     overlay = write_callout_ass({"text": text, "start": start, "end": end},
                                                 seg_dir / f"callout_{i:02d}.ass", size).name
                 futures[pool.submit(render_scene, asset, want, out, zoom[i], size, key["keyframes"],
-                                    shots, overlay, key.get("split"))] = (i, out, key)
+                                    shots, overlay, key.get("split"), key.get("fade_out", 0))] = (i, out, key)
             try:
                 for done, future in enumerate(as_completed(futures), start=1):
                     future.result()
@@ -521,13 +526,15 @@ AUDIO_FORMAT = "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:chan
 
 
 def audio_filter(voice_in: str, music_in: str | None = None, gain_db: float | None = None, tone: str | None = None,
-                 bed: str | None = None) -> str:
+                 bed: str | None = None, fade: tuple[float, float] | None = None) -> str:
     """Filter graph: narration (tone-shaped, normalised to VOICE_LUFS) + optional music bed, output label [a].
-    The music is one input at `gain_db`, or `bed`: a ready graph (music_bed) whose last output is unlabelled."""
+    The music is one input at `gain_db`, or `bed`: a ready graph (music_bed) whose last output is unlabelled.
+    `fade` (start, seconds) fades the whole mix out (the video's ending)."""
     fmt = AUDIO_FORMAT
     voice = ",".join([*voice_filters(tone), f"loudnorm=I={config.VOICE_LUFS:g}:TP=-1.5:LRA=11", fmt])
+    tail = f",afade=t=out:st={fade[0]:.3f}:d={fade[1]:.3f}" if fade else ""
     if bed is None and (music_in is None or gain_db is None):
-        return f"[{voice_in}]{voice}[a]"
+        return f"[{voice_in}]{voice}{tail}[a]"
     music = bed or f"[{music_in}]{fmt},volume={gain_db:.2f}dB"
     duck = config.MUSIC_DUCKING and common.ffmpeg_has_filter("sidechaincompress")
     if duck:   # the music dips by about 6 dB while the narrator speaks and comes back up in pauses
@@ -536,7 +543,7 @@ def audio_filter(voice_in: str, music_in: str | None = None, gain_db: float | No
     else:
         graph = [f"[{voice_in}]{voice}[v]", f"{music}[m]"]
     limiter = "alimiter=limit=0.89" + (":level=false" if common.ffmpeg_filter_has_option("alimiter", "level") else "")
-    graph.append(f"[v][m]amix=inputs=2:duration=first:dropout_transition=0,volume=2,{limiter}[a]")
+    graph.append(f"[v][m]amix=inputs=2:duration=first:dropout_transition=0,volume=2,{limiter}{tail}[a]")
     return ";".join(graph)
 
 
@@ -643,15 +650,17 @@ def music_mix(music: Path | None, sections: list[dict] | None, first_input: int)
 
 
 def mix_final(video_only: Path, narration: Path, final: Path, music: Path | None = None,
-              subtitles: str | None = None, sections: list[dict] | None = None) -> None:
+              subtitles: str | None = None, sections: list[dict] | None = None,
+              fade: tuple[float, float] | None = None) -> None:
     """Final mix: narration (+ optional music bed), loudness-normalised for YouTube. The video is copied as is,
     unless `subtitles` names an .ass file (relative to the output's folder) to burn in, which re-encodes it.
-    `sections` (music_sections) replace `music` when cues change the music during the video."""
+    `sections` (music_sections) replace `music` when cues change the music during the video. `fade` (start,
+    seconds) fades the sound out at the end."""
     # Absolute paths: FFmpeg runs in the output's folder so the subtitles filter needs no path escaping
     video_only, narration, final = Path(video_only).resolve(), Path(narration).resolve(), Path(final).resolve()
     extra, music_args, about = music_mix(music, sections, 2)
     inputs = ["-i", video_only, "-i", narration, *extra]
-    fc = audio_filter("1:a", **music_args)
+    fc = audio_filter("1:a", fade=fade, **music_args)
     common.log(f"Mixing {'the Short' if subtitles else 'final video'} (voice tone: {config.VOICE_TONE}, {about})")
     if subtitles:   # (the audio graph uses the labels [v] and [m] itself)
         video = ["-filter_complex", f"[0:v]subtitles={subtitles}[burned];{fc}", "-map", "[burned]", *config.ENCODE]
@@ -687,18 +696,31 @@ def preview_mix(project: Path, out: Path, seconds: float = 45, tone: str | None 
     return out
 
 
+ENDING_FADE = 2.0   # seconds over which the picture and sound fade out at the end of the video (at most the ending)
+
+
+def ending_fade() -> float:
+    """Seconds the video's picture and sound fade out over at its end: the last ENDING_FADE of the ending
+    (END_PAUSE), or 0 when there is no ending."""
+    return min(ENDING_FADE, config.END_PAUSE) if config.END_PAUSE > 0 else 0.0
+
+
 def assemble(project: Path, timeline: list[dict], assets: list[dict], script: dict | None = None) -> Path:
     n = len(assets)
     callouts = scene_callouts(project, script, timeline) if script else None
-    joins = render_segments(project, timeline, assets, callouts=callouts, scenes=script["scenes"] if script else None)
+    fade = ending_fade()
+    joins = render_segments(project, timeline, assets, callouts=callouts, scenes=script["scenes"] if script else None,
+                            ending=round(fade * config.FPS))
     video_only = project / "video_only.mp4"
     if join_needed(project / "segments", timeline, video_only, joins):
         join_segments(project / "segments", timeline, joins, video_only)
     narration = concat_narration(project, n, project / "narration.wav")
     final = project / "final.mp4"
     music = project_music(project)
+    total = sum(t["frames"] for t in timeline) / config.FPS
     mix_final(video_only, narration, final, music,
-              sections=music_sections(script, timeline, music, warn=True) if script else None)
+              sections=music_sections(script, timeline, music, warn=True) if script else None,
+              fade=(max(total - fade, 0), fade) if fade else None)
     if script:
         save_render_record(project, "video", video_inputs(project, script))
     common.log(f"Video ready: {final} ({common.media_duration(final) / 60:.1f} min)")
@@ -742,6 +764,7 @@ def video_inputs(project: Path, script: dict) -> dict:
     music = project_music(project, save=False)
     return {"scenes": scenes, "settings": {
         "crossfade": config.CROSSFADE, "transition": config.TRANSITION,
+        "scene_pause": config.SCENE_PAUSE, "end_pause": config.END_PAUSE,
         "voice_tone": config.VOICE_TONE, "music": [music.name, _version(music)] if music else None,
         "music_volume": config.MUSIC_VOLUME, "music_ducking": config.MUSIC_DUCKING, "callouts": config.CALLOUTS,
         "shot_seconds": config.SHOT_SECONDS, "automatic_visuals": AUTOMATIC_VISUALS, "renderer": RENDER_VERSION}}
@@ -782,6 +805,7 @@ def _scene_list(numbers: list[int]) -> str:
 
 
 SETTING_CHANGES = {"crossfade": "Transition length changed", "transition": "Default transition changed",
+                   "scene_pause": "Pause after each scene changed", "end_pause": "Ending changed",
                    "voice_tone": "Voice tone changed",
                    "music": "Music track changed", "music_volume": "Music level changed",
                    "music_ducking": "Music ducking changed",
@@ -789,7 +813,7 @@ SETTING_CHANGES = {"crossfade": "Transition length changed", "transition": "Defa
                    "automatic_visuals": "Automatic now gives each scene as many visuals as fill it, without looping clips",
                    "renderer": "MyVideoGen's renderer was updated"}
 # What a setting recorded before it existed was in effect, so older renders are not flagged for it
-SETTINGS_BEFORE = {"transition": "fade", "automatic_visuals": 1}
+SETTINGS_BEFORE = {"transition": "fade", "automatic_visuals": 1, "scene_pause": 0.35, "end_pause": 0}
 
 
 def video_changes(old: dict, new: dict) -> list[str]:
@@ -1077,6 +1101,7 @@ SHORT_CUE_WORDS, SHORT_CUE_CHARS = 3, 18
 
 def short_settings(project: Path, script: dict, timeline: list[dict]) -> dict:
     """The Short's scenes (a continuous range) and title: chosen in the web UI, or the opening scenes."""
+    timeline = voice.without_ending(timeline)   # (a Short does not hold for the video's ending)
     n = len(script["scenes"])
     saved = common.load_meta(project).get("short") or {}
     first = saved.get("first")
@@ -1130,6 +1155,7 @@ def write_short_captions(project: Path, script: dict, timeline: list[dict], scen
 
 
 def make_short(project: Path, script: dict, timeline: list[dict], assets: list[dict]) -> Path:
+    timeline = voice.without_ending(timeline)   # it ends with a normal pause, without the video's ending
     s = short_settings(project, script, timeline)
     if s["seconds"] > SHORT_MAX_SECONDS:
         raise RuntimeError(f"The Short would be {s['seconds']:.0f} s long; YouTube allows at most "

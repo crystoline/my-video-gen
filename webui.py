@@ -349,12 +349,13 @@ def file_url(slug: str, path: Path) -> str | None:
 
 
 def timeline_for(p: Path, script: dict) -> list[dict]:
-    """Real scene lengths when the voiceover is complete, otherwise estimates from word counts."""
+    """Real scene lengths when the voiceover is complete, otherwise estimates from word counts. Either way with the
+    pauses now set (SCENE_PAUSE, END_PAUSE), as the next render will time them."""
     tl_path = p / "timeline.json"
     if tl_path.exists() and not pl.voiceover_todo(p, script):
         tl = pl.load_json(tl_path)
         if len(tl) == len(script["scenes"]):
-            return tl
+            return [pl.scene_timing(t["speech"], pl.scene_pause(i, len(tl))) for i, t in enumerate(tl)]
     return pl.estimated_timeline(script)
 
 
@@ -1819,6 +1820,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "MUSIC_PATH": "path", "MUSIC_VOLUME": "float", "MUSIC_DUCKING": "bool", "VOICE_TONE": "choice",
     "VOICE_STABILITY": "float", "VOICE_SIMILARITY": "float", "VOICE_STYLE": "float",
     "VOICE_SPEAKER_BOOST": "bool", "VOICE_SPEED": "float", "CROSSFADE": "float", "TRANSITION": "choice",
+    "SCENE_PAUSE": "float", "END_PAUSE": "float",
     "SHOT_SECONDS": "float",
     "AUTO_CHAPTERS": "bool", "CAPTION_LANGUAGES": "languages", "CALLOUTS": "bool",
     "VISUAL_PROVIDERS": "providers", "ALLOW_SHARE_ALIKE": "bool", "AUTO_PICK": "choice",
@@ -1850,7 +1852,7 @@ def current_settings() -> dict:
             "VOICE_TONE": pl.VOICE_TONE, "VOICE_STABILITY": pl.VOICE_STABILITY,
             "VOICE_SIMILARITY": pl.VOICE_SIMILARITY, "VOICE_STYLE": pl.VOICE_STYLE,
             "VOICE_SPEAKER_BOOST": pl.VOICE_SPEAKER_BOOST, "VOICE_SPEED": pl.VOICE_SPEED,
-            "CROSSFADE": pl.CROSSFADE, "TRANSITION": pl.TRANSITION,
+            "CROSSFADE": pl.CROSSFADE, "TRANSITION": pl.TRANSITION, "SCENE_PAUSE": pl.SCENE_PAUSE, "END_PAUSE": pl.END_PAUSE,
             "SHOT_SECONDS": pl.SHOT_SECONDS, "AUTO_CHAPTERS": pl.AUTO_CHAPTERS,
             "CAPTION_LANGUAGES": pl.CAPTION_LANGUAGES, "CALLOUTS": pl.CALLOUTS,
             "VISUAL_PROVIDERS": pl.VISUAL_PROVIDERS,

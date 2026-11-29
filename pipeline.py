@@ -58,6 +58,10 @@ def settings_problems() -> list[str]:
         problems.append(f"VOICE_SPEED is {config.VOICE_SPEED:g}; ElevenLabs accepts 0.7 to 1.2")
     if config.CROSSFADE < 0 or config.CROSSFADE > 2:
         problems.append(f"CROSSFADE is {config.CROSSFADE:g}; use 0 (hard cuts) up to 2 seconds")
+    if not 0 <= config.SCENE_PAUSE <= 3:
+        problems.append(f"SCENE_PAUSE is {config.SCENE_PAUSE:g}; use 0 to 3 seconds")
+    if not 0 <= config.END_PAUSE <= 10:
+        problems.append(f"END_PAUSE is {config.END_PAUSE:g}; use 0 (no ending) to 10 seconds")
     if config.TRANSITION not in config.TRANSITIONS:
         problems.append(f"TRANSITION is '{config.TRANSITION}'; use one of: {', '.join(config.TRANSITIONS)}")
     if config.SHOT_SECONDS and not 4 <= config.SHOT_SECONDS <= 60:

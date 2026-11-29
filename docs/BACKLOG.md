@@ -21,7 +21,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-015 | Claude writes the prompts for AI images | Review visuals quickly (AI visuals) | P1 | 3 | DONE |
 | TASK-016 | Extra shots that are clips play on the Visuals tab | Review visuals quickly | P1 | 1 | DONE |
 | TASK-017 | Automatic number of visuals from the scene's length and its clips | Shape each scene's look and sound | P1 | 5 | DONE |
-| TASK-018 | A pause after each scene, and an ending that fades out | Shape each scene's look and sound | P1 | 3 | TODO |
+| TASK-018 | A pause after each scene, and an ending that fades out | Shape each scene's look and sound | P1 | 3 | DONE |
 | TASK-019 | Animate a picture from any source | Review visuals quickly (AI visuals) | P1 | 3 | TODO |
 | TASK-020 | Reuse AI visuals made for other videos | Review visuals quickly (AI visuals) | P1 | 3 | TODO |
 
@@ -227,3 +227,17 @@ Automatic gave every scene one visual (or, with `SHOT_SECONDS`, one per that man
 Assumption: scenes set to AI-generated still get only the extra shots you generate and pick (an automatic one would be paid), so their cards can show empty slots to fill.
 
 Verification: VERIFIED for the counts, the sharing, fetching with clip lengths, the card's plan, the render (a 1-second clip plays once between two pictures) and staleness (`tests/test_shots.py`, `tests/test_staleness.py`). The card's chips were syntax-checked, not seen in a browser.
+
+## TASK-018: A pause after each scene, and an ending that fades out
+
+Each scene ended 0.35 s after its narration, so the picture changed almost as the last word ended, and the video stopped dead on the last word, music and all.
+
+- [x] `SCENE_PAUSE` (Settings, default 0.75 s, 0 to 3) is the quiet after each scene's narration; the transition to the next scene starts after it.
+- [x] `END_PAUSE` (Settings, default 2.5 s, 0 to 10) is the ending: the last picture stays that long after the narration, and over its last 2 seconds the picture fades to black and the sound (music included) fades out. 0 stops the video after the usual pause, with no fade.
+- [x] Each scene's timeline entry records its pause; narration files are padded again when a scene's length changes, so a new setting takes effect at the next render without new narration.
+- [x] The Short ends with the usual pause even when it includes the last scene, and does not fade.
+- [x] The Visuals tab and the visual searches use the pauses now set; videos rendered before say "Pause after each scene changed" (older renders had 0.35 s and no ending) or "Ending changed".
+
+Assumption: the new defaults lengthen every video re-rendered after this (by about 0.4 s per scene plus the ending), and that re-render redoes every scene, because each scene's length changes.
+
+Verification: VERIFIED for the timing, the narration files, the picture fading to black and the music fading out in a real render, the Short's ending, re-timing after a settings change, validation and staleness (`tests/test_pauses.py`). The two Settings fields were syntax-checked, not exercised in a browser; the pauses have not been judged by ear.

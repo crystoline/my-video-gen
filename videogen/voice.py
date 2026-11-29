@@ -73,6 +73,9 @@ def make_voiceover(project: Path, script: dict) -> list[dict]:
         chars = sum(len(scenes[i]["narration"].strip()) for i in todo)
         common.log(f"Voiceover: {len(todo)} scene(s) to synthesize, {chars} characters")
         voice_id = channels.project_channel(project).get("voice_id") or None   # a channel can have its own voice
+    tl_path = project / "timeline.json"
+    before = common.load_json(tl_path) if tl_path.exists() else []   # (what the narration files were padded to)
+    before = before if isinstance(before, list) else []
     timeline = []
     for i, (scene, f) in enumerate(zip(scenes, files)):
         text = scene["narration"].strip()
@@ -88,26 +91,46 @@ def make_voiceover(project: Path, script: dict) -> list[dict]:
                               characters=len(text), model=config.ELEVENLABS_MODEL)   # only `text` is billed
             f["txt"].write_text(text, encoding="utf-8")
             f["wav"].unlink(missing_ok=True)
-        speech = common.media_duration(f["mp3"])
-        frames = round((speech + config.SCENE_PAD) * config.FPS)
-        duration = frames / config.FPS
-        if not f["wav"].exists():
-            common.run(["ffmpeg", "-y", "-i", f["mp3"], "-af", "apad", "-t", f"{duration:.4f}",
+        entry = scene_timing(common.media_duration(f["mp3"]), scene_pause(i, len(scenes)))
+        # The narration file is padded to the scene's length: made again when that changed (a new pause setting)
+        made = before[i] if i < len(before) and isinstance(before[i], dict) else {}
+        if not f["wav"].exists() or made.get("frames") != entry["frames"]:
+            common.run(["ffmpeg", "-y", "-i", f["mp3"], "-af", "apad", "-t", f"{entry['duration']:.4f}",
                  "-ar", "44100", "-ac", "2", f["wav"]])
-        timeline.append({"speech": speech, "duration": duration, "frames": frames})
-    common.save_json(project / "timeline.json", timeline)
+        timeline.append(entry)
+    common.save_json(tl_path, timeline)
     common.log(f"Narration length: {sum(t['duration'] for t in timeline) / 60:.1f} min")
     return timeline
 
 
+def scene_pause(i: int, n: int) -> float:
+    """Seconds after scene i's narration (of n scenes): SCENE_PAUSE, or for the last scene the ending (END_PAUSE)."""
+    return config.END_PAUSE if i == n - 1 and config.END_PAUSE > 0 else config.SCENE_PAUSE
+
+
+def scene_timing(speech: float, pause: float) -> dict:
+    """A timeline entry: the narration's length, the pause after it, and the scene's length in seconds and frames."""
+    frames = round((speech + pause) * config.FPS)
+    return {"speech": speech, "pause": pause, "duration": frames / config.FPS, "frames": frames}
+
+
+def without_ending(timeline: list[dict]) -> list[dict]:
+    """The timeline with its last scene pausing like the others instead of holding for the ending (for the Short,
+    which can end on the video's last scene)."""
+    if not timeline or "pause" not in timeline[-1]:
+        return timeline
+    # (the pause the other scenes were timed with; never longer than the narration file is padded to)
+    usual = timeline[-2].get("pause", config.SCENE_PAUSE) if len(timeline) > 1 else config.SCENE_PAUSE
+    if usual >= timeline[-1]["pause"]:
+        return timeline
+    return timeline[:-1] + [scene_timing(timeline[-1]["speech"], usual)]
+
+
 def estimated_timeline(script: dict) -> list[dict]:
     """Scene lengths guessed from word counts, for picking visuals before the voiceover exists."""
-    out = []
-    for scene in script["scenes"]:
-        speech = len(scene["narration"].split()) * 60 / config.WORDS_PER_MINUTE
-        frames = round((speech + config.SCENE_PAD) * config.FPS)
-        out.append({"speech": speech, "duration": frames / config.FPS, "frames": frames})
-    return out
+    n = len(script["scenes"])
+    return [scene_timing(len(scene["narration"].split()) * 60 / config.WORDS_PER_MINUTE, scene_pause(i, n))
+            for i, scene in enumerate(script["scenes"])]
 
 
 def elevenlabs_usage() -> dict:

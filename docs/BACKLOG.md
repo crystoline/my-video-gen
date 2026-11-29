@@ -19,6 +19,11 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-013 | Music cues: a scene can change the music | Shape each scene's look and sound | P1 | 5 | DONE |
 | TASK-014 | fal.ai inputs per model, and animating a still | Review visuals quickly (AI visuals) | P1 | 3 | DONE |
 | TASK-015 | Claude writes the prompts for AI images | Review visuals quickly (AI visuals) | P1 | 3 | DONE |
+| TASK-016 | Extra shots that are clips play on the Visuals tab | Review visuals quickly | P1 | 1 | DONE |
+| TASK-017 | Automatic number of visuals from the scene's length and its clips | Shape each scene's look and sound | P1 | 5 | TODO |
+| TASK-018 | A pause after each scene, and an ending that fades out | Shape each scene's look and sound | P1 | 3 | TODO |
+| TASK-019 | Animate a picture from any source | Review visuals quickly (AI visuals) | P1 | 3 | TODO |
+| TASK-020 | Reuse AI visuals made for other videos | Review visuals quickly (AI visuals) | P1 | 3 | TODO |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -199,3 +204,11 @@ Assumptions: the writer model (`ANTHROPIC_MODEL`) writes the prompts. The prompt
 Verification: VERIFIED for the writing (with Claude faked), the prompt sent to fal.ai, the single call per fetch, the fallback, saving, moving, estimates and the setting (`tests/test_ai_prompts.py`, updated `tests/test_ai.py` and `tests/test_estimates.py`). No real Claude call was made, so the prompts' quality has not been judged on real images; the picker buttons were syntax-checked, not exercised in a browser.
 
 Verification: VERIFIED for the sections, the music bed (which track plays where, silence, levelling, length), a full render and Short with cues, saving and staleness (`tests/test_music_cues.py`, plus the updated `tests/test_music.py`). The Visuals card control and the Video tab link were syntax-checked, not exercised in a browser; the cross-fades have not been listened to by ear.
+
+## TASK-016: Extra shots that are clips play on the Visuals tab
+
+A scene's main visual played on its card, but its extra shots (shot 2 and on) that are clips showed only their first frame, with no way to play them.
+
+- [x] Extra-shot clips get the same controls as the main visual: play, scrub, full screen, looping and muted.
+
+Verification: syntax-checked (`node --check webui/app.js`), not exercised in a browser.

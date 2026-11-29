@@ -956,7 +956,7 @@ function visualCard(s, i) {
       const sh = (a.shots || [])[k];
       const n = k + 2;
       return h("div", { class: "shot" },
-        h("div", { class: "smedia" }, sh && sh.url ? (sh.kind === "video" ? media("video", { src: sh.url, muted: true, preload: "metadata" })
+        h("div", { class: "smedia" }, sh && sh.url ? (sh.kind === "video" ? media("video", { src: sh.url, muted: true, loop: true, controls: true, playsinline: true, preload: "metadata" })
           : media("img", { src: sh.url, alt: "", loading: "lazy" })) : h("span", { class: "muted small" }, missingShot)),
         sh && sh.url ? h("span", { class: "muted small", title: [sh.provider, sh.license, sh.credit].filter(Boolean).join(" · ") },
           shotGroup(sh)) : null,

@@ -27,6 +27,7 @@ def render_jobs() -> int:
 # Every scene is converted to and tagged as HD colour (BT.709, limited range), so scenes from different
 # sources join without colour shifts or mid-stream format changes.
 RENDER_VERSION = 2   # bump when render_scene's output changes, so cached scenes are rendered again
+AUTOMATIC_VISUALS = 2   # how Automatic picks a scene's number of visuals (1: one, or one per SHOT_SECONDS, max 3)
 TAG_BT709 = "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv"
 _SCALE_MATRIX = {"bt709": "bt709", "bt470bg": "bt601", "smpte170m": "smpte170m", "bt601": "bt601",
                  "smpte240m": "smpte240m", "fcc": "fcc", "bt2020nc": "bt2020", "bt2020c": "bt2020"}
@@ -63,17 +64,18 @@ def _shot_chain(asset: dict, frames: int, w: int, h: int, index: int) -> str:
 
 def render_scene(asset: dict, frames: int, out: Path, index: int, size: tuple[int, int] | None = None,
                  keyframes: tuple[int, ...] | list[int] = (), shots: list[dict] | None = None,
-                 overlay: str | None = None) -> None:
+                 overlay: str | None = None, counts: list[int] | None = None) -> None:
     """Render one scene's visual to exactly `frames` frames. `keyframes` are frame numbers where the
     segment will later be cut without re-encoding (where its cross-fades start and end). With `shots`
-    (several visuals), the scene shows each in turn, split evenly, as one segment. `overlay` names a subtitle
-    file in the segment's folder (the scene's on-screen callout) to burn in."""
+    (several visuals), the scene shows each in turn as one segment, for `counts` frames each (by default
+    visuals.split_frames). `overlay` names a subtitle file in the segment's folder (the scene's on-screen
+    callout) to burn in."""
     w, h = size or (config.W, config.H)
     out = Path(out).resolve()   # FFmpeg runs in the segment folder when there is an overlay
     burn = f",subtitles={overlay}" if overlay else ""
     if shots and len(shots) > 1:
         n = len(shots)
-        counts = [frames // n] * (n - 1) + [frames - frames // n * (n - 1)]
+        counts = counts or visuals.split_frames(frames, shots)
         inputs, chains = [], []
         for k, (shot, count) in enumerate(zip(shots, counts)):
             path = str(Path(shot["path"]).resolve())
@@ -334,6 +336,8 @@ def render_segments(project: Path, timeline: list[dict], assets: list[dict], seg
         key = {"frames": want, "keyframes": fade_cuts(tl["frames"], xf_in, xf_out),
                "asset": sigs[0] if len(sigs) == 1 else sigs, "zoom": zoom[i] % 2, "size": list(size),
                "v": RENDER_VERSION}
+        if len(shots) > 1:   # how long each visual is on screen (only scenes with several have this in their key)
+            key["split"] = visuals.split_frames(want, shots)
         callout = (callouts or [None] * n)[i] if common.ffmpeg_has_filter("subtitles") else None
         if callout:   # (only in the key when there is one, so scenes without callouts keep their cache)
             key["callout"] = [callout["text"], callout["start"], callout["end"]]
@@ -360,7 +364,7 @@ def render_segments(project: Path, timeline: list[dict], assets: list[dict], seg
                     overlay = write_callout_ass({"text": text, "start": start, "end": end},
                                                 seg_dir / f"callout_{i:02d}.ass", size).name
                 futures[pool.submit(render_scene, asset, want, out, zoom[i], size, key["keyframes"],
-                                    shots, overlay)] = (i, out, key)
+                                    shots, overlay, key.get("split"))] = (i, out, key)
             try:
                 for done, future in enumerate(as_completed(futures), start=1):
                     future.result()
@@ -740,7 +744,7 @@ def video_inputs(project: Path, script: dict) -> dict:
         "crossfade": config.CROSSFADE, "transition": config.TRANSITION,
         "voice_tone": config.VOICE_TONE, "music": [music.name, _version(music)] if music else None,
         "music_volume": config.MUSIC_VOLUME, "music_ducking": config.MUSIC_DUCKING, "callouts": config.CALLOUTS,
-        "shot_seconds": config.SHOT_SECONDS, "renderer": RENDER_VERSION}}
+        "shot_seconds": config.SHOT_SECONDS, "automatic_visuals": AUTOMATIC_VISUALS, "renderer": RENDER_VERSION}}
 
 
 def thumbnail_scene(script: dict, assets: list) -> int:
@@ -780,10 +784,12 @@ def _scene_list(numbers: list[int]) -> str:
 SETTING_CHANGES = {"crossfade": "Transition length changed", "transition": "Default transition changed",
                    "voice_tone": "Voice tone changed",
                    "music": "Music track changed", "music_volume": "Music level changed",
-                   "music_ducking": "Music ducking changed", "shot_seconds": "Extra shots setting changed",
+                   "music_ducking": "Music ducking changed",
+                   "shot_seconds": "Longest time a picture stays on screen changed",
+                   "automatic_visuals": "Automatic now gives each scene as many visuals as fill it, without looping clips",
                    "renderer": "MyVideoGen's renderer was updated"}
 # What a setting recorded before it existed was in effect, so older renders are not flagged for it
-SETTINGS_BEFORE = {"transition": "fade"}
+SETTINGS_BEFORE = {"transition": "fade", "automatic_visuals": 1}
 
 
 def video_changes(old: dict, new: dict) -> list[str]:

@@ -20,7 +20,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-014 | fal.ai inputs per model, and animating a still | Review visuals quickly (AI visuals) | P1 | 3 | DONE |
 | TASK-015 | Claude writes the prompts for AI images | Review visuals quickly (AI visuals) | P1 | 3 | DONE |
 | TASK-016 | Extra shots that are clips play on the Visuals tab | Review visuals quickly | P1 | 1 | DONE |
-| TASK-017 | Automatic number of visuals from the scene's length and its clips | Shape each scene's look and sound | P1 | 5 | TODO |
+| TASK-017 | Automatic number of visuals from the scene's length and its clips | Shape each scene's look and sound | P1 | 5 | DONE |
 | TASK-018 | A pause after each scene, and an ending that fades out | Shape each scene's look and sound | P1 | 3 | TODO |
 | TASK-019 | Animate a picture from any source | Review visuals quickly (AI visuals) | P1 | 3 | TODO |
 | TASK-020 | Reuse AI visuals made for other videos | Review visuals quickly (AI visuals) | P1 | 3 | TODO |
@@ -212,3 +212,18 @@ A scene's main visual played on its card, but its extra shots (shot 2 and on) th
 - [x] Extra-shot clips get the same controls as the main visual: play, scrub, full screen, looping and muted.
 
 Verification: syntax-checked (`node --check webui/app.js`), not exercised in a browser.
+
+## TASK-017: Automatic number of visuals from the scene's length and its clips
+
+Automatic gave every scene one visual (or, with `SHOT_SECONDS`, one per that many seconds, at most 3), whatever it was: a 6-second clip in a 20-second scene looped three times.
+
+- [x] Automatic gives a scene as many visuals as fill it, up to 6: a clip counts for its own length (it is never played twice while another visual can be found), a picture for at most `SHOT_SECONDS` (0, the default, lets one picture fill a scene). Visuals still to be found count as pictures.
+- [x] When visuals are fetched or the video renders, each extra one is looked for as a clip long enough for the rest of the scene, and the count is worked out again once it is in, so a long clip ends the search early.
+- [x] A scene's time is shared out evenly, except that a clip shorter than its share plays once, in full, and leaves the rest to the others; clips loop only when there is nothing else to fill the scene (in proportion to their length). This also applies when a scene sets its own number of visuals.
+- [x] A clip's length is measured when it is stored and kept in `assets.json` (`seconds`); older clips are measured once per run.
+- [x] Each Visuals card shows how long each of its visuals is on screen, and warns when a clip loops; **Automatic (n)** names the count. Settings calls `SHOT_SECONDS` "the longest one picture stays on screen".
+- [x] Videos rendered before this say so ("Automatic now gives each scene as many visuals as fill it, without looping clips"), and the render cache re-renders a scene only when what it shows or how it is shared changes.
+
+Assumption: scenes set to AI-generated still get only the extra shots you generate and pick (an automatic one would be paid), so their cards can show empty slots to fill.
+
+Verification: VERIFIED for the counts, the sharing, fetching with clip lengths, the card's plan, the render (a 1-second clip plays once between two pictures) and staleness (`tests/test_shots.py`, `tests/test_staleness.py`). The card's chips were syntax-checked, not seen in a browser.

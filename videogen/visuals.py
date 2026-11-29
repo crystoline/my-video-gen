@@ -584,20 +584,119 @@ def shot_setting(scene: dict | None) -> int | None:
     return min(MAX_SHOTS, value) if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else None
 
 
-def shots_wanted(duration: float, setting: int | None = None) -> int:
-    """How many different visuals a scene shows: its own setting (see shot_setting) when it has one; otherwise one,
-    or with SHOT_SECONDS set, one per that many seconds (max 3)."""
+_CLIP_SECONDS: dict = {}
+
+
+def clip_seconds(visual: dict | None) -> float | None:
+    """How long a clip plays (None for a picture, or a clip whose length cannot be read): as measured when it was
+    stored ("seconds"), else measured from the file (once per version of it)."""
+    if not visual or visual.get("kind") != "video":
+        return None
+    if visual.get("seconds"):
+        return float(visual["seconds"])
+    path = Path(visual.get("path") or "")
+    try:
+        st = path.stat()
+    except OSError:
+        return visual.get("duration") or None   # (what the search result said)
+    key = (str(path), st.st_size, st.st_mtime_ns)
+    if key not in _CLIP_SECONDS:
+        try:
+            _CLIP_SECONDS[key] = common.media_duration(path) or None
+        except (RuntimeError, ValueError):
+            _CLIP_SECONDS[key] = None
+    return _CLIP_SECONDS[key]
+
+
+def note_length(asset: dict) -> None:
+    """Keep a stored clip's length with it (assets.json "seconds"), so Automatic knows it without measuring."""
+    asset.pop("seconds", None)
+    seconds = clip_seconds(asset)
+    if seconds:
+        asset["seconds"] = round(seconds, 2)
+
+
+def scene_visuals(asset: dict | None) -> list[dict]:
+    """A scene's main visual and the extra shots it has, in order."""
+    if not asset:
+        return []
+    return [asset] + [s for s in (asset.get("shots") or []) if s and Path(s.get("path", "")).exists()]
+
+
+def _covers(visual: dict | None, rest: float) -> float:
+    """Seconds of a scene one visual can fill in Automatic: a clip its own length (it plays once), a picture up to
+    SHOT_SECONDS (or the rest of the scene when that is 0). A visual still to be found counts as a picture."""
+    seconds = clip_seconds(visual)
+    if seconds:
+        return seconds
+    if visual and visual.get("kind") == "video":
+        return rest   # (a clip of unknown length: assume it is long enough)
+    return config.SHOT_SECONDS if config.SHOT_SECONDS > 0 else rest
+
+
+def shots_wanted(duration: float, setting: int | None = None, visuals: list[dict] | None = None) -> int:
+    """How many different visuals a scene shows: its own setting (see shot_setting) when it has one. Otherwise
+    (Automatic) as many as fill the scene, in order, with no clip played twice and no picture on screen for longer
+    than SHOT_SECONDS: `visuals` are the ones the scene has (scene_visuals); those still to be found count as
+    pictures. At most MAX_SHOTS."""
     if setting:
         return setting
-    if config.SHOT_SECONDS <= 0:
-        return 1
-    return min(3, max(1, int(duration // config.SHOT_SECONDS)))
+    visuals = visuals or []
+    filled, n = 0.0, 0
+    while n < MAX_SHOTS and filled < duration - 0.05:
+        filled += _covers(visuals[n] if n < len(visuals) else None, duration - filled)
+        n += 1
+    return max(n, 1)
 
 
 def scene_shots(asset: dict, duration: float, setting: int | None = None) -> list[dict]:
     """The visuals a scene shows, in order: its main visual plus the extra shots it needs and has."""
-    extras = [s for s in (asset.get("shots") or []) if s and Path(s.get("path", "")).exists()]
-    return [asset] + extras[:shots_wanted(duration, setting) - 1]
+    visuals = scene_visuals(asset)
+    return visuals[:shots_wanted(duration, setting, visuals)]
+
+
+def split_frames(frames: int, shots: list[dict]) -> list[int]:
+    """How many of a scene's frames each of its visuals is on screen. Each gets an equal share, except that a clip
+    shorter than its share plays once, in full, and leaves the rest to the others; only when the clips together are
+    too short and there is no picture to take the rest do they loop (each in proportion to its length)."""
+    n = len(shots)
+    caps = []
+    for shot in shots:
+        seconds = clip_seconds(shot)
+        caps.append(max(1, int(seconds * config.FPS)) if seconds else None)
+    if n == 1:
+        return [frames]
+    if all(caps) and sum(caps) < frames:
+        counts = [frames * c // sum(caps) for c in caps]
+        counts[-1] += frames - sum(counts)
+        return counts
+    counts, left, open_ = [0] * n, frames, list(range(n))
+    while True:
+        short = [k for k in open_ if caps[k] is not None and caps[k] * len(open_) < left]
+        if not short:
+            break
+        for k in short:
+            counts[k] = caps[k]
+            left -= caps[k]
+            open_.remove(k)
+    base, extra = divmod(left, len(open_))
+    for j, k in enumerate(open_):
+        counts[k] = base + (1 if j < extra else 0)
+    return counts
+
+
+def shot_plan(asset: dict | None, duration: float, setting: int | None = None) -> list[dict]:
+    """What a scene shows, for the web UI: per visual, the seconds it is on screen and whether a clip loops."""
+    if not asset:
+        return []
+    shots = scene_shots(asset, duration, setting)
+    frames = round(duration * config.FPS)
+    out = []
+    for shot, count in zip(shots, split_frames(frames, shots)):
+        seconds = clip_seconds(shot)
+        out.append({"seconds": round(count / config.FPS, 1),
+                    "loops": bool(seconds and count / config.FPS > seconds + 0.05)})
+    return out
 
 
 def store_shot(project: Path, manifest: list, i: int, shot: int, asset: dict, download_from: str | None = None,
@@ -628,6 +727,7 @@ def store_shot(project: Path, manifest: list, i: int, shot: int, asset: dict, do
         if old != dest and not old.name.endswith(".part"):
             old.unlink()
     asset["path"] = str(dest)
+    note_length(asset)
     shots = manifest[i].setdefault("shots", [])
     while len(shots) < shot - 1:
         shots.append(None)
@@ -636,21 +736,29 @@ def store_shot(project: Path, manifest: list, i: int, shot: int, asset: dict, do
 
 
 def gather_shots(project: Path, script: dict, timeline: list[dict], manifest: list, used: set) -> None:
-    """Fetch the extra shots scenes need (their own number of visuals, or SHOT_SECONDS for long scenes), from the
-    same search as their main visual."""
+    """Fetch the extra shots scenes need (their own number of visuals, or in Automatic as many as fill the scene;
+    see shots_wanted), from the same search as their main visual. In Automatic, each new one is looked for as a
+    clip long enough for the rest of the scene, and the count is worked out again once it is in."""
     for i, scene in enumerate(script["scenes"]):
-        want = shots_wanted(timeline[i]["duration"], shot_setting(scene))
-        if want < 2 or i >= len(manifest) or not manifest[i]:
+        if i >= len(manifest) or not manifest[i]:
             continue
         if (scene.get("visual") or {}).get("source") == "ai":
             continue   # AI scenes only get extra shots you generate and pick yourself
-        for shot in range(2, want + 1):
-            have = (manifest[i].get("shots") or [])[shot - 2:shot - 1]
+        duration, setting = timeline[i]["duration"], shot_setting(scene)
+        for shot in range(2, MAX_SHOTS + 1):
+            slots = manifest[i].get("shots") or []
+            before = scene_visuals(dict(manifest[i], shots=slots[:shot - 2]))
+            want = shots_wanted(duration, setting, before)
+            if shot > want:
+                break
+            have = slots[shot - 2:shot - 1]
             if have and have[0] and Path(have[0].get("path", "")).exists():
                 continue
-            common.log(f"Scene {i + 1}: extra shot {shot} of {want}")
+            filled = sum(_covers(v, duration) for v in before)
+            min_seconds = duration / want if setting else max(duration - filled, 1.0)
+            common.log(f"Scene {i + 1}: extra shot {shot}" + (f" of {want}" if setting else " (Automatic)"))
             for attempt in range(3):
-                asset = find_visual(scene, used, timeline[i]["duration"] / want)
+                asset = find_visual(scene, used, min_seconds)
                 used.add(asset["id"])
                 try:
                     store_shot(project, manifest, i, shot, asset, download_from=asset["url"])
@@ -748,6 +856,7 @@ def store_asset(project: Path, manifest: list, i: int, asset: dict, download_fro
         if old != dest and not old.name.endswith(".part"):
             old.unlink()
     asset["path"] = str(dest)
+    note_length(asset)
     while len(manifest) <= i:
         manifest.append(None)
     if manifest[i] and manifest[i].get("shots"):   # a new main visual keeps the scene's extra shots

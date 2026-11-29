@@ -109,7 +109,9 @@ def configure() -> None:
     CROSSFADE = float(os.getenv("CROSSFADE", "0.5"))   # every transition's length in seconds; 0 = hard cuts
     TRANSITION = (os.getenv("TRANSITION") or "fade").strip().lower()   # for scenes without their own (TRANSITIONS)
     RENDER_JOBS = int(os.getenv("RENDER_JOBS") or 0)   # scenes rendered at once; 0 = automatic
-    SHOT_SECONDS = float(os.getenv("SHOT_SECONDS") or 0)   # a long scene gets a new shot about this often; 0 = off
+    # Automatic number of visuals: a scene gets as many as fill it without playing a clip twice, and a picture on
+    # screen for at most this many seconds (0 = one picture can fill a scene)
+    SHOT_SECONDS = float(os.getenv("SHOT_SECONDS") or 0)
     AUTO_CHAPTERS = _flag("AUTO_CHAPTERS", True)   # Claude suggests chapters at render time if there are none
     CALLOUTS = _flag("CALLOUTS", True)   # show each scene's on-screen text (if it has one) in the video
     # Extra caption languages: translated captions, title and description are added to uploaded videos

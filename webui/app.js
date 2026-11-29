@@ -947,10 +947,15 @@ function visualCard(s, i) {
   if (!a || !a.url) view = h("div", { class: "media" }, "No visual yet");
   else if (a.kind === "video") view = h("div", { class: "media" }, media("video", { src: a.url, muted: true, loop: true, controls: true, preload: "metadata" }));
   else view = h("div", { class: "media" }, media("img", { src: a.url, alt: "", loading: "lazy" }));
-  // The scene's own number of visuals (draft, so a change shows at once), else automatic (SHOT_SECONDS)
+  // The scene's own number of visuals (draft, so a change shows at once), else Automatic: as many as fill the scene
   const auto = info ? info.shots_auto || 1 : 1;
   const wanted = s.shots || auto;
   const missingShot = s.visual.source === "ai" ? "pick or generate" : "fetched at render";
+  // How long each visual it has is on screen, as last saved (shown only while the draft asks for the same number)
+  const savedShots = info ? (S.project.script.scenes[s._orig] || {}).shots || null : undefined;
+  const plan = info && (s.shots || null) === savedShots ? info.shot_plan || [] : [];
+  const onScreen = k => plan[k] ? chip(`${plan[k].seconds} s${plan[k].loops ? " · loops" : ""}`, plan[k].loops ? "warn" : "") : null;
+  let shown = 0;   // (extra shots that are there, in order: their place in the plan)
   const extras = a && wanted > 1 ? h("div", { class: "shots" },
     Array.from({ length: wanted - 1 }, (_, k) => {
       const sh = (a.shots || [])[k];
@@ -959,13 +964,14 @@ function visualCard(s, i) {
         h("div", { class: "smedia" }, sh && sh.url ? (sh.kind === "video" ? media("video", { src: sh.url, muted: true, loop: true, controls: true, playsinline: true, preload: "metadata" })
           : media("img", { src: sh.url, alt: "", loading: "lazy" })) : h("span", { class: "muted small" }, missingShot)),
         sh && sh.url ? h("span", { class: "muted small", title: [sh.provider, sh.license, sh.credit].filter(Boolean).join(" · ") },
-          shotGroup(sh)) : null,
+          shotGroup(sh), " ", onScreen(++shown)) : null,
         h("button", { class: "small", title: sh ? sh.credit : "", onclick: () => openPicker(i, n) }, `Shot ${n}…`));
     })) : null;
   return h("div", { class: "vcard" }, view, extras,
     h("div", { class: "body" },
       h("div", { class: "row between" }, h("strong", {}, `Scene ${i + 1}`),
         h("span", {}, a ? chip(a.source === "custom" ? "your file" : a.source === "ai" ? `AI ${a.kind}` : a.kind, a.source === "ai" ? "warn" : "") : null,
+          a && (plan.length > 1 || (plan[0] && plan[0].loops)) ? onScreen(0) : null,   // (one visual: shown only if it loops)
           isThumb ? chip("thumbnail", "accent") : null)),
       h("div", { class: "narr" }, s.narration),
       a && a.credit ? h("div", { class: "muted small" }, a.credit) : null,
@@ -993,7 +999,8 @@ function visualCard(s, i) {
           a && a.source === "chart" ? "Redraw chart" : "Use chart as visual") : null)));
 }
 
-// How a scene is put together, saved with the script: how many visuals it shows (split evenly over the scene),
+// How a scene is put together, saved with the script: how many visuals it shows (each gets an equal share, but a
+// shorter clip plays once and leaves the rest to the others),
 // after the first scene how it appears (its transition; empty = the default from Settings), and a music cue
 // (another track or none from this scene on; empty = the music carries on)
 function sceneEditRow(s, auto, i) {
@@ -1005,7 +1012,7 @@ function sceneEditRow(s, auto, i) {
   const defaultName = (transitions.find(([k]) => k === settings.TRANSITION) || [null, "Cross-fade"])[1];
   const label = (text, control) => h("label", { class: "row", style: "gap:.35rem" }, h("span", { class: "muted small" }, text), control);
   return h("div", { class: "row" },
-    label("Visuals", h("select", { title: "How many different visuals this scene shows, one after another",
+    label("Visuals", h("select", { title: "How many different visuals this scene shows, one after another. Automatic: as many as fill the scene, so no clip loops",
       onchange: e => { s.shots = Number(e.target.value) || null; markDirty(); renderProject(); } },
       h("option", { value: "", selected: s.shots ? null : true }, `Automatic (${auto})`),
       Array.from({ length: max }, (_, k) => h("option", { value: k + 1, selected: s.shots === k + 1 ? true : null }, String(k + 1))))),
@@ -1691,9 +1698,9 @@ function renderSettings(voiced) {
         h("span", { style: "margin:0" }, "Show each scene's on-screen text (set on the Script tab) in the video")),
       h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.AUTO_CHAPTERS, onchange: e => { vals.AUTO_CHAPTERS = e.target.checked; } }),
         h("span", { style: "margin:0" }, "Chapters: when a video renders without chapters, Claude suggests them (about a cent)")),
-      h("label", {}, h("span", {}, "Extra shots for long scenes (keeps the picture moving; extra visuals are fetched automatically)"),
+      h("label", {}, h("span", {}, "Automatic visuals: the longest one picture stays on screen (a scene gets as many visuals as fill it, so no clip loops)"),
         h("select", { onchange: e => { vals.SHOT_SECONDS = Number(e.target.value); } },
-          [[0, "Off: one visual per scene"], [8, "A new shot about every 8 s"], [10, "About every 10 s"], [12, "About every 12 s"], [15, "About every 15 s"]]
+          [[0, "No limit: one picture can fill a scene"], [6, "6 s"], [8, "8 s"], [10, "10 s"], [12, "12 s"], [15, "15 s"]]
             .map(([k, label]) => h("option", { value: k, selected: Number(v.SHOT_SECONDS) === k ? true : null }, label))))),
     providersPanel(vals),
     aiPanel(vals),

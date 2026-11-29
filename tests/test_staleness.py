@@ -108,3 +108,7 @@ def test_scene_count_and_narration_changes_are_described():
     assert pl.video_changes(old, inputs("a", "x", "y")) == ["Narration changed (scenes 2, 3)"]
     assert pl.video_changes(old, inputs("a", "b", "c", music=["bed.mp3", [1, 2]])) == ["Music track changed"]
     assert pl.video_changes(old, inputs("a", "b", "c")) == []
+    # A video rendered before Automatic filled scenes with visuals says so (re-rendering may add some)
+    now = inputs("a", "b", "c")
+    now["settings"]["automatic_visuals"] = pl.AUTOMATIC_VISUALS
+    assert pl.video_changes(old, now) == [pl.SETTING_CHANGES["automatic_visuals"]]

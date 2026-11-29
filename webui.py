@@ -448,6 +448,8 @@ def project_state(slug: str, detail: bool = False) -> dict:
         f = pl.audio_files(p, i)
         audio_state = "missing" if not f["mp3"].exists() else ("changed" if i in todo else "current")
         asset = manifest[i] if i < len(manifest) and manifest[i] else None
+        seconds = scene_tl[i]["duration"] if i < len(scene_tl) else 0
+        visuals = pl.scene_visuals(asset)
         scene_info.append({
             "audio": {"state": audio_state, "url": file_url(slug, f["mp3"]) if f["mp3"].exists() else None,
                       "seconds": timeline[i]["speech"] if i < len(timeline) and audio_state == "current" else None,
@@ -456,9 +458,11 @@ def project_state(slug: str, detail: bool = False) -> dict:
                 provenance(asset), query=asset.get("query"), url=file_url(slug, Path(asset["path"])),
                 shots=[None if not s else dict(provenance(s), url=file_url(slug, Path(s["path"])))
                        for s in asset.get("shots") or []]),
-            # The visuals this scene shows (its own setting or automatic), and what automatic would give
-            "shots_wanted": pl.shots_wanted(scene_tl[i]["duration"] if i < len(scene_tl) else 0, pl.shot_setting(scene)),
-            "shots_auto": pl.shots_wanted(scene_tl[i]["duration"]) if i < len(scene_tl) else 1,
+            # The visuals this scene shows (its own setting or Automatic), what Automatic would give, and how long
+            # each one is on screen
+            "shots_wanted": pl.shots_wanted(seconds, pl.shot_setting(scene), visuals),
+            "shots_auto": pl.shots_wanted(seconds, None, visuals) if i < len(scene_tl) else 1,
+            "shot_plan": pl.shot_plan(asset, seconds, pl.shot_setting(scene)) if seconds else [],
         })
     check_path = p / "factcheck.json"
     notes_path = p / "factcheck_notes.md"
@@ -1277,14 +1281,15 @@ def visual_costs(script: dict, scenes: list[int], recorded: list[dict], shots: i
 
 
 def missing_shots(p: Path, script: dict, manifest: list) -> int:
-    """Extra shots a render will fetch (scenes set to several visuals, and long scenes with SHOT_SECONDS)."""
+    """Extra shots a render will fetch (scenes set to several visuals, and scenes Automatic gives more than one;
+    the ones still to be found count as pictures, so this is an estimate)."""
     timeline = timeline_for(p, script)
     count = 0
     for i, scene in enumerate(script["scenes"]):
         a = manifest[i] if i < len(manifest) else None
         if not a or (scene.get("visual") or {}).get("source") == "ai" or i >= len(timeline):
             continue
-        wanted = pl.shots_wanted(timeline[i]["duration"], pl.shot_setting(scene))
+        wanted = pl.shots_wanted(timeline[i]["duration"], pl.shot_setting(scene), pl.scene_visuals(a))
         have = [s for s in (a.get("shots") or [])[:wanted - 1] if s and Path(s.get("path", "")).exists()]
         count += max(0, wanted - 1 - len(have))
     return count

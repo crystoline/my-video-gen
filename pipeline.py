@@ -61,7 +61,7 @@ def settings_problems() -> list[str]:
     if config.TRANSITION not in config.TRANSITIONS:
         problems.append(f"TRANSITION is '{config.TRANSITION}'; use one of: {', '.join(config.TRANSITIONS)}")
     if config.SHOT_SECONDS and not 4 <= config.SHOT_SECONDS <= 60:
-        problems.append(f"SHOT_SECONDS is {config.SHOT_SECONDS:g}; use 0 (one shot per scene) or 4 to 60 seconds")
+        problems.append(f"SHOT_SECONDS is {config.SHOT_SECONDS:g}; use 0 (no limit: one picture can fill a scene) or 4 to 60 seconds")
     if config.AUTO_PICK not in ("off", "rank", "auto"):
         problems.append(f"AUTO_PICK is '{config.AUTO_PICK}'; use off, rank or auto")
     if config.AI_VISUALS not in ("off", "images", "images_and_video"):

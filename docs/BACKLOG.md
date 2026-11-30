@@ -23,7 +23,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-017 | Automatic number of visuals from the scene's length and its clips | Shape each scene's look and sound | P1 | 5 | DONE |
 | TASK-018 | A pause after each scene, and an ending that fades out | Shape each scene's look and sound | P1 | 3 | DONE |
 | TASK-019 | Animate a picture from any source | Review visuals quickly (AI visuals) | P1 | 3 | DONE |
-| TASK-020 | Reuse AI visuals made for other videos | Review visuals quickly (AI visuals) | P1 | 3 | TODO |
+| TASK-020 | Reuse AI visuals made for other videos | Review visuals quickly (AI visuals) | P1 | 3 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -254,3 +254,13 @@ Only AI images could be animated, from the picker; a stock or archive photo, or 
 Assumption: the stock licences in use (Pexels, Pixabay, Unsplash) and NASA's guidelines allow changed versions; share-alike pictures stay under their licence, which the clip carries on.
 
 Verification: VERIFIED for the estimate, the upload, the request, the clip taking the picture's place, its credit and licence, the cost record, disclosure, and each refusal (`tests/test_ai.py`, with fal.ai faked). The card buttons were syntax-checked, not exercised in a browser.
+
+## TASK-020: Reuse AI visuals made for other videos
+
+Images and clips generated (and paid for) for one video could only be used in that video; using the same picture elsewhere meant generating it again.
+
+- [x] The picker's **AI-generated** source can list **All my videos**: this video's AI visuals first, then those made for the others, newest first, each marked with the video it came from. Each appears once, even when several videos have it.
+- [x] Picking one, or animating one, copies its file (and a clip's thumbnail) into this video's `ai` folder and records `copied_from`; it costs nothing and is listed as this video's own from then on. The other video is untouched.
+- [x] Only entries whose file is really in another video's `ai` folder are offered or copied: a file name with a path in it, or a missing file, is skipped, and a broken index does not stop the picker.
+
+Verification: VERIFIED for the listing, the marking, copying in, listing once, the third video and the broken entries (`tests/test_ai_library.py`). The picker's scope choice was syntax-checked, not exercised in a browser.

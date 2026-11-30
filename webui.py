@@ -1464,9 +1464,9 @@ def api_start_job(slug):
                              else "AI visuals are switched off in Settings, or FAL_KEY is not in .env")
         prompt = " ".join(str(data.get("prompt") or "").split())[:1500]
         if source:
-            still = next((x for x in pl.ai_items(p) if x["id"] == source and x["kind"] == "image"), None)
-            if not still:
-                raise ValueError("Only an image generated for this video can be animated")
+            still = pl.import_ai_item(p, source)   # (one made for another video is copied in first)
+            if not still or still["kind"] != "image":
+                raise ValueError("Only an AI-generated image can be animated here")
             prompt = pl.animation_prompt(prompt, still.get("prompt") or "")   # (prompt: how it should move)
         if not prompt:
             raise ValueError("Describe what the AI should make")
@@ -1492,14 +1492,14 @@ def api_start_job(slug):
     elif action == "pick_visual":
         i = scene_index()
         cid = str(data.get("candidate", ""))
-        candidate = next((x for x in pl.ai_items(p) if x["id"] == cid), None) if cid.startswith("ai:") \
-            else CANDIDATES.get(cid)
-        if not candidate:   # only results this server found are used, never a URL sent by the browser
-            raise ValueError("That search result has expired (the web UI may have restarted). Search again.")
-        query = " ".join(str(data.get("query") or "").split())[:100]
         shot = data.get("shot") or 1
         if isinstance(shot, bool) or not isinstance(shot, int) or not 1 <= shot <= pl.MAX_SHOTS:
             raise ValueError("Unknown shot")
+        # An AI visual: this video's, or one made for another video (copied into this one first)
+        candidate = pl.import_ai_item(p, cid) if cid.startswith("ai:") else CANDIDATES.get(cid)
+        if not candidate:   # only results this server found are used, never a URL sent by the browser
+            raise ValueError("That search result has expired (the web UI may have restarted). Search again.")
+        query = " ".join(str(data.get("query") or "").split())[:100]
         job = start(f"Use the picked visual for scene {i + 1}" + (f", shot {shot}" if shot > 1 else ""),
                       job_pick_visual, slug=slug, scene=i, candidate=dict(candidate), query=query, shot=shot)
     elif action == "preview":
@@ -1627,7 +1627,8 @@ def api_project_music(slug):
 
 CANDIDATES: "OrderedDict[str, dict]" = OrderedDict()   # search results by id, with their download URLs
 _candidates_lock = threading.Lock()
-PUBLIC_FIELDS = ("id", "kind", "provider", "source", "thumb", "preview", "credit", "duration", "width", "height", "title")
+PUBLIC_FIELDS = ("id", "kind", "provider", "source", "thumb", "preview", "credit", "duration", "width", "height", "title",
+                 "project")   # (project: the other video an AI visual was made for)
 
 
 @app.get("/api/projects/<slug>/scenes/<int:scene>/candidates")
@@ -1646,11 +1647,26 @@ def api_candidates(slug, scene):
         page = min(max(int(request.args.get("page", 1)), 1), 20)
     except ValueError:
         page = 1
-    if source == "ai":   # the images and clips generated for this project so far, newest first
-        results, errors = ([] if page > 1 else [dict(item, thumb=file_url(slug, p / "ai" / item["thumb"]) if item.get("thumb") else None,
-                                                    preview=file_url(slug, p / "ai" / item["file"]) if item["kind"] == "video" else None,
-                                                    title=item.get("prompt", "")[:120])
-                                               for item in reversed(pl.ai_items(p))]), []
+    if source == "ai":   # the images and clips generated for this video, newest first; with scope=all, then other videos'
+        titles: dict = {}
+
+        def title_of(d: Path) -> str:   # (the other video's title, read once per request)
+            if d.name not in titles:
+                try:
+                    titles[d.name] = pl.load_json(d / "script.json").get("title") or d.name
+                except (OSError, ValueError, AttributeError):
+                    titles[d.name] = d.name
+            return titles[d.name]
+
+        def ai_result(d: Path, item: dict, origin: str | None) -> dict:
+            return dict(item, thumb=file_url(d.name, d / "ai" / item["thumb"]) if item.get("thumb") else None,
+                        preview=file_url(d.name, d / "ai" / item["file"]) if item["kind"] == "video" else None,
+                        title=item.get("prompt", "")[:120], project=origin)
+
+        results = [] if page > 1 else [ai_result(p, item, None) for item in reversed(pl.ai_items(p))]
+        if page == 1 and request.args.get("scope") == "all":
+            results += [ai_result(d, item, title_of(d)) for d, item in pl.other_ai_items(p)]
+        errors = []
     else:
         if not query:
             raise ValueError("Enter some search words")

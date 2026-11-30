@@ -1147,7 +1147,11 @@ async function openPicker(i, shot) {
       h("div", { class: "row" }, aiKind, h("label", { class: "row" }, h("span", { class: "muted small", style: "margin:0" }, "How many"), aiCount), aiButton,
         h("span", { class: "muted small" }, "AI visuals are disclosed to YouTube automatically when the video is uploaded.")))
       : h("div", { class: "callout warn panel" }, S.status.keys.fal ? "AI visuals are switched off. Turn them on in Settings." : "Add FAL_KEY (from fal.ai) to .env and turn AI visuals on in Settings to generate images here."));
-  const showAi = () => { aiBox.hidden = src.value !== "ai"; q.hidden = src.value === "ai"; };
+  // Which AI visuals to list: this video's, or also those made for your other videos (copied in when used, free)
+  const aiScope = h("select", { title: "AI visuals made for your other videos can be used here too, at no cost: they are copied into this video" },
+    h("option", { value: "" }, "This video's"), h("option", { value: "all" }, "All my videos"));
+  aiScope.addEventListener("change", () => search(1));
+  const showAi = () => { aiBox.hidden = src.value !== "ai"; q.hidden = src.value === "ai"; aiScope.hidden = src.value !== "ai"; };
   src.addEventListener("change", () => { showAi(); search(1); });
 
   const claudeNote = h("div", { class: "small" });
@@ -1174,7 +1178,8 @@ async function openPicker(i, shot) {
     more.hidden = true;
     try {
       const r = await api("GET", `/api/projects/${encodeURIComponent(slug)}/scenes/${i}/candidates?` +
-        new URLSearchParams({ q: q.value, source: src.value, page: p }));
+        new URLSearchParams(Object.assign({ q: q.value, source: src.value, page: p },
+          src.value === "ai" && aiScope.value ? { scope: aiScope.value } : {})));
       if (closed) return;
       page = p; sceneSeconds = r.scene_seconds;
       if (p === 1) { grid.replaceChildren(); cards.clear(); claudeNote.replaceChildren(); }
@@ -1186,7 +1191,10 @@ async function openPicker(i, shot) {
         writeButton.textContent = r.ai_prompt_written ? "Rewrite with Claude" : "Write with Claude";
         promptNote.textContent = r.ai_prompt_written ? "Written by Claude from the narration; edit it here before generating if you like."
           : S.status.keys.anthropic ? "From the search words. Claude can write a fuller description from the narration." : "";
-        status.replaceChildren(shown ? `${shown} generated so far. Click one to use it for scene ${i + 1}.` : "Nothing generated for this video yet.");
+        const mine = r.results.filter(c => !c.project).length;
+        status.replaceChildren(!shown ? (aiScope.value ? "Nothing generated for any of your videos yet." : "Nothing generated for this video yet.")
+          : `${mine} generated for this video` + (aiScope.value ? `, ${shown - mine} for your other videos (free to use here)` : " so far")
+            + `. Click one to use it for scene ${i + 1}.`);
         more.hidden = true;
         return;
       }
@@ -1222,6 +1230,7 @@ async function openPicker(i, shot) {
         chip(c.provider),
         c.kind === "video" ? chip(c.duration ? `${c.duration} s${short ? " · loops" : ""}` : "video", short ? "warn" : "") : chip("photo"),
         c.current ? chip("current", "ok") : null,
+        c.project ? chip(`from “${c.project}”`, "accent") : null,
         c.used_in ? chip(`in scene ${c.used_in}`, "warn") : null,
         c.rejected && !c.current ? chip("skipped before") : null),
       h("div", { class: "pcredit muted small" }, c.title || c.credit));
@@ -1256,7 +1265,7 @@ async function openPicker(i, shot) {
       h("button", { class: "small", onclick: close }, "Close")),
     h("div", { class: "narr muted small" }, s.narration),
     h("form", { class: "row", onsubmit: e => { e.preventDefault(); search(1); } },
-      src, q, h("button", { type: "submit" }, src.value === "ai" ? "Refresh" : "Search")),
+      src, aiScope, q, h("button", { type: "submit" }, src.value === "ai" ? "Refresh" : "Search")),
     aiBox, status, claudeNote, grid, h("div", { class: "row", style: "justify-content:center" }, more)));
   document.body.append(overlay);
   document.addEventListener("keydown", onKey);

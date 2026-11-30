@@ -1278,3 +1278,60 @@ def set_custom_visual(project: Path, i: int, path: Path, credit: str = "") -> di
              "query": "", "source": "custom", "provider": "Your file", "chosen": "upload"}
     store_asset(project, manifest, i, asset, copy_from=path)
     return asset
+
+
+# ----------------------------------------------------------------------------
+# AI visuals made for other videos: listed in the picker, and copied into a video's own ai/ when it uses one, so
+# every video keeps working on its own (and nothing generated is paid for twice).
+# ----------------------------------------------------------------------------
+def _ai_file(folder: Path, name) -> Path | None:
+    """The file an ai/index.json entry names, if it is a plain file name inside that folder and is there."""
+    if not isinstance(name, str) or not name or Path(name).name != name or name in (".", ".."):
+        return None
+    path = folder / name
+    return path if path.is_file() else None
+
+
+def other_ai_items(project: Path) -> list[tuple[Path, dict]]:
+    """AI visuals made for the other videos, as (their project folder, entry), newest first. Each appears once (where it
+    was first made, when it has been copied around), and none this video already has."""
+    have = {x.get("id") for x in ai_items(project)}
+    found: dict[str, tuple[Path, dict]] = {}
+    root = config.PROJECTS_DIR
+    for d in sorted(root.iterdir()) if root.is_dir() else []:
+        if not d.is_dir() or d.resolve() == Path(project).resolve():
+            continue
+        try:
+            items = ai_items(d)
+        except (OSError, ValueError):
+            continue   # (a broken index in another video does not stop the picker)
+        for x in items if isinstance(items, list) else []:
+            if not (isinstance(x, dict) and str(x.get("id", "")).startswith("ai:") and x.get("kind") in ("image", "video")):
+                continue
+            if x["id"] in have or not _ai_file(d / "ai", x.get("file")):
+                continue
+            if x["id"] not in found or (found[x["id"]][1].get("copied_from") and not x.get("copied_from")):
+                found[x["id"]] = (d, x)
+    return sorted(found.values(), key=lambda dx: str(dx[1].get("created") or ""), reverse=True)
+
+
+def import_ai_item(project: Path, item_id: str) -> dict | None:
+    """This video's AI visual with this id: its own, or one made for another video, copied in (file and thumbnail)
+    and recorded with the video it came from. None when no video has it."""
+    own = next((x for x in ai_items(project) if x.get("id") == item_id), None)
+    if own:
+        return own
+    match = next(((d, x) for d, x in other_ai_items(project) if x["id"] == item_id), None)
+    if not match:
+        return None
+    d, x = match
+    folder = project / "ai"
+    folder.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(_ai_file(d / "ai", x["file"]), folder / x["file"])
+    thumb = _ai_file(d / "ai", x.get("thumb"))
+    if thumb and thumb.name != x["file"]:
+        shutil.copyfile(thumb, folder / thumb.name)
+    item = dict(x, thumb=thumb.name if thumb else None, copied_from=d.name)
+    common.save_json(folder / "index.json", ai_items(project) + [item])
+    common.log(f"Copied an AI {item['kind']} made for {d.name} into this video")
+    return item

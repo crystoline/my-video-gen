@@ -483,7 +483,7 @@ async function saveDraft() {
   const script = {
     title: d.title || "", description: d.description || "", tags: d.tags || [], thumbnail_text: d.thumbnail_text || "",
     image_style: d.image_style,   // (Claude's look for the video's AI images; passed through as loaded)
-    scenes: d.scenes.map(s => ({ narration: s.narration,
+    scenes: d.scenes.map(s => ({ narration: s.narration, seconds: isSilent(s) ? Number(s.seconds) : null,
       visual: { source: s.visual.source, query: s.visual.query, prompt: s.visual.prompt },
       callout: s.callout && s.callout.text ? s.callout : null, chart: s.chart || null, shots: s.shots || null,
       transition: s.transition || null, music: s.music || null })),
@@ -737,9 +737,13 @@ function retentionMeter(s) {
 }
 
 function totalsText() {
-  const all = S.draft.scenes.map(s => s.narration).join(" ");
+  const sc = S.draft.scenes;
+  const all = sc.map(s => s.narration).join(" ");
   const w = words(all);
-  return `${S.draft.scenes.length} scenes · ${w} words · ${all.trim().length} characters · ~${(w / WPM).toFixed(1)} min`;
+  const quiet = sc.filter(isSilent);
+  const pause = quiet.reduce((t, s) => t + Number(s.seconds || 0), 0);
+  return `${sc.length} scenes${quiet.length ? ` (${quiet.length} silent)` : ""} · ${w} words · ${all.trim().length} characters` +
+    ` · ~${(w / WPM + pause / 60).toFixed(1)} min`;
 }
 function updateTotals() { const el = document.getElementById("totals"); if (el) el.textContent = totalsText(); }
 
@@ -791,13 +795,17 @@ function metaPanel(d) {
       h("textarea", { rows: 5, oninput: e => { d.description = e.target.value; markDirty(); } }, d.description || ""))));
 }
 
+// A silent scene has no narration, only its length: a pause over its visual and the music
+const isSilent = s => !(s.narration || "").trim() && s.seconds != null;
 function audioState(s) {
   const info = s._orig != null ? S.project.scene_info[s._orig] : null;
+  if (isSilent(s)) return { state: "silent", info };
   if (!info || !info.audio.url) return { state: "new", info };
   return { state: info.audio.text === s.narration.trim() ? "voiced" : "changed", info };
 }
 function audioChip(state) {
-  return state === "voiced" ? chip("voiced", "ok") : state === "changed" ? chip("changed: will be re-voiced", "warn") : chip("not voiced yet");
+  return state === "voiced" ? chip("voiced", "ok") : state === "changed" ? chip("changed: will be re-voiced", "warn")
+    : state === "silent" ? chip("silent", "accent") : chip("not voiced yet");
 }
 
 function renderScenes() {
@@ -832,10 +840,19 @@ function sceneEditor(s, i) {
     s.narration = `${s.narration.trim()} ${next.narration.trim()}`.trim();
     d.scenes.splice(i + 1, 1); markDirty(); renderScenes();
   };
-  return h("div", { class: "scene" },
+  // A silent scene shows its length instead of narration (and can be given narration again)
+  const silentBox = h("div", { class: "visual-row" },
+    h("label", { class: "row" },
+      h("span", { class: "muted small", style: "margin:0" }, "Silent scene, no narration: its visual stays on screen with the music for"),
+      h("input", { type: "number", min: 1, max: 15, step: 0.5, value: s.seconds, style: "width:5rem", "aria-label": "Seconds",
+        oninput: e => { s.seconds = Number(e.target.value) || 3; markDirty(); updateTotals(); } }),
+      h("span", { class: "muted small", style: "margin:0" }, "seconds")),
+    h("button", { class: "small", title: "Write narration for this scene instead", onclick: () => { s.seconds = null; markDirty(); renderScenes(); } },
+      "Add narration"));
+  return h("div", { class: "scene" + (state === "silent" ? " silent" : "") },
     h("div", { class: "head" },
       h("span", { class: "num" }, `Scene ${i + 1}`), chipBox, retentionMeter(s),
-      info && info.audio.url ? h("audio", { controls: true, preload: "none", src: info.audio.url }) : null,
+      state !== "silent" && info && info.audio.url ? h("audio", { controls: true, preload: "none", src: info.audio.url }) : null,
       h("div", { class: "tools" },
         state === "voiced" ? h("button", { class: "small", title: "Generate this clip again with the same text", onclick: () =>
           startJob("revoice", { scene: i }, `Re-voice scene ${i + 1}?`) }, "Re-voice") : null,
@@ -847,12 +864,16 @@ function sceneEditor(s, i) {
           d.scenes.splice(i + 1, 0, { narration: "", visual: { source: s.visual.source, query: "" }, _orig: null });
           markDirty(); renderScenes();
         } }, "+"),
+        h("button", { class: "small", title: "Add a silent scene below: a short pause with a visual and the music, no narration, " +
+          "to let this scene sink in", onclick: () => {
+          d.scenes.splice(i + 1, 0, { narration: "", seconds: 3, visual: { source: s.visual.source, query: s.visual.query }, _orig: null });
+          markDirty(); renderScenes();
+        } }, "⏸"),
         h("button", { class: "small danger", title: "Delete scene", disabled: n === 1, onclick: () => {
           if (state !== "new" && !confirm(`Delete scene ${i + 1}? Its narration clip and visual move to the project's .trash folder when you save.`)) return;
           d.scenes.splice(i, 1); markDirty(); renderScenes();
         } }, "✕"))),
-    ta,
-    h("div", { class: "visual-row" }, stats),
+    state === "silent" ? silentBox : [ta, h("div", { class: "visual-row" }, stats)],
     h("div", { class: "visual-row" },
       h("input", { value: (s.callout && s.callout.text) || "", maxlength: 32, placeholder: "On-screen text (optional), e.g. 4 cm a year",
         oninput: e => { s.callout = Object.assign({ anchor: "" }, s.callout, { text: e.target.value }); markDirty(); } }),
@@ -994,7 +1015,7 @@ function visualCard(s, i) {
         h("span", {}, a ? chip(a.source === "custom" ? "your file" : a.source === "ai" ? `AI ${a.kind}` : a.kind, a.source === "ai" ? "warn" : "") : null,
           a && (plan.length > 1 || (plan[0] && plan[0].loops)) ? onScreen(0) : null,   // (one visual: shown only if it loops)
           isThumb ? chip("thumbnail", "accent") : null)),
-      h("div", { class: "narr" }, s.narration),
+      isSilent(s) ? h("div", { class: "narr muted" }, `Silent scene · ${s.seconds} s, no narration`) : h("div", { class: "narr" }, s.narration),
       a && a.credit ? h("div", { class: "muted small" }, a.credit) : null,
       provenanceLine(a),
       h("div", { class: "row" },

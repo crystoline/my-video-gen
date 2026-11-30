@@ -356,7 +356,7 @@ def timeline_for(p: Path, script: dict) -> list[dict]:
     if tl_path.exists() and not pl.voiceover_todo(p, script):
         tl = pl.load_json(tl_path)
         if len(tl) == len(script["scenes"]):
-            return [pl.scene_timing(t["speech"], pl.scene_pause(i, len(tl))) for i, t in enumerate(tl)]
+            return [pl.scene_entry(scene, t["speech"], i, len(tl)) for i, (scene, t) in enumerate(zip(script["scenes"], tl))]
     return pl.estimated_timeline(script)
 
 
@@ -448,7 +448,8 @@ def project_state(slug: str, detail: bool = False) -> dict:
     scene_info = []
     for i, scene in enumerate(scenes):
         f = pl.audio_files(p, i)
-        audio_state = "missing" if not f["mp3"].exists() else ("changed" if i in todo else "current")
+        audio_state = "silent" if pl.silent_seconds(scene) is not None else \
+            "missing" if not f["mp3"].exists() else ("changed" if i in todo else "current")
         asset = manifest[i] if i < len(manifest) and manifest[i] else None
         seconds = scene_tl[i]["duration"] if i < len(scene_tl) else 0
         visuals = pl.scene_visuals(asset)
@@ -581,9 +582,16 @@ def clean_script(new: dict, old: dict, origin: list | None = None) -> dict:
         source = visual.get("source")
         if source not in SOURCES:
             raise ValueError(f"Scene {k}: visual source must be one of {', '.join(SOURCES)}")
-        scene = {"narration": text(s.get("narration"), f"Scene {k} narration", 2000, True),
+        seconds = s.get("seconds")   # a silent scene (no narration) says how long it lasts
+        narration = text(s.get("narration"), f"Scene {k} narration", 2000, seconds is None)
+        scene = {"narration": narration,
                  "visual": {"source": source,
                             "query": text(visual.get("query", ""), f"Scene {k} visual search", 100, True)}}
+        if not narration:
+            if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) \
+                    or not pl.SILENT_MIN <= seconds <= pl.SILENT_MAX:
+                raise ValueError(f"Scene {k}: a silent scene lasts {pl.SILENT_MIN:g} to {pl.SILENT_MAX:g} seconds")
+            scene["seconds"] = round(float(seconds), 1)
         prompt = visual.get("prompt")   # the AI image prompt (written by Claude); absent = keep the saved one
         if prompt is None:
             o = origin[k - 1] if isinstance(origin, list) and k - 1 < len(origin) else (k - 1 if origin is None else None)
@@ -1438,6 +1446,8 @@ def api_start_job(slug):
         job = start("Rewrite the script from scratch", job_rewrite, slug=slug, minutes=minutes)
     elif action == "revoice":
         i = scene_index()
+        if pl.silent_seconds(script["scenes"][i]) is not None:
+            raise ValueError(f"Scene {i + 1} is silent: it has no narration to voice")
         job = start(f"Re-voice scene {i + 1}", job_revoice, slug=slug, scene=i)
     elif action == "find_visual":
         i = scene_index()

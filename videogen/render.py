@@ -754,7 +754,8 @@ def video_inputs(project: Path, script: dict) -> dict:
         callout = scene.get("callout") or {}
         scenes.append({
             "narration": _digest(scene["narration"].strip()),
-            "audio": _version(voice.audio_files(project, i)["mp3"]),
+            "audio": None if voice.silent_seconds(scene) is not None else _version(voice.audio_files(project, i)["mp3"]),
+            "silent": voice.silent_seconds(scene),   # (a silent scene's length; None when narrated)
             "visual": [a.get("id"), _version(a.get("path")), [s and s.get("id") for s in a.get("shots") or []]],
             "callout": _digest([callout["text"], callout.get("anchor")]) if callout.get("text") else None,
             "shots": visuals.shot_setting(scene),
@@ -828,7 +829,7 @@ def video_changes(old: dict, new: dict) -> list[str]:
     else:
         for part, label in (("narration", "Narration changed"), ("visual", "Visuals changed"),
                             ("callout", "On-screen text changed"), ("transition", "Transition changed"),
-                            ("music", "Music cue changed")):
+                            ("music", "Music cue changed"), ("silent", "Silent scene changed")):
             keys = {"narration": ("narration", "audio"), "visual": ("visual", "shots")}.get(part, (part,))
             changed = [i + 1 for i, (a, b) in enumerate(zip(o, n)) if any(a.get(k) != b.get(k) for k in keys)]
             if changed:
@@ -890,7 +891,10 @@ def estimated_timings(text: str, speech: float) -> list[tuple[str, float, float]
 
 
 def scene_words(project: Path, i: int, scene: dict, tl: dict, estimate: bool = False) -> list[tuple[str, float, float]]:
-    """(word, start, end) for one scene, from the saved ElevenLabs timing or estimated (always for translations)."""
+    """(word, start, end) for one scene, from the saved ElevenLabs timing or estimated (always for translations).
+    A silent scene has none (even if a clip from when it was narrated is still in audio/)."""
+    if voice.silent_seconds(scene) is not None:
+        return []
     align_path = project / "audio" / f"scene_{i:02d}.json"
     words = None
     if align_path.exists() and not estimate:

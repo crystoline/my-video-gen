@@ -59,6 +59,14 @@ class FactCheck(BaseModel):
                     "each followed by the source consulted if there was one")
 
 
+SILENT_LINE = "(silent scene: no narration, a pause over its visual and the music)"
+
+
+def spoken(scene: dict) -> str:
+    """A scene's narration as Claude is shown it; a silent scene is described as one."""
+    return (scene.get("narration") or "").strip() or SILENT_LINE
+
+
 def writer_system(channel: dict | None = None) -> str:
     ch = channel or channels.get_channel()
     language = channels.LANGUAGES.get(ch.get("language") or "en", "English")
@@ -291,7 +299,7 @@ def script_from_text(title: str, text: str, suggest: bool = True, channel: dict 
 def fact_check(script: dict, project: Path, channel: dict | None = None) -> dict:
     """Two passes: research with web search (free text), then convert the notes to structured data."""
     channel = channel or channels.project_channel(project)
-    numbered = "\n".join(f"{i}. {s['narration']}" for i, s in enumerate(script["scenes"]))
+    numbered = "\n".join(f"{i}. {spoken(s)}" for i, s in enumerate(script["scenes"]))
     notes_prompt = f"""Fact-check this video narration. Scenes are numbered from 0.
 
 {numbered}
@@ -317,7 +325,8 @@ def apply_fixes(script: dict, check: dict) -> int:
     applied = 0
     for issue in check.get("issues", []):
         i, fixed = issue.get("scene"), issue.get("fixed_narration")
-        if isinstance(i, int) and 0 <= i < len(script["scenes"]) and fixed:
+        if isinstance(i, int) and 0 <= i < len(script["scenes"]) and fixed \
+                and script["scenes"][i]["narration"].strip():   # (a silent scene stays silent)
             script["scenes"][i]["narration"] = fixed
             applied += 1
     return applied
@@ -350,7 +359,7 @@ def write_review(project: Path, script: dict, check: dict) -> Path:
     lines += ["## Script", ""]
     for i, s in enumerate(script["scenes"]):
         v = s.get("visual", {})
-        lines.append(f"{i}. [{v.get('source')}: {v.get('query')}] {s['narration']}")
+        lines.append(f"{i}. [{v.get('source')}: {v.get('query')}] {spoken(s)}")
     path = project / "review.md"
     path.write_text("\n".join(lines), encoding="utf-8")
     return path
@@ -387,7 +396,7 @@ def translate_script(project: Path, script: dict, language: str) -> dict:
             return saved["translation"]
     name = channels.LANGUAGES[language]
     n = len(script["scenes"])
-    numbered = "\n".join(f"{i}. {s['narration']}" for i, s in enumerate(script["scenes"]))
+    numbered = "\n".join(f"{i}. {spoken(s)}" for i, s in enumerate(script["scenes"]))
     prompt = f"""Translate this YouTube video into {name}.
 
 Title: {script.get('title', '')}
@@ -399,7 +408,7 @@ Description:
 Narration, {n} scenes numbered from 0:
 {numbered}
 
-The narration will be read aloud by a narrator, so write natural spoken {name}, not a word-for-word rendering. Keep every fact, number and unit exactly, keep proper names, and keep each scene about the same length. Return exactly {n} scene translations, in order."""
+The narration will be read aloud by a narrator, so write natural spoken {name}, not a word-for-word rendering. Keep every fact, number and unit exactly, keep proper names, and keep each scene about the same length. Return exactly {n} scene translations, in order; for a silent scene return an empty string."""
     common.log(f"Translating into {name}")
     result = claude.claude_json(config.ANTHROPIC_MODEL, f"You are a professional translator of documentaries into {name}.",
                                 prompt, Translation, task="translate").model_dump()
@@ -413,7 +422,8 @@ The narration will be read aloud by a narrator, so write natural spoken {name}, 
 def translated_script(script: dict, tr: dict) -> dict:
     return dict(script, title=tr["title"][:100], description=tr["description"], tags=tr["tags"],
                 thumbnail_text=tr["thumbnail_text"],
-                scenes=[dict(s, narration=t.strip()) for s, t in zip(script["scenes"], tr["scenes"])])
+                scenes=[dict(s, narration=t.strip() if s["narration"].strip() else "")   # (silent stays silent)
+                        for s, t in zip(script["scenes"], tr["scenes"])])
 
 
 def make_dub(project: Path, language: str) -> Path:
@@ -505,7 +515,7 @@ def chapter_lines(script: dict, timeline: list[dict]) -> list[str]:
 
 def suggest_chapters(script: dict, timeline: list[dict]) -> list[dict]:
     starts = scene_starts(timeline)
-    numbered = "\n".join(f"{i}. [{clock(starts[i])}] {s['narration']}" for i, s in enumerate(script["scenes"]))
+    numbered = "\n".join(f"{i}. [{clock(starts[i])}] {spoken(s)}" for i, s in enumerate(script["scenes"]))
     total = sum(t["duration"] for t in timeline)
     prompt = f"""Video title: {script.get('title', '')}
 
@@ -588,7 +598,7 @@ def clean_chart(c) -> dict | None:
 def suggest_extras(script: dict) -> dict:
     """Claude picks each scene's on-screen fact (where it has one) and proposes charts where amounts are compared.
     Fills only scenes that do not have them yet; returns {"callouts": n, "charts": n}."""
-    numbered = "\n".join(f"{i}. {s['narration']}" for i, s in enumerate(script["scenes"]))
+    numbered = "\n".join(f"{i}. {spoken(s)}" for i, s in enumerate(script["scenes"]))
     prompt = f"""Narration of a YouTube video, numbered from 0:
 {numbered}
 
@@ -643,7 +653,7 @@ def write_image_prompts(script: dict, scenes: list[int], channel: dict | None = 
     if it has none yet, from the whole narration. Changes `script` in place; returns how many prompts it wrote."""
     channel = channel or channels.get_channel(None)
     style = (script.get("image_style") or "").strip()
-    numbered = "\n".join(f"{k}. {s['narration'].strip()} (search words: {(s.get('visual') or {}).get('query', '')})"
+    numbered = "\n".join(f"{k}. {spoken(s)} (search words: {(s.get('visual') or {}).get('query', '')})"
                          for k, s in enumerate(script["scenes"], start=1))
     wanted = sorted({i for i in scenes if 0 <= i < len(script["scenes"])})
     if not wanted:

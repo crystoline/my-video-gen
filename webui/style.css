@@ -122,6 +122,7 @@ label > span { display: block; font-size: .85rem; color: var(--muted); margin-bo
 
 .scene { border: 1px solid var(--line); border-radius: var(--radius); padding: .7rem .8rem; background: var(--panel); }
 .scene + .scene { margin-top: .6rem; }
+.scene.silent { border-style: dashed; }
 .scene .head { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin-bottom: .4rem; }
 .scene .head .num { font-weight: 700; min-width: 4.5rem; }
 .scene .tools { margin-left: auto; display: flex; gap: .25rem; flex-wrap: wrap; }

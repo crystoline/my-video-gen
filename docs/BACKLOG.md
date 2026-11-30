@@ -24,6 +24,9 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-018 | A pause after each scene, and an ending that fades out | Shape each scene's look and sound | P1 | 3 | DONE |
 | TASK-019 | Animate a picture from any source | Review visuals quickly (AI visuals) | P1 | 3 | DONE |
 | TASK-020 | Reuse AI visuals made for other videos | Review visuals quickly (AI visuals) | P1 | 3 | DONE |
+| TASK-021 | Silent scenes | Shape each scene's look and sound | P1 | 5 | DONE |
+| TASK-022 | Claude suggests transitions and picture motion when it writes the script | Shape each scene's look and sound | P1 | 3 | TODO |
+| TASK-023 | Choices of motion when animating a picture | Review visuals quickly (AI visuals) | P1 | 2 | TODO |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -264,3 +267,15 @@ Images and clips generated (and paid for) for one video could only be used in th
 - [x] Only entries whose file is really in another video's `ai` folder are offered or copied: a file name with a path in it, or a missing file, is skipped, and a broken index does not stop the picker.
 
 Verification: VERIFIED for the listing, the marking, copying in, listing once, the third video and the broken entries (`tests/test_ai_library.py`). The picker's scope choice was syntax-checked, not exercised in a browser.
+
+## TASK-021: Silent scenes
+
+Every scene had to be narrated, so there was no way to leave a moment for what was just said to sink in over a visual.
+
+- [x] ⏸ on the Script tab adds a silent scene after a scene: no narration, its own length (3 s by default, 1 to 15), and a copy of that scene's visual search. "Add narration" turns it back into a narrated scene. It is saved as empty `narration` with `seconds`; a scene with neither is refused.
+- [x] A silent scene is not narrated (nothing is billed); its narration file is silence of its length, made again when the length changes or the scene stops or starts being silent. The scene before it keeps its usual pause; the music plays unducked.
+- [x] It has a visual, extra shots, a transition, a music cue and on-screen text like any other scene (the text shows from its start). Captions skip it; a Short ending on it keeps its length.
+- [x] Claude is told a silent scene is a pause wherever it reads the narration (fact-check, translation, on-screen text, chapters, image prompts); a translation or fact-check fix never puts words into it.
+- [x] The Script tab marks it "silent" with a dashed border and counts its seconds in the video's length; the Visuals card says it is silent; re-voicing it is refused; "Silent scene changed" names a new length.
+
+Verification: VERIFIED for saving and validation, timing, the silent narration file, no narration billed, captions and on-screen text, a full render, Claude's prompts, translation and fixes, and staleness (`tests/test_silent.py`). The Script tab controls were syntax-checked, not exercised in a browser.

@@ -50,10 +50,26 @@ def audio_files(project: Path, i: int) -> dict:
     return {ext: project / "audio" / f"scene_{i:02d}.{ext}" for ext in ("mp3", "wav", "txt", "json")}
 
 
+SILENT_SECONDS, SILENT_MIN, SILENT_MAX = 3.0, 1.0, 15.0   # a silent scene's length: by default, at least, at most
+
+
+def silent_seconds(scene: dict) -> float | None:
+    """How long a silent scene lasts (a scene without narration: a beat to let the previous one sink in, over its
+    visual and the music), from its "seconds"; None for a narrated scene."""
+    if (scene.get("narration") or "").strip():
+        return None
+    value = scene.get("seconds")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return SILENT_SECONDS
+    return min(max(float(value), SILENT_MIN), SILENT_MAX)
+
+
 def voiceover_todo(project: Path, script: dict) -> list[int]:
-    """Scenes whose narration has no clip yet or was edited since its clip was made."""
+    """Scenes whose narration has no clip yet or was edited since its clip was made (silent scenes need none)."""
     todo = []
     for i, scene in enumerate(script["scenes"]):
+        if silent_seconds(scene) is not None:
+            continue
         f = audio_files(project, i)
         if (not f["mp3"].exists() or not f["txt"].exists()
                 or f["txt"].read_text(encoding="utf-8") != scene["narration"].strip()):
@@ -91,12 +107,14 @@ def make_voiceover(project: Path, script: dict) -> list[dict]:
                               characters=len(text), model=config.ELEVENLABS_MODEL)   # only `text` is billed
             f["txt"].write_text(text, encoding="utf-8")
             f["wav"].unlink(missing_ok=True)
-        entry = scene_timing(common.media_duration(f["mp3"]), scene_pause(i, len(scenes)))
-        # The narration file is padded to the scene's length: made again when that changed (a new pause setting)
+        silent = silent_seconds(scene) is not None
+        entry = scene_entry(scene, 0.0 if silent else common.media_duration(f["mp3"]), i, len(scenes))
+        # The narration file is padded to the scene's length (a silent scene's is silence): made again when that
+        # changed (a new pause setting), or when the scene became silent or narrated
         made = before[i] if i < len(before) and isinstance(before[i], dict) else {}
-        if not f["wav"].exists() or made.get("frames") != entry["frames"]:
-            common.run(["ffmpeg", "-y", "-i", f["mp3"], "-af", "apad", "-t", f"{entry['duration']:.4f}",
-                 "-ar", "44100", "-ac", "2", f["wav"]])
+        if not f["wav"].exists() or made.get("frames") != entry["frames"] or bool(made.get("silent")) != silent:
+            source = ["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo"] if silent else ["-i", f["mp3"], "-af", "apad"]
+            common.run(["ffmpeg", "-y", *source, "-t", f"{entry['duration']:.4f}", "-ar", "44100", "-ac", "2", f["wav"]])
         timeline.append(entry)
     common.save_json(tl_path, timeline)
     common.log(f"Narration length: {sum(t['duration'] for t in timeline) / 60:.1f} min")
@@ -114,13 +132,23 @@ def scene_timing(speech: float, pause: float) -> dict:
     return {"speech": speech, "pause": pause, "duration": frames / config.FPS, "frames": frames}
 
 
+def scene_entry(scene: dict, speech: float, i: int, n: int) -> dict:
+    """Scene i's timeline entry (of n scenes): its narration (`speech` seconds) and the pause after it, or for a
+    silent scene just its own length ("silent": true)."""
+    seconds = silent_seconds(scene)
+    if seconds is not None:
+        return dict(scene_timing(0.0, seconds), silent=True)
+    return scene_timing(speech, scene_pause(i, n))
+
+
 def without_ending(timeline: list[dict]) -> list[dict]:
     """The timeline with its last scene pausing like the others instead of holding for the ending (for the Short,
-    which can end on the video's last scene)."""
-    if not timeline or "pause" not in timeline[-1]:
+    which can end on the video's last scene). A silent last scene keeps its own length."""
+    if not timeline or "pause" not in timeline[-1] or timeline[-1].get("silent"):
         return timeline
     # (the pause the other scenes were timed with; never longer than the narration file is padded to)
-    usual = timeline[-2].get("pause", config.SCENE_PAUSE) if len(timeline) > 1 else config.SCENE_PAUSE
+    usual = next((t["pause"] for t in reversed(timeline[:-1]) if "pause" in t and not t.get("silent")),
+                 config.SCENE_PAUSE)
     if usual >= timeline[-1]["pause"]:
         return timeline
     return timeline[:-1] + [scene_timing(timeline[-1]["speech"], usual)]
@@ -129,7 +157,7 @@ def without_ending(timeline: list[dict]) -> list[dict]:
 def estimated_timeline(script: dict) -> list[dict]:
     """Scene lengths guessed from word counts, for picking visuals before the voiceover exists."""
     n = len(script["scenes"])
-    return [scene_timing(len(scene["narration"].split()) * 60 / config.WORDS_PER_MINUTE, scene_pause(i, n))
+    return [scene_entry(scene, len(scene["narration"].split()) * 60 / config.WORDS_PER_MINUTE, i, n)
             for i, scene in enumerate(script["scenes"])]
 
 

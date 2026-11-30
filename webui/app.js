@@ -435,6 +435,8 @@ async function showProject(slug, tab) {
   S.view = "project"; S.tab = tab;
   if (!same) {
     stopFollowers();
+    S.scriptScene = 0;
+    S.visualFilter = null;
     S.slug = slug; S.project = null; S.draft = null; S.dirty = false; S.job = null; S.jobLines = []; S.logJobId = null;
     $app.replaceChildren(h("p", { class: "muted" }, "Loading…"));
     await loadProject(false);
@@ -449,11 +451,20 @@ async function loadProject(keepDraft) {
   if (p.job && !followers.has(p.job.id)) watchProjectJob(p.job);
 }
 
-function makeDraft() {
+function makeDraft(previousScenes) {
+  if (!previousScenes) {
+    previousScenes = [];
+    for (const scene of S.draft?.scenes || []) {
+      if (scene._orig != null) previousScenes[scene._orig] = scene;
+    }
+  }
   const sc = S.project && S.project.script;
   S.draft = sc ? JSON.parse(JSON.stringify(sc)) : null;
   if (S.draft) {
-    S.draft.scenes.forEach((s, i) => { s._orig = i; });
+    S.draft.scenes.forEach((s, i) => {
+      s._orig = i;
+      s._editor = previousScenes[i]?._editor || {};
+    });
     S.draft._thumbScene = Number.isInteger(S.draft.thumbnail_scene) ? S.draft.scenes[S.draft.thumbnail_scene] : null;
     // Chapters point at scene objects, so they follow their scenes when scenes are moved
     S.draft._chapters = (S.draft.chapters || []).map(c => ({ s: S.draft.scenes[c.scene], title: c.title })).filter(c => c.s);
@@ -495,7 +506,7 @@ async function saveDraft() {
   const origin = d.scenes.map(s => (s._orig == null ? null : s._orig));
   try {
     S.project = await api("PUT", `/api/projects/${encodeURIComponent(S.slug)}/script`, { script, origin });
-    makeDraft();
+    makeDraft(d.scenes);
     renderProject();
     toast("Saved");
     return true;
@@ -694,28 +705,100 @@ function nextStep(p) {
 // ---------------------------------------------------------------- script tab
 function scriptTab(p) {
   const d = S.draft;
-  if (!d) return h("p", { class: "muted" }, p.step === "writing" ? "Claude is writing the script. It appears here when the fact-check is done." : "No script yet.");
-  return h("div", {},
-    retentionPanel(p),
-    factcheckPanel(p),
-    metaPanel(d),
-    h("div", { class: "row between", style: "margin:1.25rem 0 .5rem" },
-      h("h2", { style: "margin:0" }, "Scenes"),
-      h("span", { class: "muted small", id: "totals" }, totalsText())),
-    h("div", { id: "scenes" }, d.scenes.map((s, i) => sceneEditor(s, i))),
-    h("div", { class: "panel row", style: "margin-top:1rem" },
-      h("button", { onclick: () => startJob("factcheck", null, "Run the fact-check again on the saved script?") }, "Fact-check again"),
-      h("button", { title: "Claude picks each scene's key fact to show on screen, and proposes charts where the narration compares amounts",
-        onclick: () => startJob("extras", null, "Let Claude suggest on-screen text and charts? Scenes that already have them keep yours.") },
-        "Suggest on-screen text and charts"),
-      h("button", { title: "Claude picks a transition for the scenes whose tempo, drama or twist calls for one, writes how each picture could move when you animate it, and adds a few short silent scenes after big moments",
-        onclick: () => startJob("direction", null, "Let Claude suggest transitions, how each picture could move when animated, and a few silent scenes " +
-          "after big moments (only if the script has none yet)? Scenes that already have a transition or motion keep yours.") },
-        "Suggest transitions, motion and pauses"),
-      h("button", { class: "danger", onclick: () => {
-        const m = prompt("Rewrite the whole script from scratch? Current narration clips and visuals move to the project's .trash folder.\n\nTarget length in minutes:", "6");
-        if (m) startJob("rewrite", { minutes: Number(m) });
-      } }, "Rewrite script from scratch")));
+  if (!d) return h("p", { class: "muted" }, p.step === "writing" ? "The script will appear here after generation and fact-checking." : "Prepare a script to begin.");
+  S.scriptScene = Math.min(S.scriptScene || 0, d.scenes.length - 1);
+  const outline = h("aside", { class: "panel script-outline", "aria-labelledby": "outline-title" },
+    h("h2", { id: "outline-title" }, "Scene outline"), h("div", { id: "scene-navigation" }, sceneNavigation()));
+  return h("div", { class: "script-layout" }, outline,
+    h("section", { class: "script-editor", "aria-labelledby": "script-title" },
+      h("header", { class: "workspace-toolbar" },
+        h("div", {},
+          h("h2", { id: "script-title" }, "Script"),
+          h("p", { class: "muted small", id: "totals" }, totalsText())),
+        h("div", { class: "row workspace-actions" },
+          scriptTools(p),
+          h("button", { class: "primary", onclick: () => addScriptScene(d.scenes.length - 1) }, "Add scene"))),
+      h("div", { id: "script-factcheck" }, factcheckPanel(p)),
+      metaPanel(d),
+      retentionPanel(p),
+      h("div", { id: "scenes" }, d.scenes.map(sceneEditor))));
+}
+
+function scriptTools(p) {
+  const busy = !!p.job;
+  return editorActions("Script tools",
+      h("button", { disabled: busy, onclick: () => startJob("factcheck", null, "Run the fact-check again on the saved script?") }, "Run fact-check"),
+      h("button", { disabled: busy, onclick: () => startJob("extras", null, "Let Claude suggest on-screen text and charts? Scenes that already have them keep yours.") }, "Suggest text and charts"),
+      h("button", { disabled: busy, onclick: () => startJob("direction", null, "Let Claude suggest transitions, motion and silent scenes? Scenes that already have a transition or motion keep yours.") }, "Suggest scene direction"),
+      h("button", { class: "danger", disabled: busy, onclick: () => {
+        const minutes = prompt("Rewrite the whole script from scratch? Current narration clips and visuals move to the project's .trash folder.\n\nTarget length in minutes:", String(p.target_minutes || 6));
+        if (minutes) startJob("rewrite", { minutes: Number(minutes) });
+      } }, "Rewrite script"));
+}
+
+function editorActions(label, ...buttons) {
+  return h("details", { class: "editor-actions", onfocusout: e => {
+    if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
+  }, onkeydown: e => {
+    const menu = e.currentTarget;
+    if (e.key === "Escape" && menu.open) {
+      e.stopPropagation();
+      menu.open = false;
+      menu.querySelector("summary").focus();
+    }
+  } }, h("summary", {}, label), h("div", { class: "editor-menu" }, buttons));
+}
+
+function sceneOutlineText(s) {
+  return isSilent(s) ? `Silent pause · ${s.seconds} s` : s.narration.trim().replace(/\s+/g, " ").slice(0, 100) || "Add narration";
+}
+
+function sceneNavigation() {
+  const scenes = S.draft.scenes;
+  return [
+    h("nav", { class: "outline-list", "aria-label": "Script scenes" },
+      h("ol", {}, scenes.map((s, i) => h("li", {}, h("button", {
+        type: "button", "data-scene-index": i, "aria-current": i === S.scriptScene ? "location" : "false",
+        onclick: () => focusScriptScene(i),
+      }, h("strong", {}, `Scene ${i + 1}`), h("span", { class: "outline-text muted small" }, sceneOutlineText(s))))))),
+    h("label", { class: "outline-jump" }, h("span", {}, "Jump to scene"),
+      h("select", { id: "scene-jump", onchange: e => focusScriptScene(Number(e.target.value)) },
+        scenes.map((s, i) => h("option", { value: i, selected: i === S.scriptScene }, `Scene ${i + 1} · ${sceneOutlineText(s).slice(0, 42)}`)))),
+  ];
+}
+
+function updateSceneOutline(i, s) {
+  const preview = document.querySelector(`[data-scene-index="${i}"] .outline-text`);
+  if (preview) preview.textContent = sceneOutlineText(s);
+  const option = document.getElementById("scene-jump")?.options[i];
+  if (option) option.textContent = `Scene ${i + 1} · ${sceneOutlineText(s).slice(0, 42)}`;
+}
+
+function setScriptScene(i) {
+  S.scriptScene = i;
+  document.querySelectorAll("[data-scene-index]").forEach(el => {
+    el.setAttribute("aria-current", Number(el.dataset.sceneIndex) === i ? "location" : "false");
+  });
+  const jump = document.getElementById("scene-jump");
+  if (jump) jump.value = String(i);
+}
+
+function focusScriptScene(i, edit = false) {
+  const scene = document.getElementById(`script-scene-${i + 1}`);
+  if (!scene) return;
+  setScriptScene(i);
+  scene.scrollIntoView({ block: "start" });
+  (edit ? scene.querySelector(".scene-narration textarea") || scene : scene).focus({ preventScroll: true });
+}
+
+function addScriptScene(i, silent = false) {
+  const scenes = S.draft.scenes;
+  const visual = scenes[i]?.visual || { source: "stock_video", query: "" };
+  const scene = { narration: "", visual: { source: visual.source, query: silent ? visual.query : "" }, _orig: null };
+  if (silent) scene.seconds = 3;
+  scenes.splice(i + 1, 0, scene);
+  markDirty();
+  renderScenes(i + 1, !silent);
 }
 
 // Audience retention per scene (from YouTube Analytics, after "Refresh statistics" on the Videos page)
@@ -723,11 +806,11 @@ function retentionPanel(p) {
   const r = p.retention || [];
   if (!r.length) return null;
   const worst = r.map((x, i) => Object.assign({ i }, x)).sort((a, b) => b.drop - a.drop).slice(0, 3).filter(x => x.drop > 0);
-  return h("div", { class: "panel stack" },
-    h("h2", {}, "Where viewers leave"),
+  return h("details", { class: "panel stack script-disclosure" },
+    h("summary", {}, "Audience retention"),
     h("p", { class: "muted small" }, `Of the viewers who start the video, ${Math.round(r[r.length - 1].end)}% are still watching at the end. Each scene shows the share watching at its start and end. The biggest drops:`),
     h("ol", {}, worst.map(x => h("li", {}, h("strong", {}, `Scene ${x.i + 1}`), ` loses ${x.drop.toFixed(1)} points (${Math.round(x.start)}% → ${Math.round(x.end)}%): `,
-      h("span", { class: "muted" }, `${(p.script.scenes[x.i] || {}).narration.slice(0, 120)}…`)))),
+      h("span", { class: "muted" }, `${(p.script.scenes[x.i]?.narration || "").slice(0, 120)}…`)))),
     h("p", { class: "muted small" }, "Long, slow or off-topic scenes usually lose the most. A sharper line or a new visual there helps the next videos too."));
 }
 
@@ -753,14 +836,13 @@ function updateTotals() { const el = document.getElementById("totals"); if (el) 
 
 function factcheckPanel(p) {
   const fc = p.factcheck;
-  if (!fc) return h("div", { class: "panel muted" }, "No fact-check for this script yet.");
+  if (!fc) return null;
   const issues = fc.issues || [];
   const draftIndex = orig => S.draft.scenes.findIndex(s => s._orig === orig);
-  return h("details", { class: "panel", open: issues.length && p.step === "review" ? true : null },
-    h("summary", {}, h("strong", {}, "Fact-check: "),
-      issues.length ? chip(`${issues.length} issue(s)`, "warn") : chip("no issues", "ok"), " ",
-      chip(`${(fc.claims_to_verify || []).length} claim(s) to double-check`), " ",
-      chip(`${fc.searches || 0} web search(es)`)),
+  return h("details", { class: "panel script-disclosure", open: issues.length && p.step === "review" },
+    h("summary", {}, h("strong", {}, "Fact-check"), " ",
+      issues.length ? chip(`${issues.length} ${issues.length === 1 ? "issue" : "issues"}`, "warn") : chip("No issues", "ok"),
+      (fc.claims_to_verify || []).length ? chip(`${fc.claims_to_verify.length} to verify`) : null),
     h("div", { class: "stack", style: "margin-top:.75rem" },
       issues.map(issue => {
         const k = draftIndex(issue.scene);
@@ -772,10 +854,11 @@ function factcheckPanel(p) {
             issue.source ? (/^https?:\/\//.test(issue.source)
               ? h("a", { href: issue.source, target: "_blank", rel: "noopener", class: "small" }, "Source")
               : h("span", { class: "muted small" }, `Source: ${issue.source}`)) : null,
-            k >= 0 && issue.fixed_narration ? (applied ? chip("applied", "ok") : h("button", { class: "small", onclick: () => {
+            k >= 0 ? h("button", { class: "small", onclick: () => focusScriptScene(k) }, `Go to scene ${k + 1}`) : null,
+            k >= 0 && issue.fixed_narration ? (applied ? chip("Fix applied", "ok") : h("button", { class: "small", onclick: () => {
               S.draft.scenes[k].narration = issue.fixed_narration;
-              markDirty(); renderProject();
-            } }, "Use this fix")) : null));
+              markDirty(); renderScenes(k);
+            } }, "Apply fix")) : null));
       }),
       (fc.claims_to_verify || []).length ? h("div", {}, h("h3", {}, "Claims to double-check yourself"),
         h("ul", {}, fc.claims_to_verify.map(c => h("li", {}, c)))) : null,
@@ -784,8 +867,9 @@ function factcheckPanel(p) {
 
 function metaPanel(d) {
   const counter = h("span", { class: "muted small" }, `${(d.title || "").length}/100`);
-  return h("div", { class: "panel" }, h("div", { class: "field-grid" },
-    h("label", { style: "grid-column:1/-1" }, h("span", {}, "Title ", counter),
+  return h("details", { class: "panel script-disclosure" }, h("summary", {}, "Video details"),
+    h("div", { class: "field-grid metadata-fields" },
+    h("label", { class: "full-field" }, h("span", {}, "Title ", counter),
       h("input", { value: d.title || "", maxlength: 100, style: "width:100%", oninput: e => {
         d.title = e.target.value; counter.textContent = `${d.title.length}/100`; markDirty();
       } })),
@@ -795,7 +879,7 @@ function metaPanel(d) {
       h("input", { value: (d.tags || []).join(", "), style: "width:100%", oninput: e => {
         d.tags = e.target.value.split(",").map(t => t.trim()).filter(Boolean); markDirty();
       } })),
-    h("label", { style: "grid-column:1/-1" }, h("span", {}, "Description"),
+    h("label", { class: "full-field" }, h("span", {}, "Description"),
       h("textarea", { rows: 5, oninput: e => { d.description = e.target.value; markDirty(); } }, d.description || ""))));
 }
 
@@ -808,86 +892,136 @@ function audioState(s) {
   return { state: info.audio.text === s.narration.trim() ? "voiced" : "changed", info };
 }
 function audioChip(state) {
-  return state === "voiced" ? chip("voiced", "ok") : state === "changed" ? chip("changed: will be re-voiced", "warn")
-    : state === "silent" ? chip("silent", "accent") : chip("not voiced yet");
+  if (state === "silent") return chip("Silent pause", "accent");
+  if (state === "voiced") return chip("Voice ready", "ok");
+  if (state === "changed") return chip("Voice out of date", "warn");
+  return chip("Voice needed");
 }
 
-function renderScenes() {
-  const box = document.getElementById("scenes");
-  if (box) box.replaceChildren(...S.draft.scenes.map((s, i) => sceneEditor(s, i)));
+function renderScenes(i, edit = false) {
+  setScriptScene(i);
+  document.getElementById("scenes").replaceChildren(...S.draft.scenes.map(sceneEditor));
+  document.getElementById("scene-navigation").replaceChildren(...sceneNavigation());
+  const findings = document.getElementById("script-factcheck");
+  if (findings.firstElementChild) {
+    const panel = factcheckPanel(S.project);
+    panel.open = findings.firstElementChild.open;
+    findings.replaceChildren(panel);
+  }
   updateTotals();
+  focusScriptScene(i, edit);
 }
 
 function sceneEditor(s, i) {
   const d = S.draft;
   const n = d.scenes.length;
   const { state, info } = audioState(s);
-  const chipBox = h("span", {}, audioChip(state));
+  const badge = h("span", { class: "scene-voice-status" }, audioChip(state));
   const stats = h("span", { class: "muted small" }, sceneStats(s.narration));
-  const move = delta => { const j = i + delta; [d.scenes[i], d.scenes[j]] = [d.scenes[j], d.scenes[i]]; markDirty(); renderScenes(); };
-  const ta = h("textarea", { rows: 3, oninput: e => {
-    s.narration = e.target.value; markDirty();
+  const edit = index => { markDirty(); renderScenes(index); };
+  const move = delta => {
+    const j = i + delta;
+    [d.scenes[i], d.scenes[j]] = [d.scenes[j], d.scenes[i]];
+    edit(j);
+  };
+  const narration = h("textarea", { rows: 3, onfocus: () => setScriptScene(i), oninput: e => {
+    s.narration = e.target.value;
+    markDirty();
     stats.textContent = sceneStats(s.narration);
-    chipBox.replaceChildren(audioChip(audioState(s).state));
+    badge.replaceChildren(audioChip(audioState(s).state));
+    if (playerLabel) playerLabel.textContent = audioState(s).state === "voiced" ? "Recorded narration" : "Previous recording";
+    updateSceneOutline(i, s);
     updateTotals();
   } }, s.narration);
   const split = () => {
-    const pos = ta.selectionStart, before = s.narration.slice(0, pos).trim(), after = s.narration.slice(pos).trim();
-    if (!before || !after) { toast("Click in the text where the new scene should start, then press ✂"); return; }
+    const pos = narration.selectionStart;
+    const before = s.narration.slice(0, pos).trim();
+    const after = s.narration.slice(pos).trim();
+    if (!before || !after) {
+      narration.focus();
+      toast("Place the cursor where the next scene should start.");
+      return;
+    }
     s.narration = before;
     d.scenes.splice(i + 1, 0, { narration: after, visual: { source: s.visual.source, query: s.visual.query }, _orig: null });
-    markDirty(); renderScenes();
+    markDirty();
+    renderScenes(i + 1, true);
+  };
+  const hasMedia = scene => {
+    const saved = S.project.scene_info[scene._orig];
+    return !!(saved?.audio?.url || saved?.asset?.url);
   };
   const join = () => {
     const next = d.scenes[i + 1];
-    if (audioState(next).state !== "new" && !confirm(`Join scene ${i + 2} onto scene ${i + 1}? Scene ${i + 2}'s narration clip and visual move to the project's .trash folder when you save, and the joined scene is narrated again.`)) return;
+    if (hasMedia(next) && !confirm(`Join scene ${i + 2} into scene ${i + 1}? Its saved media moves to the project’s .trash folder when you save.`)) return;
     s.narration = `${s.narration.trim()} ${next.narration.trim()}`.trim();
-    d.scenes.splice(i + 1, 1); markDirty(); renderScenes();
+    d.scenes.splice(i + 1, 1);
+    edit(i);
   };
-  // A silent scene shows its length instead of narration (and can be given narration again)
-  const silentBox = h("div", { class: "visual-row" },
-    h("label", { class: "row" },
-      h("span", { class: "muted small", style: "margin:0" }, "Silent scene, no narration: its visual stays on screen with the music for"),
-      h("input", { type: "number", min: 1, max: 15, step: 0.5, value: s.seconds, style: "width:5rem", "aria-label": "Seconds",
-        oninput: e => { s.seconds = Number(e.target.value) || 3; markDirty(); updateTotals(); } }),
-      h("span", { class: "muted small", style: "margin:0" }, "seconds")),
-    h("button", { class: "small", title: "Write narration for this scene instead", onclick: () => { s.seconds = null; markDirty(); renderScenes(); } },
-      "Add narration"));
-  return h("div", { class: "scene" + (state === "silent" ? " silent" : "") },
-    h("div", { class: "head" },
-      h("span", { class: "num" }, `Scene ${i + 1}`), chipBox, retentionMeter(s),
-      state !== "silent" && info && info.audio.url ? h("audio", { controls: true, preload: "none", src: info.audio.url }) : null,
-      h("div", { class: "tools" },
-        state === "voiced" ? h("button", { class: "small", title: "Generate this clip again with the same text", onclick: () =>
-          startJob("revoice", { scene: i }, `Re-voice scene ${i + 1}?`) }, "Re-voice") : null,
-        h("button", { class: "small", title: "Move up", disabled: i === 0, onclick: () => move(-1) }, "↑"),
-        h("button", { class: "small", title: "Move down", disabled: i === n - 1, onclick: () => move(1) }, "↓"),
-        h("button", { class: "small", title: "Split this scene in two where the text cursor is", onclick: split }, "✂"),
-        h("button", { class: "small", title: "Join the next scene onto this one", disabled: i === n - 1, onclick: join }, "⤓"),
-        h("button", { class: "small", title: "Add a scene below", onclick: () => {
-          d.scenes.splice(i + 1, 0, { narration: "", visual: { source: s.visual.source, query: "" }, _orig: null });
-          markDirty(); renderScenes();
-        } }, "+"),
-        h("button", { class: "small", title: "Add a silent scene below: a short pause with a visual and the music, no narration, " +
-          "to let this scene sink in", onclick: () => {
-          d.scenes.splice(i + 1, 0, { narration: "", seconds: 3, visual: { source: s.visual.source, query: s.visual.query }, _orig: null });
-          markDirty(); renderScenes();
-        } }, "⏸"),
-        h("button", { class: "small danger", title: "Delete scene", disabled: n === 1, onclick: () => {
-          if (state !== "new" && !confirm(`Delete scene ${i + 1}? Its narration clip and visual move to the project's .trash folder when you save.`)) return;
-          d.scenes.splice(i, 1); markDirty(); renderScenes();
-        } }, "✕"))),
-    state === "silent" ? silentBox : [ta, h("div", { class: "visual-row" }, stats)],
-    h("div", { class: "visual-row" },
-      h("input", { value: (s.callout && s.callout.text) || "", maxlength: 32, placeholder: "On-screen text (optional), e.g. 4 cm a year",
-        oninput: e => { s.callout = Object.assign({ anchor: "" }, s.callout, { text: e.target.value }); markDirty(); } }),
-      h("input", { value: (s.callout && s.callout.anchor) || "", maxlength: 40, placeholder: "…appears at the word", style: "flex:0 1 180px",
-        oninput: e => { s.callout = Object.assign({ text: "" }, s.callout, { anchor: e.target.value }); markDirty(); } })),
-    h("div", { class: "visual-row" },
-      h("select", { onchange: e => { s.visual.source = e.target.value; markDirty(); } },
-        Object.entries(SOURCES).map(([k, label]) => h("option", { value: k, selected: s.visual.source === k ? true : null }, label))),
-      h("input", { value: s.visual.query, placeholder: "Visual search words, e.g. aurora night sky", maxlength: 100,
-        oninput: e => { s.visual.query = e.target.value; markDirty(); } })));
+  const remove = () => {
+    if (hasMedia(s) && !confirm(`Delete scene ${i + 1}? Its saved media moves to the project’s .trash folder when you save.`)) return;
+    d.scenes.splice(i, 1);
+    edit(Math.min(i, n - 2));
+  };
+  const actions = editorActions("Scene actions",
+      h("button", { disabled: i === 0, onclick: () => move(-1) }, "Move up"),
+      h("button", { disabled: i === n - 1, onclick: () => move(1) }, "Move down"),
+      state !== "silent" ? h("button", { onclick: split }, "Split at cursor") : null,
+      h("button", { disabled: i === n - 1, onclick: join }, "Join with next"),
+      h("button", { onclick: () => addScriptScene(i) }, "Add scene below"),
+      h("button", { onclick: () => addScriptScene(i, true) }, "Add silent pause below"),
+      state === "voiced" ? h("button", { disabled: !!S.project.job, onclick: () => startJob("revoice", { scene: i }, `Re-voice scene ${i + 1}?`) }, "Regenerate voice") : null,
+      h("button", { class: "danger", disabled: n === 1, onclick: remove }, "Delete scene"));
+  const player = state !== "silent" && info?.audio?.url;
+  const playerLabel = player ? h("span", { class: "muted small" }, state === "voiced" ? "Recorded narration" : "Previous recording") : null;
+  const pause = state === "silent" ? h("div", { class: "row scene-pause" },
+    h("label", {}, h("span", {}, "Pause length (seconds)"),
+      h("input", { type: "number", min: 1, max: 15, step: 0.5, value: s.seconds,
+        oninput: e => { s.seconds = Number(e.target.value) || 3; markDirty(); updateSceneOutline(i, s); updateTotals(); } })),
+    h("button", { onclick: () => { s.seconds = null; markDirty(); renderScenes(i, true); } }, "Add narration")) : null;
+  return h("article", { class: "scene script-scene", id: `script-scene-${i + 1}`, tabindex: "-1",
+    "aria-labelledby": `script-scene-title-${i + 1}`, onfocusin: () => setScriptScene(i) },
+    h("header", { class: "scene-header" },
+      h("div", { class: "row scene-title" },
+        h("h3", { id: `script-scene-title-${i + 1}` }, `Scene ${i + 1}`), badge, retentionMeter(s)), actions),
+    pause || h("label", { class: "scene-narration" }, h("span", {}, "Narration"), narration),
+    state !== "silent" ? h("div", { class: "row scene-recording" }, stats,
+      player ? h("div", { class: "row scene-audio" }, playerLabel,
+        media("audio", { src: player, controls: true, preload: "none", "aria-label": `Scene ${i + 1} narration` })) : null) : null,
+    sceneScriptDetails(s));
+}
+
+function sceneScriptDetails(s) {
+  const state = s._editor ||= {};
+  const summary = h("span", { class: "muted small scene-brief" });
+  const updateBrief = () => {
+    summary.textContent = [SOURCES[s.visual.source], s.visual.query.trim(), s.callout?.text].filter(Boolean).join(" · ");
+  };
+  updateBrief();
+  const edit = (key, value) => {
+    s.callout = Object.assign({ text: "", anchor: "" }, s.callout, { [key]: value });
+    markDirty(); updateBrief();
+  };
+  return h("details", { class: "scene-details", open: state.scriptDetails ?? !s.visual.query.trim(),
+    ontoggle: e => { if (e.currentTarget.isConnected) state.scriptDetails = e.currentTarget.open; } },
+    h("summary", {}, h("strong", {}, "Visual search and on-screen text"), summary),
+    h("div", { class: "editor-fields" },
+      visualSearchFields(s, updateBrief),
+      h("label", {}, h("span", {}, "On-screen text"),
+        h("input", { value: s.callout?.text || "", maxlength: 32, placeholder: "e.g. 4 cm a year", oninput: e => edit("text", e.target.value) })),
+      h("label", {}, h("span", {}, "Cue word"),
+        h("input", { value: s.callout?.anchor || "", maxlength: 40, placeholder: "Word that triggers the text", oninput: e => edit("anchor", e.target.value) }))));
+}
+
+function visualSearchFields(s, onEdit) {
+  const edit = (key, value) => { s.visual[key] = value; markDirty(); onEdit?.(key); };
+  return [
+    h("label", {}, h("span", {}, "Search source"),
+      h("select", { onchange: e => edit("source", e.target.value) },
+        Object.entries(SOURCES).map(([key, label]) => h("option", { value: key, selected: s.visual.source === key }, label)))),
+    h("label", {}, h("span", {}, "Search terms"),
+      h("input", { value: s.visual.query, maxlength: 100, placeholder: "e.g. aurora night sky", oninput: e => edit("query", e.target.value) })),
+  ];
 }
 
 // ---------------------------------------------------------------- visuals tab
@@ -1032,168 +1166,172 @@ const SHOT_GROUPS = { missing: "Missing", fallback: "Fallback", auto: "Automatic
   you: "Your choice", upload: "Your choice", chart: "Your choice", ai: "AI-generated", unknown: "Not recorded" };
 const shotGroup = a => !a || !a.url ? "Missing" : SHOT_GROUPS[a.chosen] || SHOT_GROUPS.unknown;
 
-// The group of every shot a scene shows: its main visual, then the extra shots a long scene wants
-function sceneGroups(info) {
-  if (!info) return ["Missing"];
-  const a = info.asset;
-  return [shotGroup(a), ...Array.from({ length: Math.max(0, (info.shots_wanted || 1) - 1) },
-    (_, k) => shotGroup(a && (a.shots || [])[k]))];
-}
-
-// One line on where a visual came from: provider · licence · how it was chosen
-function provenanceLine(a) {
-  if (!a || !a.url) return null;
-  const how = CHOSEN[a.chosen] || "choice not recorded";
-  const where = a.chosen === "fallback" && a.query ? ` (searched ${SOURCES[a.source] || a.source} for “${a.query}”)` : "";
-  return h("div", { class: "muted small" }, [a.provider || SOURCES[a.source] || a.source, a.license || "licence not recorded",
-    how + where].filter(Boolean).join(" · "));
+// The draft's requested shots include empty slots and carry saved timing when the requested count still matches.
+function sceneShots(s, p) {
+  const info = p.scene_info[s._orig];
+  const asset = info?.asset;
+  const auto = info?.shots_auto || 1;
+  const saved = p.script.scenes[s._orig]?.shots || null;
+  const plan = info && (s.shots || null) === saved ? info.shot_plan || [] : [];
+  let filled = 0;
+  const slots = Array.from({ length: s.shots || auto }, (_, i) => {
+    const assetAt = i === 0 ? asset : asset?.shots?.[i - 1];
+    const visual = assetAt?.url ? assetAt : null;
+    return { visual, timing: visual ? plan[filled++] : null };
+  });
+  return { slots, auto, filled };
 }
 
 function visualsTab(p) {
   const d = S.draft;
-  if (!d) return h("p", { class: "muted" }, "No script yet.");
-  const providers = (S.status && S.status.stock_providers) || [];
-  const missing = p.scenes - p.visuals_ready;
-  const groups = d.scenes.map(s => sceneGroups(s._orig != null ? p.scene_info[s._orig] : null));
-  const counts = {};
-  groups.flat().forEach(g => { counts[g] = (counts[g] || 0) + 1; });
-  const filter = counts[S.visualFilter] ? S.visualFilter : null;
-  const pick = g => { S.visualFilter = filter === g ? null : g; renderProject(); };
+  if (!d) return h("p", { class: "muted" }, "Prepare a script to begin.");
+  const scenes = d.scenes.map((s, i) => ({ s, i, ...sceneShots(s, p) }));
+  const counts = new Map();
+  const canFetch = scenes.some(({ s, slots }) => !slots[0].visual ||
+    (s.visual.source !== "ai" && slots.some(({ visual }) => !visual)));
+  for (const scene of scenes) {
+    for (const { visual } of scene.slots) {
+      const group = shotGroup(visual);
+      counts.set(group, (counts.get(group) || 0) + 1);
+    }
+  }
+  const filter = counts.has(S.visualFilter) ? S.visualFilter : null;
+  const shown = scenes.filter(({ slots }) => !filter || slots.some(({ visual }) => shotGroup(visual) === filter));
+  const filterButton = (title, group) => h("button", {
+    class: "small" + (filter === group ? " active" : ""), "aria-pressed": String(filter === group),
+    onclick: () => {
+      if (filter === group) return;
+      S.visualFilter = group;
+      renderProject();
+      document.querySelector('.visual-filters [aria-pressed="true"]')?.focus({ preventScroll: true });
+    },
+  }, title);
   const order = ["Missing", "Fallback", "Automatic", "Claude's pick", "Your choice", "AI-generated", "Not recorded"];
-  const shown = d.scenes.map((s, i) => [s, i]).filter((_, i) => !filter || groups[i].includes(filter));
-  return h("div", {},
-    h("div", { class: "panel stack" },
-      h("div", { class: "row between" },
-        h("div", {}, h("h2", {}, "Scene visuals"),
-          h("div", { class: "muted small" }, `${p.visuals_ready} of ${p.scenes} scenes have a visual. `,
-            providers.length ? `Stock footage from ${providers.join(" and ")}.` : "Search public image libraries or upload your own media.")),
-        missing ? h("button", { class: "primary", disabled: active(p.job), title: "Your own picks are kept", onclick: fetchVisuals },
-          `Fetch ${missing} missing ${missing === 1 ? "visual" : "visuals"}`) : null),
-      h("div", { class: "row filters", role: "group", "aria-label": "Show scenes with shots that are" },
-        h("span", { class: "muted small" }, "Shots:"),
-        order.filter(g => counts[g]).map(g => h("button", { class: "small" + (filter === g ? " active" : ""),
-          "aria-pressed": String(filter === g), onclick: () => pick(g) }, `${g} ${counts[g]}`)),
-        filter ? h("button", { class: "small", onclick: () => pick(filter) }, "Show all") : null)),
-    S.dirty ? h("div", { class: "panel callout warn" }, "You have unsaved changes. Saving happens automatically when you search for or upload a visual.") : null,
-    h("div", { class: "vgrid" }, shown.map(([s, i]) => visualCard(s, i))));
+  const total = scenes.reduce((sum, scene) => sum + scene.slots.length, 0);
+  return h("section", { class: "visual-workspace", "aria-labelledby": "visual-title" },
+    h("div", { class: "panel stack visual-overview" },
+      h("div", { class: "workspace-toolbar" },
+        h("div", {}, h("h2", { id: "visual-title" }, "Scene visuals"),
+          h("p", { class: "muted small" }, `${total - (counts.get("Missing") || 0)} of ${total} shots ready`)),
+        canFetch ? h("button", { class: "primary", disabled: active(p.job), title: "Your own picks are kept", onclick: fetchVisuals },
+          "Fetch missing visuals") : null),
+      h("div", { class: "row filters visual-filters", role: "group", "aria-label": "Filter scenes by shot status" },
+        filterButton("All scenes", null), order.filter(g => counts.has(g)).map(g => filterButton(`${g} ${counts.get(g)}`, g))),
+      filter ? h("p", { class: "muted small", role: "status" }, `Showing ${shown.length} of ${scenes.length} scenes`) : null),
+    S.dirty ? h("div", { class: "panel callout warn small" }, "Visual searches and uploads save your draft first.") : null,
+    h("div", { class: "vgrid" }, shown.map(visualCard)));
 }
 
-// Which of a scene's visuals its card shows large (1 = the main visual), kept while the page is open
-const SELECTED_SHOT = new Map();
-
-// A scene's card on the Visuals tab: the selected visual large, a strip of all the visuals the scene shows (when it
-// shows more than one; click one to select it), and the actions for the selected one: choose another, upload your
-// own, animate a picture (the main visual also: next result, use for the thumbnail). Then the scene's own settings.
-function visualCard(s, i) {
+function visualCard({ s, i, slots, auto, filled }) {
   const d = S.draft;
-  const info = s._orig != null ? S.project.scene_info[s._orig] : null;
-  const a = info && info.asset;
+  const state = s._editor ||= {};
   const isThumb = d._thumbScene === s;
-  // The scene's own number of visuals (draft, so a change shows at once), else Automatic: as many as fill the scene
-  const auto = info ? info.shots_auto || 1 : 1;
-  const wanted = s.shots || auto;
-  const missingShot = s.visual.source === "ai" ? "pick or generate one" : "fetched at render";
-  // How long each visual it has is on screen, as last saved (shown only while the draft asks for the same number)
-  const savedShots = info ? (S.project.script.scenes[s._orig] || {}).shots || null : undefined;
-  const plan = info && (s.shots || null) === savedShots ? info.shot_plan || [] : [];
-  const slots = Array.from({ length: Math.max(wanted, 1) }, (_, k) => {
-    const v = k === 0 ? a : a && (a.shots || [])[k - 1];
-    return { n: k + 1, v: v && v.url ? v : null };
-  });
-  let shown = 0;   // (the visuals that are there, in order: their place in the plan)
-  slots.forEach(sl => { sl.plan = sl.v ? plan[shown++] : null; });
-  const key = `${S.slug}:${s._orig != null ? s._orig : "new"}`;
-  const sel = Math.min(SELECTED_SHOT.get(key) || 1, slots.length);
-  const cur = slots[sel - 1];
-  const v = cur.v;
-  const what = sel > 1 ? `shot ${sel} of scene ${i + 1}` : `scene ${i + 1}`;
-  const onScreen = p => p ? chip(`${p.seconds} s on screen${p.loops ? " · loops" : ""}`, p.loops ? "warn" : "") : null;
+  const busy = active(S.project.job) || active(S.job);
+  const main = slots[0].visual;
+  const slug = S.slug;
+  let selected = Math.min(state.shot || 1, slots.length);
+  const preview = h("div", { class: "visual-preview" });
+  const shotInfo = h("div", { class: "visual-shot-info" });
+  const number = n => n === 1 ? "Main visual" : `Shot ${n}`;
 
-  const file = h("input", { type: "file", accept: "image/*,video/*", hidden: true, onchange: async e => {
-    const f = e.target.files[0];
-    if (!f) return;
+  const strip = slots.length > 1 ? h("div", { class: "visual-strip", role: "group", "aria-label": `Shots for scene ${i + 1}` },
+    slots.map(({ visual, timing }, k) => h("button", {
+      type: "button", class: "visual-thumb" + (visual ? "" : " empty"),
+      "aria-label": `${number(k + 1)}${visual ? timing?.loops ? ", looping clip" : "" : ", missing"}`,
+      "aria-pressed": String(selected === k + 1),
+      onclick: () => {
+        if (selected === k + 1) return;
+        state.shot = selected = k + 1;
+        Array.from(strip.children).forEach((el, j) => el.setAttribute("aria-pressed", String(selected === j + 1)));
+        renderShot();
+      },
+    },
+    h("span", { class: "visual-thumb-media" }, visual ? (visual.kind === "video"
+      ? h("video", { src: visual.url, muted: true, playsinline: true, preload: "metadata", "aria-hidden": "true" })
+      : h("img", { src: visual.url, alt: "", loading: "lazy" })) : "+"),
+    h("span", {}, k === 0 ? "Main" : `Shot ${k + 1}`)))) : null;
+
+  async function upload(e, shot) {
+    const file = e.target.files[0];
+    if (!file) return;
     const credit = prompt("Credit line for the video description (leave empty if none is needed):", "");
+    e.target.value = "";
     if (credit === null) return;
     try {
       if (S.dirty && !(await saveDraft())) return;
-      const fd = new FormData();
-      fd.append("file", f); fd.append("credit", credit); fd.append("shot", String(sel));
+      if (S.view !== "project" || S.slug !== slug) return;
+      const form = new FormData();
+      form.append("file", file);
+      form.append("credit", credit);
+      form.append("shot", String(shot));
       toast("Uploading…");
-      S.project = await api("POST", `/api/projects/${encodeURIComponent(S.slug)}/scenes/${i}/visual`, fd, true);
-      makeDraft(); renderProject(); toast(`${what[0].toUpperCase()}${what.slice(1)} now uses your file`);
+      const result = await api("POST", `/api/projects/${encodeURIComponent(slug)}/scenes/${i}/visual`, form, true);
+      if (S.view !== "project" || S.slug !== slug) return;
+      S.project = result;
+      makeDraft();
+      renderProject();
+      toast(`Uploaded your file for scene ${i + 1}, ${number(shot).toLowerCase()}.`);
     } catch (err) { toast(err.message, true); }
-  } });
+  }
 
-  // The selected visual, large
-  const label = slots.length > 1 ? h("span", { class: "slot" }, sel === 1 ? `Main visual (1 of ${slots.length})` : `Shot ${sel} of ${slots.length}`) : null;
-  let view;
-  if (!v) view = h("div", { class: "media" }, sel === 1 ? "No visual yet" : `Shot ${sel}: ${missingShot}`, label);
-  else if (v.kind === "video") view = h("div", { class: "media" }, media("video", { src: v.url, muted: true, loop: true, controls: true, playsinline: true, preload: "metadata" }), label);
-  else view = h("div", { class: "media" }, media("img", { src: v.url, alt: "", loading: "lazy" }), label);
+  function renderShot(updatePreview = true) {
+    const shot = selected;
+    const { visual: v, timing } = slots[shot - 1];
+    const blocked = shot > 1 && !main;
+    const file = h("input", { type: "file", accept: "image/*,video/*", hidden: true, onchange: e => upload(e, shot) });
+    const actions = h("div", { class: "row visual-actions" },
+      h("button", { class: "primary", disabled: busy, onclick: () => openPicker(i, shot) }, v ? "Replace visual" : "Choose visual"),
+      h("button", { disabled: busy, onclick: () => file.click() }, "Upload file"),
+      v?.kind === "video" ? h("button", { disabled: busy, onclick: () => trimClip(i, shot, v) }, "Trim clip") : null,
+      canAnimate(v) ? h("button", { disabled: busy, onclick: () => animateScene(i, shot) }, "Animate image") : null,
+      file);
+    if (updatePreview) {
+      preview.classList.toggle("empty", !v);
+      preview.replaceChildren(v ? (v.kind === "video"
+        ? media("video", { src: v.url, controls: true, muted: true, loop: true, playsinline: true, preload: "metadata", "aria-label": "Selected clip" })
+        : media("img", { src: v.url, alt: v.query || "Selected visual", loading: "lazy" }))
+        : h("div", {},
+          h("strong", {}, shot === 1 ? "Add a visual" : `Add shot ${shot}`),
+          blocked ? h("p", { class: "muted small" }, "Choose the main visual first.") : actions));
+    }
+    const aiSearch = s.visual.source === "ai" && aiActive();
+    const credits = v ? [v.provider || SOURCES[v.source] || v.source, v.license || "Licence unknown",
+      CHOSEN[v.chosen] || "Choice unknown"].filter(Boolean) : [];
+    shotInfo.replaceChildren(...[
+      h("div", { class: "row shot-heading" }, h("strong", {}, number(shot)),
+        v ? chip(v.kind === "video" ? "Clip" : "Image") : chip("Missing", "warn"),
+        timing ? chip(`${timing.seconds} s${timing.loops ? " · loops" : ""}`, timing.loops ? "warn" : "") : null,
+        v && (v.start != null || v.end != null) ? chip(`Trimmed · ${Number(v.start ?? 0).toFixed(1)}–${Number(v.end ?? v.length ?? 0).toFixed(1)} s`, "accent") : null),
+      v ? h("div", { class: "shot-credits muted small" }, credits.join(" · "),
+        v.credit ? h("p", {}, v.credit) : null,
+        v.chosen === "fallback" && v.query ? h("p", {}, `Matched “${v.query}” in ${SOURCES[v.source] || v.source}.`) : null) : null,
+      v ? actions : null,
+      shot === 1 ? h("div", { class: "row visual-secondary" },
+        h("button", { class: "small", disabled: busy, title: "Use the scene’s search terms", onclick: () =>
+          startJob("find_visual", { scene: i }, aiSearch ? `Generate a new AI image for scene ${i + 1}?` : null) },
+          aiSearch ? "Generate image" : v ? "Next result" : "Find for me"),
+        main && !isThumb ? h("button", { class: "small", onclick: () => { d._thumbScene = s; markDirty(); renderProject(); } }, "Use as thumbnail") : null) : null,
+    ].filter(Boolean));
+  }
+  renderShot();
 
-  // Every visual the scene shows, small; the selected one is outlined
-  const strip = slots.length > 1 ? h("div", { class: "strip", role: "group", "aria-label": `Visuals of scene ${i + 1}` },
-    slots.map(sl => h("button", {
-      type: "button", class: "thumb" + (sl.n === sel ? " sel" : "") + (sl.v ? "" : " empty"),
-      "aria-pressed": sl.n === sel ? "true" : "false",
-      "aria-label": `${sl.n === 1 ? "Main visual" : `Shot ${sl.n}`}${sl.v ? "" : " (empty)"}`,
-      title: sl.v ? [sl.n === 1 ? "Main visual" : `Shot ${sl.n}`, sl.v.kind === "video" ? "clip" : "picture",
-        sl.plan ? `${sl.plan.seconds} s on screen${sl.plan.loops ? ", loops" : ""}` : "", sl.v.credit].filter(Boolean).join(" · ")
-        : `Shot ${sl.n}: ${missingShot}`,
-      onclick: () => { SELECTED_SHOT.set(key, sl.n); card.replaceWith(visualCard(s, i)); },
-    },
-    sl.v ? (sl.v.kind === "video" ? h("video", { src: sl.v.url, muted: true, preload: "metadata" }) : h("img", { src: sl.v.url, alt: "", loading: "lazy" })) : "+",
-    h("span", { class: "n" }, String(sl.n)),
-    sl.plan && sl.plan.loops ? h("span", { class: "flag" }, "loops") : null))) : null;
-
-  // What the selected visual is, and what can be done with it
-  const findLabel = s.visual.source === "ai" && aiActive() ? "New AI image" : a ? "Next result" : "Find visual";
-  const slotBar = h("div", { class: "stack slotbar" },
-    h("div", { class: "row" },
-      h("strong", { class: "small" }, slots.length > 1 ? (sel === 1 ? "Main visual" : `Shot ${sel}`) : "Visual"),
-      v ? chip(v.source === "custom" ? "your file" : v.source === "ai" ? `AI ${v.kind}` : v.kind === "video" ? "clip" : "picture",
-        v.source === "ai" ? "warn" : "") : chip("empty"),
-      onScreen(cur.plan && (slots.length > 1 || cur.plan.loops) ? cur.plan : null),   // (one visual: shown only if it loops)
-      v && (v.start || v.end) ? chip(`uses ${Number(v.start || 0).toFixed(1)} to ${Number(v.end || v.length || 0).toFixed(1)} s of ` +
-        `${Number(v.length || 0).toFixed(1)} s`, "accent") : null),
-    v && v.credit ? h("div", { class: "muted small" }, v.credit) : null,
-    provenanceLine(v),
-    h("div", { class: "row" },
-      h("button", { class: "small primary", title: "Browse search results (or AI visuals) with previews and pick one for this place",
-        onclick: () => openPicker(i, sel) }, v ? "Choose another…" : "Choose…"),
-      sel === 1 ? h("button", { class: "small", title: "Search with the scene's words and swap in the next result you have not skipped",
-        onclick: () => s.visual.source === "ai" && aiActive()
-          ? startJob("find_visual", { scene: i }, `Generate a new AI image for scene ${i + 1}?`)
-          : startJob("find_visual", { scene: i }) }, findLabel) : null,
-      h("button", { class: "small", disabled: sel > 1 && !a, title: sel > 1 && !a ? "The scene needs its main visual first" : "Use an image or video file of yours here",
-        onclick: () => file.click() }, "Upload my own"), file,
-      canAnimate(v) ? h("button", { class: "small", title: "Make a 5-second AI clip from this picture, in its place",
-        onclick: () => animateScene(i, sel) }, "Animate…") : null,
-      v && v.kind === "video" ? h("button", { class: "small", title: "Use only part of this clip: where it starts and ends",
-        onclick: () => trimClip(i, sel, v) }, "Trim…") : null,
-      sel === 1 && a ? h("button", { class: "small", disabled: isThumb, onclick: () => {
-        d._thumbScene = s; markDirty(); renderProject();
-      } }, "Use for thumbnail") : null));
-
-  const card = h("div", { class: "vcard" }, view, strip,
-    h("div", { class: "body" },
-      h("div", { class: "row between" }, h("strong", {}, `Scene ${i + 1}`),
-        h("span", {}, slots.length > 1 ? h("span", { class: "muted small" }, `${slots.filter(sl => sl.v).length} of ${slots.length} visuals `) : null,
-          isThumb ? chip("thumbnail", "accent") : null)),
-      isSilent(s) ? h("div", { class: "narr muted" }, `Silent scene · ${s.seconds} s, no narration`) : h("div", { class: "narr" }, s.narration),
-      slotBar,
-      h("div", { class: "row" },
-        h("select", { title: "Where this scene's visuals are searched", onchange: e => { s.visual.source = e.target.value; markDirty(); } },
-          Object.entries(SOURCES).map(([k, label]) => h("option", { value: k, selected: s.visual.source === k ? true : null }, label))),
-        h("input", { class: "grow", value: s.visual.query, maxlength: 100, "aria-label": "Search words",
-          oninput: e => { s.visual.query = e.target.value; markDirty(); } })),
+  return h("article", { class: "vcard", "aria-labelledby": `visual-scene-title-${i + 1}` },
+    h("header", { class: "visual-card-header" },
+      h("div", { class: "row between" }, h("h3", { id: `visual-scene-title-${i + 1}` }, `Scene ${i + 1}`),
+        h("div", { class: "row visual-badges" }, isThumb ? chip("Thumbnail", "accent") : null,
+          chip(`${filled} / ${slots.length} ready`, filled === slots.length ? "ok" : "warn"))),
+      h("p", { class: "visual-narration muted small", title: s.narration }, isSilent(s) ? `Silent pause · ${s.seconds} s` : s.narration)),
+    preview, strip, shotInfo,
+    h("details", { class: "visual-card-settings", open: state.visualSettings,
+      ontoggle: e => { if (e.currentTarget.isConnected) state.visualSettings = e.currentTarget.open; } },
+      h("summary", {}, "Scene settings"),
+      h("div", { class: "editor-fields" }, visualSearchFields(s, key => { if (key === "source") renderShot(false); })),
       sceneEditRow(s, auto, i),
-      h("div", { class: "row" },
-        s.chart ? chip(`chart: ${s.chart.title || "untitled"}`, a && a.source === "chart" ? "ok" : "accent") : null,
+      h("div", { class: "row chart-actions" },
+        s.chart ? chip(s.chart.title || "Bar chart", main?.source === "chart" ? "ok" : "accent") : null,
         h("button", { class: "small", onclick: () => openChartEditor(s) }, s.chart ? "Edit chart" : "Make a chart"),
-        s.chart ? h("button", { class: "small", onclick: () => startJob("use_chart", { scene: i }) },
-          a && a.source === "chart" ? "Redraw chart" : "Use chart as visual") : null)));
-  return card;
+        s.chart ? h("button", { class: "small", disabled: busy, onclick: () => startJob("use_chart", { scene: i }) },
+          main?.source === "chart" ? "Redraw chart" : "Use chart as visual") : null)));
 }
 
 // How a scene is put together, saved with the script: how many visuals it shows (each gets an equal share, but a
@@ -1207,9 +1345,9 @@ function sceneEditRow(s, auto, i) {
   const settings = st.settings || {};
   const tracks = (st.music_files || []).map(trackName);
   const defaultName = (transitions.find(([k]) => k === settings.TRANSITION) || [null, "Cross-fade"])[1];
-  const label = (text, control) => h("label", { class: "row", style: "gap:.35rem" }, h("span", { class: "muted small" }, text), control);
-  return h("div", { class: "row" },
-    label("Visuals", h("select", { title: "How many different visuals this scene shows, one after another. Automatic: as many as fill the scene, so no clip loops",
+  const label = (text, control) => h("label", {}, h("span", {}, text), control);
+  return h("div", { class: "editor-fields" },
+    label("Shot count", h("select", { title: "How many different visuals this scene shows, one after another. Automatic: as many as fill the scene, so no clip loops",
       onchange: e => { s.shots = Number(e.target.value) || null; markDirty(); renderProject(); } },
       h("option", { value: "", selected: s.shots ? null : true }, `Automatic (${auto})`),
       Array.from({ length: max }, (_, k) => h("option", { value: k + 1, selected: s.shots === k + 1 ? true : null }, String(k + 1))))),
@@ -1444,7 +1582,7 @@ async function openPicker(i, shot) {
   document.body.append(overlay);
   document.addEventListener("keydown", onKey);
   showAi();
-  q.focus();
+  (src.value === "ai" ? aiOn ? aiPrompt : src : q).focus();
   search(1);
 }
 

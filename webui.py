@@ -167,7 +167,7 @@ _history_lock = threading.Lock()
 # action -> (the stage the creator sees, the tab where it is fixed)
 STAGES = {
     "create": ("Script", "script"), "rewrite": ("Script", "script"), "factcheck": ("Fact-check", "script"),
-    "extras": ("On-screen text", "script"), "voiceover": ("Voiceover", "script"), "revoice": ("Voiceover", "script"),
+    "extras": ("On-screen text", "script"), "direction": ("Script", "script"), "voiceover": ("Voiceover", "script"), "revoice": ("Voiceover", "script"),
     "visuals": ("Visuals", "visuals"), "find_visual": ("Visuals", "visuals"), "pick_visual": ("Visuals", "visuals"),
     "generate_visual": ("Visuals", "visuals"), "use_chart": ("Visuals", "visuals"), "write_prompt": ("Visuals", "visuals"),
     "animate_visual": ("Visuals", "visuals"),
@@ -592,13 +592,16 @@ def clean_script(new: dict, old: dict, origin: list | None = None) -> dict:
                     or not pl.SILENT_MIN <= seconds <= pl.SILENT_MAX:
                 raise ValueError(f"Scene {k}: a silent scene lasts {pl.SILENT_MIN:g} to {pl.SILENT_MAX:g} seconds")
             scene["seconds"] = round(float(seconds), 1)
-        prompt = visual.get("prompt")   # the AI image prompt (written by Claude); absent = keep the saved one
-        if prompt is None:
-            o = origin[k - 1] if isinstance(origin, list) and k - 1 < len(origin) else (k - 1 if origin is None else None)
-            if isinstance(o, int) and not isinstance(o, bool) and 0 <= o < len(old.get("scenes") or []):
-                prompt = (old["scenes"][o].get("visual") or {}).get("prompt")
+        o = origin[k - 1] if isinstance(origin, list) and k - 1 < len(origin) else (k - 1 if origin is None else None)
+        saved = old["scenes"][o].get("visual") or {} if isinstance(o, int) and not isinstance(o, bool) \
+            and 0 <= o < len(old.get("scenes") or []) else {}
+        # The AI image prompt and the picture motion (written by Claude): absent = keep the saved ones
+        prompt = visual.get("prompt") if visual.get("prompt") is not None else saved.get("prompt")
         if prompt:
             scene["visual"]["prompt"] = text(prompt, f"Scene {k} AI image prompt", 1500)
+        motion = visual.get("motion") if visual.get("motion") is not None else saved.get("motion")
+        if motion:
+            scene["visual"]["motion"] = text(motion, f"Scene {k} picture motion", 300)
         callout, chart = pl.clean_callout(s.get("callout")), pl.clean_chart(s.get("chart"))
         if callout:
             scene["callout"] = callout
@@ -735,6 +738,7 @@ def job_create(slug: str, topic: str, minutes: float) -> None:
     channel = pl.project_channel(p)
     pl.log(f"Writing script: {topic} (channel: {channel['name']})")
     script = pl.write_script(topic, minutes, pl.previous_titles(p, channel_id=channel["id"]), channel=channel)
+    pl.add_direction(script)   # (transitions and picture motion, when CLAUDE_DIRECTION is on)
     pl.save_json(p / "script.json", script)
     run_factcheck(p, script)
 
@@ -746,6 +750,8 @@ def job_create_manual(slug: str, title: str, suggest: bool, factcheck: bool) -> 
     words, chars = pl.narration_stats(script)
     pl.log(f"Your script: {len(script['scenes'])} scenes, {words} words, {chars} characters (about "
            f"{words / pl.WORDS_PER_MINUTE:.1f} min)")
+    if suggest:   # (Claude helps with this script: it also suggests transitions and picture motion)
+        pl.add_direction(script)
     pl.save_json(p / "script.json", script)
     if factcheck:
         run_factcheck(p, script)
@@ -771,6 +777,7 @@ def job_rewrite(slug: str, minutes: float) -> None:
                       "assets.json", "rejected_assets.json", "segments", "timeline.json", "video_only.mp4",
                       "narration.wav", "final.mp4", "thumbnail.jpg", "thumb_frame.jpg", "captions.srt",
                       ".approved", "preview_mix.mp3", "short", pl.RENDER_RECORD])
+    pl.add_direction(script)
     pl.save_json(p / "script.json", script)
     run_factcheck(p, script)
 
@@ -889,6 +896,15 @@ def job_extras(slug: str) -> None:
     pl.save_json(p / "script.json", script)
     pl.log(f"Suggested {added['callouts']} on-screen text(s) and {added['charts']} chart(s); "
            "scenes that already had them were left alone")
+
+
+def job_direction(slug: str) -> None:
+    p = pl.PROJECTS_DIR / slug
+    script = need_script(p)
+    added = pl.suggest_direction(script)
+    pl.save_json(p / "script.json", script)
+    pl.log(f"Claude suggested {added['transitions']} transition(s) and how {added['motions']} picture(s) could move "
+           "when animated; scenes that already had them were left alone")
 
 
 def job_write_prompt(slug: str, scene: int) -> None:
@@ -1203,12 +1219,14 @@ ACTIONS = {
     "chapters": ("Suggest chapters", job_chapters),
     "translate": ("Translate the captions", job_translate),
     "extras": ("Suggest on-screen text and charts", job_extras),
+    "direction": ("Suggest transitions and picture motion", job_direction),
 }
 # What each action needs set up before it is queued (checked by setup_problems)
 NEEDS = {
     "voiceover": ("elevenlabs", "ffmpeg"), "revoice": ("elevenlabs", "ffmpeg"), "build": ("elevenlabs", "ffmpeg"),
     "render": ("ffmpeg",), "short": ("ffmpeg",), "preview": ("ffmpeg",), "thumbnail": ("ffmpeg",),
     "create": ("claude",), "factcheck": ("claude",), "rewrite": ("claude",), "extras": ("claude",),
+    "direction": ("claude",),
     "chapters": ("claude",), "translate": ("claude",), "dub": ("claude",), "write_prompt": ("claude",),
     "upload": ("youtube",), "upload_short": ("youtube",),
 }
@@ -1253,7 +1271,7 @@ def setup_problems(p: Path, action: str) -> list[str]:
 # Rough Claude costs in USD per call, used until calls of that kind are recorded with the model now set; then
 # the average of the latest recorded ones is used (costs.json, see videogen/costs.py)
 CLAUDE_COST = {"write": 0.03, "plan": 0.01, "research": 0.03, "search": 0.01, "factcheck": 0.01, "pick": 0.01,
-               "chapters": 0.01, "extras": 0.01, "translate": 0.01, "prompts": 0.01}
+               "chapters": 0.01, "extras": 0.01, "translate": 0.01, "prompts": 0.01, "direction": 0.01}
 
 
 def claude_cost(task: str, recorded: list[dict], searches: int = 0) -> float:
@@ -1363,10 +1381,14 @@ def estimate_costs(p: Path, script: dict, action: str, data: dict) -> list[dict]
     elif action in ("factcheck", "rewrite"):
         if action == "rewrite":
             items.append(_cost("Claude", "write a new script", claude_cost("write", recorded)))
+            if pl.CLAUDE_DIRECTION:
+                items.append(_cost("Claude", "suggest transitions and picture motion", claude_cost("direction", recorded)))
         searches = pl.FACTCHECK_SEARCHES
         items.append(_cost("Claude", f"fact-check the script with up to {_count(searches, 'web search', 'web searches')}"
                            if searches else "fact-check the script",
                            claude_cost("research", recorded, searches) + claude_cost("factcheck", recorded)))
+    elif action == "direction":
+        items.append(_cost("Claude", "suggest transitions and picture motion", claude_cost("direction", recorded)))
     elif action in ("extras", "chapters"):
         items.append(_cost("Claude", "suggest on-screen text and charts" if action == "extras" else "suggest chapters",
                            claude_cost(action, recorded)))
@@ -1873,6 +1895,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "VISUAL_PROVIDERS": "providers", "ALLOW_SHARE_ALIKE": "bool", "AUTO_PICK": "choice",
     "AI_VISUALS": "choice", "AI_IMAGE_MODEL": "text", "AI_VIDEO_MODEL": "text", "AI_IMAGE_COST": "float",
     "AI_VIDEO_COST": "float", "AI_ANIMATE_MODEL": "text", "AI_ANIMATE_COST": "float", "CLAUDE_IMAGE_PROMPTS": "bool",
+    "CLAUDE_DIRECTION": "bool",
     "ELEVENLABS_COST_PER_1K": "float",
 }
 
@@ -1907,7 +1930,7 @@ def current_settings() -> dict:
             "AI_IMAGE_MODEL": pl.AI_IMAGE_MODEL, "AI_VIDEO_MODEL": pl.AI_VIDEO_MODEL,
             "AI_IMAGE_COST": pl.AI_IMAGE_COST, "AI_VIDEO_COST": pl.AI_VIDEO_COST,
             "AI_ANIMATE_MODEL": pl.AI_ANIMATE_MODEL, "AI_ANIMATE_COST": pl.AI_ANIMATE_COST,
-            "CLAUDE_IMAGE_PROMPTS": pl.CLAUDE_IMAGE_PROMPTS,
+            "CLAUDE_IMAGE_PROMPTS": pl.CLAUDE_IMAGE_PROMPTS, "CLAUDE_DIRECTION": pl.CLAUDE_DIRECTION,
             "ELEVENLABS_COST_PER_1K": pl.ELEVENLABS_COST_PER_1K}
 
 

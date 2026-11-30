@@ -58,7 +58,9 @@ def test_claude_steps_and_translations_are_estimated(client, fakes):
     settings(FACTCHECK_SEARCHES=8)
     e = estimate(client, slug, action="factcheck")
     assert e["usd"] == 0.12 and "up to 8 web searches" in e["text"]
-    assert len(estimate(client, slug, action="rewrite")["items"]) == 2
+    # a rewrite writes, suggests transitions and picture motion (CLAUDE_DIRECTION), and fact-checks
+    assert [i["what"].split(" with ")[0] for i in estimate(client, slug, action="rewrite")["items"]] == [
+        "write a new script", "suggest transitions and picture motion", "fact-check the script"]
     assert "Spanish" in estimate(client, slug, action="dub", language="es")["text"]
 
     assert estimate(client, slug, action="upload")["items"] == []

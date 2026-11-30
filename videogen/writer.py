@@ -678,3 +678,106 @@ Write one prompt for each of these scenes: {', '.join(str(i + 1) for i in wanted
             script["scenes"][i].setdefault("visual", {})["prompt"] = text
             written += 1
     return written
+
+
+# ----------------------------------------------------------------------------
+# Direction: Claude suggests how each scene comes in (its transition) from the narration's tempo, drama and turns,
+# and how its picture could move if it is animated into a clip (its visual "motion")
+# ----------------------------------------------------------------------------
+TRANSITION_USES = {   # what each transition suits, for Claude (keys of config.TRANSITIONS, plus "default")
+    "default": "the video's usual transition; right for most scenes",
+    "fade": "a cross-fade: a calm, gentle continuation",
+    "cut": "a hard cut: a sudden shift, a shock, a punchline, a quick run of facts",
+    "fadeblack": "a dip to black: a big turn, a jump in time, the end of a chapter, a sombre moment",
+    "fadewhite": "a dip to white: a revelation, a flash of light, a memory, an explosion",
+    "wipeleft": "a wipe: on to a new place, topic or item in a list",
+    "wiperight": "a wipe the other way: back to something, the other side of a comparison",
+    "slideleft": "a slide: the next step of a sequence",
+    "slideright": "a slide back: a return, a contrast",
+    "smoothleft": "a smooth sweep: a journey that carries on",
+    "smoothright": "a smooth sweep the other way",
+    "circleopen": "an iris opening: a reveal, a new world opening up",
+    "circleclose": "an iris closing: closing in on one thing, the end of a story",
+    "zoomin": "a zoom in: dramatic emphasis, diving into a detail",
+    "hblur": "a blur: a dream, a memory, confusion, time passing",
+    "pixelize": "pixels: technology, the digital world, a glitch",
+    "radial": "a clock sweep: time passing, cycles",
+}
+TransitionChoice = Literal[tuple(["default", *config.TRANSITIONS])]
+
+
+class SceneDirection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scene: int = Field(description="Scene number, counting from 0")
+    transition: TransitionChoice = Field(description="How this scene comes in after the scene before it")
+    motion: str = Field(description="How this scene's picture should move if it is animated into a 5-second clip: "
+                                    "one camera move and what moves within the picture, at most 25 words")
+
+
+class Direction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scenes: List[SceneDirection]
+
+
+DIRECTION_SYSTEM = """You are the film editor of a faceless documentary YouTube channel. The narration is final: never change or comment on it. You decide how each scene comes in after the one before it, and how each scene's picture should move if it is turned into a short clip. You favour restraint: an effect is noticed only when it is rare and earned."""
+
+
+def suggest_direction(script: dict, scenes: list[int] | None = None) -> dict:
+    """Claude suggests each scene's transition (from the narration's tempo, drama and turns) and how its picture
+    could move when animated (the visual's "motion"). Fills only what is missing, for these scenes (all by
+    default): a scene keeps its own transition and motion, and the first scene has no transition. Changes `script`
+    in place; returns {"transitions": n, "motions": n}."""
+    n = len(script["scenes"])
+    wanted = set(range(n)) if scenes is None else {i for i in scenes if 0 <= i < n}
+    if not wanted:
+        return {"transitions": 0, "motions": 0}
+    lines = []
+    for i, s in enumerate(script["scenes"]):
+        v = s.get("visual") or {}
+        lines.append(f"{i}. {spoken(s)} [its visual shows: {v.get('prompt') or v.get('query') or 'unknown'}]")
+    effects = "\n".join(f'- "{k}": {TRANSITION_USES.get(k, config.TRANSITIONS.get(k, k))}'
+                        for k in ["default", *config.TRANSITIONS])
+    numbered = "\n".join(lines)
+    prompt = f"""Video title: {script.get('title', '')}
+
+The scenes, numbered from 0, with what each one's visual shows:
+{numbered}
+
+For every scene give:
+1. transition: how it comes in after the scene before it. The options:
+{effects}
+Use "default" for most scenes. Choose another effect only where the story's tempo, drama or a twist calls for it: at most about one scene in five, never two eye-catching effects in a row, and the same effect for the same kind of moment. Scene 0 has nothing before it: give it "default". A silent scene is a pause to let the scene before it sink in: a slow way in suits it.
+2. motion: how its picture should move if it is animated into a 5-second clip: one camera move (a push-in, pull-back, pan, tilt, orbit, sideways glide, or a still camera) and what moves within the picture (water, smoke, clouds, light, leaves, people), in at most 25 words, e.g. "Slow push-in on the glowing lava as steam drifts upward". Calm moments get slow, gentle moves, dramatic ones bolder ones. Describe only what the visual is said to show."""
+    plan = claude.claude_json(config.ANTHROPIC_MODEL, DIRECTION_SYSTEM, prompt, Direction, max_tokens=8000,
+                              task="direction")
+    added = {"transitions": 0, "motions": 0}
+    for d in plan.scenes:
+        if d.scene not in wanted:
+            continue
+        scene = script["scenes"][d.scene]
+        # (the default effect is left unset, so the scene goes on following the default from Settings)
+        if d.scene > 0 and d.transition in config.TRANSITIONS and d.transition != config.TRANSITION \
+                and not scene.get("transition"):
+            scene["transition"] = d.transition
+            added["transitions"] += 1
+        motion = " ".join(d.motion.split())[:300]
+        visual = scene.setdefault("visual", {})
+        if motion and not (visual.get("motion") or "").strip():
+            visual["motion"] = motion
+            added["motions"] += 1
+    return added
+
+
+def add_direction(script: dict) -> None:
+    """When a script is written: Claude's transitions and picture motion (CLAUDE_DIRECTION), never failing the
+    script over them."""
+    if not config.CLAUDE_DIRECTION:
+        return
+    try:
+        added = suggest_direction(script)
+    except Exception as e:   # (the script is what matters; this can be asked for again on the Script tab)
+        common.log(f"Claude could not suggest transitions and motion ({str(e)[:200]}); "
+                   "use “Suggest transitions and motion” on the Script tab to try again")
+        return
+    common.log(f"Claude suggested {added['transitions']} transition(s) for dramatic moments and how "
+               f"{added['motions']} picture(s) could move when animated")

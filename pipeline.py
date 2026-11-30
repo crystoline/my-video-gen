@@ -135,6 +135,7 @@ def create_script(project: Path, topic: str | None, args) -> dict:
         common.log(f"Writing script: {topic} (channel: {channel['name']})")
         common.save_meta(project, dict(meta, topic=meta.get("topic") or topic))
         script = writer.write_script(topic, args.minutes, writer.previous_titles(project, channel_id=channel["id"]), channel=channel)
+    writer.add_direction(script)   # transitions and picture motion (CLAUDE_DIRECTION)
     common.log("Fact-checking")
     check = writer.fact_check(script, project, channel=channel)
     common.save_json(project / "factcheck.json", check)

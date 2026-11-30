@@ -484,7 +484,7 @@ async function saveDraft() {
     title: d.title || "", description: d.description || "", tags: d.tags || [], thumbnail_text: d.thumbnail_text || "",
     image_style: d.image_style,   // (Claude's look for the video's AI images; passed through as loaded)
     scenes: d.scenes.map(s => ({ narration: s.narration, seconds: isSilent(s) ? Number(s.seconds) : null,
-      visual: { source: s.visual.source, query: s.visual.query, prompt: s.visual.prompt },
+      visual: { source: s.visual.source, query: s.visual.query, prompt: s.visual.prompt, motion: s.visual.motion },
       callout: s.callout && s.callout.text ? s.callout : null, chart: s.chart || null, shots: s.shots || null,
       transition: s.transition || null, music: s.music || null })),
   };
@@ -708,6 +708,9 @@ function scriptTab(p) {
       h("button", { title: "Claude picks each scene's key fact to show on screen, and proposes charts where the narration compares amounts",
         onclick: () => startJob("extras", null, "Let Claude suggest on-screen text and charts? Scenes that already have them keep yours.") },
         "Suggest on-screen text and charts"),
+      h("button", { title: "Claude picks a transition for the scenes whose tempo, drama or twist calls for one, and writes how each picture could move when you animate it",
+        onclick: () => startJob("direction", null, "Let Claude suggest transitions and how each picture could move when animated? Scenes that already have them keep yours.") },
+        "Suggest transitions and motion"),
       h("button", { class: "danger", onclick: () => {
         const m = prompt("Rewrite the whole script from scratch? Current narration clips and visuals move to the project's .trash folder.\n\nTarget length in minutes:", "6");
         if (m) startJob("rewrite", { minutes: Number(m) });
@@ -1750,6 +1753,8 @@ function renderSettings(voiced) {
         h("label", {}, h("span", {}, "Pause after each scene's narration, in seconds, before the next scene starts"), num("SCENE_PAUSE", 0, 3, 0.05)),
         h("label", {}, h("span", {}, "Ending: seconds the last picture stays after the narration, fading out to black with the music (0 = stop after the usual pause)"),
           num("END_PAUSE", 0, 10, 0.5))),
+      h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.CLAUDE_DIRECTION, onchange: e => { vals.CLAUDE_DIRECTION = e.target.checked; } }),
+        h("span", { style: "margin:0" }, "When Claude writes a script, it also picks transitions for the dramatic moments and writes how each picture could move when animated (about a cent)")),
       h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.CALLOUTS, onchange: e => { vals.CALLOUTS = e.target.checked; } }),
         h("span", { style: "margin:0" }, "Show each scene's on-screen text (set on the Script tab) in the video")),
       h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.AUTO_CHAPTERS, onchange: e => { vals.AUTO_CHAPTERS = e.target.checked; } }),

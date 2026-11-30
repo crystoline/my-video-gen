@@ -38,6 +38,7 @@ class Fakes:
         self.channels_used: list = []
         self.voices: list = []
         self.prompt_calls: list = []
+        self.direction_calls: list = []
 
     def write_script(self, topic, minutes, previous, channel=None):
         self.channels_used.append((channel or {}).get("id"))
@@ -64,6 +65,11 @@ class Fakes:
         for i in scenes:
             script["scenes"][i]["visual"]["prompt"] = f"Written prompt for scene {i + 1}"
         return len(scenes)
+
+    def suggest_direction(self, script, scenes=None):
+        """Records the call and changes nothing, so other tests see the script as written."""
+        self.direction_calls.append(len(script["scenes"]))
+        return {"transitions": 0, "motions": 0}
 
     def find_visual(self, scene, used, min_seconds):
         self.visuals += 1

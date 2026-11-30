@@ -25,8 +25,9 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-019 | Animate a picture from any source | Review visuals quickly (AI visuals) | P1 | 3 | DONE |
 | TASK-020 | Reuse AI visuals made for other videos | Review visuals quickly (AI visuals) | P1 | 3 | DONE |
 | TASK-021 | Silent scenes | Shape each scene's look and sound | P1 | 5 | DONE |
-| TASK-022 | Claude suggests transitions and picture motion when it writes the script | Shape each scene's look and sound | P1 | 3 | TODO |
+| TASK-022 | Claude suggests transitions and picture motion when it writes the script | Shape each scene's look and sound | P1 | 3 | DONE |
 | TASK-023 | Choices of motion when animating a picture | Review visuals quickly (AI visuals) | P1 | 2 | TODO |
+| TASK-024 | Visuals card: one main view and a strip of all its visuals | Review visuals quickly | P1 | 3 | TODO |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -279,3 +280,17 @@ Every scene had to be narrated, so there was no way to leave a moment for what w
 - [x] The Script tab marks it "silent" with a dashed border and counts its seconds in the video's length; the Visuals card says it is silent; re-voicing it is refused; "Silent scene changed" names a new length.
 
 Verification: VERIFIED for saving and validation, timing, the silent narration file, no narration billed, captions and on-screen text, a full render, Claude's prompts, translation and fixes, and staleness (`tests/test_silent.py`). The Script tab controls were syntax-checked, not exercised in a browser.
+
+## TASK-022: Claude suggests transitions and picture motion when it writes the script
+
+Transitions were the default unless chosen scene by scene, and animating a picture always asked for the same slow push-in unless you wrote a motion yourself.
+
+- [x] When Claude writes a script (from a topic, for your own script when Claude may help, or a rewrite), one more call reads the whole narration and, per scene, picks a transition where the tempo, drama or a twist calls for one, and writes how its picture could move when animated (one camera move and what moves in it, at most 25 words). The command line does the same.
+- [x] Claude is told what each effect suits, to keep most scenes on the default (at most about one in five, never two eye-catching ones in a row), that the first scene has no transition, and which scenes are silent; it sees what each visual shows.
+- [x] Only what a scene lacks is filled: your own transitions and motions are kept, and "default" or the effect already set in Settings is left unset, so those scenes keep following Settings.
+- [x] The motion is saved as the visual's `motion` in `script.json` and kept when a page that does not send it saves.
+- [x] **Suggest transitions and motion** on the Script tab asks for an existing script; its estimate, and the rewrite's, show the call. `CLAUDE_DIRECTION` (Settings, on) switches it off. A failure is logged and never stops the script.
+
+Assumption: one separate call (about a cent with the writer model) rather than a longer script-writing call, so the same suggestions can be made for scripts written before.
+
+Verification: VERIFIED for what is filled and kept, what Claude is shown, the failure and the switch, the call at creation and on request, the estimates and saving (`tests/test_direction.py`, with Claude faked). No real Claude call was made, so the suggestions' quality has not been judged; the button and the Settings switch were syntax-checked, not exercised in a browser.

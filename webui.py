@@ -1761,6 +1761,14 @@ def api_upload_visual(slug, scene):
     f = request.files.get("file")
     if not f or not f.filename:
         raise ValueError("Choose an image or video file")
+    try:   # where it goes: the main visual (1) or one of the scene's extra shots
+        shot = int(request.form.get("shot") or 1)
+    except ValueError:
+        shot = 0
+    if not 1 <= shot <= pl.MAX_SHOTS:
+        raise ValueError("Unknown shot")
+    if shot > 1 and not pl.scene_slot(pl.load_manifest(p), scene, 1):
+        raise ValueError(f"Scene {scene + 1} needs its main visual before extra shots")
     suffix = Path(f.filename).suffix.lower()
     if suffix not in IMAGE_EXTS | VIDEO_EXTS:
         raise ValueError("Use a JPG, PNG or WebP image, or an MP4, MOV, WebM or MKV video")
@@ -1770,7 +1778,7 @@ def api_upload_visual(slug, scene):
     f.save(tmp)
     credit = (request.form.get("credit") or "").strip()[:200]
     try:
-        pl.set_custom_visual(p, scene, tmp, credit)
+        pl.set_custom_visual(p, scene, tmp, credit, shot=shot)
     except (OSError, RuntimeError, ValueError) as e:
         abort(400, f"Could not read that file as an image or video ({type(e).__name__})")
     finally:

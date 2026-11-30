@@ -27,7 +27,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-021 | Silent scenes | Shape each scene's look and sound | P1 | 5 | DONE |
 | TASK-022 | Claude suggests transitions and picture motion when it writes the script | Shape each scene's look and sound | P1 | 3 | DONE |
 | TASK-023 | Choices of motion when animating a picture | Review visuals quickly (AI visuals) | P1 | 2 | DONE |
-| TASK-024 | Visuals card: one main view and a strip of all its visuals | Review visuals quickly | P1 | 3 | TODO |
+| TASK-024 | Visuals card: one main view and a strip of all its visuals | Review visuals quickly | P1 | 3 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -303,3 +303,14 @@ Animating asked for the motion in a plain text box, filled with the slow push-in
 - [x] When no motion is sent, the scene's suggested motion is used, else the slow push-in.
 
 Verification: VERIFIED for the fallback to the scene's suggested motion (`tests/test_ai.py`, with fal.ai faked). The chooser was syntax-checked, not exercised in a browser.
+
+## TASK-024: Visuals card: one main view and a strip of all its visuals
+
+A card showed its main visual large and its extra shots in narrow columns underneath, each with its own small buttons, so the actions for shot 2 and on were easy to miss (the creator found **Animate…** only on the main visual), and some (upload, the visual's credit and licence) existed only for the main visual.
+
+- [x] Each card shows the selected visual large, labelled with its place ("Main visual (1 of 3)", "Shot 2 of 3"). When the scene shows more than one, a strip of thumbnails follows: one per visual, numbered, a clip that would loop marked "loops", an empty slot as +. Clicking one selects it (only that card is drawn again); the choice is kept while the page is open.
+- [x] The selected visual's kind, how long it is on screen, credit, licence and how it was chosen are shown, and the buttons act on it: **Choose…** (for that place), **Upload my own**, **Animate…** for a picture, and for the main visual **Next result** and **Use for thumbnail**.
+- [x] Your own file can now be any of a scene's visuals: the upload takes the shot it is for (an extra shot needs the main visual first).
+- [x] Fixed on the way: a scene whose shots had a gap (a later shot picked before an earlier one) broke the project page, because the AI-disclosure check did not skip the gap.
+
+Verification: VERIFIED for uploading to any shot and the disclosure check with a gap (`tests/test_shots.py`, `tests/test_ai.py`). The card was syntax-checked, not exercised in a browser.

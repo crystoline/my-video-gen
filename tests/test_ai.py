@@ -219,6 +219,8 @@ def test_ai_visuals_are_always_disclosed_to_youtube():
     assert not pl.upload_status(args, [{"source": "nasa"}])["containsSyntheticMedia"]
     assert pl.upload_status(args, [{"source": "nasa"}, {"source": "ai"}])["containsSyntheticMedia"]
     assert pl.upload_status(args, [{"source": "nasa", "shots": [{"source": "ai"}]}])["containsSyntheticMedia"]
+    # (a scene's shots can have a gap, when a later shot was picked before an earlier one)
+    assert pl.upload_status(args, [{"source": "nasa", "shots": [None, {"source": "ai"}]}])["containsSyntheticMedia"]
 
 
 def test_generating_and_picking_in_the_web_ui(client, fakes, fal):

@@ -1014,11 +1014,37 @@ function visualsTab(p) {
     h("div", { class: "vgrid" }, shown.map(([s, i]) => visualCard(s, i))));
 }
 
+// Which of a scene's visuals its card shows large (1 = the main visual), kept while the page is open
+const SELECTED_SHOT = new Map();
+
+// A scene's card on the Visuals tab: the selected visual large, a strip of all the visuals the scene shows (when it
+// shows more than one; click one to select it), and the actions for the selected one: choose another, upload your
+// own, animate a picture (the main visual also: next result, use for the thumbnail). Then the scene's own settings.
 function visualCard(s, i) {
   const d = S.draft;
   const info = s._orig != null ? S.project.scene_info[s._orig] : null;
   const a = info && info.asset;
   const isThumb = d._thumbScene === s;
+  // The scene's own number of visuals (draft, so a change shows at once), else Automatic: as many as fill the scene
+  const auto = info ? info.shots_auto || 1 : 1;
+  const wanted = s.shots || auto;
+  const missingShot = s.visual.source === "ai" ? "pick or generate one" : "fetched at render";
+  // How long each visual it has is on screen, as last saved (shown only while the draft asks for the same number)
+  const savedShots = info ? (S.project.script.scenes[s._orig] || {}).shots || null : undefined;
+  const plan = info && (s.shots || null) === savedShots ? info.shot_plan || [] : [];
+  const slots = Array.from({ length: Math.max(wanted, 1) }, (_, k) => {
+    const v = k === 0 ? a : a && (a.shots || [])[k - 1];
+    return { n: k + 1, v: v && v.url ? v : null };
+  });
+  let shown = 0;   // (the visuals that are there, in order: their place in the plan)
+  slots.forEach(sl => { sl.plan = sl.v ? plan[shown++] : null; });
+  const key = `${S.slug}:${s._orig != null ? s._orig : "new"}`;
+  const sel = Math.min(SELECTED_SHOT.get(key) || 1, slots.length);
+  const cur = slots[sel - 1];
+  const v = cur.v;
+  const what = sel > 1 ? `shot ${sel} of scene ${i + 1}` : `scene ${i + 1}`;
+  const onScreen = p => p ? chip(`${p.seconds} s on screen${p.loops ? " · loops" : ""}`, p.loops ? "warn" : "") : null;
+
   const file = h("input", { type: "file", accept: "image/*,video/*", hidden: true, onchange: async e => {
     const f = e.target.files[0];
     if (!f) return;
@@ -1027,71 +1053,79 @@ function visualCard(s, i) {
     try {
       if (S.dirty && !(await saveDraft())) return;
       const fd = new FormData();
-      fd.append("file", f); fd.append("credit", credit);
+      fd.append("file", f); fd.append("credit", credit); fd.append("shot", String(sel));
       toast("Uploading…");
       S.project = await api("POST", `/api/projects/${encodeURIComponent(S.slug)}/scenes/${i}/visual`, fd, true);
-      makeDraft(); renderProject(); toast(`Scene ${i + 1} now uses your file`);
+      makeDraft(); renderProject(); toast(`${what[0].toUpperCase()}${what.slice(1)} now uses your file`);
     } catch (err) { toast(err.message, true); }
   } });
+
+  // The selected visual, large
+  const label = slots.length > 1 ? h("span", { class: "slot" }, sel === 1 ? `Main visual (1 of ${slots.length})` : `Shot ${sel} of ${slots.length}`) : null;
   let view;
-  if (!a || !a.url) view = h("div", { class: "media" }, "No visual yet");
-  else if (a.kind === "video") view = h("div", { class: "media" }, media("video", { src: a.url, muted: true, loop: true, controls: true, preload: "metadata" }));
-  else view = h("div", { class: "media" }, media("img", { src: a.url, alt: "", loading: "lazy" }));
-  // The scene's own number of visuals (draft, so a change shows at once), else Automatic: as many as fill the scene
-  const auto = info ? info.shots_auto || 1 : 1;
-  const wanted = s.shots || auto;
-  const missingShot = s.visual.source === "ai" ? "pick or generate" : "fetched at render";
-  // How long each visual it has is on screen, as last saved (shown only while the draft asks for the same number)
-  const savedShots = info ? (S.project.script.scenes[s._orig] || {}).shots || null : undefined;
-  const plan = info && (s.shots || null) === savedShots ? info.shot_plan || [] : [];
-  const onScreen = k => plan[k] ? chip(`${plan[k].seconds} s${plan[k].loops ? " · loops" : ""}`, plan[k].loops ? "warn" : "") : null;
-  let shown = 0;   // (extra shots that are there, in order: their place in the plan)
-  const extras = a && wanted > 1 ? h("div", { class: "shots" },
-    Array.from({ length: wanted - 1 }, (_, k) => {
-      const sh = (a.shots || [])[k];
-      const n = k + 2;
-      return h("div", { class: "shot" },
-        h("div", { class: "smedia" }, sh && sh.url ? (sh.kind === "video" ? media("video", { src: sh.url, muted: true, loop: true, controls: true, playsinline: true, preload: "metadata" })
-          : media("img", { src: sh.url, alt: "", loading: "lazy" })) : h("span", { class: "muted small" }, missingShot)),
-        sh && sh.url ? h("span", { class: "muted small", title: [sh.provider, sh.license, sh.credit].filter(Boolean).join(" · ") },
-          shotGroup(sh), " ", onScreen(++shown)) : null,
-        h("div", { class: "row", style: "gap:.25rem" },
-          h("button", { class: "small", title: sh ? sh.credit : "", onclick: () => openPicker(i, n) }, `Shot ${n}…`),
-          canAnimate(sh) ? h("button", { class: "small", title: "Make a 5-second AI clip from this picture, in its place",
-            onclick: () => animateScene(i, n) }, "Animate…") : null));
-    })) : null;
-  return h("div", { class: "vcard" }, view, extras,
+  if (!v) view = h("div", { class: "media" }, sel === 1 ? "No visual yet" : `Shot ${sel}: ${missingShot}`, label);
+  else if (v.kind === "video") view = h("div", { class: "media" }, media("video", { src: v.url, muted: true, loop: true, controls: true, playsinline: true, preload: "metadata" }), label);
+  else view = h("div", { class: "media" }, media("img", { src: v.url, alt: "", loading: "lazy" }), label);
+
+  // Every visual the scene shows, small; the selected one is outlined
+  const strip = slots.length > 1 ? h("div", { class: "strip", role: "group", "aria-label": `Visuals of scene ${i + 1}` },
+    slots.map(sl => h("button", {
+      type: "button", class: "thumb" + (sl.n === sel ? " sel" : "") + (sl.v ? "" : " empty"),
+      "aria-pressed": sl.n === sel ? "true" : "false",
+      "aria-label": `${sl.n === 1 ? "Main visual" : `Shot ${sl.n}`}${sl.v ? "" : " (empty)"}`,
+      title: sl.v ? [sl.n === 1 ? "Main visual" : `Shot ${sl.n}`, sl.v.kind === "video" ? "clip" : "picture",
+        sl.plan ? `${sl.plan.seconds} s on screen${sl.plan.loops ? ", loops" : ""}` : "", sl.v.credit].filter(Boolean).join(" · ")
+        : `Shot ${sl.n}: ${missingShot}`,
+      onclick: () => { SELECTED_SHOT.set(key, sl.n); card.replaceWith(visualCard(s, i)); },
+    },
+    sl.v ? (sl.v.kind === "video" ? h("video", { src: sl.v.url, muted: true, preload: "metadata" }) : h("img", { src: sl.v.url, alt: "", loading: "lazy" })) : "+",
+    h("span", { class: "n" }, String(sl.n)),
+    sl.plan && sl.plan.loops ? h("span", { class: "flag" }, "loops") : null))) : null;
+
+  // What the selected visual is, and what can be done with it
+  const findLabel = s.visual.source === "ai" && aiActive() ? "New AI image" : a ? "Next result" : "Find visual";
+  const slotBar = h("div", { class: "stack slotbar" },
+    h("div", { class: "row" },
+      h("strong", { class: "small" }, slots.length > 1 ? (sel === 1 ? "Main visual" : `Shot ${sel}`) : "Visual"),
+      v ? chip(v.source === "custom" ? "your file" : v.source === "ai" ? `AI ${v.kind}` : v.kind === "video" ? "clip" : "picture",
+        v.source === "ai" ? "warn" : "") : chip("empty"),
+      onScreen(cur.plan && (slots.length > 1 || cur.plan.loops) ? cur.plan : null)),   // (one visual: shown only if it loops)
+    v && v.credit ? h("div", { class: "muted small" }, v.credit) : null,
+    provenanceLine(v),
+    h("div", { class: "row" },
+      h("button", { class: "small primary", title: "Browse search results (or AI visuals) with previews and pick one for this place",
+        onclick: () => openPicker(i, sel) }, v ? "Choose another…" : "Choose…"),
+      sel === 1 ? h("button", { class: "small", title: "Search with the scene's words and swap in the next result you have not skipped",
+        onclick: () => s.visual.source === "ai" && aiActive()
+          ? startJob("find_visual", { scene: i }, `Generate a new AI image for scene ${i + 1}?`)
+          : startJob("find_visual", { scene: i }) }, findLabel) : null,
+      h("button", { class: "small", disabled: sel > 1 && !a, title: sel > 1 && !a ? "The scene needs its main visual first" : "Use an image or video file of yours here",
+        onclick: () => file.click() }, "Upload my own"), file,
+      canAnimate(v) ? h("button", { class: "small", title: "Make a 5-second AI clip from this picture, in its place",
+        onclick: () => animateScene(i, sel) }, "Animate…") : null,
+      sel === 1 && a ? h("button", { class: "small", disabled: isThumb, onclick: () => {
+        d._thumbScene = s; markDirty(); renderProject();
+      } }, "Use for thumbnail") : null));
+
+  const card = h("div", { class: "vcard" }, view, strip,
     h("div", { class: "body" },
       h("div", { class: "row between" }, h("strong", {}, `Scene ${i + 1}`),
-        h("span", {}, a ? chip(a.source === "custom" ? "your file" : a.source === "ai" ? `AI ${a.kind}` : a.kind, a.source === "ai" ? "warn" : "") : null,
-          a && (plan.length > 1 || (plan[0] && plan[0].loops)) ? onScreen(0) : null,   // (one visual: shown only if it loops)
+        h("span", {}, slots.length > 1 ? h("span", { class: "muted small" }, `${slots.filter(sl => sl.v).length} of ${slots.length} visuals `) : null,
           isThumb ? chip("thumbnail", "accent") : null)),
       isSilent(s) ? h("div", { class: "narr muted" }, `Silent scene · ${s.seconds} s, no narration`) : h("div", { class: "narr" }, s.narration),
-      a && a.credit ? h("div", { class: "muted small" }, a.credit) : null,
-      provenanceLine(a),
+      slotBar,
       h("div", { class: "row" },
-        h("select", { onchange: e => { s.visual.source = e.target.value; markDirty(); } },
+        h("select", { title: "Where this scene's visuals are searched", onchange: e => { s.visual.source = e.target.value; markDirty(); } },
           Object.entries(SOURCES).map(([k, label]) => h("option", { value: k, selected: s.visual.source === k ? true : null }, label))),
-        h("input", { class: "grow", value: s.visual.query, maxlength: 100, oninput: e => { s.visual.query = e.target.value; markDirty(); } })),
-      h("div", { class: "row" },
-        h("button", { class: "small primary", title: "Browse search results with previews and pick one",
-          onclick: () => openPicker(i) }, "Choose…"),
-        h("button", { class: "small", title: "Search with the words above and swap in the next result you have not skipped",
-          onclick: () => s.visual.source === "ai" && aiActive()
-            ? startJob("find_visual", { scene: i }, `Generate a new AI image for scene ${i + 1}?`)
-            : startJob("find_visual", { scene: i }) }, s.visual.source === "ai" && aiActive() ? "New AI image" : a ? "Next result" : "Find visual"),
-        h("button", { class: "small", onclick: () => file.click() }, "Upload my own"), file,
-        canAnimate(a) ? h("button", { class: "small", title: "Make a 5-second AI clip from this picture, in its place",
-          onclick: () => animateScene(i, 1) }, "Animate…") : null,
-        a ? h("button", { class: "small", disabled: isThumb, onclick: () => {
-          d._thumbScene = s; markDirty(); renderProject();
-        } }, "Use for thumbnail") : null),
+        h("input", { class: "grow", value: s.visual.query, maxlength: 100, "aria-label": "Search words",
+          oninput: e => { s.visual.query = e.target.value; markDirty(); } })),
       sceneEditRow(s, auto, i),
       h("div", { class: "row" },
         s.chart ? chip(`chart: ${s.chart.title || "untitled"}`, a && a.source === "chart" ? "ok" : "accent") : null,
         h("button", { class: "small", onclick: () => openChartEditor(s) }, s.chart ? "Edit chart" : "Make a chart"),
         s.chart ? h("button", { class: "small", onclick: () => startJob("use_chart", { scene: i }) },
           a && a.source === "chart" ? "Redraw chart" : "Use chart as visual") : null)));
+  return card;
 }
 
 // How a scene is put together, saved with the script: how many visuals it shows (each gets an equal share, but a

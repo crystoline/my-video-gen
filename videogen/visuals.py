@@ -1260,12 +1260,13 @@ def animate_visual(project: Path, i: int, shot: int = 1, motion: str = "") -> di
 
 def uses_ai(assets: list) -> bool:
     """Whether any scene shows an AI-generated visual (YouTube's synthetic-content box must be ticked then)."""
-    return any(a and (a.get("source") == "ai" or any(s.get("source") == "ai" for s in a.get("shots") or []))
+    # (a scene's shots can have gaps: a later shot picked before an earlier one)
+    return any(a and (a.get("source") == "ai" or any(s and s.get("source") == "ai" for s in a.get("shots") or []))
                for a in assets)
 
 
-def set_custom_visual(project: Path, i: int, path: Path, credit: str = "") -> dict:
-    """Use your own image or video for a scene."""
+def set_custom_visual(project: Path, i: int, path: Path, credit: str = "", shot: int = 1) -> dict:
+    """Use your own image or video for a scene: as its main visual (shot 1), or as extra shot `shot`."""
     kind = "video" if path.suffix.lower() in (".mp4", ".mov", ".webm", ".mkv") else "image"
     if kind == "image":
         from PIL import Image
@@ -1276,7 +1277,12 @@ def set_custom_visual(project: Path, i: int, path: Path, credit: str = "") -> di
     manifest = common.load_manifest(project)
     asset = {"kind": kind, "url": "", "id": f"custom:{path.name}", "credit": credit,
              "query": "", "source": "custom", "provider": "Your file", "chosen": "upload"}
-    store_asset(project, manifest, i, asset, copy_from=path)
+    if shot > 1:
+        if i >= len(manifest) or not manifest[i]:
+            raise RuntimeError(f"Scene {i + 1} needs its main visual before extra shots")
+        store_shot(project, manifest, i, shot, asset, copy_from=path)
+    else:
+        store_asset(project, manifest, i, asset, copy_from=path)
     return asset
 
 

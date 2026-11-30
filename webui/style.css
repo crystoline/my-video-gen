@@ -139,10 +139,19 @@ label > span { display: block; font-size: .85rem; color: var(--muted); margin-bo
 .vcard .media { aspect-ratio: 16 / 9; background: #000; display: flex; align-items: center; justify-content: center; color: #aaa; }
 .vcard .media img, .vcard .media video { width: 100%; height: 100%; object-fit: cover; }
 .vcard .body { padding: .65rem .75rem; display: flex; flex-direction: column; gap: .4rem; }
-.vcard .shots { display: flex; gap: .4rem; padding: .4rem .75rem 0; }
-.vcard .shot { flex: 1 1 0; display: flex; flex-direction: column; gap: .25rem; min-width: 0; }
-.vcard .smedia { aspect-ratio: 16 / 9; background: #000; border-radius: 6px; overflow: hidden; display: flex; align-items: center; justify-content: center; }
-.vcard .smedia img, .vcard .smedia video { width: 100%; height: 100%; object-fit: cover; }
+/* A scene's visuals: the selected one large, then a strip with one thumbnail per visual (click to select) */
+.vcard .media { position: relative; }
+.vcard .media .slot { position: absolute; left: .5rem; top: .45rem; font-size: .75rem; padding: .05rem .4rem; border-radius: 4px; background: rgba(0, 0, 0, .65); color: #fff; pointer-events: none; }
+.vcard .strip { display: flex; gap: .35rem; padding: .45rem .75rem 0; overflow-x: auto; }
+.vcard .thumb { position: relative; flex: 0 0 76px; aspect-ratio: 16 / 9; padding: 0; border: 2px solid transparent; border-radius: 6px; overflow: hidden; background: #000; cursor: pointer; }
+.vcard .thumb:hover { border-color: var(--line); }
+.vcard .thumb.sel { border-color: var(--accent); }
+.vcard .thumb img, .vcard .thumb video { display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.vcard .thumb .n { position: absolute; left: 3px; top: 2px; font-size: .7rem; line-height: 1.25; padding: 0 .3rem; border-radius: 3px; background: rgba(0, 0, 0, .65); color: #fff; }
+.vcard .thumb .flag { position: absolute; right: 3px; bottom: 2px; font-size: .62rem; line-height: 1.3; padding: 0 .25rem; border-radius: 3px; background: var(--warn); color: #fff; }
+.vcard .thumb.empty { display: flex; align-items: center; justify-content: center; color: #aaa; font-size: 1.1rem; background: var(--chip); border: 2px dashed var(--line); }
+.vcard .thumb.empty.sel { border-color: var(--accent); }
+.vcard .slotbar { border-top: 1px solid var(--line); padding-top: .4rem; }
 .vcard .narr { font-size: .85rem; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 
 .warn-text { color: var(--warn); }

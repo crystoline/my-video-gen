@@ -218,3 +218,24 @@ def test_a_scenes_own_number_of_visuals_decides_what_it_shows(tmp_path):
     pl.render_segments(tmp_path, timeline, [scene0], size=(320, 180), scenes=[{}])   # back to automatic: one
     r, g, b = mean_color(seg, 1.6)
     assert r > 150 and b < 90
+
+
+def test_your_own_file_can_be_any_of_a_scenes_visuals(client, fakes):
+    import io
+    slug, P = new_project(client)
+    url = f"/api/projects/{slug}/scenes/0/visual"
+
+    def upload(shot, name="mine.png"):
+        return client.post(url, headers=H, content_type="multipart/form-data",
+                           data={"file": (io.BytesIO(png_bytes()), name), "credit": "My photo", "shot": str(shot)})
+
+    r = upload(2)   # an extra shot needs the main visual first
+    assert r.status_code == 400 and "main visual" in r.get_json()["error"]
+    assert upload(1).status_code == 200
+    assert upload(pl.MAX_SHOTS + 1).status_code == 400
+    r = upload(3, "third.png")   # (a shot further along: the ones before it stay empty until filled)
+    assert r.status_code == 200, r.get_json()
+    m = pl.load_json(P / "assets.json")
+    assert m[0]["chosen"] == "upload" and m[0]["shots"][0] is None
+    assert (m[0]["shots"][1]["chosen"], m[0]["shots"][1]["provider"]) == ("upload", "Your file")
+    assert (P / "assets" / "scene_00_s3.png").exists()

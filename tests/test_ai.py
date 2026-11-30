@@ -292,3 +292,20 @@ def test_a_picture_from_any_source_can_be_animated(client, fakes, fal, monkeypat
         assert r.status_code == 400 and why in r.get_json()["error"], (scene, shot, r.get_json())
     monkeypatch.setattr(pl, "AI_VISUALS", "images")
     assert client.post(url, headers=H, json={"action": "animate_visual", "scene": 0}).status_code == 400
+
+
+@needs_ffmpeg
+def test_animating_without_words_uses_the_scenes_suggested_motion(client, fakes, fal, monkeypatch, tmp_path):
+    monkeypatch.setattr(pl, "AI_VISUALS", "images_and_video")
+    slug, P = new_project(client)
+    run_job(client, slug, action="visuals")
+    script = project(client, slug)["script"]
+    script["scenes"][0]["visual"]["motion"] = "Slow pan across the craters as dust drifts"   # (as Claude writes it)
+    assert client.put(f"/api/projects/{slug}/script", headers=H, json={"script": script}).status_code == 200
+    clip = tmp_path / "clip.mp4"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=2:size=640x360:rate=24",
+                    "-pix_fmt", "yuv420p", str(clip)], check=True)
+    fal.state["result"] = {"video": {"url": "https://v3.fal.media/files/clip.mp4"}}
+    monkeypatch.setattr(pl, "download", lambda u, dest: dest.write_bytes(clip.read_bytes()))
+    run_job(client, slug, action="animate_visual", scene=0)
+    assert fal.calls["posts"][-1][2]["prompt"] == "Slow pan across the craters as dust drifts"

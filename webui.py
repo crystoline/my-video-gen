@@ -1499,7 +1499,9 @@ def api_start_job(slug):
             still = pl.import_ai_item(p, source)   # (one made for another video is copied in first)
             if not still or still["kind"] != "image":
                 raise ValueError("Only an AI-generated image can be animated here")
-            prompt = pl.animation_prompt(prompt, still.get("prompt") or "")   # (prompt: how it should move)
+            # (prompt: how it should move; none given = the scene's suggested motion, else a slow push-in)
+            prompt = pl.animation_prompt(prompt or (script["scenes"][i].get("visual") or {}).get("motion") or "",
+                                         still.get("prompt") or "")
         if not prompt:
             raise ValueError("Describe what the AI should make")
         count = 1 if kind == "video" else min(max(int(data.get("count") or 1), 1), 4)
@@ -1518,7 +1520,8 @@ def api_start_job(slug):
         problem = pl.animate_problem(pl.scene_slot(pl.load_manifest(p), i, shot))
         if problem:
             raise ValueError(problem)
-        motion = " ".join(str(data.get("prompt") or "").split())[:500]   # how it should move (empty: a slow push-in)
+        # How it should move: as asked, else the scene's suggested motion (Claude's), else a slow push-in
+        motion = " ".join(str(data.get("prompt") or (script["scenes"][i].get("visual") or {}).get("motion") or "").split())[:500]
         job = start(f"Animate the picture of scene {i + 1}" + (f", shot {shot}" if shot > 1 else ""),
                     job_animate_visual, slug=slug, scene=i, shot=shot, motion=motion)
     elif action == "pick_visual":

@@ -896,18 +896,66 @@ function aiActive() { return S.status && S.status.keys.fal && S.status.settings.
 // its place; not a clip, a chart, or a picture whose licence forbids changed versions
 const NO_DERIVATIVES = /\bND\b|no[ -]?deriv/i;
 const canAnimate = v => v && v.url && v.kind === "image" && v.source !== "chart" && !NO_DERIVATIVES.test(v.license || "");
-function animateScene(i, shot) {
+async function animateScene(i, shot) {
   const st = S.status.settings;
   if (!S.status.keys.fal) { toast("Add FAL_KEY (from fal.ai) to .env to animate pictures", true); return; }
   if (st.AI_VISUALS !== "images_and_video") {
     toast("To animate pictures, set AI visuals to “Images and short video clips” in Settings", true); return;
   }
   const where = `scene ${i + 1}` + (shot > 1 ? `, shot ${shot}` : "");
-  const motion = prompt(`Animate this picture into a 5-second clip with fal.ai. The clip replaces the picture in ${where} ` +
-    "and is disclosed to YouTube as AI-made. A picture that is not on fal.ai yet is uploaded first (about a minute on a " +
-    "slow connection). How should it move? (Leave as is for a slow camera push-in.)", "Slow, steady camera push-in with gentle natural motion");
+  const motion = await chooseMotion(`Animate the picture of ${where}`, (S.draft.scenes[i].visual || {}).motion,
+    `The clip takes the picture's place in ${where} and is disclosed to YouTube as AI-made. A picture fal.ai does not ` +
+    "have yet is uploaded first (about a minute on a slow connection).");
   if (motion === null) return;
   startJob("animate_visual", { scene: i, shot, prompt: motion });
+}
+
+// How a picture should move when it is animated: Claude's suggestion for the scene (written with the script), one of
+// these camera moves, or your own words. Resolves to the text, or null when cancelled.
+const MOTIONS = [
+  ["Slow push-in", "Slow, steady camera push-in with gentle natural motion, no cuts"],
+  ["Slow pull-back", "Slow camera pull-back that reveals more of the scene, gentle natural motion, no cuts"],
+  ["Pan left to right", "Slow, smooth camera pan from left to right, gentle natural motion, no cuts"],
+  ["Pan right to left", "Slow, smooth camera pan from right to left, gentle natural motion, no cuts"],
+  ["Tilt up", "Slow camera tilt upward, gentle natural motion, no cuts"],
+  ["Orbit", "Slow, steady camera orbit around the main subject, no cuts"],
+  ["Sideways glide", "Camera glides slowly sideways so the foreground drifts past the background, no cuts"],
+  ["Still camera, living scene", "Static camera; only natural motion within the scene, such as wind, water, clouds, smoke or light, no cuts"],
+  ["Dramatic push-in", "Slow, dramatic push-in towards the main subject, building tension, no cuts"],
+];
+function chooseMotion(title, suggested, note) {
+  return new Promise(resolve => {
+    const options = [...(suggested ? [["Claude's suggestion for this scene", suggested]] : []), ...MOTIONS, ["Your own words…", ""]];
+    const text = h("textarea", { rows: 3, maxlength: 500, "aria-label": "How it should move" });
+    const sel = h("select", {}, options.map(([label], k) => h("option", { value: k }, label)));
+    text.value = options[0][1];
+    sel.addEventListener("change", () => {
+      const [, words] = options[Number(sel.value)];
+      text.value = words;
+      if (!words) text.focus();
+    });
+    // (typing your own words marks the choice as yours)
+    text.addEventListener("input", () => { if (!options.some(([, w]) => w && w === text.value)) sel.value = String(options.length - 1); });
+    const overlay = h("div", { class: "modal-back" });
+    const onKey = e => { if (e.key === "Escape") done(null); };
+    function done(value) { overlay.remove(); document.removeEventListener("keydown", onKey); resolve(value); }
+    overlay.addEventListener("click", e => { if (e.target === overlay) done(null); });
+    const price = Number(S.status.settings.AI_ANIMATE_COST || 0).toFixed(2);
+    overlay.append(h("div", { class: "modal panel stack", role: "dialog", "aria-label": title, style: "max-width:40rem" },
+      h("h2", { style: "margin:0" }, title),
+      h("p", { class: "muted small", style: "margin:0" }, `A 5-second clip made with fal.ai, about $${price}. ${note || ""}`),
+      h("label", {}, h("span", {}, "How should it move?"), sel),
+      text,
+      h("div", { class: "row", style: "justify-content:flex-end" },
+        h("button", { type: "button", onclick: () => done(null) }, "Cancel"),
+        h("button", { type: "button", class: "primary", onclick: () => {
+          if (!text.value.trim()) { toast("Say how it should move, or pick one of the moves", true); return; }
+          done(text.value.trim());
+        } }, "Animate…"))));
+    document.body.append(overlay);
+    document.addEventListener("keydown", onKey);
+    sel.focus();
+  });
 }
 
 // "Fetch visuals" (its estimate covers AI images for scenes set to AI-generated and Claude's picks)
@@ -1265,8 +1313,8 @@ async function openPicker(i, shot) {
   }
 
   async function animate(c) {
-    const motion = prompt(`Animate this image into a 5-second clip with fal.ai (about $${Number(st.AI_ANIMATE_COST).toFixed(2)}). ` +
-      "How should it move? (Leave as is for a slow camera push-in.)", "Slow, steady camera push-in with gentle natural motion");
+    const motion = await chooseMotion("Animate this AI image", (s.visual || {}).motion,
+      "The clip is kept with this video's AI visuals, to pick like the others.");
     if (motion === null) return;
     try {
       const job = await api("POST", `/api/projects/${encodeURIComponent(slug)}/jobs`,

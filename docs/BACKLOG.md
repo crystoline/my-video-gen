@@ -26,7 +26,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-020 | Reuse AI visuals made for other videos | Review visuals quickly (AI visuals) | P1 | 3 | DONE |
 | TASK-021 | Silent scenes | Shape each scene's look and sound | P1 | 5 | DONE |
 | TASK-022 | Claude suggests transitions and picture motion when it writes the script | Shape each scene's look and sound | P1 | 3 | DONE |
-| TASK-023 | Choices of motion when animating a picture | Review visuals quickly (AI visuals) | P1 | 2 | TODO |
+| TASK-023 | Choices of motion when animating a picture | Review visuals quickly (AI visuals) | P1 | 2 | DONE |
 | TASK-024 | Visuals card: one main view and a strip of all its visuals | Review visuals quickly | P1 | 3 | TODO |
 
 ## TASK-001: Persistent job history and failure recovery
@@ -294,3 +294,12 @@ Transitions were the default unless chosen scene by scene, and animating a pictu
 Assumption: one separate call (about a cent with the writer model) rather than a longer script-writing call, so the same suggestions can be made for scripts written before.
 
 Verification: VERIFIED for what is filled and kept, what Claude is shown, the failure and the switch, the call at creation and on request, the estimates and saving (`tests/test_direction.py`, with Claude faked). No real Claude call was made, so the suggestions' quality has not been judged; the button and the Settings switch were syntax-checked, not exercised in a browser.
+
+## TASK-023: Choices of motion when animating a picture
+
+Animating asked for the motion in a plain text box, filled with the slow push-in.
+
+- [x] **Animate…** (on a Visuals card or an AI image in the picker) opens a chooser: Claude's suggestion for the scene when it has one (TASK-022), nine camera moves (slow push-in, pull-back, pan either way, tilt up, orbit, sideways glide, a still camera with only the scene moving, dramatic push-in), or your own words. The words can be edited before animating; the price is shown, and the estimate asks once more before anything is paid.
+- [x] When no motion is sent, the scene's suggested motion is used, else the slow push-in.
+
+Verification: VERIFIED for the fallback to the scene's suggested motion (`tests/test_ai.py`, with fal.ai faked). The chooser was syntax-checked, not exercised in a browser.

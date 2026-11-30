@@ -708,9 +708,10 @@ function scriptTab(p) {
       h("button", { title: "Claude picks each scene's key fact to show on screen, and proposes charts where the narration compares amounts",
         onclick: () => startJob("extras", null, "Let Claude suggest on-screen text and charts? Scenes that already have them keep yours.") },
         "Suggest on-screen text and charts"),
-      h("button", { title: "Claude picks a transition for the scenes whose tempo, drama or twist calls for one, and writes how each picture could move when you animate it",
-        onclick: () => startJob("direction", null, "Let Claude suggest transitions and how each picture could move when animated? Scenes that already have them keep yours.") },
-        "Suggest transitions and motion"),
+      h("button", { title: "Claude picks a transition for the scenes whose tempo, drama or twist calls for one, writes how each picture could move when you animate it, and adds a few short silent scenes after big moments",
+        onclick: () => startJob("direction", null, "Let Claude suggest transitions, how each picture could move when animated, and a few silent scenes " +
+          "after big moments (only if the script has none yet)? Scenes that already have a transition or motion keep yours.") },
+        "Suggest transitions, motion and pauses"),
       h("button", { class: "danger", onclick: () => {
         const m = prompt("Rewrite the whole script from scratch? Current narration clips and visuals move to the project's .trash folder.\n\nTarget length in minutes:", "6");
         if (m) startJob("rewrite", { minutes: Number(m) });
@@ -1836,7 +1837,7 @@ function renderSettings(voiced) {
         h("label", {}, h("span", {}, "Ending: seconds the last picture stays after the narration, fading out to black with the music (0 = stop after the usual pause)"),
           num("END_PAUSE", 0, 10, 0.5))),
       h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.CLAUDE_DIRECTION, onchange: e => { vals.CLAUDE_DIRECTION = e.target.checked; } }),
-        h("span", { style: "margin:0" }, "When Claude writes a script, it also picks transitions for the dramatic moments and writes how each picture could move when animated (about a cent)")),
+        h("span", { style: "margin:0" }, "When Claude writes a script, it also picks transitions for the dramatic moments, writes how each picture could move when animated, and adds a few short silent scenes after big moments (about a cent)")),
       h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.CALLOUTS, onchange: e => { vals.CALLOUTS = e.target.checked; } }),
         h("span", { style: "margin:0" }, "Show each scene's on-screen text (set on the Script tab) in the video")),
       h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.AUTO_CHAPTERS, onchange: e => { vals.AUTO_CHAPTERS = e.target.checked; } }),

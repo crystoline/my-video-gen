@@ -69,7 +69,7 @@ class Fakes:
     def suggest_direction(self, script, scenes=None):
         """Records the call and changes nothing, so other tests see the script as written."""
         self.direction_calls.append(len(script["scenes"]))
-        return {"transitions": 0, "motions": 0}
+        return {"transitions": 0, "motions": 0, "pauses": 0, "origin": None}
 
     def find_visual(self, scene, used, min_seconds):
         self.visuals += 1

@@ -901,10 +901,15 @@ def job_extras(slug: str) -> None:
 def job_direction(slug: str) -> None:
     p = pl.PROJECTS_DIR / slug
     script = need_script(p)
+    old_n = len(script["scenes"])
     added = pl.suggest_direction(script)
+    if added.get("origin"):   # silent scenes were inserted: narration clips and visuals move with their scenes
+        remap_scenes(p, added["origin"], old_n)
     pl.save_json(p / "script.json", script)
-    pl.log(f"Claude suggested {added['transitions']} transition(s) and how {added['motions']} picture(s) could move "
-           "when animated; scenes that already had them were left alone")
+    check_path = p / "factcheck.json"
+    pl.write_review(p, script, pl.load_json(check_path) if check_path.exists() else {})
+    pl.log(f"Claude suggested {added['transitions']} transition(s), how {added['motions']} picture(s) could move "
+           f"when animated, and {added.get('pauses', 0)} silent scene(s); what scenes already had was left alone")
 
 
 def job_write_prompt(slug: str, scene: int) -> None:
@@ -1219,7 +1224,7 @@ ACTIONS = {
     "chapters": ("Suggest chapters", job_chapters),
     "translate": ("Translate the captions", job_translate),
     "extras": ("Suggest on-screen text and charts", job_extras),
-    "direction": ("Suggest transitions and picture motion", job_direction),
+    "direction": ("Suggest transitions, picture motion and pauses", job_direction),
 }
 # What each action needs set up before it is queued (checked by setup_problems)
 NEEDS = {
@@ -1382,13 +1387,13 @@ def estimate_costs(p: Path, script: dict, action: str, data: dict) -> list[dict]
         if action == "rewrite":
             items.append(_cost("Claude", "write a new script", claude_cost("write", recorded)))
             if pl.CLAUDE_DIRECTION:
-                items.append(_cost("Claude", "suggest transitions and picture motion", claude_cost("direction", recorded)))
+                items.append(_cost("Claude", "suggest transitions, picture motion and pauses", claude_cost("direction", recorded)))
         searches = pl.FACTCHECK_SEARCHES
         items.append(_cost("Claude", f"fact-check the script with up to {_count(searches, 'web search', 'web searches')}"
                            if searches else "fact-check the script",
                            claude_cost("research", recorded, searches) + claude_cost("factcheck", recorded)))
     elif action == "direction":
-        items.append(_cost("Claude", "suggest transitions and picture motion", claude_cost("direction", recorded)))
+        items.append(_cost("Claude", "suggest transitions, picture motion and pauses", claude_cost("direction", recorded)))
     elif action in ("extras", "chapters"):
         items.append(_cost("Claude", "suggest on-screen text and charts" if action == "extras" else "suggest chapters",
                            claude_cost(action, recorded)))

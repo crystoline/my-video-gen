@@ -28,6 +28,8 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-022 | Claude suggests transitions and picture motion when it writes the script | Shape each scene's look and sound | P1 | 3 | DONE |
 | TASK-023 | Choices of motion when animating a picture | Review visuals quickly (AI visuals) | P1 | 2 | DONE |
 | TASK-024 | Visuals card: one main view and a strip of all its visuals | Review visuals quickly | P1 | 3 | DONE |
+| TASK-025 | Claude suggests silent scenes | Shape each scene's look and sound | P1 | 2 | DONE |
+| TASK-026 | Use part of a clip: a start and end time | Review visuals quickly | P1 | 3 | TODO |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -314,3 +316,13 @@ A card showed its main visual large and its extra shots in narrow columns undern
 - [x] Fixed on the way: a scene whose shots had a gap (a later shot picked before an earlier one) broke the project page, because the AI-disclosure check did not skip the gap.
 
 Verification: VERIFIED for uploading to any shot and the disclosure check with a gap (`tests/test_shots.py`, `tests/test_ai.py`). The card was syntax-checked, not exercised in a browser.
+
+## TASK-025: Claude suggests silent scenes
+
+Silent scenes (TASK-021) had to be placed by hand.
+
+- [x] The direction call (TASK-022) also suggests where a short silent scene (2 to 5 s) should follow a scene, so a big reveal, a twist, an emotional line or the end of a chapter can sink in, with 2-5 search words for a calm visual that echoes it. It is inserted after that scene, searched where that scene's visual is.
+- [x] At most one per eight narrated scenes, never after the last scene (the ending holds there), and none for a script that already has silent scenes, so asking again does not pile them up. Lengths are kept to 2-5 s.
+- [x] Chapters and the thumbnail scene follow their scenes. On a script that is already narrated, **Suggest transitions, motion and pauses** moves the narration clips, visuals, renders and fact-check notes with their scenes (as a reorder does), so nothing is narrated again.
+
+Verification: VERIFIED for the limits, the insertion, chapters and thumbnail, asking again, and inserting into a narrated project (`tests/test_direction.py`, with Claude faked). No real Claude call was made, so where it places pauses has not been judged.

@@ -15,13 +15,14 @@ def test_claude_fills_only_what_a_scene_does_not_have(monkeypatch):
 
     def fake(model, system, prompt, schema, max_tokens=16000, task=""):
         seen.update(system=system, prompt=prompt, task=task)
-        return schema(scenes=[
+        return schema(scenes=[dict(d, pause_after=d.get("pause_after", 0), pause_visual="") for d in [
             {"scene": 0, "transition": "fadeblack", "motion": "Slow push-in on the island."},   # nothing comes before it
             {"scene": 1, "transition": "zoomin", "motion": "  Bold push-in   on the eruption as ash billows. "},
             {"scene": 2, "transition": "cut", "motion": "Pan across the lava."},                 # has its own of both
             {"scene": 3, "transition": "default", "motion": "Still camera; steam drifts."},
             {"scene": 4, "transition": "fade", "motion": "Slow pull-back."},                     # the default anyway
-            {"scene": 9, "transition": "cut", "motion": "Out of range."}])
+            {"scene": 9, "transition": "cut", "motion": "Out of range."},
+            {"scene": 1, "transition": "default", "motion": "", "pause_after": 3}]])   # (it has silent scenes already)
 
     monkeypatch.setattr(pl, "claude_json", fake)
     script = {"title": "Lava", "scenes": [
@@ -29,7 +30,7 @@ def test_claude_fills_only_what_a_scene_does_not_have(monkeypatch):
         scene("Lava flows.", transition="hblur", visual={"source": "nasa", "query": "lava", "motion": "Mine."}),
         {"narration": "", "seconds": 3, "visual": {"source": "ai", "query": "steam", "prompt": "Steam over black rock"}},
         scene("It cools.")]}
-    assert pl.suggest_direction(script) == {"transitions": 1, "motions": 4}
+    assert pl.suggest_direction(script) == {"transitions": 1, "motions": 4, "pauses": 0, "origin": None}
     s = script["scenes"]
     assert "transition" not in s[0] and s[0]["visual"]["motion"] == "Slow push-in on the island."
     assert s[1]["transition"] == "zoomin" and s[1]["visual"]["motion"] == "Bold push-in on the eruption as ash billows."
@@ -63,11 +64,11 @@ def test_direction_comes_with_the_script_and_can_be_asked_for_again(client, fake
     slug, P = new_project(client)
     assert fakes.direction_calls == [4]   # written with the script, before the fact-check
     est = client.post(f"/api/projects/{slug}/estimate", headers=H, json={"action": "direction"}).get_json()
-    assert [(i["service"], i["what"]) for i in est["items"]] == [("Claude", "suggest transitions and picture motion")]
+    assert [(i["service"], i["what"]) for i in est["items"]] == [("Claude", "suggest transitions, picture motion and pauses")]
     run_job(client, slug, action="direction")
     assert fakes.direction_calls == [4, 4]
     rewrite = client.post(f"/api/projects/{slug}/estimate", headers=H, json={"action": "rewrite"}).get_json()
-    assert "suggest transitions and picture motion" in [i["what"] for i in rewrite["items"]]
+    assert "suggest transitions, picture motion and pauses" in [i["what"] for i in rewrite["items"]]
     # The motion Claude wrote stays when a page that does not send it saves the script
     script = project(client, slug)["script"]
     script["scenes"][1]["visual"]["motion"] = "Slow pan across the city at dusk."
@@ -80,3 +81,49 @@ def test_direction_comes_with_the_script_and_can_be_asked_for_again(client, fake
     assert client.put("/api/settings", headers=H, json={"CLAUDE_DIRECTION": False}).status_code == 200
     new_project(client)
     assert fakes.direction_calls == [4, 4]
+
+
+def answer(*pauses):
+    """A fake Claude that suggests these pauses: (scene, seconds, search words)."""
+    def fake(model, system, prompt, schema, max_tokens=16000, task=""):
+        answer.prompt = prompt
+        return schema(scenes=[{"scene": i, "transition": "default", "motion": "", "pause_after": sec, "pause_visual": words}
+                              for i, sec, words in pauses])
+    return fake
+
+
+def test_claude_adds_a_few_silent_scenes_after_big_moments(monkeypatch):
+    narrated = [scene(f"Scene {k} says something.", f"query {k}") for k in range(16)]
+    script = {"title": "T", "scenes": [dict(x) for x in narrated], "thumbnail_scene": 5,
+              "chapters": [{"scene": 0, "title": "Start"}, {"scene": 9, "title": "Turn"}]}
+    # 16 narrated scenes: at most 2 pauses; never after the last scene; lengths kept to 2-5 s
+    monkeypatch.setattr(pl, "claude_json", answer((3, 9, "starfield slowly turning"), (8, 1.2, ""), (15, 3, "x"),
+                                                  (11, 3, "a third one")))
+    added = pl.suggest_direction(script)
+    assert "At most 2 in the whole video" in answer.prompt and "never after the last scene" in answer.prompt
+    assert added["pauses"] == 2 and added["origin"] == [0, 1, 2, 3, None, 4, 5, 6, 7, 8, None, 9, 10, 11, 12, 13, 14, 15]
+    s = script["scenes"]
+    assert s[4] == {"narration": "", "seconds": 5.0, "visual": {"source": "stock_video", "query": "starfield slowly turning"}}
+    assert s[10] == {"narration": "", "seconds": 2.0, "visual": {"source": "stock_video", "query": "query 8"}}
+    assert script["thumbnail_scene"] == 6 and [c["scene"] for c in script["chapters"]] == [0, 11]
+    # Asked again, a script that has silent scenes gets no more
+    monkeypatch.setattr(pl, "claude_json", answer((0, 3, "more")))
+    assert pl.suggest_direction(script)["pauses"] == 0 and "already has its silent scenes" in answer.prompt
+
+
+def test_pauses_added_to_a_narrated_script_keep_each_clip_with_its_scene(client, fakes, monkeypatch):
+    slug, P = new_project(client)
+    run_job(client, slug, action="voiceover")
+    run_job(client, slug, action="visuals")
+    clips = [pl.audio_files(P, k)["mp3"].read_bytes() for k in range(4)]
+    visual_2 = pl.load_json(P / "assets.json")[2]["id"]
+    # (the faked direction inserts a pause after scene 2, as Claude's would)
+    monkeypatch.setattr(pl, "suggest_direction", lambda script: {
+        "transitions": 0, "motions": 0, "pauses": 1, "origin": pl.insert_pauses(script, [(1, 3.0, "quiet sea")])})
+    run_job(client, slug, action="direction")
+    p = project(client, slug)
+    assert len(p["script"]["scenes"]) == 5 and p["script"]["scenes"][2]["seconds"] == 3.0
+    assert [pl.audio_files(P, k)["mp3"].read_bytes() for k in (0, 1, 3, 4)] == clips   # nothing to narrate again
+    assert not pl.audio_files(P, 2)["mp3"].exists() and p["voice_todo"] == []
+    m = pl.load_json(P / "assets.json")
+    assert m[2] is None and m[3]["id"] == visual_2   # the silent scene's visual is fetched next

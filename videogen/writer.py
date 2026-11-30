@@ -712,6 +712,9 @@ class SceneDirection(BaseModel):
     transition: TransitionChoice = Field(description="How this scene comes in after the scene before it")
     motion: str = Field(description="How this scene's picture should move if it is animated into a 5-second clip: "
                                     "one camera move and what moves within the picture, at most 25 words")
+    pause_after: float = Field(description="Seconds of silent pause after this scene (2 to 5), or 0 for none")
+    pause_visual: str = Field(description="For a pause: 2-5 concrete search words for what to show during it; "
+                                          "otherwise empty")
 
 
 class Direction(BaseModel):
@@ -719,18 +722,20 @@ class Direction(BaseModel):
     scenes: List[SceneDirection]
 
 
-DIRECTION_SYSTEM = """You are the film editor of a faceless documentary YouTube channel. The narration is final: never change or comment on it. You decide how each scene comes in after the one before it, and how each scene's picture should move if it is turned into a short clip. You favour restraint: an effect is noticed only when it is rare and earned."""
+DIRECTION_SYSTEM = """You are the film editor of a faceless documentary YouTube channel. The narration is final: never change or comment on it. You decide how each scene comes in after the one before it, how each scene's picture should move if it is turned into a short clip, and where a moment of silence lets the story land. You favour restraint: an effect or a pause is noticed only when it is rare and earned."""
 
 
 def suggest_direction(script: dict, scenes: list[int] | None = None) -> dict:
-    """Claude suggests each scene's transition (from the narration's tempo, drama and turns) and how its picture
-    could move when animated (the visual's "motion"). Fills only what is missing, for these scenes (all by
-    default): a scene keeps its own transition and motion, and the first scene has no transition. Changes `script`
-    in place; returns {"transitions": n, "motions": n}."""
+    """Claude suggests each scene's transition (from the narration's tempo, drama and turns), how its picture
+    could move when animated (the visual's "motion"), and a few silent scenes after big moments. Fills only what
+    is missing, for these scenes (all by default): a scene keeps its own transition and motion, the first scene has
+    no transition, and a script that already has silent scenes gets no more. Changes `script` in place (silent
+    scenes are inserted); returns {"transitions": n, "motions": n, "pauses": n, "origin": None or, when scenes
+    were inserted, where each scene came from (see insert_pauses)}."""
     n = len(script["scenes"])
     wanted = set(range(n)) if scenes is None else {i for i in scenes if 0 <= i < n}
     if not wanted:
-        return {"transitions": 0, "motions": 0}
+        return {"transitions": 0, "motions": 0, "pauses": 0, "origin": None}
     lines = []
     for i, s in enumerate(script["scenes"]):
         v = s.get("visual") or {}
@@ -738,6 +743,16 @@ def suggest_direction(script: dict, scenes: list[int] | None = None) -> dict:
     effects = "\n".join(f'- "{k}": {TRANSITION_USES.get(k, config.TRANSITIONS.get(k, k))}'
                         for k in ["default", *config.TRANSITIONS])
     numbered = "\n".join(lines)
+    silent = [i for i, sc in enumerate(script["scenes"]) if not (sc.get("narration") or "").strip()]
+    cap = max(1, (n - len(silent)) // 8)   # (the most pauses Claude may add)
+    pause_rule = ("The video already has its silent scenes: give pause_after 0 and an empty pause_visual for every scene."
+                  if silent else
+                  "whether a short silent pause should follow this scene, so a big reveal, a twist, an emotional line or "
+                  "the end of a chapter can sink in over a visual and the music. 0 for none, which is right for almost "
+                  f"every scene; otherwise 2 to 5 seconds. At most {cap} in the whole video, never after the last scene "
+                  "(the video's ending already holds), never two close together. For a pause, pause_visual is 2-5 "
+                  "concrete search words for what to show during it: something calm that echoes the scene, e.g. "
+                  "\"starfield slowly turning\"; otherwise empty.")
     prompt = f"""Video title: {script.get('title', '')}
 
 The scenes, numbered from 0, with what each one's visual shows:
@@ -747,11 +762,15 @@ For every scene give:
 1. transition: how it comes in after the scene before it. The options:
 {effects}
 Use "default" for most scenes. Choose another effect only where the story's tempo, drama or a twist calls for it: at most about one scene in five, never two eye-catching effects in a row, and the same effect for the same kind of moment. Scene 0 has nothing before it: give it "default". A silent scene is a pause to let the scene before it sink in: a slow way in suits it.
-2. motion: how its picture should move if it is animated into a 5-second clip: one camera move (a push-in, pull-back, pan, tilt, orbit, sideways glide, or a still camera) and what moves within the picture (water, smoke, clouds, light, leaves, people), in at most 25 words, e.g. "Slow push-in on the glowing lava as steam drifts upward". Calm moments get slow, gentle moves, dramatic ones bolder ones. Describe only what the visual is said to show."""
+2. motion: how its picture should move if it is animated into a 5-second clip: one camera move (a push-in, pull-back, pan, tilt, orbit, sideways glide, or a still camera) and what moves within the picture (water, smoke, clouds, light, leaves, people), in at most 25 words, e.g. "Slow push-in on the glowing lava as steam drifts upward". Calm moments get slow, gentle moves, dramatic ones bolder ones. Describe only what the visual is said to show.
+3. pause_after and pause_visual: {pause_rule}"""
     plan = claude.claude_json(config.ANTHROPIC_MODEL, DIRECTION_SYSTEM, prompt, Direction, max_tokens=8000,
                               task="direction")
-    added = {"transitions": 0, "motions": 0}
+    added = {"transitions": 0, "motions": 0, "pauses": 0, "origin": None}
+    pauses = []
     for d in plan.scenes:
+        if d.scene in wanted and not silent and 0 <= d.scene < n - 1 and d.pause_after >= 1 and len(pauses) < cap:
+            pauses.append((d.scene, round(min(max(d.pause_after, 2.0), 5.0), 1), " ".join(d.pause_visual.split())[:100]))
         if d.scene not in wanted:
             continue
         scene = script["scenes"][d.scene]
@@ -765,7 +784,34 @@ Use "default" for most scenes. Choose another effect only where the story's temp
         if motion and not (visual.get("motion") or "").strip():
             visual["motion"] = motion
             added["motions"] += 1
+    if pauses:
+        added["origin"] = insert_pauses(script, pauses)
+        added["pauses"] = len(pauses)
     return added
+
+
+def insert_pauses(script: dict, pauses: list[tuple[int, float, str]]) -> list[int | None]:
+    """Insert a silent scene after each of these scenes: (scene, seconds, search words for its visual; empty = the
+    scene's own), searched where the scene's visual is. Chapters and the thumbnail scene follow their scenes.
+    Returns where each scene now came from (its old index; None for a new silent scene), as remapping needs."""
+    after = {i: (seconds, words) for i, seconds, words in pauses}
+    scenes, origin = [], []
+    for i, scene in enumerate(script["scenes"]):
+        scenes.append(scene)
+        origin.append(i)
+        if i in after:
+            seconds, words = after[i]
+            v = scene.get("visual") or {}
+            scenes.append({"narration": "", "seconds": seconds,
+                           "visual": {"source": v.get("source") or "stock_video", "query": words or v.get("query") or ""}})
+            origin.append(None)
+    script["scenes"] = scenes
+    for c in script.get("chapters") or []:
+        if c.get("scene") in origin:
+            c["scene"] = origin.index(c["scene"])
+    if isinstance(script.get("thumbnail_scene"), int) and script["thumbnail_scene"] in origin:
+        script["thumbnail_scene"] = origin.index(script["thumbnail_scene"])
+    return origin
 
 
 def add_direction(script: dict) -> None:
@@ -779,5 +825,5 @@ def add_direction(script: dict) -> None:
         common.log(f"Claude could not suggest transitions and motion ({str(e)[:200]}); "
                    "use “Suggest transitions and motion” on the Script tab to try again")
         return
-    common.log(f"Claude suggested {added['transitions']} transition(s) for dramatic moments and how "
-               f"{added['motions']} picture(s) could move when animated")
+    common.log(f"Claude suggested {added.get('transitions', 0)} transition(s) for dramatic moments, how "
+               f"{added.get('motions', 0)} picture(s) could move when animated, and {added.get('pauses', 0)} silent scene(s)")

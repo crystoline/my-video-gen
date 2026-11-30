@@ -154,6 +154,17 @@ def without_ending(timeline: list[dict]) -> list[dict]:
     return timeline[:-1] + [scene_timing(timeline[-1]["speech"], usual)]
 
 
+def current_timeline(project: Path, script: dict) -> list[dict]:
+    """Real scene lengths when the voiceover is complete, otherwise estimates from word counts. Either way with the
+    pauses now set (SCENE_PAUSE, END_PAUSE), as the next render will time them."""
+    tl_path = project / "timeline.json"
+    if tl_path.exists() and not voiceover_todo(project, script):
+        tl = common.load_json(tl_path)
+        if len(tl) == len(script["scenes"]):
+            return [scene_entry(scene, t["speech"], i, len(tl)) for i, (scene, t) in enumerate(zip(script["scenes"], tl))]
+    return estimated_timeline(script)
+
+
 def estimated_timeline(script: dict) -> list[dict]:
     """Scene lengths guessed from word counts, for picking visuals before the voiceover exists."""
     n = len(script["scenes"])

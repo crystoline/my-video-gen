@@ -39,6 +39,10 @@ class Fakes:
         self.voices: list = []
         self.prompt_calls: list = []
         self.direction_calls: list = []
+        self.plan_calls: list = []
+        self.music_calls = 0
+        self.extras_calls = 0
+        self.plan: list = []   # what plan_visuals_auto answers (per scene dicts), when set
 
     def write_script(self, topic, minutes, previous, channel=None):
         self.channels_used.append((channel or {}).get("id"))
@@ -70,6 +74,19 @@ class Fakes:
         """Records the call and changes nothing, so other tests see the script as written."""
         self.direction_calls.append(len(script["scenes"]))
         return {"transitions": 0, "motions": 0, "pauses": 0, "origin": None}
+
+    def plan_visuals_auto(self, script, scenes, max_ai, animate_ok, channel=None):
+        """Answers self.plan for the scenes asked (or nothing), recording the budget it was given."""
+        self.plan_calls.append((list(scenes), max_ai, animate_ok))
+        return [dict(p) for p in self.plan if p["scene"] in scenes]
+
+    def suggest_music_cues(self, script):
+        self.music_calls += 1
+        return 0
+
+    def suggest_extras(self, script):
+        self.extras_calls += 1
+        return {"callouts": 0, "charts": 0}
 
     def find_visual(self, scene, used, min_seconds):
         self.visuals += 1

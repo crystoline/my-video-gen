@@ -30,6 +30,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-024 | Visuals card: one main view and a strip of all its visuals | Review visuals quickly | P1 | 3 | DONE |
 | TASK-025 | Claude suggests silent scenes | Shape each scene's look and sound | P1 | 2 | DONE |
 | TASK-026 | Use part of a clip: a start and end time | Review visuals quickly | P1 | 3 | DONE |
+| TASK-027 | Prepare the whole video with Claude, up to the review | Build a preview after script approval | P0 | 8 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -337,3 +338,17 @@ A clip always played from its first frame, so the part you wanted was often neve
 - [x] A new trim is a change of the scene's visuals ("Visuals changed (scene 1)"); choosing another visual drops the trim with the old one.
 
 Verification: VERIFIED for the part used and Automatic's count, the cut and re-cut in a real render (the right colour half of a clip is shown), the endpoint and its refusals, what the page is sent, and staleness (`tests/test_trim.py`). The dialog was syntax-checked, not exercised in a browser.
+
+## TASK-027: Prepare the whole video with Claude, up to the review
+
+Each Claude step (fact-check, on-screen text and charts, direction, prompts, picking from previews) was its own button, and the creator chose each scene's source, so packaging a video took many clicks and visuals that felt out of place slipped through.
+
+- [x] One job (`videogen/auto.py`, `prepare`) does everything before the narration: the script (from a topic, or a pasted one kept as written), the fact-check with corrections applied (`AUTO_APPLY_FIXES`; each issue keeps `original_narration` and the Script tab shows "Fix applied by Claude" with **Undo fix**), on-screen text and charts, transitions, motion and silent scenes, the visual plan, music pauses, every missing visual fetched with Claude choosing from the previews (as `AUTO_PICK=auto`, for this job only), and the key stills animated. Progress shows as 7 steps.
+- [x] The visual plan: Claude chooses each scene's source (stock clip or photo, archive, NASA, an AI image only where no real footage can exist, or the scene's chart only when its numbers are the point), concrete search words, 2 or 3 visuals only for a list of things, which stills are worth animating, and a priority. `AUTO_AI_IMAGES` and `AUTO_AI_CLIPS` (Settings, defaults 4 and 2) cap what it may spend; scenes over the image budget get real footage, clips and charts are never animated, and with AI visuals off or no `FAL_KEY` the budget is 0.
+- [x] Music pauses: a new cue `"music"` brings the video's own track back after `"none"` (render, saving, the Visuals card's menu, staleness). Claude places at most two stop-and-return pauses, only for passages where silence serves the story; a script with cues gets none.
+- [x] Available from the New video form (ticked by default; a pasted script keeps its narration and gets the fact-check and Claude's visuals regardless of the two boxes), and as **Prepare everything with Claude** on a script under review that still lacks visuals (with an estimate). On an existing video only the missing visuals are planned and fetched. Nothing is narrated: the creator reviews, then builds.
+- [x] A failing Claude step (extras, direction, plan, music) is logged and skipped rather than stopping the preparation; only the script and the fact-check are required.
+
+Assumption: the creator chose a budget of up to 4 AI images and 2 animated clips per video and automatic fixes (2026-12-01); both are Settings. One plan call for all scenes; the picks from previews stay one vision call per search.
+
+Verification: VERIFIED for applying fixes, the plan within the budget, the music cues and their mix, a whole preparation from a topic (every step, the budget, Claude picking, the animation, nothing narrated), preparing an existing script, saving the resume cue and the settings (`tests/test_auto.py`, with Claude and fal.ai faked). No real Claude or fal.ai call was made, so the plan's judgement has not been seen on a real video; the form, the review button and the Undo were syntax-checked, not exercised in a browser.

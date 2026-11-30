@@ -589,7 +589,8 @@ MUSIC_FADE = 2.0   # seconds over which the music changes at a cue, centred on t
 
 
 def music_cue(scene: dict | None) -> str | None:
-    """A scene's music cue: a track name or "none", or None when the music carries on."""
+    """A scene's music cue: a track name, "none" (silence), or "music" (the video's own track again); None when
+    the music carries on."""
     value = (scene or {}).get("music")
     return value if isinstance(value, str) and value else None
 
@@ -607,6 +608,8 @@ def music_sections(script: dict, timeline: list[dict], base: Path | None, scenes
         cue = music_cue(script["scenes"][k])
         if cue == "none":
             return None
+        if cue == "music":
+            return base
         if cue and cue not in lib and warn:
             common.log(f"Note: scene {k + 1}'s music {cue} is no longer in {music_library()}; the music carries on")
         return lib.get(cue, current) if cue else current
@@ -788,7 +791,7 @@ def video_inputs(project: Path, script: dict) -> dict:
             "trim": [[v.get("start"), v.get("end")] if v else None for v in [a, *(a.get("shots") or [])]]
                     if any(v and (v.get("start") or v.get("end")) for v in [a, *(a.get("shots") or [])]) else None,
             "transition": transition_setting(scene) if i > 0 else None,   # (nothing comes before the first scene)
-            "music": cue if (cue := music_cue(scene)) in (None, "none") else [cue, _version(music_library() / cue)],
+            "music": cue if (cue := music_cue(scene)) in (None, "none", "music") else [cue, _version(music_library() / cue)],
         })
     music = project_music(project, save=False)
     return {"scenes": scenes, "settings": {

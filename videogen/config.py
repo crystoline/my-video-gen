@@ -62,7 +62,7 @@ def configure() -> None:
     global VOICE_TONE, PEXELS_API_KEY, PIXABAY_API_KEY, MUSIC_PATH, MUSIC_VOLUME, MUSIC_DUCKING, CROSSFADE, TRANSITION
     global UNSPLASH_ACCESS_KEY, SMITHSONIAN_API_KEY, VISUAL_PROVIDERS, ALLOW_SHARE_ALIKE, AUTO_PICK, VISION_MODEL
     global FAL_KEY, AI_VISUALS, AI_IMAGE_MODEL, AI_VIDEO_MODEL, AI_IMAGE_COST, AI_VIDEO_COST, AI_ANIMATE_MODEL, AI_ANIMATE_COST
-    global CLAUDE_IMAGE_PROMPTS, CLAUDE_DIRECTION
+    global CLAUDE_IMAGE_PROMPTS, CLAUDE_DIRECTION, AUTO_AI_IMAGES, AUTO_AI_CLIPS, AUTO_APPLY_FIXES
     global SCENE_PAUSE, END_PAUSE
     global RENDER_JOBS, SHOT_SECONDS, AUTO_CHAPTERS, CAPTION_LANGUAGES, CALLOUTS, YT_CLIENT_SECRETS, YT_TOKEN, THUMB_FONT, PROJECTS_DIR, MAX_ATTEMPTS
     ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
@@ -107,6 +107,11 @@ def configure() -> None:
     # When Claude writes a script, it also suggests transitions for its dramatic moments and how each picture could
     # move when animated (one more call, about a cent)
     CLAUDE_DIRECTION = _flag("CLAUDE_DIRECTION", True)
+    # "Prepare the whole video": the most AI images and animated clips Claude may spend on per video, and whether
+    # the fact-checker's corrections go into the narration by themselves
+    AUTO_AI_IMAGES = int(float(os.getenv("AUTO_AI_IMAGES") or 4))
+    AUTO_AI_CLIPS = int(float(os.getenv("AUTO_AI_CLIPS") or 2))
+    AUTO_APPLY_FIXES = _flag("AUTO_APPLY_FIXES", True)
     MUSIC_PATH = _path("MUSIC_PATH", "") if os.getenv("MUSIC_PATH") else None
     MUSIC_VOLUME = float(os.getenv("MUSIC_VOLUME", "0.10"))
     MUSIC_DUCKING = _flag("MUSIC_DUCKING", True)

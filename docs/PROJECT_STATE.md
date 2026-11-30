@@ -2,9 +2,9 @@
 
 **Project:** MyVideoGen · **Type:** BROWNFIELD · **Mode:** EXTEND · **Phase:** TESTING
 
-**Milestone:** PRD creator-workflow priorities (P0, then P1), the roadmap's module split and cost tracking, then shaping each scene — see [BACKLOG.md](BACKLOG.md). TASK-001 to TASK-007 and TASK-009 to TASK-026 are DONE; TASK-008 is DEFERRED.
+**Milestone:** PRD creator-workflow priorities (P0, then P1), the roadmap's module split and cost tracking, then shaping each scene — see [BACKLOG.md](BACKLOG.md). TASK-001 to TASK-007 and TASK-009 to TASK-027 are DONE; TASK-008 is DEFERRED.
 
-**Last completed:** TASK-016 to TASK-024 (Automatic visuals that fill each scene, pauses and a fading ending, animating any picture with a choice of motions, reusing AI visuals across videos, silent scenes, Claude's transitions and motion, the Visuals card's main view and strip, Claude's silent scenes, trimming clips) · **Suite:** 189 passed (2026-11-30)
+**Last completed:** TASK-016 to TASK-024 (Automatic visuals that fill each scene, pauses and a fading ending, animating any picture with a choice of motions, reusing AI visuals across videos, silent scenes, Claude's transitions and motion, the Visuals card's main view and strip, Claude's silent scenes, trimming clips) and TASK-027 (prepare the whole video with Claude) · **Suite:** 196 passed (2026-12-01)
 
 **Verification:** server behaviour is covered by automated tests with faked paid services and real FFmpeg renders. The browser changes of TASK-001 to TASK-007 were syntax-checked only: no session exercised them in a browser, and the YouTube channel lookup has not run against the real API.
 
@@ -28,4 +28,4 @@
 
 Walk through the web interface on a real project: a failure and retry, the build preview, the estimate confirmations, the Visuals tab filters, the upload panel's channel name, and the "Spent so far" panel after a paid job. On the Visuals tab, try the new per-scene controls (Visuals, Transition in, Music from here) and listen to a render with a music cue. Set `ELEVENLABS_COST_PER_1K` in Settings to include narration in the totals. Then try AI visuals for real (none of this was called against fal.ai or Claude): set the image model to `fal-ai/flux-2-pro` and its price to 0.045 in Settings if `.env` still names `fal-ai/flux/dev`, set one or two scenes to AI-generated, fetch, and judge the pictures; then animate one. Re-render a video to hear the new pauses and see the ending (every scene re-renders once, since each scene's length changes); if a scene's clip loops, its Visuals card now says so, and Automatic fills it at the next fetch. In Settings, "Automatic visuals: the longest one picture stays on screen" is "No limit" in this `.env`; 8 or 10 s gives long scenes of pictures more than one. Try **Animate…** on a stock photo (and its motion choices), **All my videos** in the AI picker, a silent scene (⏸ on the Script tab), the Visuals card's thumbnail strip, and **Trim…** on a clip. For an existing script, **Suggest transitions and motion** on the Script tab fills them in (none of these Claude or fal.ai calls has been made for real). Candidate next items: a per-scene pause; Claude suggesting silent scenes after big moments; let Claude look at two or three generated options per scene and pick, like it already does for stock results.
 
-Last updated: 2026-11-30
+Last updated: 2026-12-01

@@ -32,6 +32,7 @@ TEST_ENV = {
     "VISUAL_PROVIDERS": "", "ALLOW_SHARE_ALIKE": "", "AUTO_PICK": "", "ANTHROPIC_VISION_MODEL": "",
     "FAL_KEY": "", "AI_VISUALS": "", "AI_IMAGE_MODEL": "", "AI_VIDEO_MODEL": "", "AI_IMAGE_COST": "", "AI_VIDEO_COST": "",
     "AI_ANIMATE_MODEL": "", "AI_ANIMATE_COST": "", "CLAUDE_IMAGE_PROMPTS": "", "CLAUDE_DIRECTION": "",
+    "AUTO_AI_IMAGES": "", "AUTO_AI_CLIPS": "", "AUTO_APPLY_FIXES": "",
     "ANTHROPIC_API_KEY": "test-not-a-real-key", "ELEVENLABS_API_KEY": "test-not-a-real-key",
     "ELEVENLABS_VOICE_ID": "test-voice", "ELEVENLABS_COST_PER_1K": "", "ANTHROPIC_MODEL": "claude-sonnet-5-5",
     "ANTHROPIC_FACTCHECK_MODEL": "claude-opus-5-5",
@@ -88,6 +89,8 @@ def fakes(monkeypatch):
     monkeypatch.setattr(pl, "plan_visuals", f.plan_visuals)
     monkeypatch.setattr(pl, "write_image_prompts", f.write_image_prompts)
     monkeypatch.setattr(pl, "suggest_direction", f.suggest_direction)
+    monkeypatch.setattr(pl, "plan_visuals_auto", f.plan_visuals_auto)
+    monkeypatch.setattr(pl, "suggest_music_cues", f.suggest_music_cues)
     monkeypatch.setattr(pl, "find_visual", f.find_visual)
     monkeypatch.setattr(pl, "download", f.download)
     monkeypatch.setattr(pl, "tts", f.tts)

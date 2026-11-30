@@ -31,7 +31,7 @@ import types
 from datetime import datetime
 from pathlib import Path
 
-from videogen import config, common, costs, claude, channels, writer, voice, visuals, render, youtube
+from videogen import config, common, costs, claude, channels, writer, voice, visuals, render, youtube, auto
 
 
 # ----------------------------------------------------------------------------
@@ -70,6 +70,8 @@ def settings_problems() -> list[str]:
         problems.append(f"AUTO_PICK is '{config.AUTO_PICK}'; use off, rank or auto")
     if config.AI_VISUALS not in ("off", "images", "images_and_video"):
         problems.append(f"AI_VISUALS is '{config.AI_VISUALS}'; use off, images or images_and_video")
+    if not 0 <= config.AUTO_AI_IMAGES <= 20 or not 0 <= config.AUTO_AI_CLIPS <= 10:
+        problems.append("AUTO_AI_IMAGES must be 0 to 20 and AUTO_AI_CLIPS 0 to 10 (what preparing a video may spend on)")
     if config.AI_IMAGE_COST < 0 or config.AI_VIDEO_COST < 0 or config.AI_ANIMATE_COST < 0:
         problems.append("AI_IMAGE_COST, AI_VIDEO_COST and AI_ANIMATE_COST cannot be negative")
     if not 0 <= config.ELEVENLABS_COST_PER_1K <= 5:
@@ -309,7 +311,7 @@ def main() -> None:
 # tests use them: reading one gives its module's current value, and setting one (a test's fake, say) sets
 # it on the module that defines it, so every caller sees the change.
 # ----------------------------------------------------------------------------
-MODULES = (config, common, costs, claude, channels, writer, voice, visuals, render, youtube)
+MODULES = (config, common, costs, claude, channels, writer, voice, visuals, render, youtube, auto)
 
 
 class _Pipeline(types.ModuleType):

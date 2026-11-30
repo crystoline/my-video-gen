@@ -268,18 +268,38 @@ function claudeForm() {
     if (c) minutes.value = c.minutes;
   });
   const needsKey = S.status.keys.anthropic === false;
-  const submit = h("button", { class: "primary", type: "submit", disabled: needsKey }, "Generate script");
+  const auto = h("input", { type: "checkbox", checked: true, onchange: () => { submit.textContent = auto.checked ? "Prepare the whole video" : "Generate script"; } });
+  const submit = h("button", { class: "primary", type: "submit", disabled: needsKey }, "Prepare the whole video");
   return h("form", { class: "stack", onsubmit: e => {
     e.preventDefault();
-    createProject({ topic: topic.value, minutes: Number(minutes.value), channel }, submit);
+    createProject({ topic: topic.value, minutes: Number(minutes.value), channel, auto: auto.checked }, submit);
   } },
     h("div", { class: "create-fields" + (pickChannel ? " with-channel" : "") },
       h("label", {}, h("span", {}, "Video topic"), topic),
       h("label", {}, h("span", {}, "Length (minutes)"), minutes),
       pickChannel ? h("label", {}, h("span", {}, "Channel"), pickChannel) : null),
+    autoOption(auto),
     h("div", { class: "row create-action" },
       submit, h("p", { class: "muted small" }, "Script generation and fact-checking use Claude API credits.")),
     needsKey ? setupNote("Add your Anthropic API key in .env to generate scripts.") : null);
+}
+
+// "Prepare the whole video": Claude also applies the fact-check fixes, suggests on-screen text, charts,
+// transitions, motion and pauses, plans and fetches every visual (AI within the budget in Settings) and places
+// the music pauses, then stops for your review. Shown with what it may spend.
+function autoOption(checkbox) {
+  const st = S.status.settings || {};
+  const fal = S.status.keys.fal && st.AI_VISUALS !== "off";
+  const images = fal ? Number(st.AUTO_AI_IMAGES || 0) : 0;
+  const clips = fal && st.AI_VISUALS === "images_and_video" ? Number(st.AUTO_AI_CLIPS || 0) : 0;
+  const spend = [images ? `up to ${images} AI image${images === 1 ? "" : "s"} (about $${(images * Number(st.AI_IMAGE_COST || 0)).toFixed(2)})` : "",
+    clips ? `up to ${clips} animated clip${clips === 1 ? "" : "s"} (about $${(clips * Number(st.AI_ANIMATE_COST || 0)).toFixed(2)})` : ""].filter(Boolean);
+  return h("label", { class: "row", style: "align-items:flex-start" }, checkbox,
+    h("span", { style: "margin:0" }, h("strong", {}, "Prepare the whole video for review"),
+      h("span", { class: "muted small" }, " Claude fact-checks and applies the fixes, suggests on-screen text and charts, transitions, " +
+        "motion and pauses, plans every visual and picks each one from the previews, decides when the music pauses, then stops for you to " +
+        "review before the narration is made. " + (spend.length ? `It may spend ${spend.join(" and ")} on fal.ai; change the limits in Settings.`
+          : "No paid AI visuals (turn AI visuals on in Settings to allow some)."))));
 }
 
 // Rough preview of how a pasted script will be split (the server does the real split)
@@ -309,13 +329,17 @@ function manualForm() {
   };
   const suggest = h("input", { type: "checkbox", checked: true, onchange: updateSetup });
   const check = h("input", { type: "checkbox", checked: true, onchange: updateSetup });
+  // (the whole preparation includes the fact-check and Claude's visuals, whatever the two boxes above say)
+  const auto = h("input", { type: "checkbox", checked: false, onchange: () => {
+    suggest.disabled = check.disabled = auto.checked; if (auto.checked) suggest.checked = check.checked = true; updateSetup();
+  } });
   updateSetup();
   let channel = S.status.channels.default;
   const pickChannel = channelSelect(channel, id => { channel = id; });
   return h("form", { class: "stack", onsubmit: async e => {
     e.preventDefault();
     await createProject({ mode: "manual", title: title.value, script: text.value,
-      suggest: suggest.checked, factcheck: check.checked, channel }, submit);
+      suggest: suggest.checked, factcheck: check.checked, channel, auto: auto.checked }, submit);
     updateSetup();
   } },
     pickChannel ? h("label", {}, h("span", {}, "Channel"), pickChannel) : null,
@@ -328,6 +352,7 @@ function manualForm() {
       "Let Claude choose visuals for the other scenes and write the description, tags and thumbnail text (about a cent; your narration is not changed)")),
     h("label", { class: "row" }, check, h("span", { style: "margin:0" },
       "Fact-check it with web searches (a few cents). You review the findings before anything is narrated.")),
+    autoOption(auto),
     note, h("div", { class: "row create-action" }, submit));
 }
 
@@ -679,7 +704,10 @@ function nextStep(p) {
       return box("", h("div", {}, "Review the script and any fact-check findings below. Approve it to build a preview video in one go, or generate only the narration and choose visuals yourself first.",
         buildSetup || voiceSetup ? setupNote(buildSetup || voiceSetup) : null),
         h("div", { class: "row" }, build("Approve and build preview", true),
-          h("button", { disabled: !!voiceSetup, onclick: () => startJob("voiceover") }, "Voiceover only")));
+          h("button", { disabled: !!voiceSetup, onclick: () => startJob("voiceover") }, "Voiceover only"),
+          p.visuals_ready < p.scenes && keys.anthropic !== false ? h("button", { title: "Claude fact-checks, suggests on-screen text, charts, transitions, motion and pauses, plans and fetches every visual and places the music pauses; you review before narrating",
+            onclick: () => startJob("prepare", null, "Let Claude prepare the whole video for review (fact-check with fixes applied, on-screen text and charts, transitions, motion and pauses, every missing visual, music pauses)?") },
+            "Prepare everything with Claude") : null));
     case "voiceover":
       return box("warn", h("div", {}, "New or edited scenes need narration.", voiceSetup ? setupNote(voiceSetup) : null),
         h("div", { class: "row" }, h("button", { class: "primary", disabled: !!voiceSetup, onclick: () => startJob("voiceover") }, "Generate voiceover"),
@@ -847,15 +875,21 @@ function factcheckPanel(p) {
       issues.map(issue => {
         const k = draftIndex(issue.scene);
         const applied = k >= 0 && S.draft.scenes[k].narration.trim() === (issue.fixed_narration || "").trim();
+        const auto = applied && issue.original_narration;   // (put in by "Prepare the whole video": the old wording is kept)
         return h("div", { class: "issue" },
           h("div", {}, h("strong", {}, k >= 0 ? `Scene ${k + 1}: ` : "Removed scene: "), issue.problem),
           issue.fixed_narration ? h("div", { class: "fix" }, issue.fixed_narration) : null,
+          auto ? h("div", { class: "muted small" }, "Was: ", issue.original_narration) : null,
           h("div", { class: "row" },
             issue.source ? (/^https?:\/\//.test(issue.source)
               ? h("a", { href: issue.source, target: "_blank", rel: "noopener", class: "small" }, "Source")
               : h("span", { class: "muted small" }, `Source: ${issue.source}`)) : null,
             k >= 0 ? h("button", { class: "small", onclick: () => focusScriptScene(k) }, `Go to scene ${k + 1}`) : null,
-            k >= 0 && issue.fixed_narration ? (applied ? chip("Fix applied", "ok") : h("button", { class: "small", onclick: () => {
+            auto ? h("button", { class: "small", title: "Put the wording before the fix back", onclick: () => {
+              S.draft.scenes[k].narration = issue.original_narration;
+              markDirty(); renderScenes(k);
+            } }, "Undo fix") : null,
+            k >= 0 && issue.fixed_narration ? (applied ? chip(auto ? "Fix applied by Claude" : "Fix applied", "ok") : h("button", { class: "small", onclick: () => {
               S.draft.scenes[k].narration = issue.fixed_narration;
               markDirty(); renderScenes(k);
             } }, "Apply fix")) : null));
@@ -1362,8 +1396,9 @@ function sceneEditRow(s, auto, i) {
       onchange: e => { s.music = e.target.value || null; markDirty(); } },
       h("option", { value: "", selected: s.music ? null : true }, i === 0 ? "The video's track" : "Keep playing"),
       h("option", { value: "none", selected: s.music === "none" ? true : null }, "No music"),
+      i > 0 ? h("option", { value: "music", selected: s.music === "music" ? true : null }, "The video's track again") : null,
       tracks.map(n => h("option", { value: n, selected: s.music === n ? true : null }, n)),
-      s.music && s.music !== "none" && !tracks.includes(s.music)
+      s.music && s.music !== "none" && s.music !== "music" && !tracks.includes(s.music)
         ? h("option", { value: s.music, selected: true }, `${s.music} (no longer in the library)`) : null)));
 }
 
@@ -2041,6 +2076,12 @@ function renderSettings(voiced) {
         h("label", {}, h("span", {}, "Pause after each scene's narration, in seconds, before the next scene starts"), num("SCENE_PAUSE", 0, 3, 0.05)),
         h("label", {}, h("span", {}, "Ending: seconds the last picture stays after the narration, fading out to black with the music (0 = stop after the usual pause)"),
           num("END_PAUSE", 0, 10, 0.5))),
+      h("h3", { style: "margin:.5rem 0 0" }, "Preparing the whole video"),
+      h("div", { class: "field-grid" },
+        h("label", {}, h("span", {}, "AI images Claude may make per video, where no real footage exists (0 = none)"), num("AUTO_AI_IMAGES", 0, 20, 1)),
+        h("label", {}, h("span", {}, "Key stills Claude may animate into clips per video (0 = none)"), num("AUTO_AI_CLIPS", 0, 10, 1))),
+      h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.AUTO_APPLY_FIXES, onchange: e => { vals.AUTO_APPLY_FIXES = e.target.checked; } }),
+        h("span", { style: "margin:0" }, "Put the fact-checker's corrections into the narration (the Script tab shows each change, with Undo)")),
       h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.CLAUDE_DIRECTION, onchange: e => { vals.CLAUDE_DIRECTION = e.target.checked; } }),
         h("span", { style: "margin:0" }, "When Claude writes a script, it also picks transitions for the dramatic moments, writes how each picture could move when animated, and adds a few short silent scenes after big moments (about a cent)")),
       h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.CALLOUTS, onchange: e => { vals.CALLOUTS = e.target.checked; } }),

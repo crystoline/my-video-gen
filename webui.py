@@ -167,7 +167,7 @@ _history_lock = threading.Lock()
 # action -> (the stage the creator sees, the tab where it is fixed)
 STAGES = {
     "create": ("Script", "script"), "rewrite": ("Script", "script"), "factcheck": ("Fact-check", "script"),
-    "extras": ("On-screen text", "script"), "direction": ("Script", "script"), "voiceover": ("Voiceover", "script"), "revoice": ("Voiceover", "script"),
+    "extras": ("On-screen text", "script"), "direction": ("Script", "script"), "prepare": ("Script", "script"), "voiceover": ("Voiceover", "script"), "revoice": ("Voiceover", "script"),
     "visuals": ("Visuals", "visuals"), "find_visual": ("Visuals", "visuals"), "pick_visual": ("Visuals", "visuals"),
     "generate_visual": ("Visuals", "visuals"), "use_chart": ("Visuals", "visuals"), "write_prompt": ("Visuals", "visuals"),
     "animate_visual": ("Visuals", "visuals"),
@@ -350,14 +350,8 @@ def file_url(slug: str, path: Path) -> str | None:
 
 
 def timeline_for(p: Path, script: dict) -> list[dict]:
-    """Real scene lengths when the voiceover is complete, otherwise estimates from word counts. Either way with the
-    pauses now set (SCENE_PAUSE, END_PAUSE), as the next render will time them."""
-    tl_path = p / "timeline.json"
-    if tl_path.exists() and not pl.voiceover_todo(p, script):
-        tl = pl.load_json(tl_path)
-        if len(tl) == len(script["scenes"]):
-            return [pl.scene_entry(scene, t["speech"], i, len(tl)) for i, (scene, t) in enumerate(zip(script["scenes"], tl))]
-    return pl.estimated_timeline(script)
+    """Real scene lengths when the voiceover is complete, otherwise estimates (voice.current_timeline)."""
+    return pl.current_timeline(p, script)
 
 
 def spend(entries: list[dict], detail: bool = False) -> dict:
@@ -583,7 +577,7 @@ def clean_script(new: dict, old: dict, origin: list | None = None) -> dict:
     if not isinstance(scenes, list) or not scenes:
         raise ValueError("The script needs at least one scene")
     # Music cues name a track in the library, or "none"; a cue already saved stays allowed after its track is removed
-    tracks = {t.name for t in pl.music_tracks()} | {"none"} | {pl.music_cue(s) for s in old.get("scenes") or []}
+    tracks = {t.name for t in pl.music_tracks()} | {"none", "music"} | {pl.music_cue(s) for s in old.get("scenes") or []}
     out_scenes = []
     for k, s in enumerate(scenes, start=1):
         visual = s.get("visual") or {}
@@ -768,6 +762,14 @@ def job_create_manual(slug: str, title: str, suggest: bool, factcheck: bool) -> 
         pl.log("Fact-check skipped. You can run it any time with “Fact-check again” on the Script tab.")
 
 
+def job_create_manual_auto(slug: str, title: str) -> None:
+    p = pl.PROJECTS_DIR / slug
+    script = pl.script_from_text(title, (p / MANUAL_TEXT).read_text(encoding="utf-8"), suggest=False,
+                                 channel=pl.project_channel(p))
+    pl.save_json(p / "script.json", script)   # (the visual plan chooses every visual; a fact-check follows)
+    job_prepare(slug)
+
+
 def job_factcheck(slug: str) -> None:
     p = pl.PROJECTS_DIR / slug
     run_factcheck(p, need_script(p))
@@ -895,6 +897,13 @@ def job_build(slug: str) -> None:
     job_visuals(slug)
     set_stage("Render", 3, 3)
     job_render(slug)
+
+
+def job_prepare(slug: str, topic: str | None = None, minutes: float = 6.0) -> None:
+    """Everything up to the review with Claude deciding (videogen.auto.prepare); the creator then builds."""
+    p = pl.PROJECTS_DIR / slug
+    script = pl.load_json(p / "script.json") if (p / "script.json").exists() else None
+    pl.prepare(p, script, set_stage, lambda origin, old_n: remap_scenes(p, origin, old_n), topic=topic, minutes=minutes)
 
 
 def job_extras(slug: str) -> None:
@@ -1127,7 +1136,10 @@ def api_create_project():
     p.mkdir(parents=True, exist_ok=True)
     pl.save_json(p / "project.json", {"topic": topic, "minutes": minutes, "channel": channel,
                                       "created": datetime.now().isoformat()})
-    job = enqueue(slug, "create", "Write and fact-check the script", job_create, slug=slug, topic=topic, minutes=minutes)
+    if data.get("auto"):   # the whole preparation, up to the review
+        job = enqueue(slug, "create", "Prepare the whole video", job_prepare, slug=slug, topic=topic, minutes=minutes)
+    else:
+        job = enqueue(slug, "create", "Write and fact-check the script", job_create, slug=slug, topic=topic, minutes=minutes)
     if data.get("from_queue") and TOPICS_PATH.exists():
         comments, topics = read_queue()
         write_queue(comments, [t for t in topics if t != topic])
@@ -1172,11 +1184,13 @@ def create_manual_project(data: dict):
     pl.save_meta(p, {"topic": title, "minutes": round(words / pl.WORDS_PER_MINUTE, 1), "source": "manual",
                      "channel": channel,
                      "manual": {"suggest": suggest, "factcheck": factcheck}, "created": datetime.now().isoformat()})
-    job = start_manual_job(slug, title, suggest, factcheck)
+    job = start_manual_job(slug, title, suggest, factcheck, auto=bool(data.get("auto")))
     return jsonify({"slug": slug, "job": job.to_dict(), "scenes": len(scenes)})
 
 
-def start_manual_job(slug: str, title: str, suggest: bool, factcheck: bool) -> Job:
+def start_manual_job(slug: str, title: str, suggest: bool, factcheck: bool, auto: bool = False) -> Job:
+    if auto:   # your narration as written, then the whole preparation (fact-check, extras, visuals...)
+        return enqueue(slug, "create", "Prepare the whole video", job_create_manual_auto, slug=slug, title=title)
     label = "Prepare your script" + (" and fact-check it" if factcheck else "")
     return enqueue(slug, "create", label, job_create_manual, slug=slug, title=title, suggest=suggest,
                    factcheck=factcheck)
@@ -1233,13 +1247,14 @@ ACTIONS = {
     "translate": ("Translate the captions", job_translate),
     "extras": ("Suggest on-screen text and charts", job_extras),
     "direction": ("Suggest transitions, picture motion and pauses", job_direction),
+    "prepare": ("Prepare the whole video", job_prepare),
 }
 # What each action needs set up before it is queued (checked by setup_problems)
 NEEDS = {
     "voiceover": ("elevenlabs", "ffmpeg"), "revoice": ("elevenlabs", "ffmpeg"), "build": ("elevenlabs", "ffmpeg"),
     "render": ("ffmpeg",), "short": ("ffmpeg",), "preview": ("ffmpeg",), "thumbnail": ("ffmpeg",),
     "create": ("claude",), "factcheck": ("claude",), "rewrite": ("claude",), "extras": ("claude",),
-    "direction": ("claude",),
+    "direction": ("claude",), "prepare": ("claude",),
     "chapters": ("claude",), "translate": ("claude",), "dub": ("claude",), "write_prompt": ("claude",),
     "upload": ("youtube",), "upload_short": ("youtube",),
 }
@@ -1284,7 +1299,7 @@ def setup_problems(p: Path, action: str) -> list[str]:
 # Rough Claude costs in USD per call, used until calls of that kind are recorded with the model now set; then
 # the average of the latest recorded ones is used (costs.json, see videogen/costs.py)
 CLAUDE_COST = {"write": 0.03, "plan": 0.01, "research": 0.03, "search": 0.01, "factcheck": 0.01, "pick": 0.01,
-               "chapters": 0.01, "extras": 0.01, "translate": 0.01, "prompts": 0.01, "direction": 0.01}
+               "chapters": 0.01, "extras": 0.01, "translate": 0.01, "prompts": 0.01, "direction": 0.01, "music": 0.01}
 
 
 def claude_cost(task: str, recorded: list[dict], searches: int = 0) -> float:
@@ -1304,6 +1319,35 @@ def _cost(service: str, what: str, usd: float | None = None, chars: int = 0) -> 
 
 def _count(n: int, word: str, plural: str | None = None) -> str:
     return f"{n} {word if n == 1 else plural or word + 's'}"
+
+
+def prepare_costs(p: Path, script: dict | None, recorded: list[dict]) -> list[dict]:
+    """What preparing the whole video may spend: Claude's calls, and at most the AI budget (Settings)."""
+    items = []
+    if script is None:
+        items.append(_cost("Claude", "write the script", claude_cost("write", recorded)))
+    searches = pl.FACTCHECK_SEARCHES
+    items.append(_cost("Claude", f"fact-check the script with up to {_count(searches, 'web search', 'web searches')}"
+                       if searches else "fact-check the script",
+                       claude_cost("research", recorded, searches) + claude_cost("factcheck", recorded)))
+    items.append(_cost("Claude", "suggest on-screen text and charts", claude_cost("extras", recorded)))
+    items.append(_cost("Claude", "suggest transitions, picture motion and pauses", claude_cost("direction", recorded)))
+    items.append(_cost("Claude", "plan the visuals and place music pauses",
+                       claude_cost("plan", recorded) + claude_cost("music", recorded)))
+    manifest = pl.load_manifest(p) if script else []
+    n = len(script["scenes"]) if script else max(round(float(pl.load_meta(p).get("minutes") or 6) * 2), 4)
+    missing = n - sum(1 for a in manifest if a and Path(a.get("path", "")).exists())
+    images, clips = pl.ai_budget()
+    images = min(images, missing)
+    if images:
+        items.append(_cost("Claude", "write the AI image prompts", claude_cost("prompts", recorded)))
+        items.append(_cost("fal.ai", f"up to {_count(images, 'AI image')} where no real footage exists", images * pl.AI_IMAGE_COST))
+    if clips:
+        items.append(_cost("fal.ai", f"animate up to {_count(clips, 'key still')} into clips", clips * pl.AI_ANIMATE_COST))
+    if missing - images > 0:
+        items.append(_cost("Claude", f"picks {_count(missing - images, 'visual')} from search previews",
+                           (missing - images) * claude_cost("pick", recorded)))
+    return items
 
 
 def visual_costs(script: dict, scenes: list[int], recorded: list[dict], shots: int = 0) -> list[dict]:
@@ -1400,6 +1444,8 @@ def estimate_costs(p: Path, script: dict, action: str, data: dict) -> list[dict]
         items.append(_cost("Claude", f"fact-check the script with up to {_count(searches, 'web search', 'web searches')}"
                            if searches else "fact-check the script",
                            claude_cost("research", recorded, searches) + claude_cost("factcheck", recorded)))
+    elif action == "prepare":
+        items += prepare_costs(p, script, recorded)
     elif action == "direction":
         items.append(_cost("Claude", "suggest transitions, picture motion and pauses", claude_cost("direction", recorded)))
     elif action in ("extras", "chapters"):
@@ -1957,7 +2003,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "VISUAL_PROVIDERS": "providers", "ALLOW_SHARE_ALIKE": "bool", "AUTO_PICK": "choice",
     "AI_VISUALS": "choice", "AI_IMAGE_MODEL": "text", "AI_VIDEO_MODEL": "text", "AI_IMAGE_COST": "float",
     "AI_VIDEO_COST": "float", "AI_ANIMATE_MODEL": "text", "AI_ANIMATE_COST": "float", "CLAUDE_IMAGE_PROMPTS": "bool",
-    "CLAUDE_DIRECTION": "bool",
+    "CLAUDE_DIRECTION": "bool", "AUTO_AI_IMAGES": "float", "AUTO_AI_CLIPS": "float", "AUTO_APPLY_FIXES": "bool",
     "ELEVENLABS_COST_PER_1K": "float",
 }
 
@@ -1993,6 +2039,7 @@ def current_settings() -> dict:
             "AI_IMAGE_COST": pl.AI_IMAGE_COST, "AI_VIDEO_COST": pl.AI_VIDEO_COST,
             "AI_ANIMATE_MODEL": pl.AI_ANIMATE_MODEL, "AI_ANIMATE_COST": pl.AI_ANIMATE_COST,
             "CLAUDE_IMAGE_PROMPTS": pl.CLAUDE_IMAGE_PROMPTS, "CLAUDE_DIRECTION": pl.CLAUDE_DIRECTION,
+            "AUTO_AI_IMAGES": pl.AUTO_AI_IMAGES, "AUTO_AI_CLIPS": pl.AUTO_AI_CLIPS, "AUTO_APPLY_FIXES": pl.AUTO_APPLY_FIXES,
             "ELEVENLABS_COST_PER_1K": pl.ELEVENLABS_COST_PER_1K}
 
 

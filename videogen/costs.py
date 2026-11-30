@@ -26,7 +26,7 @@ TASK_LABELS = {
     "research": "Fact-check research (with web search)", "factcheck": "Fact-check fixes",
     "pick": "Picking visuals from previews", "chapters": "Chapters", "extras": "On-screen text and charts",
     "translate": "Translations", "topics": "Topic ideas", "narrate": "Narration", "prompts": "AI image prompts",
-    "direction": "Transitions and picture motion",
+    "direction": "Transitions and picture motion", "music": "Music pauses",
     "image": "AI images", "video": "AI video clips",
 }
 SERVICES = ("Claude", "ElevenLabs", "fal.ai")

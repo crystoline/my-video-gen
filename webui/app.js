@@ -911,6 +911,69 @@ async function animateScene(i, shot) {
   startJob("animate_visual", { scene: i, shot, prompt: motion });
 }
 
+// Use only part of a clip: where it starts and ends (empty = the clip's own start or end). The video plays in the
+// dialog; "Set to now" takes the player's position, and "Play this part" plays just the part that will be used.
+function trimClip(i, shot, v) {
+  const where = `scene ${i + 1}` + (shot > 1 ? `, shot ${shot}` : "");
+  const video = h("video", { src: v.url, controls: true, muted: true, playsinline: true, preload: "metadata",
+    style: "width:100%;max-height:45vh;background:#000;border-radius:8px" });
+  const field = (value, placeholder) => h("input", { type: "number", min: 0, step: 0.1, value: value == null ? "" : value,
+    placeholder, style: "width:6.5rem" });
+  const startIn = field(v.start, "0");
+  const endIn = field(v.end, v.length ? Number(v.length).toFixed(1) : "end");
+  const note = h("span", { class: "muted small" });
+  const length = () => Number(v.length) || video.duration || 0;
+  const range = () => [startIn.value === "" ? 0 : Number(startIn.value), endIn.value === "" ? length() : Number(endIn.value)];
+  const update = () => {
+    const [s0, e0] = range();
+    note.textContent = e0 - s0 >= 0.5 ? `Uses ${(e0 - s0).toFixed(1)} s of the ${length().toFixed(1)} s clip.`
+      : "The end must be at least half a second after the start.";
+  };
+  [startIn, endIn].forEach(el => el.addEventListener("input", update));
+  video.addEventListener("loadedmetadata", update);
+  let stopAt = null;
+  video.addEventListener("timeupdate", () => { if (stopAt != null && video.currentTime >= stopAt) { video.pause(); stopAt = null; } });
+  const now = el => () => { el.value = video.currentTime.toFixed(1); update(); };
+  const overlay = h("div", { class: "modal-back" });
+  const onKey = e => { if (e.key === "Escape") close(); };
+  function close() { video.pause(); overlay.remove(); document.removeEventListener("keydown", onKey); }
+  overlay.addEventListener("click", e => { if (e.target === overlay) close(); });
+  async function save(start, end) {
+    try {
+      if (S.dirty && !(await saveDraft())) return;
+      S.project = await api("POST", `/api/projects/${encodeURIComponent(S.slug)}/scenes/${i}/trim`, { shot, start, end });
+      close(); makeDraft(); renderProject();
+      toast(start == null && end == null ? `The whole clip is used again in ${where}` : `Trimmed the clip in ${where}`);
+    } catch (e) { toast(e.message, true); }
+  }
+  overlay.append(h("div", { class: "modal panel stack", role: "dialog", "aria-label": `Trim the clip of ${where}`, style: "max-width:44rem" },
+    h("h2", { style: "margin:0" }, `Trim the clip of ${where}`),
+    video,
+    h("div", { class: "row" },
+      h("label", { class: "row" }, h("span", { style: "margin:0" }, "Start at"), startIn, h("span", { class: "muted small", style: "margin:0" }, "s")),
+      h("button", { type: "button", class: "small", onclick: now(startIn) }, "Set to now"),
+      h("label", { class: "row" }, h("span", { style: "margin:0" }, "End at"), endIn, h("span", { class: "muted small", style: "margin:0" }, "s")),
+      h("button", { type: "button", class: "small", onclick: now(endIn) }, "Set to now"),
+      h("button", { type: "button", class: "small", onclick: () => {
+        const [s0, e0] = range();
+        video.currentTime = s0; stopAt = e0; video.play();
+      } }, "Play this part")),
+    note,
+    h("p", { class: "muted small", style: "margin:0" }, "Leave a field empty for the clip's own start or end. The scene uses only this part, " +
+      "and Automatic counts the clip as this long, so a short part may bring in another visual."),
+    h("div", { class: "row", style: "justify-content:flex-end" },
+      v.start || v.end ? h("button", { type: "button", onclick: () => save(null, null) }, "Use the whole clip") : null,
+      h("button", { type: "button", onclick: close }, "Cancel"),
+      h("button", { type: "button", class: "primary", onclick: () => {
+        const [s0, e0] = range();
+        if (e0 - s0 < 0.5) { toast("The end must be at least half a second after the start", true); return; }
+        save(startIn.value === "" ? null : s0, endIn.value === "" ? null : e0);
+      } }, "Save"))));
+  document.body.append(overlay);
+  document.addEventListener("keydown", onKey);
+  update();
+}
+
 // How a picture should move when it is animated: Claude's suggestion for the scene (written with the script), one of
 // these camera moves, or your own words. Resolves to the text, or null when cancelled.
 const MOTIONS = [
@@ -1090,7 +1153,9 @@ function visualCard(s, i) {
       h("strong", { class: "small" }, slots.length > 1 ? (sel === 1 ? "Main visual" : `Shot ${sel}`) : "Visual"),
       v ? chip(v.source === "custom" ? "your file" : v.source === "ai" ? `AI ${v.kind}` : v.kind === "video" ? "clip" : "picture",
         v.source === "ai" ? "warn" : "") : chip("empty"),
-      onScreen(cur.plan && (slots.length > 1 || cur.plan.loops) ? cur.plan : null)),   // (one visual: shown only if it loops)
+      onScreen(cur.plan && (slots.length > 1 || cur.plan.loops) ? cur.plan : null),   // (one visual: shown only if it loops)
+      v && (v.start || v.end) ? chip(`uses ${Number(v.start || 0).toFixed(1)} to ${Number(v.end || v.length || 0).toFixed(1)} s of ` +
+        `${Number(v.length || 0).toFixed(1)} s`, "accent") : null),
     v && v.credit ? h("div", { class: "muted small" }, v.credit) : null,
     provenanceLine(v),
     h("div", { class: "row" },
@@ -1104,6 +1169,8 @@ function visualCard(s, i) {
         onclick: () => file.click() }, "Upload my own"), file,
       canAnimate(v) ? h("button", { class: "small", title: "Make a 5-second AI clip from this picture, in its place",
         onclick: () => animateScene(i, sel) }, "Animate…") : null,
+      v && v.kind === "video" ? h("button", { class: "small", title: "Use only part of this clip: where it starts and ends",
+        onclick: () => trimClip(i, sel, v) }, "Trim…") : null,
       sel === 1 && a ? h("button", { class: "small", disabled: isThumb, onclick: () => {
         d._thumbScene = s; markDirty(); renderProject();
       } }, "Use for thumbnail") : null));

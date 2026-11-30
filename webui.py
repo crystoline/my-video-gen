@@ -458,8 +458,8 @@ def project_state(slug: str, detail: bool = False) -> dict:
                       "seconds": timeline[i]["speech"] if i < len(timeline) and audio_state == "current" else None,
                       "text": f["txt"].read_text(encoding="utf-8") if f["txt"].exists() else None},
             "asset": None if not asset else dict(
-                provenance(asset), query=asset.get("query"), url=file_url(slug, Path(asset["path"])),
-                shots=[None if not s else dict(provenance(s), url=file_url(slug, Path(s["path"])))
+                provenance(asset), query=asset.get("query"), url=file_url(slug, Path(asset["path"])), **clip_info(asset),
+                shots=[None if not s else dict(provenance(s), url=file_url(slug, Path(s["path"])), **clip_info(s))
                        for s in asset.get("shots") or []]),
             # The visuals this scene shows (its own setting or Automatic), what Automatic would give, and how long
             # each one is on screen
@@ -508,6 +508,14 @@ def project_state(slug: str, detail: bool = False) -> dict:
         "activity": (p / "activity.log").read_text(encoding="utf-8")[-20000:] if (p / "activity.log").exists() else "",
     })
     return state
+
+
+def clip_info(visual: dict) -> dict:
+    """For a clip: its length and the part of it that is used (start and end, None when not set)."""
+    if visual.get("kind") != "video":
+        return {}
+    length = pl.clip_length(visual)
+    return {"length": round(length, 2) if length else None, "start": visual.get("start"), "end": visual.get("end")}
 
 
 def provenance(asset: dict) -> dict:
@@ -1754,6 +1762,44 @@ def api_rank_candidates(slug, scene):
     with pl.charged_to(p):
         order, reason = pl.rank_visuals(script["scenes"][scene]["narration"], query, cands)
     return jsonify({"order": [cands[k]["id"] for k in order], "reason": reason})
+
+
+@app.post("/api/projects/<slug>/scenes/<int:scene>/trim")
+def api_trim_clip(slug, scene):
+    """Use only part of a clip: {"shot", "start", "end"} in seconds of the clip (null = its start or its end)."""
+    p = project_dir(slug)
+    require_idle(slug)
+    script = need_script(p)
+    if not 0 <= scene < len(script["scenes"]):
+        abort(404, "Unknown scene")
+    data = body()
+    shot = data.get("shot") or 1
+    if isinstance(shot, bool) or not isinstance(shot, int) or not 1 <= shot <= pl.MAX_SHOTS:
+        raise ValueError("Unknown shot")
+    manifest = pl.load_manifest(p)
+    clip = pl.scene_slot(manifest, scene, shot)
+    if not clip or clip.get("kind") != "video" or not Path(clip.get("path") or "").is_file():
+        raise ValueError("Only a clip can be trimmed, and that place has none")
+    length = pl.clip_length(clip)
+    if not length:
+        raise ValueError("The length of that clip cannot be read")
+    values = {}
+    for name in ("start", "end"):
+        v = data.get(name)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= length + 0.05):
+            raise ValueError(f"The {name} must be a time within the clip (0 to {length:.1f} seconds)")
+        values[name] = None if v is None else round(min(float(v), length), 2)
+    start, end = values["start"] or 0, values["end"] if values["end"] is not None else length
+    if end - start < 0.5:
+        raise ValueError("The part used must be at least half a second long: put the end after the start")
+    for name in ("start", "end"):   # (the clip's own start or end is the same as none)
+        at_edge = values[name] is not None and (values[name] <= 0 if name == "start" else values[name] >= length - 0.01)
+        if values[name] is None or at_edge:
+            clip.pop(name, None)
+        else:
+            clip[name] = values[name]
+    pl.save_json(p / "assets.json", manifest)
+    return jsonify(project_state(slug, detail=True))
 
 
 @app.post("/api/projects/<slug>/scenes/<int:scene>/visual")

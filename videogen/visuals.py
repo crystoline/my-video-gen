@@ -587,8 +587,8 @@ def shot_setting(scene: dict | None) -> int | None:
 _CLIP_SECONDS: dict = {}
 
 
-def clip_seconds(visual: dict | None) -> float | None:
-    """How long a clip plays (None for a picture, or a clip whose length cannot be read): as measured when it was
+def clip_length(visual: dict | None) -> float | None:
+    """How long a clip's file is (None for a picture, or a clip whose length cannot be read): as measured when it was
     stored ("seconds"), else measured from the file (once per version of it)."""
     if not visual or visual.get("kind") != "video":
         return None
@@ -608,10 +608,29 @@ def clip_seconds(visual: dict | None) -> float | None:
     return _CLIP_SECONDS[key]
 
 
+def clip_range(visual: dict | None) -> tuple[float, float] | None:
+    """The part of a clip that is used, as (start, end) in seconds of its file: from its "start" and "end" (either
+    may be missing: the file's start or end). None for a picture, or a clip whose length cannot be read."""
+    length = clip_length(visual)
+    if not length:
+        return None
+    start = min(max(float(visual.get("start") or 0), 0.0), length)
+    end = float(visual.get("end") or length)
+    end = length if end <= start else min(end, length)
+    return start, end
+
+
+def clip_seconds(visual: dict | None) -> float | None:
+    """How long a clip plays: the part of it that is used (see clip_range). None for a picture, or a clip whose
+    length cannot be read."""
+    used = clip_range(visual)
+    return used[1] - used[0] if used else None
+
+
 def note_length(asset: dict) -> None:
     """Keep a stored clip's length with it (assets.json "seconds"), so Automatic knows it without measuring."""
     asset.pop("seconds", None)
-    seconds = clip_seconds(asset)
+    seconds = clip_length(asset)
     if seconds:
         asset["seconds"] = round(seconds, 2)
 

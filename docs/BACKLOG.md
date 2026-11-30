@@ -29,7 +29,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-023 | Choices of motion when animating a picture | Review visuals quickly (AI visuals) | P1 | 2 | DONE |
 | TASK-024 | Visuals card: one main view and a strip of all its visuals | Review visuals quickly | P1 | 3 | DONE |
 | TASK-025 | Claude suggests silent scenes | Shape each scene's look and sound | P1 | 2 | DONE |
-| TASK-026 | Use part of a clip: a start and end time | Review visuals quickly | P1 | 3 | TODO |
+| TASK-026 | Use part of a clip: a start and end time | Review visuals quickly | P1 | 3 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -326,3 +326,14 @@ Silent scenes (TASK-021) had to be placed by hand.
 - [x] Chapters and the thumbnail scene follow their scenes. On a script that is already narrated, **Suggest transitions, motion and pauses** moves the narration clips, visuals, renders and fact-check notes with their scenes (as a reorder does), so nothing is narrated again.
 
 Verification: VERIFIED for the limits, the insertion, chapters and thumbnail, asking again, and inserting into a narrated project (`tests/test_direction.py`, with Claude faked). No real Claude call was made, so where it places pauses has not been judged.
+
+## TASK-026: Use part of a clip: a start and end time
+
+A clip always played from its first frame, so the part you wanted was often never shown, or a long dull opening was.
+
+- [x] **Trim…** on a selected clip (main visual or extra shot) opens a dialog with the clip, a start and an end time (each optional), **Set to now** for either from the player's position, **Play this part**, and **Use the whole clip** to undo. Saved at once as the clip's `start` and `end` in `assets.json` (the clip's own start or end counts as none); a part shorter than half a second, or a time outside the clip, is refused.
+- [x] The render cuts that part once into `assets/trims/` (named after the clip, the part and the file's version; an earlier cut of the same clip is removed) and renders from the cut, so it plays and loops like any clip; a new part re-renders the scene.
+- [x] How long a clip counts for (Automatic's count, the share of the scene, "loops") is the part used; the card shows the part ("uses 1.0 to 2.5 s of 6.0 s").
+- [x] A new trim is a change of the scene's visuals ("Visuals changed (scene 1)"); choosing another visual drops the trim with the old one.
+
+Verification: VERIFIED for the part used and Automatic's count, the cut and re-cut in a real render (the right colour half of a clip is shown), the endpoint and its refusals, what the page is sent, and staleness (`tests/test_trim.py`). The dialog was syntax-checked, not exercised in a browser.

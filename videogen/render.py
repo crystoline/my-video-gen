@@ -112,6 +112,32 @@ def render_scene(asset: dict, frames: int, out: Path, index: int, size: tuple[in
     tmp.replace(out)
 
 
+def trimmed(shot: dict) -> dict:
+    """A clip with a start or end time, as a file of just that part (cut once, kept in assets/trims/), so it plays and
+    loops like any clip; anything else as it is."""
+    if shot.get("kind") != "video" or not (shot.get("start") or shot.get("end")):
+        return shot
+    used, src = visuals.clip_range(shot), Path(shot["path"])
+    if not used or not src.is_file():
+        return shot
+    start, end = used
+    st = src.stat()
+    tag = hashlib.sha1(f"{src.name}:{st.st_size}:{st.st_mtime_ns}:{start:.3f}:{end:.3f}".encode()).hexdigest()[:10]
+    folder = src.parent / "trims"
+    out = folder / f"{src.stem}_{tag}.mp4"
+    if not out.exists():
+        folder.mkdir(exist_ok=True)
+        common.log(f"Cutting {src.name} to its part from {start:.1f} s to {end:.1f} s")
+        tmp = out.with_name(out.stem + ".part.mp4")
+        common.run(["ffmpeg", "-y", "-ss", f"{start:.3f}", "-i", src, "-t", f"{end - start:.3f}", "-map", "0:v:0", "-an",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", tmp])
+        tmp.replace(out)
+        for old in folder.iterdir():   # (an earlier cut of the same file is no longer needed)
+            if old != out and re.fullmatch(rf"{re.escape(src.stem)}_[0-9a-f]{{10}}\.mp4", old.name):
+                old.unlink()
+    return {k: v for k, v in shot.items() if k not in ("start", "end")} | {"path": str(out), "seconds": end - start}
+
+
 def crossfade_frames() -> int:
     if config.CROSSFADE <= 0:
         return 0
@@ -334,7 +360,7 @@ def render_segments(project: Path, timeline: list[dict], assets: list[dict], seg
         out = seg_dir / f"seg_{i:02d}.mp4"
         xf_in, xf_out = edge_frames(joins, i)
         want = tl["frames"] + xf_out   # the transition into the next scene shows this one's extra frames
-        shots = visuals.scene_shots(asset, tl["duration"], settings[i])
+        shots = [trimmed(s) for s in visuals.scene_shots(asset, tl["duration"], settings[i])]
         sigs = [[Path(s["path"]).name, *_file_sig(Path(s["path"]))] for s in shots]
         key = {"frames": want, "keyframes": fade_cuts(tl["frames"], xf_in, xf_out),
                "asset": sigs[0] if len(sigs) == 1 else sigs, "zoom": zoom[i] % 2, "size": list(size),
@@ -355,7 +381,7 @@ def render_segments(project: Path, timeline: list[dict], assets: list[dict], seg
             common.log(f"Scene {i + 1} changed length ({have['frames']} -> {want} frames), re-rendering")
         else:
             common.log(f"Rendering scene {i + 1}/{n} ({asset['kind']}, {tl['duration']:.1f}s)")
-        todo.append((i, asset, want, out, key, shots))
+        todo.append((i, shots[0], want, out, key, shots))   # (a trimmed main clip is rendered from its cut)
     if todo:
         workers = min(render_jobs(), len(todo))
         if workers > 1:
@@ -759,6 +785,8 @@ def video_inputs(project: Path, script: dict) -> dict:
             "visual": [a.get("id"), _version(a.get("path")), [s and s.get("id") for s in a.get("shots") or []]],
             "callout": _digest([callout["text"], callout.get("anchor")]) if callout.get("text") else None,
             "shots": visuals.shot_setting(scene),
+            "trim": [[v.get("start"), v.get("end")] if v else None for v in [a, *(a.get("shots") or [])]]
+                    if any(v and (v.get("start") or v.get("end")) for v in [a, *(a.get("shots") or [])]) else None,
             "transition": transition_setting(scene) if i > 0 else None,   # (nothing comes before the first scene)
             "music": cue if (cue := music_cue(scene)) in (None, "none") else [cue, _version(music_library() / cue)],
         })
@@ -830,7 +858,7 @@ def video_changes(old: dict, new: dict) -> list[str]:
         for part, label in (("narration", "Narration changed"), ("visual", "Visuals changed"),
                             ("callout", "On-screen text changed"), ("transition", "Transition changed"),
                             ("music", "Music cue changed"), ("silent", "Silent scene changed")):
-            keys = {"narration": ("narration", "audio"), "visual": ("visual", "shots")}.get(part, (part,))
+            keys = {"narration": ("narration", "audio"), "visual": ("visual", "shots", "trim")}.get(part, (part,))
             changed = [i + 1 for i, (a, b) in enumerate(zip(o, n)) if any(a.get(k) != b.get(k) for k in keys)]
             if changed:
                 reasons.append(f"{label} ({_scene_list(changed)})")

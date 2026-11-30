@@ -868,6 +868,24 @@ function sceneEditor(s, i) {
 // ---------------------------------------------------------------- visuals tab
 function aiActive() { return S.status && S.status.keys.fal && S.status.settings.AI_VISUALS !== "off"; }
 
+// Any picture a scene shows (generated, stock, archive or your own) can be animated into a 5-second clip that takes
+// its place; not a clip, a chart, or a picture whose licence forbids changed versions
+const NO_DERIVATIVES = /\bND\b|no[ -]?deriv/i;
+const canAnimate = v => v && v.url && v.kind === "image" && v.source !== "chart" && !NO_DERIVATIVES.test(v.license || "");
+function animateScene(i, shot) {
+  const st = S.status.settings;
+  if (!S.status.keys.fal) { toast("Add FAL_KEY (from fal.ai) to .env to animate pictures", true); return; }
+  if (st.AI_VISUALS !== "images_and_video") {
+    toast("To animate pictures, set AI visuals to “Images and short video clips” in Settings", true); return;
+  }
+  const where = `scene ${i + 1}` + (shot > 1 ? `, shot ${shot}` : "");
+  const motion = prompt(`Animate this picture into a 5-second clip with fal.ai. The clip replaces the picture in ${where} ` +
+    "and is disclosed to YouTube as AI-made. A picture that is not on fal.ai yet is uploaded first (about a minute on a " +
+    "slow connection). How should it move? (Leave as is for a slow camera push-in.)", "Slow, steady camera push-in with gentle natural motion");
+  if (motion === null) return;
+  startJob("animate_visual", { scene: i, shot, prompt: motion });
+}
+
 // "Fetch visuals" (its estimate covers AI images for scenes set to AI-generated and Claude's picks)
 function fetchVisuals() { startJob("visuals"); }
 
@@ -965,7 +983,10 @@ function visualCard(s, i) {
           : media("img", { src: sh.url, alt: "", loading: "lazy" })) : h("span", { class: "muted small" }, missingShot)),
         sh && sh.url ? h("span", { class: "muted small", title: [sh.provider, sh.license, sh.credit].filter(Boolean).join(" · ") },
           shotGroup(sh), " ", onScreen(++shown)) : null,
-        h("button", { class: "small", title: sh ? sh.credit : "", onclick: () => openPicker(i, n) }, `Shot ${n}…`));
+        h("div", { class: "row", style: "gap:.25rem" },
+          h("button", { class: "small", title: sh ? sh.credit : "", onclick: () => openPicker(i, n) }, `Shot ${n}…`),
+          canAnimate(sh) ? h("button", { class: "small", title: "Make a 5-second AI clip from this picture, in its place",
+            onclick: () => animateScene(i, n) }, "Animate…") : null));
     })) : null;
   return h("div", { class: "vcard" }, view, extras,
     h("div", { class: "body" },
@@ -988,6 +1009,8 @@ function visualCard(s, i) {
             ? startJob("find_visual", { scene: i }, `Generate a new AI image for scene ${i + 1}?`)
             : startJob("find_visual", { scene: i }) }, s.visual.source === "ai" && aiActive() ? "New AI image" : a ? "Next result" : "Find visual"),
         h("button", { class: "small", onclick: () => file.click() }, "Upload my own"), file,
+        canAnimate(a) ? h("button", { class: "small", title: "Make a 5-second AI clip from this picture, in its place",
+          onclick: () => animateScene(i, 1) }, "Animate…") : null,
         a ? h("button", { class: "small", disabled: isThumb, onclick: () => {
           d._thumbScene = s; markDirty(); renderProject();
         } }, "Use for thumbnail") : null),

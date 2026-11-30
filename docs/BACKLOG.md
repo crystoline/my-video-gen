@@ -22,7 +22,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-016 | Extra shots that are clips play on the Visuals tab | Review visuals quickly | P1 | 1 | DONE |
 | TASK-017 | Automatic number of visuals from the scene's length and its clips | Shape each scene's look and sound | P1 | 5 | DONE |
 | TASK-018 | A pause after each scene, and an ending that fades out | Shape each scene's look and sound | P1 | 3 | DONE |
-| TASK-019 | Animate a picture from any source | Review visuals quickly (AI visuals) | P1 | 3 | TODO |
+| TASK-019 | Animate a picture from any source | Review visuals quickly (AI visuals) | P1 | 3 | DONE |
 | TASK-020 | Reuse AI visuals made for other videos | Review visuals quickly (AI visuals) | P1 | 3 | TODO |
 
 ## TASK-001: Persistent job history and failure recovery
@@ -241,3 +241,16 @@ Each scene ended 0.35 s after its narration, so the picture changed almost as th
 Assumption: the new defaults lengthen every video re-rendered after this (by about 0.4 s per scene plus the ending), and that re-render redoes every scene, because each scene's length changes.
 
 Verification: VERIFIED for the timing, the narration files, the picture fading to black and the music fading out in a real render, the Short's ending, re-timing after a settings change, validation and staleness (`tests/test_pauses.py`). The two Settings fields were syntax-checked, not exercised in a browser; the pauses have not been judged by ear.
+
+## TASK-019: Animate a picture from any source
+
+Only AI images could be animated, from the picker; a stock or archive photo, or your own picture, could not.
+
+- [x] Every picture a scene shows, the main visual or an extra shot, has **Animate…** on its Visuals card: it becomes a 5-second clip (`AI_ANIMATE_MODEL`) that takes the picture's place. You say how it should move, or keep the slow push-in; the estimate shows the price first.
+- [x] An AI image is animated from its own file and prompt, as before. Any other picture is uploaded to fal.ai first (a JPEG of at most 1920 px), and where fal.ai keeps it is saved with the scene's visual, so a retry does not upload it again.
+- [x] The clip keeps the picture's credit, with "animated with AI" and the model added, and its licence; it records the picture it came from, and makes the video count as AI content for YouTube.
+- [x] Clips, charts (the AI would redraw their numbers and words) and pictures whose licence forbids changed versions (CC "ND") cannot be animated; with video clips off, the button says how to turn them on instead of being hidden.
+
+Assumption: the stock licences in use (Pexels, Pixabay, Unsplash) and NASA's guidelines allow changed versions; share-alike pictures stay under their licence, which the clip carries on.
+
+Verification: VERIFIED for the estimate, the upload, the request, the clip taking the picture's place, its credit and licence, the cost record, disclosure, and each refusal (`tests/test_ai.py`, with fal.ai faked). The card buttons were syntax-checked, not exercised in a browser.

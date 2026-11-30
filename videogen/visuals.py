@@ -1088,23 +1088,30 @@ def fal_upload(data: bytes, content_type: str, file_name: str) -> str:
                        "check the internet connection and try again")
 
 
-def fal_image_url(project: Path, item: dict) -> str:
-    """A URL fal.ai can read one of the project's AI images from: where fal.ai put it when it was made, while that
-    still answers, else the picture uploaded from the project (and remembered, so it is uploaded once)."""
-    url = item.get("fal_url")
-    if url:
+def fal_picture_url(path: Path, known: str | None, name: str) -> str:
+    """A URL fal.ai can read a picture from: `known` (where fal.ai has it) while that still answers, else the
+    picture at `path` uploaded to fal.ai's storage (as a JPEG of at most 1920 px) under the file name `name`."""
+    if known:
         try:
-            r = common.HTTP.get(url, stream=True, timeout=30)
+            r = common.HTTP.get(known, stream=True, timeout=30)
             alive = r.status_code == 200
             r.close()
             if alive:
-                return url
+                return known
         except requests.RequestException:
             pass
         common.log("  fal.ai no longer has this picture, so it is uploaded again")
-    data = image_jpeg(project / "ai" / item["file"])
+    data = image_jpeg(path)
     common.log(f"  Uploading the picture to fal.ai ({len(data) // 1024} KB; a slow connection can take a minute or two)")
-    url = fal_upload(data, "image/jpeg", f"{item['id'].split(':')[-1]}.jpg")
+    return fal_upload(data, "image/jpeg", name)
+
+
+def fal_image_url(project: Path, item: dict) -> str:
+    """A URL fal.ai can read one of the project's AI images from: where fal.ai put it when it was made, while that
+    still answers, else the picture uploaded from the project (and remembered, so it is uploaded once)."""
+    url = fal_picture_url(project / "ai" / item["file"], item.get("fal_url"), f"{item['id'].split(':')[-1]}.jpg")
+    if url == item.get("fal_url"):
+        return url
     items = ai_items(project)
     for it in items:
         if it["id"] == item["id"]:
@@ -1117,14 +1124,18 @@ ANIMATE_MOTION = "Slow, steady camera push-in with gentle natural motion, no cut
 
 
 def animation_prompt(motion: str, picture: str) -> str:
-    """The prompt for animating a still: how it should move (or a slow push-in), then what the picture shows."""
-    return " ".join(f"{(motion or ANIMATE_MOTION).strip().rstrip('.')}. The picture: {picture}".split())[:1500]
+    """The prompt for animating a still: how it should move (or a slow push-in), then what the picture shows (when
+    that is known: a generated image's prompt)."""
+    move = (motion or ANIMATE_MOTION).strip().rstrip(".")
+    return " ".join((f"{move}. The picture: {picture}" if picture.strip() else move).split())[:1500]
 
 
 def generate_ai_visual(project: Path, prompt: str, kind: str = "image", count: int = 1,
-                       source: str | None = None) -> list[dict]:
+                       source: str | None = None, picture: dict | None = None) -> list[dict]:
     """Generate images (or one video clip) for a project and keep them in ai/. Returns the new items. `source` is
-    the id of one of the project's AI images to animate into the clip (with AI_ANIMATE_MODEL)."""
+    the id of one of the project's AI images to animate into the clip (with AI_ANIMATE_MODEL); `picture` is any
+    other picture to animate: a scene's visual with the URL fal.ai reads it from (`fal_url`), whose credit and
+    licence the clip carries on."""
     if not ai_enabled(kind):
         raise RuntimeError("AI video clips are switched off in Settings" if kind == "video" and ai_enabled()
                            else "AI visuals are switched off in Settings, or FAL_KEY is not set in .env")
@@ -1134,14 +1145,18 @@ def generate_ai_visual(project: Path, prompt: str, kind: str = "image", count: i
         still = next((x for x in ai_items(project) if x["id"] == source and x["kind"] == "image"), None)
         if kind != "video" or not still or not (project / "ai" / still["file"]).is_file():
             raise RuntimeError("Only an image generated for this video can be animated")
+    if picture and kind != "video":
+        raise RuntimeError("Only a video clip can be made from a picture")
     if kind == "image":
         model, price = config.AI_IMAGE_MODEL, config.AI_IMAGE_COST
         args, rounds = fal_image_request(model, prompt, count)
         common.log(f"Generating {count} AI image(s) with {model} (about ${price * count:.2f})")
-    elif still:
+    elif still or picture:
         model, price = config.AI_ANIMATE_MODEL, config.AI_ANIMATE_COST
-        common.log(f"Animating an AI image into a 5-second clip with {model} (about ${price:.2f}); this can take minutes")
-        args, rounds = fal_video_request(model, prompt, fal_image_url(project, still)), 1
+        common.log(f"Animating {'an AI image' if still else 'a picture'} into a 5-second clip with {model} "
+                   f"(about ${price:.2f}); this can take minutes")
+        url = fal_image_url(project, still) if still else picture["fal_url"]
+        args, rounds = fal_video_request(model, prompt, url), 1
     else:
         model, price = config.AI_VIDEO_MODEL, config.AI_VIDEO_COST
         args, rounds = fal_video_request(model, prompt), 1
@@ -1154,7 +1169,7 @@ def generate_ai_visual(project: Path, prompt: str, kind: str = "image", count: i
         urls = [im["url"] for im in result.get("images") or [] if im.get("url")] if kind == "image" else \
             [u for u in [(result.get("video") or {}).get("url")] if u]
         if urls:   # billed once generated, even if a download below fails
-            what = f"{len(urls)} AI {kind}{'s' if len(urls) != 1 else ''} with {model}" + (" from an image" if still else "")
+            what = f"{len(urls)} AI {kind}{'s' if len(urls) != 1 else ''} with {model}" + (" from an image" if still or picture else "")
             costs.record_cost("fal.ai", kind, what, usd=len(urls) * price, project=project, model=model, count=len(urls))
         items = ai_items(project)
         for url in urls:
@@ -1174,7 +1189,7 @@ def generate_ai_visual(project: Path, prompt: str, kind: str = "image", count: i
             item = {"id": f"ai:{gid}", "kind": kind, "file": dest.name, "thumb": thumb, "prompt": prompt, "model": model,
                     "created": datetime.now().isoformat(timespec="seconds"), "source": "ai", "provider": "AI (fal.ai)",
                     "credit": f"AI-generated {kind} ({model} via fal.ai)", **({"duration": 5} if kind == "video" else {}),
-                    **({"from": still["id"]} if still else {}),
+                    **({"from": still["id"]} if still else {}), **(animated_from(picture, model) if picture else {}),
                     "fal_url": url}   # (where fal.ai keeps it: animating it later needs no upload)
             items.append(item)
             new.append(item)
@@ -1183,6 +1198,64 @@ def generate_ai_visual(project: Path, prompt: str, kind: str = "image", count: i
         raise RuntimeError("fal.ai returned no file")
     common.log(f"Generated {len(new)} AI {kind}(s); they are kept in the project's ai folder")
     return new
+
+
+def animated_from(picture: dict, model: str) -> dict:
+    """What a clip animated from someone's picture keeps of it: where it came from, its credit (with the
+    animation named) and its licence."""
+    credit = (picture.get("credit") or "").strip()
+    return {"from": picture.get("id"),
+            "credit": f"{credit} (animated with AI: {model} via fal.ai)" if credit else f"AI-animated clip ({model} via fal.ai)",
+            **({"license": picture["license"]} if picture.get("license") else {})}
+
+
+NO_DERIVATIVES = re.compile(r"\bND\b|no[ -]?deriv", re.IGNORECASE)   # licences that forbid changed versions
+
+
+def animate_problem(visual: dict | None) -> str | None:
+    """Why a scene's visual cannot be animated into a clip (None when it can)."""
+    if not visual or not Path(visual.get("path") or "").is_file():
+        return "That scene has no visual there yet"
+    if visual.get("kind") != "image":
+        return "Only a picture can be animated; this visual is already a clip"
+    if visual.get("source") == "chart":
+        return "A chart cannot be animated: the AI would redraw its numbers and words"
+    if NO_DERIVATIVES.search(visual.get("license") or ""):
+        return f"Its licence ({visual['license']}) does not allow changed versions, so it cannot be animated"
+    return None
+
+
+def scene_slot(manifest: list, i: int, shot: int = 1) -> dict | None:
+    """Scene i's main visual (shot 1) or its extra shot number `shot`, if it has one."""
+    asset = manifest[i] if 0 <= i < len(manifest) else None
+    if shot == 1 or not asset:
+        return asset if shot == 1 else None
+    found = (asset.get("shots") or [])[shot - 2:shot - 1]
+    return found[0] if found else None
+
+
+def animate_visual(project: Path, i: int, shot: int = 1, motion: str = "") -> dict:
+    """Animate the picture scene i shows (its main visual, or extra shot `shot`) into a 5-second clip, from any
+    source: a generated image, a stock or archive picture, or your own. The clip is kept in ai/ and takes the
+    picture's place. A picture fal.ai does not have is uploaded first, and where fal.ai keeps it is remembered,
+    so trying again does not upload it again."""
+    manifest = common.load_manifest(project)
+    picture = scene_slot(manifest, i, shot)
+    problem = animate_problem(picture)
+    if problem:
+        raise RuntimeError(problem)
+    still = next((x for x in ai_items(project) if x["id"] == picture.get("id") and x["kind"] == "image"), None)
+    if still:   # (an AI image: animated from its own file, with its prompt to say what it shows)
+        clip = generate_ai_visual(project, animation_prompt(motion, still.get("prompt") or ""), "video",
+                                  source=still["id"])[0]
+    else:
+        url = fal_picture_url(Path(picture["path"]), picture.get("fal_url"), f"scene_{i + 1:02d}_{shot}.jpg")
+        if url != picture.get("fal_url"):
+            picture["fal_url"] = url
+            common.save_json(project / "assets.json", manifest)
+        clip = generate_ai_visual(project, animation_prompt(motion, ""), "video", picture=picture)[0]
+    use_visual(project, i, clip, shot=shot)
+    return clip
 
 
 def uses_ai(assets: list) -> bool:

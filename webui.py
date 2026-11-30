@@ -170,12 +170,13 @@ STAGES = {
     "extras": ("On-screen text", "script"), "voiceover": ("Voiceover", "script"), "revoice": ("Voiceover", "script"),
     "visuals": ("Visuals", "visuals"), "find_visual": ("Visuals", "visuals"), "pick_visual": ("Visuals", "visuals"),
     "generate_visual": ("Visuals", "visuals"), "use_chart": ("Visuals", "visuals"), "write_prompt": ("Visuals", "visuals"),
+    "animate_visual": ("Visuals", "visuals"),
     "render": ("Render", "video"), "thumbnail": ("Thumbnail", "video"), "preview": ("Sound preview", "video"),
     "chapters": ("Chapters", "video"), "translate": ("Translations", "video"), "dub": ("Dubbed version", "video"),
     "upload": ("Upload", "video"), "short": ("Short", "short"), "upload_short": ("Short upload", "short"),
     "build": ("Build", "video"),
 }
-SCENE_VISUAL_ACTIONS = {"find_visual", "pick_visual", "generate_visual", "use_chart", "write_prompt"}
+SCENE_VISUAL_ACTIONS = {"find_visual", "pick_visual", "generate_visual", "use_chart", "write_prompt", "animate_visual"}
 # A job that succeeds also settles earlier failures of these actions (a render fetches missing visuals and needs
 # the voiceover done, so it also completes a build; a build does all three)
 SETTLES = {"voiceover": {"revoice"}, "render": {"visuals", "build"},
@@ -822,6 +823,10 @@ def job_generate_visual(slug: str, prompt: str, kind: str, count: int, source: s
     pl.generate_ai_visual(pl.PROJECTS_DIR / slug, prompt, kind, count, source=source)
 
 
+def job_animate_visual(slug: str, scene: int, shot: int, motion: str) -> None:
+    pl.animate_visual(pl.PROJECTS_DIR / slug, scene, shot, motion)
+
+
 def job_pick_visual(slug: str, scene: int, candidate: dict, query: str, shot: int = 1) -> None:
     p = pl.PROJECTS_DIR / slug
     script = need_script(p)
@@ -1345,6 +1350,8 @@ def estimate_costs(p: Path, script: dict, action: str, data: dict) -> list[dict]
         else:
             items.append(_cost("fal.ai", "a 5-second AI video clip" if video else _count(count, "AI image"),
                                pl.AI_VIDEO_COST if video else count * pl.AI_IMAGE_COST))
+    elif action == "animate_visual":
+        items.append(_cost("fal.ai", f"animate the picture of scene {scene + 1} into a 5-second clip", pl.AI_ANIMATE_COST))
     elif action in ("factcheck", "rewrite"):
         if action == "rewrite":
             items.append(_cost("Claude", "write a new script", claude_cost("write", recorded)))
@@ -1468,6 +1475,20 @@ def api_start_job(slug):
             f"Generate AI {kind}{'s' if count > 1 else ''} for scene {i + 1}"
         job = start(label, job_generate_visual, slug=slug, prompt=prompt, kind=kind, count=count,
                     source=source or None)
+    elif action == "animate_visual":   # the picture a scene shows, from any source, becomes a clip in its place
+        i = scene_index()
+        shot = data.get("shot") or 1
+        if isinstance(shot, bool) or not isinstance(shot, int) or not 1 <= shot <= pl.MAX_SHOTS:
+            raise ValueError("Unknown shot")
+        if not pl.ai_enabled("video"):
+            raise ValueError("AI video clips are switched off in Settings" if pl.ai_enabled()
+                             else "AI visuals are switched off in Settings, or FAL_KEY is not in .env")
+        problem = pl.animate_problem(pl.scene_slot(pl.load_manifest(p), i, shot))
+        if problem:
+            raise ValueError(problem)
+        motion = " ".join(str(data.get("prompt") or "").split())[:500]   # how it should move (empty: a slow push-in)
+        job = start(f"Animate the picture of scene {i + 1}" + (f", shot {shot}" if shot > 1 else ""),
+                    job_animate_visual, slug=slug, scene=i, shot=shot, motion=motion)
     elif action == "pick_visual":
         i = scene_index()
         cid = str(data.get("candidate", ""))
@@ -1503,7 +1524,7 @@ def api_estimate(slug):
     data = body()
     script = need_script(p)
     action = str(data.get("action") or "")
-    if action in ("revoice", "find_visual", "generate_visual"):
+    if action in ("revoice", "find_visual", "generate_visual", "animate_visual"):
         i = data.get("scene")
         if not isinstance(i, int) or not 0 <= i < len(script["scenes"]):
             raise ValueError("Unknown scene")

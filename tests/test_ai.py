@@ -248,3 +248,47 @@ def test_ai_settings_are_validated(client):
     for bad in ({"AI_VISUALS": "everything"}, {"AI_VIDEO_COST": -1}, {"AI_IMAGE_MODEL": "rm -rf /"},
                 {"AI_ANIMATE_MODEL": "not a model"}, {"AI_ANIMATE_COST": -1}):
         assert client.put("/api/settings", headers=H, json=bad).status_code == 400, bad
+
+
+@needs_ffmpeg
+def test_a_picture_from_any_source_can_be_animated(client, fakes, fal, monkeypatch, tmp_path):
+    monkeypatch.setattr(pl, "AI_VISUALS", "images_and_video")
+    slug, P = new_project(client)
+    run_job(client, slug, action="visuals")   # stock pictures (from the fake NASA search)
+    picture = pl.load_json(P / "assets.json")[1]
+    url, est = f"/api/projects/{slug}/jobs", f"/api/projects/{slug}/estimate"
+    e = client.post(est, headers=H, json={"action": "animate_visual", "scene": 1}).get_json()
+    assert [(i["service"], i["usd"]) for i in e["items"]] == [("fal.ai", pl.AI_ANIMATE_COST)]
+
+    clip = tmp_path / "clip.mp4"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=2:size=640x360:rate=24",
+                    "-pix_fmt", "yuv420p", str(clip)], check=True)
+    fal.state["result"] = {"video": {"url": "https://v3.fal.media/files/clip.mp4"}}
+    monkeypatch.setattr(pl, "download", lambda u, dest: dest.write_bytes(clip.read_bytes()))
+    run_job(client, slug, action="animate_visual", scene=1, prompt="Clouds drift past")
+    # The picture is not on fal.ai, so it is uploaded (a JPEG of at most 1920 px), and the clip starts from it
+    [(_, _, data, _)] = fal.calls["uploads"]
+    assert data[:2] == b"\xff\xd8"
+    endpoint, _, body = fal.calls["posts"][-1]
+    assert endpoint == f"https://queue.fal.run/{pl.AI_ANIMATE_MODEL}"
+    assert body["image_url"] == "https://v3.fal.media/files/uploaded1.jpg" and body["prompt"] == "Clouds drift past"
+    # The clip replaces the picture in its scene, credits it, and is disclosed to YouTube as AI
+    m = pl.load_json(P / "assets.json")
+    assert m[1]["kind"] == "video" and m[1]["source"] == "ai" and pl.uses_ai(m)
+    assert picture["credit"] in m[1]["credit"] and "animated with AI" in m[1]["credit"]
+    assert m[1]["license"] == picture["license"]
+    item = next(i for i in pl.ai_items(P) if i["id"] == m[1]["id"])
+    assert item["from"] == picture["id"] and item["kind"] == "video"
+    assert [(c["service"], c["task"]) for c in pl.load_costs(P)][-1] == ("fal.ai", "video")
+
+    # Not every visual can be animated: a clip, a picture whose licence forbids changed versions, a chart, an
+    # extra shot the scene does not have, or anything while AI video clips are off
+    m[2]["license"] = "CC BY-ND 4.0"
+    m[3]["source"] = "chart"
+    pl.save_json(P / "assets.json", m)
+    for scene, shot, why in ((1, 1, "Only a picture"), (2, 1, "does not allow"), (3, 1, "chart"),
+                             (0, 2, "no visual"), (0, 7, "Unknown shot")):
+        r = client.post(url, headers=H, json={"action": "animate_visual", "scene": scene, "shot": shot})
+        assert r.status_code == 400 and why in r.get_json()["error"], (scene, shot, r.get_json())
+    monkeypatch.setattr(pl, "AI_VISUALS", "images")
+    assert client.post(url, headers=H, json={"action": "animate_visual", "scene": 0}).status_code == 400

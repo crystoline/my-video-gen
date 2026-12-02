@@ -1179,7 +1179,12 @@ def create_animation_project(data: dict):
     if p.exists() or busy(slug):
         abort(409, f"A video with this title already exists ({slug})")
     channel = channel_id(data)
+    template = str(data.get("template") or "")
+    if template and (pl.library_item(template) or {}).get("kind") != "template":
+        raise ValueError("That template no longer exists")
     doc = pl.new_animation(p, title, canvas, channel)
+    if template:   # the Videos page's "Template": the edit starts as the template's, on the template's canvas
+        doc = pl.apply_template(p, template)
     return jsonify({"slug": slug, "job": None, "editor": editor_payload(slug, p, doc)})
 
 
@@ -2280,6 +2285,8 @@ def library_item_payload(item: dict) -> dict:
     for key, name in (("file", "file_url"), ("thumb", "thumb_url")):
         path = pl.library_item_path(item, key)
         out[name] = f"/library/{item[key]}?v={file_version(path)}" if path and path.exists() else None
+    if item.get("kind") == "template":   # its file is the document, not something to show
+        out["file_url"] = None
     return out
 
 
@@ -2304,6 +2311,9 @@ def api_library_save():
         item, record = pl.save_render(p, str(data["export"]), str(data.get("name") or ""))
         return jsonify({"item": library_item_payload(item), "library": library_payload(),
                         "export": export_payload(slug, p, record)})
+    if data.get("template"):   # the whole edit as a template; the document is untouched
+        item = pl.save_template(p, str(data.get("name") or ""), str(data.get("note") or ""))
+        return jsonify({"item": library_item_payload(item), "library": library_payload()})
     require_idle(slug)
     aid = str(data.get("asset") or "")
     if not aid:
@@ -2342,6 +2352,22 @@ def api_editor_add_library(slug):
         raise ValueError("Say which library item to add")
     aid, doc = pl.add_library_item(p, item_id)
     return jsonify(dict(editor_payload(slug, p, doc), asset=aid))
+
+
+@app.post("/api/projects/<slug>/editor/template")
+def api_editor_template(slug):
+    """A library template as this video's edit (the Start screen's "From a template"). An edit that has clips is
+    replaced only when asked to ("replace"), and is kept as a revision first."""
+    p = project_dir(slug)
+    require_idle(slug)
+    data = body()
+    item_id = str(data.get("item") or "")
+    if not item_id:
+        raise ValueError("Say which template to start from")
+    current = pl.load_document(p)
+    if current and current["clips"] and not data.get("replace"):
+        abort(409, "This video already has an edit")
+    return jsonify(editor_payload(slug, p, pl.apply_template(p, item_id)))
 
 
 # ----------------------------------------------------------------------------

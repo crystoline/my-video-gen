@@ -58,12 +58,13 @@ The copy below is the design's. Measurements and colours come from the design fi
 
 - **Use prepared scenes** — "Import this project's shots, narration and captions as editable tracks." Facts: Shots · *n*, Narration clips · *n*, Captions · Linked to narration. Hidden when the project has no scenes.
 - **Blank canvas** — "Start an animation from scratch with empty tracks." Facts: Project media · Available in the bin, Asset library · Available in the bin, Scene builds · Unaffected.
+- **From a template** (milestone 3; shown when the library holds a template) — "Start from an edit saved as a template: its clips and media become this video’s own." Facts: Templates · *n*, Canvas · The template’s, Media · Copied into this video. Under the cards, the templates to pick from (thumbnail, name, "Template · 8 clips · 0:20 · 16:9 · from …", ×); the canvas picker gives way to the template’s canvas.
 
 **Canvas**: **9:16 vertical** / **16:9 landscape**. **Open editor**.
 
 **Editor**: a full-height screen in three rows.
 
-- **Bar.** **MyVideoGen** (back to Start), **Scenes**, the **Editor** pill, the project title, "**Autosaved · revision 12**", **Undo**, **Redo** (disabled when there is nothing to undo or redo), **Export**.
+- **Bar.** **MyVideoGen** (back to Start), **Scenes**, the **Editor** pill, the project title, "**Autosaved · revision 12**", **Undo**, **Redo** (disabled when there is nothing to undo or redo), **Export**. Milestone 3 adds **Save as template…** (a dialog: **Name**, **Note**, what goes into the library).
 - **Media bin** (left, 244 px). Tabs **Project media** / **Library**. Each item: a thumbnail, its name, a meta line ("Transparent PNG · your drawing", "AI still · Cartoon", "Prepared shot · NASA", "Imported audio · 0:04", "Music · 0:30", "Text layer") and **+** ("Add at playhead"). Below: **Generate with AI**, **Import media**, **Assemble character** (milestone 3: a rig from the ticked pictures).
 - **Preview** (centre). The canvas at the chosen ratio, scaled to fit. The Background clip under the playhead fills it; Character and Title layers draw on top and can be dragged; the selected layer shows an outline; the current caption shows at the bottom in the caption style (dark box, white bold text). Under the canvas: **Play** / **Pause**, **To start**, the timecode `00:02:00` (minutes, seconds, frames), "**/ 00:30:00 · frame 60 · 30 fps**", and the **9:16** / **16:9** switch.
 - **Inspector** (right, 284 px). Nothing selected: "Select a clip on the timeline or a layer on the canvas to edit its properties." Selected: the track's colour dot and name, the clip name, "**Starts 00:01:00 · 240 frames**", its provenance line ("Your drawing · original", "AI-generated · fal.ai · Cartoon style", "NASA image library", "Pexels · free to use", "ElevenLabs narration · AI voice", "YouTube Audio Library"). Then by kind:
@@ -102,11 +103,11 @@ The copy below is the design's. Measurements and colours come from the design fi
 | P1 | Generate in a style from the editor | Cartoon, Anime, Realistic and Custom guide a still, a clip or an animated still from the existing provider; the estimate shows first; takes keep their settings and cost. | Planned: TASK-038 |
 | P1 | Publish a specific export | The publish screen names channel, export, title, description, visibility and disclosure, lists credits, defaults to private, and records the provider response so an ambiguous failure is reconciled before another attempt. Reels and TikTok get the vertical MP4 and post text. | Planned: TASK-040 |
 | P1 | Cost, setup and settings at the point of use | Estimates for generation; setup checks for fal.ai and YouTube before queuing; an Editor section in Settings. | Planned: TASK-041 |
-| P2 | Character and distribution tools | Layered rigs, poses, lip sync, editable templates, direct Reels posting where eligible. | Done: TASK-042 (rigs and poses), TASK-043 (lip sync). Later: TASK-044 to TASK-046 |
+| P2 | Character and distribution tools | Layered rigs, poses, lip sync, editable templates, direct Reels posting where eligible. | Done: TASK-042 (rigs and poses), TASK-043 (lip sync), TASK-044 (templates). Later: TASK-045 and TASK-046 |
 
 ## Functional requirements
 
-FR-E1 to FR-E46 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 captions, FR-23 upload), the Editor reuses the implementation behind it.
+FR-E1 to FR-E48 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 captions, FR-23 upload), the Editor reuses the implementation behind it.
 
 ### Timeline document
 
@@ -186,6 +187,11 @@ FR-E1 to FR-E46 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 c
 - **FR-E44** **Save to library** on a rig saves its parts' files, its poses and a thumbnail at rest; adding it to another video copies the parts as that video's pictures and the rig as its own asset, with provenance. Credits and the AI disclosure count a rig's parts.
 - **FR-E45** A part can be a mouth: beside its own picture (the closed mouth) it takes a picture for **Small**, **Open** and **Round**. A rig's clip speaks through one mouth part and follows the narration playing or one chosen narration clip. The mouth shape at a frame comes from the narration's word timings (the pipeline's per-character alignment): a, e, i, y open; o, u, w round; m, b, p and silence closed; other letters small. No timings, no narration playing, or Narration muted means closed. Preview and export agree, specified by shared vectors.
 - **FR-E46** Mouth shapes travel with a rig through the library and are credited with it; new word timings or a muted Narration re-render the affected chunks.
+
+### Templates (milestone 3)
+
+- **FR-E47** **Save as template…** saves the edit into the library as a template: its clips, canvas, style and muting, the media files its clips use (a rig's parts and mouth pictures, a narration's word timings), a name, a note and a thumbnail of the middle frame. The library lists templates with the other items; a template is removed like them, and the videos made from it keep their copies.
+- **FR-E48** A video starts from a template on the Start screen (**From a template**) or from the Videos page's **New animation** form (**Template**): the template's clips and media become the video's own copies on the template's canvas, with the template and its source video in each asset's provenance. An edit that already has clips is replaced only after a confirmation and is kept as a revision.
 
 ## Non-functional requirements
 

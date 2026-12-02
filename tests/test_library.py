@@ -4,6 +4,7 @@ it; a finished export saved as a rendered clip that another video adds with its 
 from __future__ import annotations
 
 import io
+import wave
 
 import pytest
 from PIL import Image
@@ -323,3 +324,75 @@ def test_a_speaking_rig_travels_through_the_library_with_its_mouth_shapes(client
     # Removing the item deletes the shape's file too
     assert client.delete(f"/api/library/{item['id']}", headers=H).status_code == 200
     assert not any((lib / f).exists() for f in item["files"].values())
+
+
+def wav_bytes(seconds: float = 1.0) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\0\0" * int(8000 * seconds))
+    return buf.getvalue()
+
+
+def test_an_edit_saved_as_a_template_starts_other_videos(client):
+    slug_a, pa, body = with_picture(client, "Template episode one", rgba_png((100, 100)), "body.png")
+    # A narration with word timings and a title beside the picture; a picture no clip uses stays behind
+    (pa / "audio").mkdir(exist_ok=True)
+    (pa / "audio" / "n.wav").write_bytes(wav_bytes())
+    pl.save_json(pa / "audio" / "n.json", {"characters": ["a"], "start": [0.0], "end": [1.0]})
+    doc = client.get(f"/api/projects/{slug_a}/editor").get_json()["doc"]
+    doc["assets"]["nar"] = {"kind": "audio", "file": "audio/n.wav", "name": "Narration", "frames": 30, "align": "audio/n.json"}
+    doc["assets"]["spare"] = {"kind": "image", "file": "assets/spare.png", "name": "Spare", "width": 10, "height": 10}
+    doc["clips"] += [{"id": "n1", "track": "nar", "asset": "nar", "start": 0, "len": 30},
+                     {"id": "t1", "track": "title", "text": "Hello", "start": 0, "len": 30}]
+    r = client.put(f"/api/projects/{slug_a}/editor", json={"rev": doc["rev"], "doc": doc, "keep": "autosave"}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    # An empty edit is no template
+    slug_e, _ = animation(client, "Template episode empty")
+    r = client.post("/api/library", json={"project": slug_e, "template": True, "name": "Empty"}, headers=H)
+    assert r.status_code == 400 and "nothing to save" in r.get_json()["error"]
+    # Saved: the document with the assets its clips use, their files, the word timings and a thumbnail
+    r = client.post("/api/library", json={"project": slug_a, "template": True, "name": "  Explainer ", "note": "Two layers"}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    item = r.get_json()["item"]
+    assert item["kind"] == "template" and item["name"] == "Explainer" and item["note"] == "Two layers"
+    assert (item["canvas"], item["clips"], item["frames"], item["assets"], item["uses_ai"]) == ("9:16", 3, 90, 2, False)
+    assert sorted(item["files"]) == sorted([body, "nar", "nar.align"]) and item["file"].endswith(".json")
+    assert item["file_url"] is None and item["thumb_url"], "a template shows its thumbnail, not its document"
+    lib = pl.library_dir()
+    assert all((lib / f).is_file() for f in item["files"].values()) and (lib / item["thumb"]).is_file()
+    stored = pl.load_json(lib / item["file"])
+    assert set(stored["assets"]) == {body, "nar"} and stored["assets"]["nar"]["align"] == item["files"]["nar.align"]
+    assert [c["id"] for c in stored["clips"]] == ["c1", "n1", "t1"] and "rev" not in stored
+    assert any(it["id"] == item["id"] for it in client.get("/api/library").get_json()["items"])
+    # A new video from the Videos page starts as the template, on the template's canvas, with its own copies
+    r = client.post("/api/projects", json={"kind": "animation", "title": "Template episode two", "canvas": "16:9", "template": item["id"]}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    slug_b, ed = r.get_json()["slug"], r.get_json()["editor"]
+    pb, doc_b = pl.PROJECTS_DIR / slug_b, ed["doc"]
+    assert doc_b["canvas"] == "9:16" and [c["id"] for c in doc_b["clips"]] == ["c1", "n1", "t1"] and doc_b["rev"] == 2
+    assert set(doc_b["assets"]) == {body, "nar"}
+    for aid in (body, "nar"):
+        a = doc_b["assets"][aid]
+        assert a["file"].startswith("editor/media/") and (pb / a["file"]).is_file(), a
+        assert a["prov"]["library"] == item["id"] and a["prov"]["from_project"] == slug_a
+    assert (pb / doc_b["assets"]["nar"]["align"]).is_file() and ed["mouths"] == {"nar": "o" * 30}, "the word timings came along"
+    # The Start screen's way: an edit with clips is replaced only when asked, and kept as a revision first
+    r = client.post(f"/api/projects/{slug_b}/editor/template", json={"item": item["id"]}, headers=H)
+    assert r.status_code == 409
+    r = client.post(f"/api/projects/{slug_b}/editor/template", json={"item": item["id"], "replace": True}, headers=H)
+    assert r.status_code == 200 and r.get_json()["doc"]["rev"] == 3
+    assert any(rv["reason"] == "replace" for rv in client.get(f"/api/projects/{slug_b}/editor/revisions").get_json())
+    # A blank edit takes a template without asking; wrong items are refused and make no video
+    slug_c, _ = animation(client, "Template episode three")
+    assert client.post(f"/api/projects/{slug_c}/editor/template", json={"item": item["id"]}, headers=H).status_code == 200
+    assert client.post(f"/api/projects/{slug_c}/editor/template", json={"item": "lib-nope", "replace": True}, headers=H).status_code == 400
+    r = client.post("/api/projects", json={"kind": "animation", "title": "Template episode four", "template": "lib-nope"}, headers=H)
+    assert r.status_code == 400 and not (pl.PROJECTS_DIR / "template-episode-four").exists()
+    # Removing the template deletes its document, files and thumbnail; the videos keep their copies
+    assert client.delete(f"/api/library/{item['id']}", headers=H).status_code == 200
+    assert not (lib / item["file"]).exists() and not (lib / item["thumb"]).exists()
+    assert not any((lib / f).exists() for f in item["files"].values())
+    assert all((pb / a["file"]).is_file() for a in doc_b["assets"].values())

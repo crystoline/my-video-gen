@@ -1,5 +1,6 @@
-"""The shared library (docs/EDITOR_PRD.md FR-E12, FR-E13 and FR-E36): characters saved from one video's edit and
-finished exports saved as rendered clips, each added to another video's edit. The library is a folder
+"""The shared library (docs/EDITOR_PRD.md FR-E12, FR-E13, FR-E36 and FR-E47): characters saved from one video's edit
+and finished exports saved as rendered clips, each added to another video's edit, and whole edits saved as templates
+that a new video starts from. The library is a folder
 (config.LIBRARY_DIR, `library/` beside `projects/` unless .env says otherwise) holding index.json, one file per
 item and thumbs/.
 
@@ -18,7 +19,7 @@ from . import common, config, editor
 
 INDEX_FILE = "index.json"
 THUMBS_DIR = "thumbs"
-LIBRARY_KINDS = {"character": "Character", "render": "Rendered clip", "rig": "Character rig"}
+LIBRARY_KINDS = {"character": "Character", "render": "Rendered clip", "rig": "Character rig", "template": "Template"}
 THUMB_SIZE = 192       # a thumbnail's longer side, in pixels
 NO_ALPHA_NOTE = "No transparency: the picture keeps its background (background removal is later work)"
 
@@ -387,3 +388,141 @@ def remove_library_item(item_id: str) -> list[dict]:
                 (library_dir() / rel).unlink(missing_ok=True)
     common.log(f"Library: removed {item.get('name') or item_id} ({item_id})")
     return library_items()
+
+
+# ----------------------------------------------------------------------------
+# Templates: a whole edit with its media, and a new video started from one
+# ----------------------------------------------------------------------------
+def _template_thumbnail(project: Path, doc: dict, dest: Path) -> bool:
+    """The edit's middle frame, drawn by the compositor at THUMB_SIZE on its longer side; False with nothing to draw."""
+    from PIL import Image
+    from . import compose
+    frames = editor.timeline_length(doc)
+    if not frames:
+        return False
+    W, H = editor.canvas_size(doc)
+    size = (THUMB_SIZE, max(1, round(THUMB_SIZE * H / W))) if W >= H else (max(1, round(THUMB_SIZE * W / H)), THUMB_SIZE)
+    sources = compose.Sources(project, doc)
+    try:
+        arr = compose.render_frame(doc, frames // 2, size, False, sources)
+    finally:
+        sources.close()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(arr).save(dest, "PNG")
+    return True
+
+
+def save_template(project: Path, name: str, note: str = "") -> dict:
+    """The project's edit saved as a template: the document (its clips, canvas, style and muting, with only the
+    assets the clips use, a rig's parts and mouth pictures included) as <item>.json, each asset's file copied in
+    as <item>-<asset id>.<ext> (a narration's word timings beside it as <item>-<asset id>-align.json) and a
+    thumbnail of the middle frame. apply_template starts a video from it."""
+    project = Path(project)
+    name = " ".join(str(name or "").split())[:80]
+    note = " ".join(str(note or "").split())[:300]
+    with editor.editor_lock(project):
+        doc = editor.load_document(project)
+    if doc is None:
+        raise ValueError("This video has no edit yet")
+    if not doc["clips"]:
+        raise ValueError("There is nothing to save: the timeline is empty")
+    length = editor.timeline_length(doc)
+    used = editor.range_assets(doc, 0, length)
+    for aid, a in used:
+        if a["kind"] != "rig" and not (project / a["file"]).is_file():
+            raise ValueError(f"The file {a['file']} is missing from the video's folder")
+    item_id = f"lib-{editor.new_id()}"
+    title = _project_title(project)
+    with _library_lock:
+        index = library_index()   # read first: a damaged index stops the save before any file is copied
+        lib = library_dir()
+        lib.mkdir(parents=True, exist_ok=True)
+        copied, files = [], {}
+        stored = {k: v for k, v in doc.items() if k not in ("rev", "saved")}
+        stored["assets"] = {}
+        try:
+            for aid, a in used:
+                a = dict(a)
+                if a["kind"] != "rig":
+                    src = project / a["file"]
+                    dest = lib / f"{item_id}-{aid}{src.suffix.lower()}"
+                    shutil.copy2(src, dest)
+                    copied.append(dest)
+                    files[aid] = a["file"] = dest.name
+                    if a.get("align") and (project / a["align"]).is_file():
+                        adest = lib / f"{item_id}-{aid}-align.json"
+                        shutil.copy2(project / a["align"], adest)
+                        copied.append(adest)
+                        files[f"{aid}.align"] = a["align"] = adest.name
+                    else:
+                        a.pop("align", None)
+                stored["assets"][aid] = a
+            path = lib / f"{item_id}.json"
+            common.save_json(path, stored)
+            copied.append(path)
+            thumb = lib / THUMBS_DIR / f"{item_id}.png"
+            try:
+                has_thumb = _template_thumbnail(project, doc, thumb)
+            except Exception as e:   # a picture the compositor could not draw: the template is kept without one
+                common.log(f"Library: no thumbnail for the template {name or title} ({type(e).__name__}: {str(e)[:120]})")
+                has_thumb = False
+        except Exception as e:
+            for f in copied:
+                f.unlink(missing_ok=True)
+            raise ValueError(f"Could not save the template ({type(e).__name__}: {str(e)[:120]})") from None
+        item = {"id": item_id, "kind": "template", "name": name or title or "Template", "file": path.name, "files": files,
+                "thumb": f"{THUMBS_DIR}/{thumb.name}" if has_thumb else None, "canvas": doc["canvas"], "frames": length,
+                "clips": len(doc["clips"]), "assets": len(used), "uses_ai": editor.uses_ai_media(doc, 0, length),
+                "alpha": False, "note": note, "project": project.name, "project_title": title,
+                "prov": {"text": f"Template · from {title}", "chosen": "template"},
+                "created": datetime.now().isoformat(timespec="seconds")}
+        index.append(item)
+        save_library_index(index)
+    common.log(f"Library: saved the template {item['name']} ({item_id}) from {project.name}")
+    return item
+
+
+def apply_template(project: Path, item_id: str) -> dict:
+    """A library template as the project's edit, saved as a new revision (an edit already there is kept as a
+    revision first): every file copied into editor/media/ as the video's own (<asset id>.<ext>, a narration's
+    word timings as <asset id>.align.json), each asset carrying the template's library id and source video in its
+    provenance, the proxies and waveforms started. Returns the saved document."""
+    project = Path(project)
+    with _library_lock:
+        item = library_item(item_id)
+        if not item or item.get("kind") != "template":
+            raise ValueError("That template no longer exists")
+        lib = library_dir()
+        path = library_item_path(item)
+        if not path or not path.is_file():
+            raise ValueError(f"The library file for the template {item.get('name') or item_id} is missing")
+        for rel in (item.get("files") or {}).values():
+            if not rel or not (lib / rel).is_file():
+                raise ValueError(f"A file of the template {item.get('name') or item_id} is missing from the library")
+        stored = common.load_json(path)
+        with editor.editor_lock(project):
+            current = editor.load_document(project)
+            dest_dir = project / editor.EDITOR_DIR / "media"
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            assets, derived = {}, []
+            for aid, a in (stored.get("assets") or {}).items():
+                a = dict(a)
+                if a["kind"] != "rig":
+                    src = lib / a["file"]
+                    dest = dest_dir / f"{aid}{src.suffix.lower()}"
+                    shutil.copy2(src, dest)
+                    a["file"] = dest.relative_to(project).as_posix()
+                    if a.get("align"):
+                        adest = dest_dir / f"{aid}.align.json"
+                        shutil.copy2(lib / a["align"], adest)
+                        a["align"] = adest.relative_to(project).as_posix()
+                    derived.append((aid, a["kind"]))
+                a["prov"] = dict(a.get("prov") or {}, library=item["id"], from_project=item.get("project"))
+                assets[aid] = a
+            if current:
+                editor.keep_revision(project, current, "replace")
+            doc = editor.save_document(project, dict(stored, assets=assets), None, keep="template")
+    for aid, kind in derived:
+        editor.start_derived(project, aid, kind)
+    common.log(f"Library: {project.name} starts from the template {item['name']} ({item_id}): {len(doc['clips'])} clips")
+    return doc

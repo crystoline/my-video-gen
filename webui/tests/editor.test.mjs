@@ -142,6 +142,12 @@ const api = async (method, url, body, isForm) => {
     library.items.unshift(item); server.saved = body;
     return { item, library, export: { id: body.export, name: "Export r9", status: "done", library: "lib-3", in_library: true } };
   }
+  if (method === "POST" && url === "/api/library" && body.template) {   // save the edit as a template: the item and the library
+    const item = { id: "lib-4", kind: "template", name: body.name, note: body.note, project: body.project, project_title: "Why is Mars red?", canvas: server.doc.canvas,
+      clips: server.doc.clips.length, frames: 600, thumb_url: null, file_url: null, prov: { text: "Template · from Why is Mars red?" } };
+    library.items.unshift(item); server.saved = body;
+    return { item, library };
+  }
   if (method === "POST" && url === "/api/library") {   // save a character: the item, the library and the video's new document
     const item = { id: "lib-2", kind: "character", name: body.name, project: body.project, project_title: "Why is Mars red?", alpha: true, note: "", thumb_url: "/library/thumbs/lib-2.png?v=1", prov: {} };
     library.items.unshift(item); server.saved = body;
@@ -153,9 +159,10 @@ const api = async (method, url, body, isForm) => {
   server.calls.push([method, url.replace(/^\/api\/projects\/x\/editor/, ""), isForm ? "form" : body]);
   const path = url.replace(/^\/api\/projects\/x\/editor/, "");
   if (method === "GET" && path === "") return server.doc ? payloadFor(server.doc) : { doc: null, urls: {}, frames: 0, size: null, tracks: {}, state: { exists: false }, preview: { scenes: 4, shots: 4, narration: 4, captions: "Linked to narration" } };
-  if (method === "POST" && (path === "/import" || path === "/new")) {
+  if (method === "POST" && (path === "/import" || path === "/new" || path === "/template")) {
     server.rev += 1;
-    server.doc = path === "/import" ? { version: 1, rev: server.rev, saved: "", canvas: body.canvas, style: { preset: "cartoon", custom: "" }, muted: {}, assets: structuredClone(assets), clips: structuredClone(clips) }
+    server.doc = path === "/template" ? { version: 1, rev: server.rev, saved: "", canvas: "16:9", style: { preset: "cartoon", custom: "" }, muted: {}, assets: structuredClone(assets), clips: structuredClone(clips) }
+      : path === "/import" ? { version: 1, rev: server.rev, saved: "", canvas: body.canvas, style: { preset: "cartoon", custom: "" }, muted: {}, assets: structuredClone(assets), clips: structuredClone(clips) }
       : { version: 1, rev: server.rev, saved: "", canvas: body.canvas, style: { preset: "cartoon", custom: "" }, muted: {}, assets: {}, clips: [] };
     return payloadFor(server.doc);
   }
@@ -643,4 +650,38 @@ test("a character assembled from pictures: parts, a parent, poses set along the 
   assert.ok(root.querySelector("#ed-modal").textContent.includes("2 parts"), "the save dialog says what travels with a rig");
   ed.modal = null;
   ed.unmount();
+});
+
+test("a template: offered on the Start screen, a new edit started from it, and the edit saved as one from the bar", async () => {
+  server.rev = 0; server.doc = null; server.calls = [];
+  library.items.push({ id: "lib-9", kind: "template", name: "Explainer", note: "", canvas: "16:9", clips: 8, frames: 600, project: "mars", project_title: "Why is Mars red?", thumb_url: null, file_url: null, prov: {} });
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  const text = () => root.textContent;
+  assert.ok(text().includes("From a template") && text().includes("Explainer") === false, "the card shows; the list only once the card is chosen");
+  ed.startMode = "template"; ed.render();
+  assert.equal(ed.startTemplate, "lib-9", "the first template is picked");
+  assert.ok(text().includes("Explainer") && text().includes("Template · 8 clips") && text().includes("The template’s (16:9)"), "the template, its meta and its canvas");
+  await ed.openEditor();
+  assert.deepEqual(server.calls.find(c => c[1] === "/template"), ["POST", "/template", { canvas: "9:16", replace: false, item: "lib-9" }]);
+  assert.ok(ed.doc && ed.doc.canvas === "16:9" && ed.doc.clips.length === 8 && !ed.showStart, "the edit opens as the template");
+  // Save as template… from the bar
+  assert.ok(root.querySelector("#ed-bar").textContent.includes("Save as template…"));
+  ed.openSaveTemplate();
+  assert.equal(ed.modal.kind, "template");
+  assert.ok(root.querySelector("#ed-modal").textContent.includes("8 clips") && root.querySelector("#ed-modal").textContent.includes("5 media files"));
+  ed.modal.name = "  Mars opener "; ed.modal.note = " Two layers ";
+  await ed.saveTemplate();
+  assert.deepEqual(server.saved, { project: "x", template: true, name: "Mars opener", note: "Two layers" });
+  assert.equal(ed.modal, null);
+  assert.ok(ed.library.some(it => it.kind === "template" && it.name === "Mars opener"), "the library lists it");
+  // The bin's Library tab lists templates without an add button
+  ed.binTab = "library"; ed.update(["bin"]);
+  const bin = root.querySelector("#ed-bin");
+  assert.equal(bin.querySelectorAll(".ed-item").length, library.items.length);
+  assert.equal(bin.querySelectorAll(".ed-add").length, library.items.filter(it => it.kind !== "template").length, "no + for a template");
+  assert.ok(bin.textContent.includes("Start over…"), "the hint on a template");
+  ed.unmount();
+  library.items = library.items.filter(it => it.kind !== "template");
 });

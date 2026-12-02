@@ -81,7 +81,7 @@ class Editor {
     this.zoom = 36; this.snap = true; this.binTab = "media";
     this.past = []; this.future = []; this.lastCommit = 0;
     this.dirty = false; this.saving = false; this.saveTimer = null; this.conflict = null; this.saveError = null;
-    this.waves = {}; this.media = {}; this.buffers = {}; this.loads = {}; this.sources = []; this.audio = null; this.modal = null; this.startMode = "scenes"; this.startCanvas = "9:16"; this.showStart = false;
+    this.waves = {}; this.media = {}; this.buffers = {}; this.loads = {}; this.sources = []; this.audio = null; this.modal = null; this.startMode = "scenes"; this.startTemplate = null; this.startCanvas = "9:16"; this.showStart = false;
     this.library = null; this.libraryError = null;   // the shared library's items, once loaded
     this.screen = "editor"; this.pub = null;           // "publish": the Publish screen for one export
     this.onKey = e => this.keydown(e);
@@ -249,7 +249,10 @@ class Editor {
     const h = this.h, pv = (this.payload && this.payload.preview) || { scenes: 0 };
     const hasScenes = pv.scenes > 0;
     if (!hasScenes && this.startMode === "scenes") this.startMode = "blank";
-    const existing = !!this.doc;
+    const existing = !!this.doc, templates = (this.library || []).filter(it => it.kind === "template");
+    if (this.startMode === "template" && !templates.length) this.startMode = hasScenes ? "scenes" : "blank";
+    if (this.startMode === "template" && !templates.some(t => t.id === this.startTemplate)) this.startTemplate = templates[0].id;
+    const tpl = templates.find(t => t.id === this.startTemplate);
     const card = (mode, title, body, facts) => h("button", { type: "button", class: "ed-card" + (this.startMode === mode ? " on" : ""),
       "aria-pressed": String(this.startMode === mode), onclick: () => { this.startMode = mode; this.render(); } },
       h("div", { class: "ed-card-head" }, h("span", { class: "ed-radio" }), h("span", { class: "ed-card-title" }, title)),
@@ -267,18 +270,27 @@ class Editor {
         hasScenes ? card("scenes", "Use prepared scenes", "Import this project’s shots, narration and captions as editable tracks.",
           [["Shots", String(pv.shots)], ["Narration clips", String(pv.narration)], ["Captions", pv.captions]]) : null,
         card("blank", "Blank canvas", "Start an animation from scratch with empty tracks.",
-          [["Project media", "Available in the bin"], ["Asset library", "Available in the bin"], ["Scene builds", "Unaffected"]])),
+          [["Project media", "Available in the bin"], ["Asset library", "Available in the bin"], ["Scene builds", "Unaffected"]]),
+        templates.length ? card("template", "From a template", "Start from an edit saved as a template: its clips and media become this video’s own.",
+          [["Templates", String(templates.length)], ["Canvas", "The template’s"], ["Media", "Copied into this video"]]) : null),
+      this.startMode === "template" ? h("div", { class: "ed-templates" }, templates.map(it => h("div", { class: "ed-item" + (it.id === this.startTemplate ? " on" : "") },
+        h("div", { class: "ed-item-thumb" }, it.thumb_url ? h("img", { src: it.thumb_url, alt: "" }) : null),
+        h("button", { type: "button", class: "ed-item-text ed-pick", "aria-pressed": String(it.id === this.startTemplate), onclick: () => { this.startTemplate = it.id; this.render(); } },
+          h("div", { class: "ed-item-name" }, it.name), h("div", { class: "muted small", title: it.note || "" }, this.libraryMeta(it))),
+        h("button", { class: "ed-remove", title: "Remove from the library", onclick: () => this.removeLibraryItem(it) }, "×")))) : null,
       h("div", { class: "row between", style: "align-items:flex-end" },
-        h("div", {}, h("div", { class: "muted small" }, "Canvas"), canvasPick),
+        h("div", {}, h("div", { class: "muted small" }, "Canvas"), tpl && this.startMode === "template" ? h("div", { class: "muted small" }, `The template’s (${tpl.canvas})`) : canvasPick),
         h("div", { class: "row" }, existing ? h("button", { onclick: () => { this.showStart = false; this.render(); } }, "Back to the edit") : null, open)));
   }
 
   async openEditor() {
     const existing = !!this.doc;
-    if (existing && !confirm("Replace the current edit? It is kept as a revision you can restore.")) return;
+    if (existing && this.doc.clips.length && !confirm("Replace the current edit? It is kept as a revision you can restore.")) return;
     const body = { canvas: this.startCanvas, replace: existing };
+    const route = this.startMode === "scenes" ? "import" : this.startMode === "template" ? "template" : "new";
+    if (route === "template") body.item = this.startTemplate;
     try {
-      const p = await this.ctx.api("POST", `${this.base}/${this.startMode === "scenes" ? "import" : "new"}`, body);
+      const p = await this.ctx.api("POST", `${this.base}/${route}`, body);
       this.setPayload(p);
       this.sel = null; this.frame = 0;
       this.render();
@@ -308,6 +320,7 @@ class Editor {
       h("button", { class: "small", disabled: !this.past.length, onclick: () => this.undo(), title: "Ctrl+Z" }, "Undo"),
       h("button", { class: "small", disabled: !this.future.length, onclick: () => this.redo(), title: "Ctrl+Shift+Z" }, "Redo"),
       h("button", { class: "small", onclick: () => this.openRevisions() }, "Revisions…"),
+      h("button", { class: "small", disabled: !this.doc.clips.length, onclick: () => this.openSaveTemplate() }, "Save as template…"),
       h("button", { class: "small", onclick: () => { this.showStart = true; this.render(); } }, "Start over…"),
       h("button", { class: "small primary", disabled: !!this.busy || !this.doc.clips.length, onclick: () => this.openExport() }, "Export"),
     ];
@@ -328,6 +341,7 @@ class Editor {
     if (m.kind === "export") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.exportDialog(m, close));
     if (m.kind === "save") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.saveDialog(m, close));
     if (m.kind === "rig") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.rigDialog(m, close));
+    if (m.kind === "template") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.templateDialog(m, close));
     if (m.kind === "gen") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.genDialog(m, close));
     let body;
     if (m.kind === "revisions") {
@@ -827,11 +841,13 @@ class Editor {
     try { this.library = (await this.ctx.api("GET", "/api/library")).items; this.libraryError = null; }
     catch (e) { this.library = this.library || []; this.libraryError = e.message; }
     if (this.doc && !this.showStart) this.update(["bin", "inspector"]);
+    else this.render();   // the Start screen offers the templates
   }
   libraryItem(id) { return (this.library || []).find(it => it.id === id) || null; }
   libraryMeta(it) {   // an item's second line, as the server writes a copy's meta
     const kind = it.kind === "render" ? `Rendered clip · ${clockText(it.frames || 0)}`
-      : it.kind === "rig" ? `Character rig · ${(it.parts || []).length} part${(it.parts || []).length === 1 ? "" : "s"}` : "Character";
+      : it.kind === "rig" ? `Character rig · ${(it.parts || []).length} part${(it.parts || []).length === 1 ? "" : "s"}`
+      : it.kind === "template" ? `Template · ${it.clips || 0} clip${it.clips === 1 ? "" : "s"} · ${clockText(it.frames || 0)} · ${it.canvas || ""}` : "Character";
     return `${kind} · from ${it.project_title || it.project || "a video"}`;
   }
   isSaved(c) {   // a character that is in the library: saved from here, or a copy of an item that is still there
@@ -849,7 +865,8 @@ class Editor {
       h("div", { class: "ed-item-text" }, h("div", { class: "ed-item-name" }, it.name),
         h("div", { class: "muted small", title: it.note || "" }, this.libraryMeta(it))),
       h("button", { class: "ed-remove", title: "Remove from the library", onclick: () => this.removeLibraryItem(it) }, "×"),
-      h("button", { class: "ed-add", title: "Add at playhead", onclick: () => this.addLibraryItem(it) }, "+")));
+      it.kind === "template" ? h("span", { class: "muted small ed-tpl-hint", title: "A template starts a new edit: press Start over… and choose From a template" }, "Start over…")
+        : h("button", { class: "ed-add", title: "Add at playhead", onclick: () => this.addLibraryItem(it) }, "+")));
   }
 
   async addLibraryItem(it) {
@@ -867,7 +884,7 @@ class Editor {
     if (!confirm(`Remove ${it.name} from the library? Videos that use it keep their own copies.`)) return;
     try {
       this.library = (await this.ctx.api("DELETE", `/api/library/${encodeURIComponent(it.id)}`)).items;
-      this.update(["bin", "inspector"]);
+      if (!this.doc || this.showStart) this.render(); else this.update(["bin", "inspector"]);
       this.ctx.toast(`${it.name} removed from the library`);
     } catch (e) { this.ctx.toast(e.message, true); }
   }
@@ -913,6 +930,49 @@ class Editor {
       this.modal = null;
       this.update();
       this.ctx.toast(`${name} saved to the library`);
+    } catch (e) {
+      m.busy = false; m.error = e.message;
+      this.update(["modal"]);
+    }
+  }
+
+  // The Save as template dialog: the whole edit with its media into the library, for new videos to start from
+  openSaveTemplate() {
+    this.modal = { kind: "template", name: this.ctx.project.title || "Template", note: "", busy: false, error: null };
+    this.update(["modal"]);
+  }
+
+  templateDialog(m, close) {
+    const h = this.h, n = this.doc.clips.length, used = new Set(this.doc.clips.map(c => c.asset).filter(Boolean));
+    const frames = Math.max(0, ...this.doc.clips.map(c => c.start + c.len));
+    return h("div", { class: "ed-dialog ed-dialog-narrow", role: "dialog", "aria-label": "Save as template" },
+      h("h2", {}, "Save as template"),
+      h("div", { class: "ed-save-fields" },
+        h("label", { class: "muted small", for: "ed-tpl-name" }, "Name"),
+        h("input", { id: "ed-tpl-name", value: m.name, oninput: e => { m.name = e.target.value; }, onkeydown: e => { if (e.key === "Enter") this.saveTemplate(); } }),
+        h("label", { class: "muted small", for: "ed-tpl-note" }, "Note"),
+        h("input", { id: "ed-tpl-note", value: m.note, placeholder: "What it is for", oninput: e => { m.note = e.target.value; } }),
+        h("p", { class: "muted small" }, `The timeline (${n} clip${n === 1 ? "" : "s"}, ${clockText(frames)}) and the ${used.size} media file${used.size === 1 ? "" : "s"} its clips use go into the library. A new video starts from it on the Start screen (From a template) or from the Videos page; each video gets its own copies.`)),
+      m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
+      h("div", { class: "ed-actions-end" },
+        h("button", { onclick: close, disabled: m.busy }, "Cancel"),
+        h("button", { class: "primary", disabled: m.busy, onclick: () => this.saveTemplate() }, m.busy ? "Saving…" : "Save to library")));
+  }
+
+  async saveTemplate() {
+    const m = this.modal;
+    if (!m || m.kind !== "template" || m.busy) return;
+    const name = m.name.trim();
+    if (!name) { m.error = "Give the template a name"; this.update(["modal"]); return; }
+    if (this.dirty && !(await this.save("leave"))) { m.error = "The edit could not be saved, so nothing went to the library."; this.update(["modal"]); return; }
+    m.busy = true; m.error = null;
+    this.update(["modal"]);
+    try {
+      const r = await this.ctx.api("POST", "/api/library", { project: this.slug, template: true, name, note: m.note.trim() });
+      this.library = r.library.items;
+      this.modal = null;
+      this.update();
+      this.ctx.toast(`${name} saved to the library as a template`);
     } catch (e) {
       m.busy = false; m.error = e.message;
       this.update(["modal"]);

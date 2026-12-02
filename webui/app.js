@@ -362,11 +362,23 @@ function manualForm() {
 // "New animation": a project that is only an edit (the Editor's blank canvas), with no script or narration
 function animationForm() {
   const title = h("input", { placeholder: "Title, e.g. Rover on Mars", required: true, maxlength: 100, style: "width:100%" });
-  let canvas = "9:16", channel = S.status.channels.default;
+  let canvas = "9:16", channel = S.status.channels.default, template = "";
   const pick = h("div", { class: "seg" });
-  const draw = () => pick.replaceChildren(...[["9:16", "9:16 vertical"], ["16:9", "16:9 landscape"]].map(([v, label]) =>
-    h("button", { type: "button", class: canvas === v ? "active" : "", "aria-pressed": String(canvas === v), onclick: () => { canvas = v; draw(); } }, label)));
+  const canvasRow = h("div", {}, h("div", { class: "muted small" }, "Canvas"), pick);
+  const draw = () => {
+    pick.replaceChildren(...[["9:16", "9:16 vertical"], ["16:9", "16:9 landscape"]].map(([v, label]) =>
+      h("button", { type: "button", class: canvas === v ? "active" : "", "aria-pressed": String(canvas === v), onclick: () => { canvas = v; draw(); } }, label)));
+    canvasRow.hidden = !!template;   // a template brings its own canvas
+  };
   draw();
+  // The library's templates (saved in the editor with Save as template…): the edit starts as the template's
+  const templates = h("select", { onchange: e => { template = e.target.value; draw(); } }, h("option", { value: "" }, "None: a blank canvas"));
+  const templateRow = h("label", {}, h("span", {}, "Template"), templates);
+  templateRow.hidden = true;
+  api("GET", "/api/library").then(lib => {
+    for (const it of (lib.items || []).filter(it => it.kind === "template")) templates.append(h("option", { value: it.id }, `${it.name} (${it.canvas || "?"}, ${it.clips || 0} clips)`));
+    templateRow.hidden = templates.options.length < 2;
+  }).catch(() => {});
   const pickChannel = channelSelect(channel, id => { channel = id; });
   const submit = h("button", { class: "primary", type: "submit" }, "Open the editor");
   return h("form", { class: "stack", onsubmit: async e => {
@@ -374,12 +386,13 @@ function animationForm() {
     if (submit.disabled) return;
     submit.disabled = true;
     try {
-      const r = await api("POST", "/api/projects", { kind: "animation", title: title.value, canvas, channel });
+      const r = await api("POST", "/api/projects", { kind: "animation", title: title.value, canvas, channel, template: template || undefined });
       location.hash = `#/p/${r.slug}/editor`;
     } catch (err) { toast(err.message, true); } finally { submit.disabled = false; }
   } },
     h("label", {}, h("span", {}, "Title"), title),
-    h("div", {}, h("div", { class: "muted small" }, "Canvas"), pick),
+    templateRow,
+    canvasRow,
     pickChannel ? h("label", {}, h("span", {}, "Channel"), pickChannel) : null,
     h("p", { class: "muted small" }, "An animation made in the editor from your drawings, footage and sound, with no script, narration or fact-check. Nothing is spent unless you generate with AI."),
     h("div", { class: "row create-action" }, submit));

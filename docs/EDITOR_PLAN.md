@@ -278,9 +278,16 @@ Depends on: TASK-037. Verification: `tests/test_editor.py` (a rig validates; six
 
 Depends on: TASK-042. Verification: `tests/test_editor.py` (a speaking rig validates; six refusals; mouth letters from timings and from a file), `tests/test_compose.py` (the vectors in Python and Node; a speaking rig's pixels before, during and after its narration, muted, and after new timings; the chunk key), `tests/test_library.py` (the payload's `mouths`; a rig with a mouth saved, added to another video and removed), `webui/tests/editor.test.mjs` (shapes, the Speech section, following a clip, the paint, no shapes no mouth).
 
+### TASK-044: Editable scene templates (3)
+
+- [x] Library: `save_template` writes the edit as a library item of kind `template`: the document (clips, canvas, style, muting; only the assets the clips use, a rig's parts and mouth pictures included) as `<item>.json`, each asset's file as `<item>-<asset id>.<ext>`, a narration's word timings as `<item>-<asset id>-align.json`, a thumbnail of the middle frame drawn by the compositor; `apply_template` copies them into a video's `editor/media/` as its own (`<asset id>.<ext>`, `<asset id>.align.json`), stamps each asset's provenance with the library id and the source video, keeps an edit already there as a revision, saves the template as the new revision (`keep="template"`) and starts the proxies and waveforms. Removing the item deletes every file.
+- [x] Routes: `POST /api/library` with `template: true` (name, note) saves; `POST /api/projects/<slug>/editor/template` (item, replace) starts the video's edit from one, refusing with 409 when the edit has clips and `replace` is not set; `POST /api/projects` for an animation takes `template` and applies it after creating the video (the template's canvas wins). A template's `file_url` is `None`.
+- [x] Interface: the bar's **Save as template…** (a name, a note, what goes in); the Start screen's third card **From a template** with the templates to pick from, their meta and canvas (the canvas picker gives way to the template's), and × to remove one; the Videos page's **New animation** form gains a **Template** select when the library has any; the bin's Library tab lists templates with a Start over… hint instead of +.
+
+Depends on: TASK-037. Verification: `tests/test_library.py` (an empty edit refused; the saved item, its files, document and thumbnail; a new video from the Videos page with its own copies, the template's canvas and the word timings; the Start screen's route with and without replace and the revision kept; a blank edit without asking; wrong items; removal), `webui/tests/editor.test.mjs` (the Start screen's card and list, opening from a template, the bar's dialog and request, the Library tab's hint).
+
 ### Milestone 3, the rest (later; estimates rough)
 
-- **TASK-044: Editable scene templates (3).** Save a document with its media as a template; start a project from one.
 - **TASK-045: Instagram Reels direct posting (5).** Only after an eligible professional account, the Facebook Page link and the permissions are verified on a real account.
 - **TASK-046: Background removal and simple drawing (5).** A fal.ai matting model behind the estimate flow; a minimal brush tool for touch-ups.
 

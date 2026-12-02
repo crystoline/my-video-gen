@@ -253,6 +253,24 @@ def chunk_clip_ids(doc: dict, first: int, last: int, captions: bool) -> set[str]
     return ids
 
 
+def mouth_shape_at(clips: list, clip: dict, frame: int, tracks: dict, muted: bool = False) -> str:
+    """Which mouth a speaking rig shows at a frame: the letter at the frame's offset into the mouth track of the
+    narration playing (the clip it follows, or else the first narration clip with word timings under the frame),
+    as a shape name: "closed", "small", "open" or "round". Closed when the clip has no mouth, nothing with
+    timings is playing, or the narration is muted."""
+    m = clip.get("mouth")
+    if not m or muted:
+        return "closed"
+    for c in clips:
+        if c["track"] != "nar" or (m.get("nar") and c["id"] != m["nar"]) or c.get("asset") not in tracks:
+            continue
+        if c["start"] <= frame < c["start"] + c["len"]:
+            i = c.get("in", 0) + frame - c["start"]
+            track = tracks[c["asset"]]
+            return editor.MOUTH_LETTERS.get(track[i] if 0 <= i < len(track) else "c", "closed")
+    return "closed"
+
+
 # ----------------------------------------------------------------------------
 # Source pictures: images decoded once, a clip's frames in order from an FFmpeg pipe
 # ----------------------------------------------------------------------------
@@ -316,6 +334,7 @@ class Sources:
 
     def __init__(self, project: Path, doc: dict):
         self.project, self.doc, self.videos = project, doc, {}
+        self._mouths = None
 
     def frame(self, clip: dict, n: int):
         asset = self.doc["assets"][clip["asset"]]
@@ -331,6 +350,12 @@ class Sources:
     def image(self, aid: str):
         """A picture asset (a rig's part) from the cache."""
         return load_image(self.project / self.doc["assets"][aid]["file"])
+
+    def mouths(self) -> dict:
+        """The mouth track of every narration with word timings, by asset id (read once per chunk)."""
+        if self._mouths is None:
+            self._mouths = editor.mouth_tracks(self.project, self.doc)
+        return self._mouths
 
     def close(self) -> None:
         for vs in self.videos.values():
@@ -580,10 +605,15 @@ def draw_clip(canvas, doc: dict, clip: dict, n: int, sources: Sources, W: int, H
         lay.update(w=img.width, h=img.height)
     else:
         asset = doc["assets"][clip["asset"]]
-        if asset["kind"] == "rig":   # every part, back to front, each with the clip's effects
+        if asset["kind"] == "rig":   # every part, back to front, each with the clip's effects; a mouth by the narration
             parts = {p["id"]: p for p in asset["parts"]}
+            mouth = clip.get("mouth") or {}
+            shape = (mouth_shape_at(doc["clips"], clip, n, sources.mouths(), bool((doc.get("muted") or {}).get("nar")))
+                     if mouth else "closed")
             for lay in rig_layouts(asset, clip, n, W, H, rig_sizes(doc, asset)):
-                draw_layer(canvas, sources.image(parts[lay["part"]]["asset"]), lay, W, H, tint, shadow)
+                part = parts[lay["part"]]
+                pic = (part.get("shapes") or {}).get(shape) if part["id"] == mouth.get("part") else None
+                draw_layer(canvas, sources.image(pic or part["asset"]), lay, W, H, tint, shadow)
             return
         img = sources.frame(clip, n)
         lay = layout(clip["track"], pose, W, H, img.width, img.height)
@@ -665,6 +695,10 @@ def chunk_key(project: Path, doc: dict, size: tuple[int, int], first: int, last:
     size and the compositor version. The same key means the same picture."""
     ids = chunk_clip_ids(doc, first, last, captions)
     clips = sorted((c for c in doc["clips"] if c["id"] in ids), key=lambda c: c["id"])
+    if any(c.get("mouth") for c in clips):   # a speaking rig: the narration playing shapes the picture too
+        clips += sorted((c for c in doc["clips"] if c["track"] == "nar" and c["start"] < last and c["start"] + c["len"] > first),
+                        key=lambda c: c["id"])
+        clips.append({"muted_nar": bool((doc.get("muted") or {}).get("nar"))})
     files = {}
     for c in clips:
         if c.get("asset") and c["asset"] not in files:
@@ -678,9 +712,13 @@ def asset_signature(project: Path, doc: dict, aid: str):
     box with each part's file signature."""
     a = doc["assets"][aid]
     if a["kind"] == "rig":
+        pictures = [pid for p in a["parts"] for pid in (p["asset"], *(p.get("shapes") or {}).values())]
         return {"parts": a["parts"], "poses": a.get("poses") or {}, "width": a["width"], "height": a["height"],
-                "files": {p["asset"]: asset_signature(project, doc, p["asset"]) for p in a["parts"]}}
-    return [a["file"], *render._file_sig(project / a["file"])]
+                "files": {pid: asset_signature(project, doc, pid) for pid in pictures}}
+    sig = [a["file"], *render._file_sig(project / a["file"])]
+    if a.get("align") and (project / a["align"]).is_file():   # a narration's word timings move mouths
+        sig += [a["align"], *render._file_sig(project / a["align"])]
+    return sig
 
 
 def encoder(out: Path, size: tuple[int, int]) -> subprocess.Popen:

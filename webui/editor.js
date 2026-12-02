@@ -2,7 +2,7 @@
 // the Inspector and the timeline, over the document webui.py keeps per video (GET/PUT /api/projects/<slug>/editor).
 // app.js loads this module when the tab opens and calls mountEditor(root, ctx); the instance's unmount() flushes
 // the last save. The pose maths comes from pose.js, the same functions the export uses.
-import { poseAt, layout, presetKeyframes, rigLayouts, POSE, PART_POSE, REST_POSE, CANVASES } from "./pose.js";
+import { poseAt, layout, presetKeyframes, rigLayouts, mouthShapeAt, POSE, PART_POSE, REST_POSE, MOUTH_SHAPES, CANVASES } from "./pose.js";
 
 const FPS = 30;
 const TRACKS = [
@@ -118,6 +118,7 @@ class Editor {
     this.doc = p.doc;
     this.rev = p.doc ? p.doc.rev : 0;
     this.urls = p.urls || {};
+    this.mouths = p.mouths || {};   // a mouth track per narration with word timings
     this.dirty = false; this.conflict = null; this.saveError = null;
     if (!keepHistory) { this.past = []; this.future = []; }
     if (this.doc && this.sel && !this.clip(this.sel)) this.sel = null;
@@ -988,6 +989,8 @@ class Editor {
   }
   rigSections(c, a, section, slider) {
     const h = this.h, parts = a.parts || [], poses = a.poses || {}, names = Object.keys(poses);
+    const pictures = Object.entries(this.doc.assets).filter(([, x]) => x.kind === "image"), cap = s => s[0].toUpperCase() + s.slice(1);
+    const mouths = parts.filter(p => Object.values(p.shapes || {}).some(Boolean)), nars = this.doc.clips.filter(x => x.track === "nar");
     const ui = this.rigUi[c.asset] || (this.rigUi[c.asset] = { part: parts[0] && parts[0].id, pose: REST_POSE });
     if (!parts.some(p => p.id === ui.part)) ui.part = parts[0] && parts[0].id;
     if (ui.pose !== REST_POSE && !poses[ui.pose]) ui.pose = REST_POSE;
@@ -1014,6 +1017,11 @@ class Editor {
           h("div", { class: "row" },
             h("button", { class: "small", disabled: i <= 0, onclick: () => this.movePart(c.asset, part.id, -1) }, "Further back"),
             h("button", { class: "small", disabled: i >= parts.length - 1, onclick: () => this.movePart(c.asset, part.id, 1) }, "Further front")),
+          h("p", { class: "muted small" }, "Mouth shapes, if this part is a mouth (its own picture is the closed mouth):"),
+          ...MOUTH_SHAPES.map(shape => h("label", { class: "ed-slider" }, h("span", { class: "muted small" }, cap(shape)),
+            h("select", { "aria-label": `${cap(shape)} mouth`, onchange: e => this.setPartShape(c.asset, part.id, shape, e.target.value) },
+              h("option", { value: "", selected: !(part.shapes || {})[shape] ? true : null }, "—"),
+              ...pictures.map(([pid, pa]) => h("option", { value: pid, selected: (part.shapes || {})[shape] === pid ? true : null }, pa.name || pid))))),
         ] : null),
       section("Poses",
         h("div", { class: "row" },
@@ -1034,7 +1042,38 @@ class Editor {
           current !== REST_POSE ? h("button", { class: "small ed-link", onclick: () => this.deletePose(c.asset, current) }, "Delete pose") : null),
         keys.length ? h("div", { class: "ed-pose-keys" }, keys.map(k => h("span", { class: "chip" }, `${timecode(c.start + k.f)} ${k.pose}`,
           h("button", { class: "ed-remove", title: "Remove this pose key", onclick: () => this.removePoseKey(c.id, k.f) }, "×")))) : null),
+      section("Speech",
+        h("p", { class: "muted small" }, "A mouth part switches its pictures with the narration's word timings."),
+        mouths.length ? [
+          h("label", { class: "ed-slider" }, h("span", { class: "muted small" }, "Mouth"),
+            h("select", { "aria-label": "Mouth", onchange: e => this.setMouth(c.id, e.target.value, (c.mouth || {}).nar || null) },
+              h("option", { value: "", selected: !c.mouth ? true : null }, "Does not speak"),
+              ...mouths.map(p => h("option", { value: p.id, selected: c.mouth && c.mouth.part === p.id ? true : null }, p.name || p.id)))),
+          c.mouth ? h("label", { class: "ed-slider" }, h("span", { class: "muted small" }, "Follows"),
+            h("select", { "aria-label": "Follows", onchange: e => this.setMouth(c.id, c.mouth.part, e.target.value || null) },
+              h("option", { value: "", selected: !c.mouth.nar ? true : null }, "The narration playing"),
+              ...nars.map(x => h("option", { value: x.id, selected: c.mouth.nar === x.id ? true : null }, x.name || x.id)))) : null,
+          c.mouth && !Object.keys(this.mouths || {}).length ? h("p", { class: "muted small" },
+            "No narration in this edit has word timings yet, so the mouth stays closed. Narration the pipeline made (Use prepared scenes) has them.") : null,
+        ] : h("p", { class: "muted small" }, "Give a part its mouth shapes above (Small, Open, Round) and the character can speak.")),
     ];
+  }
+  setPartShape(aid, pid, shape, picture) {
+    this.commit(d => {
+      const p = d.assets[aid].parts.find(x => x.id === pid), shapes = { ...(p.shapes || {}) };
+      if (picture) shapes[shape] = picture; else delete shapes[shape];
+      if (Object.keys(shapes).length) p.shapes = shapes;
+      else {   // no shapes left: the part is no mouth, and no clip speaks through it
+        delete p.shapes;
+        for (const c of d.clips) if (c.asset === aid && c.mouth && c.mouth.part === pid) delete c.mouth;
+      }
+    }, false, ["preview", "inspector"]);
+  }
+  setMouth(id, pid, nar) {
+    this.commit(d => {
+      const c = d.clips.find(x => x.id === id);
+      if (pid) c.mouth = { part: pid, nar: nar || null }; else delete c.mouth;
+    }, false, ["preview", "inspector"]);
   }
   setPartParent(aid, pid, parent) {
     this.commit(d => { d.assets[aid].parts.find(p => p.id === pid).parent = parent || null; }, false, ["preview", "inspector"]);
@@ -1201,10 +1240,12 @@ class Editor {
       ctx.fillStyle = "#fff";
       ctx.fillText(c.text, 0, 0);
     } else if ((this.asset(c) || {}).kind === "rig") {   // every part, back to front (pose.js rigLayouts, as compose.rig_layouts)
-      const a = this.asset(c), sizes = {}, byId = {};
+      const a = this.asset(c), sizes = {}, byId = {}, mouth = c.mouth || {};
+      const shape = c.mouth ? mouthShapeAt(this.doc.clips, c, n, this.mouths || {}, !!(this.doc.muted || {}).nar) : "closed";
       for (const p of a.parts) { const pa = this.doc.assets[p.asset] || {}; sizes[p.asset] = [pa.width || 4, pa.height || 3]; byId[p.id] = p; }
       for (const lay of rigLayouts(a, c, n, W, H, sizes)) {
-        const s = this.source(byId[lay.part].asset), el = s && s.img;
+        const part = byId[lay.part], pic = (part.id === mouth.part && part.shapes && part.shapes[shape]) || part.asset;
+        const s = this.source(pic), el = s && s.img;
         if (!el || !(el.complete && el.naturalWidth > 0)) continue;
         ctx.save();
         ctx.translate(lay.cx, lay.cy);

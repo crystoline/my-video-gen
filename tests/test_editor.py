@@ -327,3 +327,50 @@ def test_a_character_rig_validates_and_its_clip_holds_poses():
 def test_what_a_rig_refuses(rig, clip, reason):
     with pytest.raises(ValueError, match=reason):
         pl.validate_document(doc_with({"a": IMG, "v": CLIP, "r": RIG if rig is None else rig}, [RIG_CLIP if clip is None else clip]))
+
+
+MOUTH_RIG = dict(RIG, parts=[RIG["parts"][0], dict(RIG["parts"][1], shapes={"open": "a", "round": "a"})])
+NAR = {"id": "n", "track": "nar", "asset": "w", "start": 0, "len": 60}
+
+
+def test_a_rig_part_with_mouth_shapes_speaks_with_a_narration():
+    clip = dict(RIG_CLIP, mouth={"part": "arm", "nar": "n"})
+    clean = pl.validate_document(doc_with({"a": IMG, "w": WAV, "r": MOUTH_RIG}, [clip, NAR]))
+    assert clean["clips"][0]["mouth"] == {"part": "arm", "nar": "n"}
+    assert clean["assets"]["r"]["parts"][1]["shapes"] == {"open": "a", "round": "a"}
+    assert "shapes" not in clean["assets"]["r"]["parts"][0], "a part that is no mouth has no shapes"
+    loose = pl.validate_document(doc_with({"a": IMG, "w": WAV, "r": MOUTH_RIG}, [dict(RIG_CLIP, mouth={"part": "arm"})]))
+    assert loose["clips"][0]["mouth"] == {"part": "arm"}, "following whatever narration plays"
+    assert [aid for aid, _ in pl.range_assets(loose, 0, 60)] == ["r", "a"], "a mouth's pictures are credited once, after the rig"
+
+
+@pytest.mark.parametrize("rig, clip, reason", [
+    (dict(RIG, parts=[RIG["parts"][0], dict(RIG["parts"][1], shapes={"grin": "a"})]), None, "is not a mouth shape"),
+    (dict(RIG, parts=[RIG["parts"][0], dict(RIG["parts"][1], shapes={"open": "v"})]), None, "open mouth of part arm needs a picture"),
+    (None, dict(RIG_CLIP, mouth={"part": "nope"}), "is not a part of"),
+    (None, dict(RIG_CLIP, mouth={"part": "arm", "nar": "c"}), "not a narration clip"),
+    (None, dict(RIG_CLIP, asset="a", mouth={"part": "arm"}), "only a character rig has poses and a mouth"),
+    (None, {"id": "c", "track": "cap", "text": "Hi", "start": 0, "len": 10, "mouth": {"part": "arm"}}, "only picture clips"),
+])
+def test_what_a_mouth_refuses(rig, clip, reason):
+    with pytest.raises(ValueError, match=reason):
+        pl.validate_document(doc_with({"a": IMG, "v": CLIP, "w": WAV, "r": MOUTH_RIG if rig is None else rig},
+                                      [RIG_CLIP if clip is None else clip, NAR]))
+
+
+def test_mouth_letters_follow_the_spoken_characters(tmp_path):
+    align = {"characters": list("ma po"), "start": [0.0, 0.1, 0.2, 0.3, 0.4], "end": [0.1, 0.2, 0.3, 0.4, 0.5]}
+    track = pl.visemes(align, 18)   # 0.6 s at 30 fps: three frames a character, closed after the last
+    assert track == "ccc" + "ooo" + "ccc" + "ccc" + "rrr" + "ccc"
+    assert [pl.viseme(ch) for ch in ("É", "7", "t", "!", "", "W", "B")] == ["o", "s", "s", "c", "c", "r", "c"]
+    assert pl.visemes({}, 3) == "ccc" and pl.visemes(align, 0) == ""
+    # a narration asset's track comes from its timings file; nothing without one
+    (tmp_path / "audio").mkdir()
+    pl.save_json(tmp_path / "audio" / "n.json", align)
+    asset = {"kind": "audio", "file": "audio/n.mp3", "frames": 18, "align": "audio/n.json"}
+    assert pl.mouth_track(tmp_path, asset) == track
+    assert pl.mouth_track(tmp_path, dict(asset, frames=None)) == track[:15], "no length: as long as the timings"
+    assert pl.mouth_track(tmp_path, dict(asset, align="audio/missing.json")) is None
+    assert pl.mouth_track(tmp_path, {"kind": "audio", "file": "audio/x.wav"}) is None
+    assert pl.mouth_tracks(tmp_path, {"assets": {"n": asset, "i": IMG}}) == {"n": track}
+    assert pl.mouth_tracks(tmp_path, None) == {}

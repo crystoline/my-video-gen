@@ -145,3 +145,22 @@ export function rigLayouts(rig, clip, frame, W, H, sizes) {
     return { part: p.id, cx: L.cx + cr * lx - sr * ly, cy: L.cy + sr * lx + cr * ly, w: pw, h: ph, rot: L.rot + ang, op: L.op };
   });
 }
+
+export const MOUTH_SHAPES = ["small", "open", "round"];   // a mouth part's other pictures; its own picture is the closed mouth
+export const MOUTH_LETTERS = { c: "closed", s: "small", o: "open", r: "round" };   // a mouth track: one letter per frame
+
+// Which mouth a speaking rig shows at a frame (as compose.mouth_shape_at): the letter at the frame's offset into the
+// mouth track of the narration playing (the clip it follows, or else the first narration clip with word timings under
+// the frame), as a shape name. Closed when the clip has no mouth, nothing with timings is playing, or narration is muted.
+export function mouthShapeAt(clips, clip, frame, tracks, muted = false) {
+  const m = clip.mouth;
+  if (!m || muted) return "closed";
+  for (const c of clips) {
+    if (c.track !== "nar" || (m.nar && c.id !== m.nar) || typeof tracks[c.asset] !== "string") continue;
+    if (c.start <= frame && frame < c.start + c.len) {
+      const i = (c.in || 0) + frame - c.start, track = tracks[c.asset];
+      return MOUTH_LETTERS[i >= 0 && i < track.length ? track[i] : "c"] || "closed";
+    }
+  }
+  return "closed";
+}

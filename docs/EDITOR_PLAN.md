@@ -109,6 +109,8 @@ The first release is milestones 1 and 2, about 63 points: roughly eight to ten w
 | `parts[]` | `id`, `asset` (an image asset), `name`, `x`, `y` (the part's centre in percent of the box), `w` (its width in percent of the box's width; the height keeps the picture's ratio), `px`, `py` (its pivot in percent of the picture), `parent` (a part id or `null`; no loops). At most 32 parts |
 | `poses` | `{"<name>": {"<part id>": {"rot", "dx", "dy"}}}`: degrees about the pivot and a move in percent of the box, in the parent's frame; a part left out stays as placed. `"rest"` is reserved for every part as placed. At most 32 poses |
 | `clips[].poses` | A rig's clip only (on `char`): `[{"f", "pose"}]` sorted by `f`, unique, inside the clip; `pose` is a saved pose or `rest`. Blended like keyframes: hold before the first and after the last, linear between neighbours; none means rest |
+| `parts[].shapes` | A mouth (milestone 3): `{"small" \| "open" \| "round": <image asset id>}`, the part's other pictures; its own picture is the closed mouth. Absent on parts that are no mouth |
+| `clips[].mouth` | A rig's clip only: `{"part": <part id>, "nar": <narration clip id> \| null}`, the part that speaks and the narration clip it follows (`null`: whatever narration is playing) |
 | `muted` | Audio tracks only |
 
 Pose to pixels (`layout`), for a canvas of `W × H` pixels and the pose `(x, y, scale, rot, op)`:
@@ -120,6 +122,8 @@ Pose to pixels (`layout`), for a canvas of `W × H` pixels and the pose `(x, y, 
 - Captions: the current caption's text in the bold font at `0.034 · min(W, H)` on a rounded box of 85 % `#0f1012`, centred horizontally, its bottom at 93 % of `H`.
 
 A rig (`rig_layouts`, the same in `videogen/compose.py` and `webui/pose.js`): the box is `layout("char", pose, W, H, rig.width, rig.height)`, so a rig sits where a character picture of its box's size would. Inside the box each part at rest has its centre at `(x, y)` percent of the box, its width at `w` percent of the box's width (the height from the picture's ratio) and its pivot at `(px, py)` percent of the picture. The pose at the frame (`part_pose_at`: the clip's pose keys blended like keyframes, `rest` being all zeros) turns each part by `rot` about its pivot and moves its pivot by `(dx, dy)` percent of the box; a part that follows a parent is carried along: its pivot is the parent's pivot plus the parent's turn applied to (its rest pivot + its move - the parent's rest pivot), and its angle adds to the parent's, up the whole chain. The box is then scaled, turned and placed by the clip's pose, and each part draws in list order at the clip's opacity, with its tint and shadow.
+
+A mouth (`mouth_shape_at`, the same in both): a narration asset with word timings (`align`, the voice module's per-character file) has a mouth track, one letter per frame of the asset (`visemes`: the character spoken at the middle of the frame; a, e, i, y open; o, u, w round; m, b, p and anything unspoken closed; other letters and digits small). At a frame, a speaking rig's clip looks for the narration clip it follows, or else the first Narration clip in list order with a track, playing at that frame; the letter at `in + frame - start` into its track names the shape, closed past the track's end, closed when nothing plays or Narration is muted. The mouth part then draws the picture for that shape (its own picture when closed, or when the shape has none) in the part's own layout. The server computes the tracks (`mouth_tracks`, carried in the editor payload as `mouths`) and the compositor reads them once per chunk.
 
 Presets (applied at the clip's current base pose `b`, replacing `kfs`; `end` is the clip's last frame):
 
@@ -137,7 +141,7 @@ Presets (applied at the clip's current base pose `b`, replacing `kfs`; `end` is 
 
 **Sound.** One FFmpeg command: for each audio clip an input with `-ss in/fps -t len/fps`, then `volume=vol/100`, `afade=t=in:d=…` and `afade=t=out:st=…:d=…`, `adelay=start_ms|start_ms`, muted tracks left out, then `amix=inputs=N:normalize=0`, then `loudnorm` as `audio_filter` does, resampled and formatted with `AUDIO_FORMAT`. An export without audio clips gets `anullsrc` for its length.
 
-**The pose vectors** (`tests/vectors/pose.json`): about 40 cases covering no keyframes, hold before and after, linear midpoints, duplicate frames rejected, each preset at several clip lengths, `layout` for both canvases and each track kind with scale and rotation, and cover-fit for portrait and landscape sources; `part_pose_at` (five cases) and `rig_layouts` (six: a part at rest, a turn about a pivot, a child following its parent's turn, the clip's pose on the whole rig, a move in the parent's frame, a blend midway on 16:9).
+**The pose vectors** (`tests/vectors/pose.json`): about 40 cases covering no keyframes, hold before and after, linear midpoints, duplicate frames rejected, each preset at several clip lengths, `layout` for both canvases and each track kind with scale and rotation, and cover-fit for portrait and landscape sources; `part_pose_at` (five cases) and `rig_layouts` (six: a part at rest, a turn about a pivot, a child following its parent's turn, the clip's pose on the whole rig, a move in the parent's frame, a blend midway on 16:9); `mouth_shape_at` (nine: no mouth, the letter at the offset, before and past the narration, a narration without timings skipped, following one clip while another plays and when it plays, muted).
 
 ## Interface
 
@@ -264,9 +268,18 @@ Depends on: TASK-038, TASK-040. Verification: `tests/test_estimates.py` and `tes
 
 Depends on: TASK-037. Verification: `tests/test_editor.py` (a rig validates; sixteen refusals), `tests/test_compose.py` (the vectors in Python and Node; a two-part rig's pixels at rest, midway and in its pose; a changed pose changes the chunk key), `tests/test_library.py` (assembled through the route, saved, added to another video with its poses, removed), `webui/tests/editor.test.mjs` (assemble, a parent, the order, poses and keys, undo, the save dialog).
 
+### TASK-043: Lip sync from word timings (5)
+
+- [x] Document: `parts[].shapes` (small, open, round pictures of this edit; the part's own picture is closed) and `clips[].mouth` (the part that speaks, the narration clip it follows or none); the checks (a shape name, a picture, a part of the rig, a narration clip; a mouth on a rig's clip only); `range_assets` credits a mouth's pictures.
+- [x] Mouth tracks: `viseme`, `visemes`, `mouth_track` and `mouth_tracks` in `videogen/editor.py` turn a narration's word timings into one letter per frame; the editor payload carries them as `mouths`; the compositor's `Sources` reads them once per chunk; the chunk key takes in the narration clips playing, their timings files and whether Narration is muted when a rig speaks.
+- [x] Compositor and preview: `mouth_shape_at` in `videogen/compose.py` and `webui/pose.js` against nine new vectors; `draw_clip` and `drawClip` draw the mouth part's picture for the shape in the part's own layout.
+- [x] Interface: in the Inspector's **Parts** section each part offers **Small**, **Open** and **Round** pictures; a new **Speech** section sets which mouth part the clip speaks through (**Does not speak**) and what it follows (**The narration playing** or one narration clip), and says when no narration has word timings.
+- [x] Library: a rig's mouth shapes travel with it (`<item>-<part>-<shape>.png`, `files` keys `<part>.<shape>`) and come back as the other video's own pictures.
+
+Depends on: TASK-042. Verification: `tests/test_editor.py` (a speaking rig validates; six refusals; mouth letters from timings and from a file), `tests/test_compose.py` (the vectors in Python and Node; a speaking rig's pixels before, during and after its narration, muted, and after new timings; the chunk key), `tests/test_library.py` (the payload's `mouths`; a rig with a mouth saved, added to another video and removed), `webui/tests/editor.test.mjs` (shapes, the Speech section, following a clip, the paint, no shapes no mouth).
+
 ### Milestone 3, the rest (later; estimates rough)
 
-- **TASK-043: Lip sync from word timings (5).** Mouth shapes on a part switched by the narration's alignment.
 - **TASK-044: Editable scene templates (3).** Save a document with its media as a template; start a project from one.
 - **TASK-045: Instagram Reels direct posting (5).** Only after an eligible professional account, the Facebook Page link and the permissions are verified on a real account.
 - **TASK-046: Background removal and simple drawing (5).** A fal.ai matting model behind the estimate flow; a minimal brush tool for touch-ups.

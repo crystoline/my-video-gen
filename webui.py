@@ -1937,7 +1937,7 @@ def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
                      "proxy": file_url(slug, proxy) if a["kind"] == "video" and proxy.exists() else None,
                      "waveform": (f"/api/projects/{slug}/editor/waveform/{aid}"
                                   if a["kind"] == "audio" or a.get("audio") else None)}
-    return {"doc": doc, "urls": urls, "frames": pl.timeline_length(doc) if doc else 0,
+    return {"doc": doc, "urls": urls, "mouths": pl.mouth_tracks(p, doc), "frames": pl.timeline_length(doc) if doc else 0,
             "size": list(pl.canvas_size(doc)) if doc else None, "tracks": pl.TRACKS, "state": pl.editor_state(p),
             "preview": pl.import_preview(p), "styles": pl.style_texts(doc),
             # What each of the editor's jobs still needs set up (the checks made before one is queued)

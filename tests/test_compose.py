@@ -393,3 +393,33 @@ def test_a_rig_turns_a_part_about_its_pivot_and_draws_its_parts_back_to_front(tm
     assert px(mid, 1100, 400) == (0, 0, 255) and px(mid, 1250, 600) == (255, 0, 0)
     assert pl.chunk_key(p, doc, (640, 360), 0, 20, False) != pl.chunk_key(p, dict(doc, assets=dict(doc["assets"],
         rig=dict(doc["assets"]["rig"], poses={"up": {"arm": {"rot": -45}}}))), (640, 360), 0, 20, False), "a changed pose re-renders"
+
+
+def test_mouth_shapes_match_the_vectors():
+    for c in VECTORS["mouth_shape_at"]:
+        assert pl.mouth_shape_at(c["clips"], c["clip"], c["frame"], c["tracks"], c["muted"]) == c["want"], c["name"]
+
+
+def test_a_speaking_rig_shows_the_mouth_the_narration_calls_for(tmp_path):
+    p, doc = project_with(tmp_path, {"red": ((255, 0, 0), (100, 100)), "blue": ((0, 0, 255), (50, 20)),
+                                     "green": ((0, 255, 0), (50, 20))})
+    (p / "audio").mkdir()
+    (p / "audio" / "n.mp3").write_bytes(b"")
+    pl.save_json(p / "audio" / "n.json", {"characters": list("aaaa"), "start": [0, 0.5, 1.0, 1.5], "end": [0.5, 1.0, 1.5, 2.0]})
+    doc["assets"]["nar"] = {"kind": "audio", "file": "audio/n.mp3", "name": "N", "frames": 60, "align": "audio/n.json"}
+    doc["assets"]["rig"] = {"kind": "rig", "file": "", "name": "R", "width": 100, "height": 100, "parts": [
+        {"id": "body", "asset": "red"}, {"id": "mouth", "asset": "blue", "y": 75, "w": 50, "shapes": {"open": "green"}}]}
+    doc["clips"] = [{"id": "c", "track": "char", "asset": "rig", "start": 0, "len": 120, "mouth": {"part": "mouth"}},
+                    {"id": "n", "track": "nar", "asset": "nar", "start": 30, "len": 60}]
+    # the mouth sits three quarters down the box: on (960, 712.8), 345.6 wide; the body (red) is behind it
+    assert px(frame(p, doc, 10), 960, 712) == (0, 0, 255), "before the narration: closed, the part's own picture"
+    assert px(frame(p, doc, 45), 960, 712) == (0, 255, 0), "an 'a' is being spoken: the open mouth"
+    assert px(frame(p, doc, 45), 960, 540) == (255, 0, 0)
+    assert px(frame(p, doc, 100), 960, 712) == (0, 0, 255), "after the narration: closed"
+    assert px(frame(p, dict(doc, muted={"nar": True}), 45), 960, 712) == (0, 0, 255), "a muted narration moves no mouth"
+    key = lambda d: pl.chunk_key(p, d, (640, 360), 30, 60, False)   # noqa: E731
+    assert key(doc) != key(dict(doc, muted={"nar": True})), "muting the narration changes the chunk"
+    before = key(doc)
+    pl.save_json(p / "audio" / "n.json", {"characters": list("mmmm"), "start": [0, 0.5, 1.0, 1.5], "end": [0.5, 1.0, 1.5, 2.0]})
+    assert key(doc) != before, "new word timings re-render the chunk"
+    assert px(frame(p, doc, 45), 960, 712) == (0, 0, 255), "an 'm' closes the mouth"

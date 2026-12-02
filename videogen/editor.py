@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import threading
 import time
+import unicodedata
 import uuid
 from contextlib import contextmanager
 from datetime import datetime
@@ -52,6 +53,8 @@ PART_POSE = {"rot": 0.0, "dx": 0.0, "dy": 0.0}   # a part's pose when a saved po
 REST_POSE = "rest"         # the pose with every part as placed; always there, never saved over
 MAX_PARTS = 32
 MAX_POSES = 32
+MOUTH_SHAPES = ("small", "open", "round")   # a mouth part's other pictures; its own picture is the closed mouth
+MOUTH_LETTERS = {"c": "closed", "s": "small", "o": "open", "r": "round"}   # a mouth track: one letter per frame
 
 
 # ----------------------------------------------------------------------------
@@ -99,6 +102,7 @@ class Part(BaseModel):
     px: float = Field(50.0, ge=-100, le=200)
     py: float = Field(50.0, ge=-100, le=200)
     parent: str | None = None
+    shapes: dict[str, str] | None = None   # a mouth: its pictures for small, open and round (its own is closed)
 
 
 class PartPose(BaseModel):
@@ -114,6 +118,14 @@ class PoseKey(BaseModel):
     model_config = ConfigDict(extra="forbid")
     f: int = Field(ge=0)
     pose: str = Field(min_length=1, max_length=40)
+
+
+class Mouth(BaseModel):
+    """A rig's clip speaks: the part whose pictures switch with the narration's word timings, and the narration
+    clip it follows (none: whatever narration is playing)."""
+    model_config = ConfigDict(extra="forbid")
+    part: str = Field(min_length=1, max_length=32)
+    nar: str | None = None
 
 
 class Asset(BaseModel):
@@ -167,6 +179,10 @@ class Asset(BaseModel):
                     raise ValueError(f"{where}: part {p.id} follows an unknown part {cur}")
                 seen.add(cur)
                 cur = by_id[cur].parent
+        for p in self.parts:
+            for shape in p.shapes or {}:
+                if shape not in MOUTH_SHAPES:
+                    raise ValueError(f"{where}: part {p.id}: {shape!r} is not a mouth shape ({', '.join(MOUTH_SHAPES)})")
         if len(self.poses) > MAX_POSES:
             raise ValueError(f"{where} has more than {MAX_POSES} poses")
         for name, pose in self.poses.items():
@@ -204,6 +220,7 @@ class Clip(BaseModel):
     fade_out: int = Field(0, ge=0, le=MAX_FADE)
     saved: str | None = None    # a character saved to the library: its library id
     poses: list[PoseKey] = []   # a rig's clip: which saved pose at which frame
+    mouth: Mouth | None = None  # a rig's clip: the part that speaks with the narration
 
     @model_validator(mode="after")
     def _check(self):
@@ -222,7 +239,7 @@ class Clip(BaseModel):
                 raise ValueError(f"{where}: pose keys must be in order, with no two at the same frame")
             if keys and keys[-1] > self.len:
                 raise ValueError(f"{where}: a pose key is past the clip's end")
-        elif self.kfs or self.poses or self.tint or self.shadow or self.preset \
+        elif self.kfs or self.poses or self.mouth or self.tint or self.shadow or self.preset \
                 or any(getattr(self, k) is not None for k in POSE):
             raise ValueError(f"{where}: only picture clips (Titles, Characters, Background) have a pose")
         if self.transition and self.track != "bg":
@@ -273,6 +290,10 @@ class Document(BaseModel):
                 part = self.assets.get(p.asset)
                 if part is None or part.kind != "image":
                     raise ValueError(f"rig {a.name or aid}: part {p.id} needs a picture of this edit, not {p.asset}")
+                for shape, sid in (p.shapes or {}).items():
+                    pic = self.assets.get(sid)
+                    if pic is None or pic.kind != "image":
+                        raise ValueError(f"rig {a.name or aid}: the {shape} mouth of part {p.id} needs a picture of this edit, not {sid}")
         for c in self.clips:
             if c.asset is not None:
                 a = self.assets.get(c.asset)
@@ -287,8 +308,13 @@ class Document(BaseModel):
                     for k in c.poses:
                         if k.pose != REST_POSE and k.pose not in a.poses:
                             raise ValueError(f"clip {c.id} sets a pose {a.name or c.asset} does not have: {k.pose}")
-                elif c.poses:
-                    raise ValueError(f"clip {c.id}: only a character rig has poses")
+                    if c.mouth:
+                        if c.mouth.part not in {p.id for p in a.parts}:
+                            raise ValueError(f"clip {c.id}: the mouth {c.mouth.part} is not a part of {a.name or c.asset}")
+                        if c.mouth.nar and (c.mouth.nar not in by_id or by_id[c.mouth.nar].track != "nar"):
+                            raise ValueError(f"clip {c.id} speaks with {c.mouth.nar}, which is not a narration clip")
+                elif c.poses or c.mouth:
+                    raise ValueError(f"clip {c.id}: only a character rig has poses and a mouth")
                 if a.kind in ("image", "rig") and c.in_:
                     raise ValueError(f"clip {c.id}: a picture has no offset into its source")
                 if a.frames is not None and c.in_ + c.len > a.frames:
@@ -1056,6 +1082,58 @@ def clips_between(doc: dict, first: int, last: int) -> list[dict]:
     return [c for c in doc["clips"] if c["start"] < last and c["start"] + c["len"] > first]
 
 
+def viseme(ch: str) -> str:
+    """The mouth for one spoken character, as a MOUTH_LETTERS letter: open for a, e, i and y, round for o, u and w,
+    closed for m, b, p and anything unspoken (a space, punctuation, nothing), small for the other letters and digits."""
+    base = unicodedata.normalize("NFKD", ch or "")[:1].lower()
+    if not base.isalnum():   # nothing, a space, punctuation
+        return "c"
+    if base in "aeiy":
+        return "o"
+    if base in "ouw":
+        return "r"
+    return "c" if base in "mbp" else "s"
+
+
+def visemes(align: dict, frames: int) -> str:
+    """A mouth track from a narration's per-character timings (the voice module's align file): one letter per frame,
+    the character being spoken at the middle of the frame, closed between words and after the last one."""
+    chars, starts, ends = align.get("characters") or [], align.get("start") or [], align.get("end") or []
+    n = min(len(chars), len(starts), len(ends))
+    out, j = [], 0
+    for i in range(max(0, int(frames))):
+        t = (i + 0.5) / config.FPS
+        while j < n and ends[j] <= t:
+            j += 1
+        out.append(viseme(chars[j]) if j < n and starts[j] <= t else "c")
+    return "".join(out)
+
+
+def mouth_track(project: Path, asset: dict) -> str | None:
+    """A narration asset's mouth track, one letter per frame of the asset, or None when it has no word timings."""
+    if asset.get("kind") != "audio" or not asset.get("align"):
+        return None
+    path = project / asset["align"]
+    if not path.is_file():
+        return None
+    try:
+        align = common.load_json(path)
+    except Exception:
+        return None
+    frames = asset.get("frames") or int(math.ceil(max(align.get("end") or [0]) * config.FPS))
+    return visemes(align, frames)
+
+
+def mouth_tracks(project: Path, doc: dict | None) -> dict:
+    """Every narration's mouth track by asset id: what the preview needs to move a speaking character's mouth."""
+    out = {}
+    for aid, a in (doc or {}).get("assets", {}).items():
+        track = mouth_track(project, a)
+        if track:
+            out[aid] = track
+    return out
+
+
 def range_assets(doc: dict, first: int, last: int) -> list[tuple[str, dict]]:
     """Every asset the range shows or plays, each once, a rig's parts right after the rig."""
     seen: set[str] = set()
@@ -1069,6 +1147,8 @@ def range_assets(doc: dict, first: int, last: int) -> list[tuple[str, dict]]:
         out.append((aid, a))
         for part in a.get("parts") or []:
             add(part.get("asset"))
+            for sid in (part.get("shapes") or {}).values():   # a mouth's other pictures
+                add(sid)
 
     for c in clips_between(doc, first, last):
         add(c.get("asset"))

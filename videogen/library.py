@@ -140,12 +140,14 @@ def _rig_thumbnail(project: Path, doc: dict, rig: dict, dest: Path) -> None:
 
 
 def _save_rig(project: Path, doc: dict, rig: dict, name: str) -> dict:
-    """A character rig copied into the library: every part's picture (as <item>-<part>.png), the parts with their
-    places, pivots, parents and provenance, the saved poses, and a thumbnail of the rig at rest."""
+    """A character rig copied into the library: every part's picture (as <item>-<part>.png, a mouth's other shapes
+    as <item>-<part>-<shape>.png), the parts with their places, pivots, parents, shapes and provenance, the saved
+    poses, and a thumbnail of the rig at rest."""
     for part in rig["parts"]:
-        a = doc["assets"].get(part["asset"]) or {}
-        if not a.get("file") or not (project / a["file"]).is_file():
-            raise ValueError(f"The picture of the part {part.get('name') or part['id']} is missing from the video's folder")
+        for aid in (part["asset"], *(part.get("shapes") or {}).values()):
+            a = doc["assets"].get(aid) or {}
+            if not a.get("file") or not (project / a["file"]).is_file():
+                raise ValueError(f"The picture of the part {part.get('name') or part['id']} is missing from the video's folder")
     item_id = f"lib-{editor.new_id()}"
     with _library_lock:
         index = library_index()
@@ -153,15 +155,20 @@ def _save_rig(project: Path, doc: dict, rig: dict, name: str) -> dict:
         lib.mkdir(parents=True, exist_ok=True)
         copied, parts = [], []
         try:
-            for part in rig["parts"]:
-                a = doc["assets"][part["asset"]]
+            def copy_out(aid: str, stem: str) -> dict:   # one picture into the library, described for the index
+                a = doc["assets"][aid]
                 src = project / a["file"]
-                dest = lib / f"{item_id}-{part['id']}{src.suffix.lower()}"
+                dest = lib / f"{stem}{src.suffix.lower()}"
                 shutil.copy2(src, dest)
                 copied.append(dest)
+                return {"file": dest.name, "width": a.get("width"), "height": a.get("height"),
+                        "alpha": bool(a.get("alpha")), "prov": dict(a.get("prov") or {})}
+
+            for part in rig["parts"]:
+                shapes = {shape: copy_out(aid, f"{item_id}-{part['id']}-{shape}")
+                          for shape, aid in (part.get("shapes") or {}).items()}
                 parts.append({k: part.get(k) for k in ("id", "name", "x", "y", "w", "px", "py", "parent")}
-                             | {"file": dest.name, "width": a.get("width"), "height": a.get("height"),
-                                "alpha": bool(a.get("alpha")), "prov": dict(a.get("prov") or {})})
+                             | copy_out(part["asset"], f"{item_id}-{part['id']}") | ({"shapes": shapes} if shapes else {}))
             thumb = lib / THUMBS_DIR / f"{item_id}.png"
             _rig_thumbnail(project, doc, rig, thumb)
         except Exception as e:   # a picture Pillow could not read: nothing is kept
@@ -169,7 +176,9 @@ def _save_rig(project: Path, doc: dict, rig: dict, name: str) -> dict:
                 path.unlink(missing_ok=True)
             raise ValueError(f"Could not read the character's pictures ({type(e).__name__})") from None
         item = {"id": item_id, "kind": "rig", "name": name or rig.get("name") or "Character", "file": None,
-                "files": {p["id"]: p["file"] for p in parts}, "thumb": f"{THUMBS_DIR}/{thumb.name}",
+                "files": {p["id"]: p["file"] for p in parts}
+                | {f"{p['id']}.{s}": d["file"] for p in parts for s, d in (p.get("shapes") or {}).items()},
+                "thumb": f"{THUMBS_DIR}/{thumb.name}",
                 "width": rig.get("width"), "height": rig.get("height"), "alpha": True, "frames": None,
                 "parts": parts, "poses": dict(rig.get("poses") or {}), "note": "", "project": project.name,
                 "project_title": _project_title(project), "prov": dict(rig.get("prov") or {}),
@@ -184,8 +193,9 @@ def _add_rig(project: Path, item: dict) -> tuple[str, dict]:
     provenance and the library id), then the rig asset pointing at those copies, with the saved poses."""
     lib = library_dir()
     for part in item.get("parts") or []:
-        if not part.get("file") or not (lib / part["file"]).is_file():
-            raise ValueError(f"The library file for a part of {item.get('name') or item['id']} is missing")
+        for pic in (part, *(part.get("shapes") or {}).values()):
+            if not pic.get("file") or not (lib / pic["file"]).is_file():
+                raise ValueError(f"The library file for a part of {item.get('name') or item['id']} is missing")
     with editor.editor_lock(project):
         doc = editor.load_document(project)
         if doc is None:
@@ -193,22 +203,28 @@ def _add_rig(project: Path, item: dict) -> tuple[str, dict]:
         dest_dir = project / editor.EDITOR_DIR / "media"
         dest_dir.mkdir(parents=True, exist_ok=True)
         origin = item.get("project_title") or item.get("project") or "the library"
-        parts = []
-        for part in item["parts"]:
-            src = lib / part["file"]
+        def copy_in(pic: dict, name: str) -> str:   # one library picture into the video as its own image asset
+            src = lib / pic["file"]
             aid = editor.new_id()
             dest = dest_dir / f"{aid}{src.suffix.lower()}"
             shutil.copy2(src, dest)
             try:
-                asset = editor.describe_asset(dest, "image", f"{item['name']} · {part.get('name') or part['id']}")
+                asset = editor.describe_asset(dest, "image", name)
             except Exception as e:
                 dest.unlink(missing_ok=True)
                 raise ValueError(f"Could not read a part of {item['name']} ({type(e).__name__}: {str(e)[:120]})") from None
             asset["file"] = dest.relative_to(project).as_posix()
             asset["meta"] = f"Part of {item['name']} · from {origin}"
-            asset["prov"] = dict(part.get("prov") or {}, library=item["id"], from_project=item.get("project"))
+            asset["prov"] = dict(pic.get("prov") or {}, library=item["id"], from_project=item.get("project"))
             doc["assets"][aid] = asset
-            parts.append({k: part.get(k) for k in ("id", "name", "x", "y", "w", "px", "py", "parent")} | {"asset": aid})
+            return aid
+
+        parts = []
+        for part in item["parts"]:
+            label = f"{item['name']} · {part.get('name') or part['id']}"
+            shapes = {shape: copy_in(pic, f"{label} · {shape}") for shape, pic in (part.get("shapes") or {}).items()}
+            parts.append({k: part.get(k) for k in ("id", "name", "x", "y", "w", "px", "py", "parent")}
+                         | {"asset": copy_in(part, label)} | ({"shapes": shapes} if shapes else {}))
         rid = editor.new_id()
         doc["assets"][rid] = {"kind": "rig", "file": "", "name": item["name"], "width": item.get("width"),
                               "height": item.get("height"), "alpha": True, "meta": editor.rig_meta(len(parts), f"from {origin}"),

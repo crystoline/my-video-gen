@@ -109,7 +109,7 @@ const assets = {
   bg: { kind: "image", file: "assets/bg.png", name: "Mars landscape", width: 1920, height: 1080, alpha: false, meta: "AI still · Cartoon", prov: { text: "AI-generated · fal.ai" } },
   rover: { kind: "image", file: "editor/media/rover.png", name: "Rover drawing.png", width: 800, height: 600, alpha: true, meta: "Transparent PNG · your drawing", prov: { text: "Your drawing · original" } },
   clip: { kind: "video", file: "assets/scene_01.mp4", name: "Olympus Mons", width: 1920, height: 1080, frames: 300, meta: "Prepared shot · NASA", prov: { text: "NASA" } },
-  n1: { kind: "audio", file: "audio/scene_00.mp3", name: "Narration · scene 1", frames: 264, meta: "Narration · 0:09", prov: { text: "ElevenLabs narration · AI voice" } },
+  n1: { kind: "audio", file: "audio/scene_00.mp3", name: "Narration · scene 1", frames: 264, align: "audio/scene_00.json", meta: "Narration · 0:09", prov: { text: "ElevenLabs narration · AI voice" } },
   m1: { kind: "audio", file: "editor/media/music_calm.wav", name: "calm", frames: 900, meta: "Music · 0:30", prov: { text: "Your music library" } },
 };
 const clips = [
@@ -127,7 +127,8 @@ function payloadFor(doc) {
   for (const [aid, a] of Object.entries(doc.assets)) urls[aid] = a.kind === "rig" ? { file: null, proxy: null, waveform: null } : { file: `/files/x/${a.file}?v=1`, proxy: a.kind === "video" ? "/files/x/editor/proxies/clip.mp4" : null, waveform: a.kind === "audio" ? `/api/projects/x/editor/waveform/${aid}` : null };
   return { doc, urls, frames: doc.clips.reduce((m, c) => Math.max(m, c.start + c.len), 0), size: doc.canvas === "9:16" ? [1080, 1920] : [1920, 1080],
     tracks: {}, state: { exists: true, rev: doc.rev }, preview: { scenes: 4, shots: 4, narration: 4, captions: "Linked to narration" },
-    setup: server.setup || {} };
+    setup: server.setup || {},
+    mouths: Object.fromEntries(Object.entries(doc.assets).filter(([, a]) => a.align).map(([aid, a]) => [aid, "cso".repeat(Math.ceil((a.frames || 0) / 3)).slice(0, a.frames)])) };
 }
 const server = { rev: 0, doc: null, calls: [], stale: false, puts: 0 };
 const library = { dir: "library", items: [{ id: "lib-1", kind: "character", name: "Aurora", project: "auroras", project_title: "How do auroras form?", alpha: true, note: "",
@@ -618,6 +619,22 @@ test("a character assembled from pictures: parts, a parent, poses set along the 
   ed.undo();
   assert.deepEqual(ed.clip(id).poses.map(k => k.pose), ["Pose 1"], "setting a pose key is one undo step");
   ed.redo();
+  // The mouth: a part with shapes can speak; the clip follows the narration playing or one clip; no shapes, no mouth
+  assert.ok(insp().includes("Speech") && insp().includes("Give a part its mouth shapes"));
+  assert.deepEqual(ed.mouths, { n1: "cso".repeat(88) }, "the narration's mouth track came with the payload");
+  ed.setPartShape("rig1", "p2", "open", "bg");
+  assert.deepEqual(ed.doc.assets.rig1.parts.find(p => p.id === "p2").shapes, { open: "bg" });
+  assert.ok(insp().includes("Does not speak"), "a mouth part makes the Speech section offer the clip a mouth");
+  ed.setMouth(id, "p2", null);
+  assert.deepEqual(ed.clip(id).mouth, { part: "p2", nar: null });
+  assert.ok(insp().includes("The narration playing") && insp().includes("Narration · scene 1"));
+  ed.setMouth(id, "p2", "n1");
+  assert.equal(ed.clip(id).mouth.nar, "n1");
+  ed.frame = 40;
+  ed.update(["preview"]);   // the rig paints with the mouth shape the track calls for; nothing throws
+  ed.setPartShape("rig1", "p2", "open", "");
+  assert.equal(ed.doc.assets.rig1.parts.find(p => p.id === "p2").shapes, undefined, "no shapes left");
+  assert.equal(ed.clip(id).mouth, undefined, "a part without shapes is no mouth, so the clip stops speaking");
   ed.removePoseKey(id, 28);
   ed.deletePose("rig1", "Pose 1");
   assert.deepEqual(ed.doc.assets.rig1.poses, {});

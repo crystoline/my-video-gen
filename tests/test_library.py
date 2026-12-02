@@ -274,3 +274,52 @@ def test_a_character_rig_is_assembled_saved_and_added_to_another_video_with_its_
     assert client.delete(f"/api/library/{item['id']}", headers=H).status_code == 200
     assert not any((lib / f).exists() for f in item["files"].values()) and not (lib / item["thumb"]).exists()
     assert all((pb / a["file"]).is_file() for a in parts_b)
+
+
+def test_a_speaking_rig_travels_through_the_library_with_its_mouth_shapes(client):
+    slug_a, pa, body = with_picture(client, "Mouth episode one", rgba_png((100, 100)), "body.png")
+
+    def upload(name):
+        r = client.post(f"/api/projects/{slug_a}/editor/media", headers=H, content_type="multipart/form-data",
+                        data={"file": (io.BytesIO(rgba_png((50, 20))), name), "name": name})
+        assert r.status_code == 200, r.get_json()
+        return r.get_json()["asset"]
+
+    closed, opened = upload("closed.png"), upload("open.png")
+    r = client.post(f"/api/projects/{slug_a}/editor/rig", json={"name": "Talker", "parts": [body, closed]}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    rid, doc = r.get_json()["asset"], r.get_json()["doc"]
+    # A narration with word timings in the video's folder, as the pipeline leaves it: one "a" over the first second
+    (pa / "audio").mkdir(exist_ok=True)
+    (pa / "audio" / "n.mp3").write_bytes(b"")
+    pl.save_json(pa / "audio" / "n.json", {"characters": ["a"], "start": [0.0], "end": [1.0]})
+    doc["assets"]["nar"] = {"kind": "audio", "file": "audio/n.mp3", "name": "Narration", "frames": 60, "align": "audio/n.json"}
+    doc["assets"][rid]["parts"][1]["shapes"] = {"open": opened}
+    doc["clips"] += [{"id": "n1", "track": "nar", "asset": "nar", "start": 0, "len": 60},
+                     {"id": "r1", "track": "char", "asset": rid, "name": "Talker", "start": 0, "len": 60, "mouth": {"part": "p2", "nar": "n1"}}]
+    r = client.put(f"/api/projects/{slug_a}/editor", json={"rev": doc["rev"], "doc": doc, "keep": "autosave"}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json()["mouths"] == {"nar": "o" * 30 + "c" * 30}, "the preview gets a mouth track per narration with timings"
+    assert r.get_json()["doc"]["clips"][-1]["mouth"] == {"part": "p2", "nar": "n1"}
+    assert [c["name"] for c in pl.export_credits(r.get_json()["doc"], 0, 60)] == ["body.png", "Narration", "Talker", "closed.png", "open.png"]
+    # Saved: the mouth's other picture travels as <item>-<part>-<shape>.png
+    r = client.post("/api/library", json={"project": slug_a, "asset": rid, "clip": "r1", "name": "Talker"}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    item = r.get_json()["item"]
+    assert sorted(item["files"]) == ["p1", "p2", "p2.open"] and item["files"]["p2.open"].endswith("-p2-open.png")
+    assert item["parts"][1]["shapes"]["open"]["width"] == 50 and "shapes" not in item["parts"][0]
+    lib = pl.library_dir()
+    assert all((lib / f).is_file() for f in item["files"].values())
+    # Added to another video: the shape is that video's own picture and the part points at it
+    slug_b, pb = animation(client, "Mouth episode two")
+    r = client.post(f"/api/projects/{slug_b}/editor/library", json={"item": item["id"]}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    rid_b, doc_b = r.get_json()["asset"], r.get_json()["doc"]
+    mouth_b = doc_b["assets"][rid_b]["parts"][1]
+    shape_b = doc_b["assets"][mouth_b["shapes"]["open"]]
+    assert shape_b["kind"] == "image" and shape_b["name"] == "Talker · closed · open" and (pb / shape_b["file"]).is_file()
+    assert shape_b["meta"] == "Part of Talker · from Mouth episode one" and shape_b["prov"]["library"] == item["id"]
+    assert "shapes" not in doc_b["assets"][rid_b]["parts"][0]
+    # Removing the item deletes the shape's file too
+    assert client.delete(f"/api/library/{item['id']}", headers=H).status_code == 200
+    assert not any((lib / f).exists() for f in item["files"].values())

@@ -79,3 +79,19 @@ def test_claude_steps_and_translations_are_estimated(client, fakes):
 def test_a_missing_price_is_said_rather_than_guessed():
     s = wu.estimate_summary([wu._cost("fal.ai", "1 AI image", 0)])
     assert s["text"] == "• fal.ai: 1 AI image (no price set)" and s["usd"] == 0
+
+
+def test_generating_from_the_editor_is_priced_per_take(client, fakes):
+    slug, P = new_project(client)
+    settings(AI_IMAGE_COST=0.05, AI_VIDEO_COST=0.5, AI_ANIMATE_COST=0.2)
+    line = lambda e: e["text"].splitlines()[0]   # the items, then the total
+    e = estimate(client, slug, action="editor_generate", kind="still", takes=3)
+    assert e["usd"] == 0.15 and line(e) == "• fal.ai: 3 AI images (about $0.15)" and e["spent"] == 0
+    assert estimate(client, slug, action="editor_generate", kind="still", takes=9)["usd"] == 0.15, "takes are clamped"
+    e = estimate(client, slug, action="editor_generate", kind="clip", takes=2)
+    assert e["usd"] == 1.0 and line(e) == "• fal.ai: 2 5-second AI video clips (about $1.00)"
+    e = estimate(client, slug, action="editor_generate", kind="animate", takes=1)
+    assert e["usd"] == 0.2 and line(e) == "• fal.ai: animate the picture into 1 5-second clip (about $0.20)"
+    settings(AI_IMAGE_COST=0)
+    assert line(estimate(client, slug, action="editor_generate", kind="still", takes=1)) == "• fal.ai: 1 AI image (no price set)"
+    assert estimate(client, slug, action="editor_export", layout="9:16")["items"] == [], "exporting is free"

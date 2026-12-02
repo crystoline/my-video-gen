@@ -2176,6 +2176,7 @@ function renderSettings(voiced) {
             .map(([k, label]) => h("option", { value: k, selected: Number(v.SHOT_SECONDS) === k ? true : null }, label))))),
     providersPanel(vals),
     aiPanel(vals),
+    editorPanel(vals),
     h("div", { class: "panel stack" }, h("h2", {}, "Caption languages"),
       h("p", { class: "muted small" }, "When a video is uploaded, Claude translates its captions, title and description into these languages and adds them to the video (about a cent per language), so viewers can watch with subtitles and find it in their language."),
       h("div", { class: "row" }, Object.entries(st.languages || {}).map(([k, name]) => h("label", { class: "row", style: "gap:.3rem" },
@@ -2301,6 +2302,30 @@ function aiPanel(vals) {
       "With video clips on, each AI image in the picker can be animated into a clip, which usually looks more real than a clip made from words alone. ",
       "Tuned for FLUX.2 (fal-ai/flux-2-pro, 1920×1080), Seedream 4.5 (2560×1440), Nano Banana Pro (16:9, 2K) and Kling clips without sound; other models get FLUX's standard 16:9 size. ",
       "Every generation asks first and shows its price; check fal.ai's pricing page if you change models. Videos with AI visuals are always marked as containing synthetic media when uploaded."));
+}
+
+// The Editor tab: the shared library's folder, the preview proxies, the revisions kept, the export's chunks and the
+// guidance each AI style adds to a prompt
+function editorPanel(vals) {
+  const text = (key, max) => h("input", { value: vals[key] == null ? "" : vals[key], maxlength: max || 200, style: "width:100%",
+    oninput: e => { vals[key] = e.target.value; } });
+  const num = (key, min, max, step) => h("input", { type: "number", min, max, step, value: vals[key], style: "width:6rem",
+    oninput: e => { vals[key] = Number(e.target.value); } });
+  const wide = { style: "grid-column:1/-1" };
+  return h("div", { class: "panel stack" }, h("h2", {}, "Editor"),
+    h("div", { class: "field-grid" },
+      h("label", wide, h("span", {}, "Library folder: the characters and rendered clips saved from any video, inside the MyVideoGen folder (made if it does not exist yet; a new folder starts empty, the old one is not moved)"),
+        text("LIBRARY_DIR", 120)),
+      h("label", {}, h("span", {}, "Preview copies of clips: height in pixels (240-1080; the export always uses the originals)"), num("EDITOR_PROXY_HEIGHT", 240, 1080, 60)),
+      h("label", {}, h("span", {}, "Revisions kept of a video's timeline (5-500)"), num("EDITOR_REVISIONS", 5, 500, 5)),
+      h("label", {}, h("span", {}, "Export chunk in seconds (1-30): a change re-renders only the chunks it touches"), num("EDITOR_CHUNK_SECONDS", 1, 30, 1))),
+    h("h3", { style: "margin:.5rem 0 0" }, "Styles for Generate with AI"),
+    h("p", { class: "muted small" }, "What each style adds to the prompt of a still, a clip or an animated picture made from the editor. Custom is written per video in the Generate dialog."),
+    h("div", { class: "field-grid" },
+      h("label", wide, h("span", {}, "Cartoon"), text("AI_STYLE_CARTOON")),
+      h("label", wide, h("span", {}, "Anime"), text("AI_STYLE_ANIME")),
+      h("label", wide, h("span", {}, "Realistic"), text("AI_STYLE_REALISTIC"))),
+    h("p", { class: "muted small" }, "Generating from the editor uses the fal.ai models and prices above; the Generate dialog shows the estimate first. Publishing an export uses the YouTube sign-in."));
 }
 
 function musicLibraryPanel(voiced) {

@@ -125,7 +125,8 @@ function payloadFor(doc) {
   const urls = {};
   for (const [aid, a] of Object.entries(doc.assets)) urls[aid] = { file: `/files/x/${a.file}?v=1`, proxy: a.kind === "video" ? "/files/x/editor/proxies/clip.mp4" : null, waveform: a.kind === "audio" ? `/api/projects/x/editor/waveform/${aid}` : null };
   return { doc, urls, frames: doc.clips.reduce((m, c) => Math.max(m, c.start + c.len), 0), size: doc.canvas === "9:16" ? [1080, 1920] : [1920, 1080],
-    tracks: {}, state: { exists: true, rev: doc.rev }, preview: { scenes: 4, shots: 4, narration: 4, captions: "Linked to narration" } };
+    tracks: {}, state: { exists: true, rev: doc.rev }, preview: { scenes: 4, shots: 4, narration: 4, captions: "Linked to narration" },
+    setup: server.setup || {} };
 }
 const server = { rev: 0, doc: null, calls: [], stale: false, puts: 0 };
 const library = { dir: "library", items: [{ id: "lib-1", kind: "character", name: "Aurora", project: "auroras", project_title: "How do auroras form?", alpha: true, note: "",
@@ -548,4 +549,24 @@ test("edits, keyframes, presets, split, delete, undo and redo, keys, and autosav
   ed.modal = null; ed.update(["modal"]);
   await ed.unmount();
   assert.equal(server.doc.rev, ed.rev, "leaving flushed the last save");
+});
+
+test("the dialogs say what a job still needs set up and hold their button", async () => {
+  server.rev = 0; server.doc = null; server.calls = [];
+  server.setup = { export: [], generate: ["Add your fal.ai key (FAL_KEY) to .env and switch AI visuals on in Settings (AI_VISUALS)."], publish: [] };
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  ed.startCanvas = "9:16";
+  await ed.openEditor();
+  ed.openGenerate();
+  await settle();
+  const modal = () => root.querySelector("#ed-modal"), button = start => root.querySelectorAll(".primary").find(b => b.textContent.startsWith(start));
+  assert.ok(modal().textContent.includes("FAL_KEY"), "the Generate dialog carries the setup problem");
+  assert.ok(button("Confirm").hasAttribute("disabled"), "and holds its button");
+  ed.modal = null; ed.update(["modal"]);
+  ed.openExport();
+  assert.ok(!modal().textContent.includes("FAL_KEY"), "exporting needs nothing more");
+  assert.ok(!button("Render revision").hasAttribute("disabled"));
+  server.setup = null;
 });

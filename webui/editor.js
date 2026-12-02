@@ -122,6 +122,12 @@ class Editor {
     if (this.doc && this.sel && !this.clip(this.sel)) this.sel = null;
     this.showStart = !this.doc;
   }
+  // What a job of the editor still needs set up ("export", "generate" or "publish"), as the server checks before queuing it
+  setupProblems(job) { return ((this.payload && this.payload.setup) || {})[job] || []; }
+  setupNote(job) {
+    const problems = this.setupProblems(job);
+    return problems.length ? this.h("p", { class: "ed-state bad ed-setup" }, problems.join(" ")) : null;
+  }
 
   clip(id) { return this.doc ? this.doc.clips.find(c => c.id === id) : null; }
   asset(c) { return c && c.asset ? this.doc.assets[c.asset] : null; }
@@ -375,8 +381,9 @@ class Editor {
         h("div", {}, h("div", { class: "muted small" }, "Range"), seg("range", [["all", "Whole timeline"], ["clip", "Selected clip range", !sel]])),
         h("label", { class: "row" }, h("input", { type: "checkbox", checked: m.captions, onchange: e => { m.captions = e.target.checked; this.update(["modal"]); } }), "Burn in captions"),
         h("div", { class: "muted" }, this.exportSummary(m)),
+        this.setupNote("export"),
         m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
-        h("button", { class: "primary", onclick: () => this.runExport() }, `Render revision ${this.rev}`),
+        h("button", { class: "primary", disabled: this.setupProblems("export").length > 0, onclick: () => this.runExport() }, `Render revision ${this.rev}`),
       ];
     } else if (m.phase === "busy") {
       body = [
@@ -519,8 +526,10 @@ class Editor {
     const needsConfirm = pub.vis === "public" || pub.vis === "scheduled";
     const seg = h("div", { class: "seg ed-seg-fill" }, [["private", "Private"], ["unlisted", "Unlisted"], ["public", "Public"], ["scheduled", "Scheduled"]].map(([v, label]) =>
       h("button", { type: "button", class: pub.vis === v ? "active" : "", "aria-pressed": String(pub.vis === v), onclick: () => { pub.vis = v; pub.confirmed = false; this.render(); } }, label)));
-    const disabled = !ok || (needsConfirm && !pub.confirmed) || (pub.vis === "scheduled" && !pub.when) || !pub.title.trim();
+    const setup = this.setupProblems("publish");
+    const disabled = !ok || setup.length > 0 || (needsConfirm && !pub.confirmed) || (pub.vis === "scheduled" && !pub.when) || !pub.title.trim();
     return [
+      this.setupNote("publish"),
       h("div", {}, h("div", { class: "muted small" }, "Channel"),
         h("div", { class: "ed-channel" }, ok ? [h("strong", {}, ch.title), h("span", { class: "muted" }, "Connected")]
           : h("span", { class: "ed-state bad" }, ch ? ch.message : "Checking the YouTube sign-in…"))),
@@ -669,8 +678,9 @@ class Editor {
           h("div", { class: "ed-fact" }, h("span", { class: "muted" }, "Estimated cost"), h("strong", { class: "ed-cost" }, cost),
             h("span", { class: "muted small" }, est && !est.error && est.spent != null ? `Spent in this project: $${est.spent.toFixed(2)}` : ""))),
         est && est.error ? h("p", { class: "ed-state bad" }, `The estimate could not load (${est.error}).`) : null,
+        this.setupNote("generate"),
         m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
-        h("button", { class: "primary", disabled: !est || !!est.error, onclick: () => this.runGenerate() }, `Confirm ${cost} and generate`),
+        h("button", { class: "primary", disabled: !est || !!est.error || this.setupProblems("generate").length > 0, onclick: () => this.runGenerate() }, `Confirm ${cost} and generate`),
       ];
     } else if (m.phase === "busy") {
       body = [

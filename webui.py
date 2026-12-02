@@ -1936,7 +1936,10 @@ def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
                                   if a["kind"] == "audio" or a.get("audio") else None)}
     return {"doc": doc, "urls": urls, "frames": pl.timeline_length(doc) if doc else 0,
             "size": list(pl.canvas_size(doc)) if doc else None, "tracks": pl.TRACKS, "state": pl.editor_state(p),
-            "preview": pl.import_preview(p), "styles": pl.style_texts(doc)}
+            "preview": pl.import_preview(p), "styles": pl.style_texts(doc),
+            # What each of the editor's jobs still needs set up (the checks made before one is queued)
+            "setup": {"export": setup_problems(p, "editor_export"), "generate": setup_problems(p, "editor_generate"),
+                      "publish": setup_problems(p, "editor_publish")}}
 
 
 @app.post("/api/projects/<slug>/editor/import")
@@ -2448,6 +2451,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "CLAUDE_DIRECTION": "bool", "AUTO_AI_IMAGES": "float", "AUTO_AI_CLIPS": "float", "AUTO_APPLY_FIXES": "bool",
     "ELEVENLABS_COST_PER_1K": "float", "EDITOR_REVISIONS": "float", "EDITOR_PROXY_HEIGHT": "float",
     "EDITOR_CHUNK_SECONDS": "float", "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text",
+    "LIBRARY_DIR": "folder",
 }
 
 
@@ -2486,7 +2490,8 @@ def current_settings() -> dict:
             "ELEVENLABS_COST_PER_1K": pl.ELEVENLABS_COST_PER_1K,
             "EDITOR_REVISIONS": pl.EDITOR_REVISIONS, "EDITOR_PROXY_HEIGHT": pl.EDITOR_PROXY_HEIGHT,
             "EDITOR_CHUNK_SECONDS": pl.EDITOR_CHUNK_SECONDS, "AI_STYLE_CARTOON": pl.AI_STYLE_CARTOON,
-            "AI_STYLE_ANIME": pl.AI_STYLE_ANIME, "AI_STYLE_REALISTIC": pl.AI_STYLE_REALISTIC}
+            "AI_STYLE_ANIME": pl.AI_STYLE_ANIME, "AI_STYLE_REALISTIC": pl.AI_STYLE_REALISTIC,
+            "LIBRARY_DIR": rel_to_app(Path(pl.LIBRARY_DIR))}
 
 
 def write_env(updates: dict[str, str]) -> None:
@@ -2663,6 +2668,16 @@ def api_save_settings():
             if unknown:
                 raise ValueError(f"Unknown visual provider(s): {', '.join(unknown)}")
             updates[key] = ",".join(names) or "none"
+        elif kind == "folder":   # a folder inside the MyVideoGen folder, made when it is missing (empty = the default)
+            value = str(value or "").strip().replace("\\", "/").rstrip("/") or "library"
+            if value != current_settings().get(key):   # what .env holds (perhaps a folder elsewhere) may stay
+                path = (pl.SCRIPT_DIR / value).resolve()
+                if Path(value).is_absolute() or pl.SCRIPT_DIR.resolve() not in path.parents \
+                        or (path.exists() and not path.is_dir()):
+                    raise ValueError(f"{value} is not a folder inside the MyVideoGen folder "
+                                     f"(for a folder elsewhere, set {key} in .env)")
+                path.mkdir(parents=True, exist_ok=True)
+            updates[key] = value
         else:   # path: a file or folder inside the MyVideoGen folder, or empty for none
             value = str(value or "").strip().rstrip("/")
             if value:

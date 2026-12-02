@@ -78,6 +78,8 @@ def settings_problems() -> list[str]:
         problems.append(f"EDITOR_PROXY_HEIGHT is {config.EDITOR_PROXY_HEIGHT}; use 240 to 1080 pixels")
     if not 1 <= config.EDITOR_CHUNK_SECONDS <= 30:
         problems.append(f"EDITOR_CHUNK_SECONDS is {config.EDITOR_CHUNK_SECONDS:g}; use 1 to 30 seconds")
+    if config.LIBRARY_DIR.exists() and not config.LIBRARY_DIR.is_dir():
+        problems.append(f"LIBRARY_DIR points to {config.LIBRARY_DIR}, which is a file, not a folder")
     if config.AI_IMAGE_COST < 0 or config.AI_VIDEO_COST < 0 or config.AI_ANIMATE_COST < 0:
         problems.append("AI_IMAGE_COST, AI_VIDEO_COST and AI_ANIMATE_COST cannot be negative")
     if not 0 <= config.ELEVENLABS_COST_PER_1K <= 5:

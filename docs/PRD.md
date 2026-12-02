@@ -207,6 +207,7 @@ Setup takes three keys at minimum (Anthropic, ElevenLabs key and voice ID) plus 
 | `captions.srt`, `thumbnail.jpg`, `short/`, `translations/` | Captions, thumbnail, the Short and translated versions |
 | `youtube.json`, `stats.json`, `attempts.json`, `activity.log` | Upload record, statistics, failed-run count and job log |
 | `jobs.json` | Recent web jobs with their status, times and request, for failure recovery after a restart |
+| `editor/` | The Editor's timeline (`timeline.json`), its kept revisions, imported media and proxies, and `exports/<id>/` with each export's snapshot, MP4, captions, thumbnail and publish record ([EDITOR_PRD.md](EDITOR_PRD.md)); what is saved for every video lives in `library/` beside `projects/` (`LIBRARY_DIR`) |
 | `costs.json` | Every paid call made for the video: Claude tokens and web searches with their price, fal.ai generations, ElevenLabs characters (`costs.json` in the projects folder holds calls made outside a video, such as topic ideas) |
 
 **Operations to know**

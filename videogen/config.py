@@ -17,8 +17,8 @@ load_dotenv(SCRIPT_DIR / ".env")
 
 
 def _path(name: str, default: str) -> Path:
-    """A path from .env, relative to the MyVideoGen folder unless it is absolute."""
-    value = Path(os.getenv(name, default))
+    """A path from .env, relative to the MyVideoGen folder unless it is absolute (empty counts as unset)."""
+    value = Path(os.getenv(name) or default)
     return value if value.is_absolute() else SCRIPT_DIR / value
 
 

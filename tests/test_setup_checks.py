@@ -69,3 +69,21 @@ def test_claude_steps_need_the_anthropic_key_unless_both_options_are_off(client,
     assert r.status_code == 409 and "turn off both Claude options" in r.get_json()["error"]
     r = client.post("/api/projects", json=dict(manual, suggest=False, factcheck=False), headers=H)
     assert r.status_code == 200, r.get_json()
+
+
+def test_editor_jobs_are_refused_with_the_fix_and_the_editor_is_told(client, fakes):
+    slug, P = new_project(client)
+    assert client.post(f"/api/projects/{slug}/editor/new", json={"canvas": "9:16"}, headers=H).status_code == 200
+    setup = client.get(f"/api/projects/{slug}/editor").get_json()["setup"]
+    assert setup["export"] == [] and setup["publish"] == [], "FFmpeg is installed and the sign-in is there"
+    assert "FAL_KEY" in setup["generate"][0] and "AI_VISUALS" in setup["generate"][0]
+    r = start(client, slug, action="editor_generate", kind="still", prompt="A red planet", takes=1)
+    assert r.status_code == 409 and r.get_json()["error"] == setup["generate"][0]
+
+    pl.YT_TOKEN.unlink()
+    r = start(client, slug, action="editor_publish", export="r1-9x16-20261202T120000")
+    assert r.status_code == 409 and "--login" in r.get_json()["error"], "the sign-in is checked before the export is looked up"
+    assert "--login" in client.get(f"/api/projects/{slug}/editor").get_json()["setup"]["publish"][0]
+    r = start(client, slug, action="editor_export", layout="9:16")
+    assert r.status_code == 400 and r.get_json()["error"] == "There is nothing to export: the timeline is empty", \
+        "exporting needs only FFmpeg: an empty timeline is a plain bad request, not a setup problem"

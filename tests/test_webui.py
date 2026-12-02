@@ -266,3 +266,27 @@ def test_the_page_and_project_list_load_and_jobs_are_logged(client, fakes):
     listed = {x["slug"]: x for x in client.get("/api/projects").get_json()}
     assert listed[slug]["title"] == "Title for Listed topic"
     assert "Write and fact-check the script: done" in (P / "activity.log").read_text(encoding="utf-8")
+
+
+def test_editor_settings_are_saved_and_the_library_folder_is_made(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(pl, "SCRIPT_DIR", tmp_path)   # the folder is made inside the MyVideoGen folder
+    r = client.put("/api/settings", json={"LIBRARY_DIR": "shared/library/", "EDITOR_PROXY_HEIGHT": 360, "EDITOR_REVISIONS": 20,
+                                          "EDITOR_CHUNK_SECONDS": 2, "AI_STYLE_CARTOON": "  Bold   cartoon  "}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    assert (tmp_path / "shared" / "library").is_dir()
+    assert pl.LIBRARY_DIR == tmp_path / "shared" / "library" and pl.EDITOR_PROXY_HEIGHT == 360 and pl.EDITOR_REVISIONS == 20
+    assert pl.EDITOR_CHUNK_SECONDS == 2 and pl.AI_STYLE_CARTOON == "Bold cartoon"
+    env = wu.ENV_PATH.read_text(encoding="utf-8")
+    assert "\nLIBRARY_DIR=shared/library\n" in env and env.count("LIBRARY_DIR=") == 1 and "\nEDITOR_PROXY_HEIGHT=360\n" in env
+    st = r.get_json()["settings"]
+    assert st["LIBRARY_DIR"] == "shared/library" and st["EDITOR_REVISIONS"] == 20 and st["AI_STYLE_CARTOON"] == "Bold cartoon"
+    for bad in ({"LIBRARY_DIR": "../elsewhere"}, {"LIBRARY_DIR": str(tmp_path.parent / "abs")}, {"LIBRARY_DIR": ".env"},
+                {"EDITOR_PROXY_HEIGHT": 100}, {"EDITOR_REVISIONS": 0}, {"EDITOR_CHUNK_SECONDS": 0}):
+        r = client.put("/api/settings", json=bad, headers=H)
+        assert r.status_code == 400, (bad, r.get_json())
+    assert pl.EDITOR_PROXY_HEIGHT == 360 and pl.LIBRARY_DIR == tmp_path / "shared" / "library", "a refused save changes nothing"
+    assert not (tmp_path.parent / "abs").exists() and not (tmp_path.parent / "elsewhere").exists()
+    r = client.put("/api/settings", json={"LIBRARY_DIR": "shared/library", "LIBRARY_DIR": "shared/library"}, headers=H)
+    assert r.status_code == 200, "saving the settings page again with the same folder is fine"
+    assert client.put("/api/settings", json={"LIBRARY_DIR": ""}, headers=H).status_code == 200
+    assert pl.LIBRARY_DIR == tmp_path / "library", "empty means the default folder"

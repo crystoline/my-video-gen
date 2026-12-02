@@ -12,6 +12,7 @@ const SOURCES = { nasa: "NASA images", stock_video: "Stock video", stock_photo: 
 const STEP_LABELS = {
   empty: "Not started", writing: "Writing script", review: "Needs review", voiceover: "Needs voiceover",
   visuals: "Needs visuals", render: "Ready to render", upload: "Ready for review", uploaded: "Uploaded",
+  edit: "In the editor", exported: "Exported", published: "Published",
 };
 const RESUME = {
   empty: ["script", "Resume script"], writing: ["script", "View progress"],

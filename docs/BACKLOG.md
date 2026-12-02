@@ -31,7 +31,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-025 | Claude suggests silent scenes | Shape each scene's look and sound | P1 | 2 | DONE |
 | TASK-026 | Use part of a clip: a start and end time | Review visuals quickly | P1 | 3 | DONE |
 | TASK-027 | Prepare the whole video with Claude, up to the review | Build a preview after script approval | P0 | 8 | DONE |
-| TASK-028 | Editor document, revisions and scriptless projects | Editor: a versioned timeline document | P0 | 5 | TODO |
+| TASK-028 | Editor document, revisions and scriptless projects | Editor: a versioned timeline document | P0 | 5 | DONE |
 | TASK-029 | Compositor spike and chunked export | Editor: export matches preview | P0 | 8 | TODO |
 | TASK-030 | The sound mix | Editor: export matches preview | P0 | 3 | TODO |
 | TASK-031 | Import prepared scenes | Editor: import prepared scenes | P0 | 5 | TODO |
@@ -371,3 +371,15 @@ Each Claude step (fact-check, on-screen text and charts, direction, prompts, pic
 Assumption: the creator chose a budget of up to 4 AI images and 2 animated clips per video and automatic fixes (2026-12-01); both are Settings. One plan call for all scenes; the picks from previews stay one vision call per search.
 
 Verification: VERIFIED for applying fixes, the plan within the budget, the music cues and their mix, a whole preparation from a topic (every step, the budget, Claude picking, the animation, nothing narrated), preparing an existing script, saving the resume cue and the settings (`tests/test_auto.py`, with Claude and fal.ai faked). No real Claude or fal.ai call was made, so the plan's judgement has not been seen on a real video; the form, the review button and the Undo were syntax-checked, not exercised in a browser.
+
+## TASK-028: Editor document, revisions and scriptless projects
+
+The first piece of the Editor ([EDITOR_PLAN.md](EDITOR_PLAN.md)): the timeline document the interface, the import and the compositor all share, and the projects that are only an edit.
+
+- [x] `videogen/editor.py`: the schema (version 1) as pydantic models with the plan's rules (frames at 30 fps, the design's pose units, seven fixed tracks, keyframes as full poses in order, a transition only on Background, a caption linked only to narration, a clip never past its source, sound tracks the only ones muted), `validate_document` filling a picture clip's pose, `new_document`, `timeline_length`, `canvas_size`.
+- [x] Saving as numbered revisions (`save_document` with the revision the caller started from; `StaleRevision` carries the live document; None skips the check for jobs), a per-project re-entrant lock, revision files kept at most every 2 minutes for autosaves and always on leave, import, export, restore or replace, pruned to `EDITOR_REVISIONS`; `list_revisions`, `restore_revision`.
+- [x] Projects of kind `animation` (`new_animation`): no script; `project_state` reports `kind`, `editor` and the step `edit`; `POST /api/projects` with `kind: animation`, a title and a canvas creates one. The Videos page labels them "In the editor".
+- [x] Media added in the editor (`add_media`): copied into `editor/media/`, checked and measured (Pillow; ffprobe), transparency detected, provenance "Your drawing · original" or "Your file"; a 540p proxy for clips (`EDITOR_PROXY_HEIGHT`) and a one-peak-per-frame waveform for sounds, made in a thread; `parse_srt` and `add_captions` for SRT files.
+- [x] Routes: `GET`/`PUT /api/projects/<slug>/editor` (409 with the live document when stale; refused while a job runs), `…/editor/new` (replace only when asked, keeping the old edit), `…/editor/revisions`, `…/editor/restore`, `…/editor/media` (multipart; SRT becomes captions), `…/editor/waveform/<asset>`; `EDITOR_REVISIONS` and `EDITOR_PROXY_HEIGHT` in `config.py`, `settings_problems`, Settings and `.env.example`; `editor` in `MODULES`.
+
+Verification: VERIFIED by `tests/test_editor.py` (22 tests: defaults, 14 refusals, revision numbering and the stale save, throttling, pruning and restoring, an animation project end to end over the API, a script project starting an edit while its workflow stays untouched and the editor refusing during a job, pictures with and without transparency, a clip with its proxy, a sound with its waveform, an SRT file, the settings). The full suite passes. No browser part exists yet (TASK-032).

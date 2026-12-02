@@ -371,6 +371,8 @@ def project_state(slug: str, detail: bool = False) -> dict:
     meta = pl.load_meta(p)
     channel = pl.get_channel(meta.get("channel"))
     job = busy(slug)
+    kind = meta.get("kind") or "video"   # "animation": an edit with no script or narration
+    editor = pl.editor_state(p)
     scenes = script["scenes"] if script else []
     n = len(scenes)
     todo = pl.voiceover_todo(p, script) if script else []
@@ -397,7 +399,7 @@ def project_state(slug: str, detail: bool = False) -> dict:
     approved = (p / ".approved").exists()
     voiced_any = len(todo) < n
     if not script:
-        step = "writing" if job else "empty"
+        step = editor["step"] if kind == "animation" else "writing" if job else "empty"
     elif not approved and not voiced_any:
         step = "review"
     elif todo:
@@ -418,6 +420,7 @@ def project_state(slug: str, detail: bool = False) -> dict:
         "title": (script or {}).get("title") or meta.get("topic") or slug,
         "topic": (script or {}).get("topic") or meta.get("topic", ""),
         "source": meta.get("source", "claude"),
+        "kind": kind, "editor": editor,
         "channel": {k: channel[k] for k in ("id", "name")},
         "language": meta.get("language") or channel.get("language") or "en",
         "step": step, "scenes": n, "words": words, "chars": chars,
@@ -1118,6 +1121,8 @@ def api_costs():
 @app.post("/api/projects")
 def api_create_project():
     data = body()
+    if data.get("kind") == "animation":
+        return create_animation_project(data)
     if data.get("mode") == "manual":
         return create_manual_project(data)
     topic = str(data.get("topic", "")).strip()
@@ -1153,6 +1158,25 @@ def channel_id(data: dict) -> str:
     if wanted not in {c["id"] for c in channels["channels"]}:
         raise ValueError("Unknown channel")
     return wanted
+
+
+def create_animation_project(data: dict):
+    """A project that is only an edit (the Editor's blank canvas): no topic, script or narration."""
+    title = " ".join(str(data.get("title") or "").split())
+    if not title:
+        raise ValueError("Enter a title")
+    if len(title) > 100:
+        raise ValueError("The title is longer than 100 characters")
+    canvas = str(data.get("canvas") or "9:16")
+    if canvas not in pl.CANVASES:
+        raise ValueError("Choose a 9:16 or a 16:9 canvas")
+    slug = pl.slugify(title)
+    p = project_dir(slug, must_exist=False)
+    if p.exists() or busy(slug):
+        abort(409, f"A video with this title already exists ({slug})")
+    channel = channel_id(data)
+    doc = pl.new_animation(p, title, canvas, channel)
+    return jsonify({"slug": slug, "job": None, "editor": editor_payload(slug, p, doc)})
 
 
 def create_manual_project(data: dict):
@@ -1884,6 +1908,121 @@ def api_upload_visual(slug, scene):
 
 
 # ----------------------------------------------------------------------------
+# Routes: the Editor (docs/EDITOR_PRD.md). The document is saved with the revision it started from; a stale
+# save gets 409 and the live document. None of this is a job, so it refuses while a job runs on the video.
+# ----------------------------------------------------------------------------
+def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
+    """The document with what the browser needs beside it: a URL for every asset file (and a clip's proxy once
+    it exists), the waveform endpoint for sounds, the canvas size, the length and the editor's state."""
+    urls = {}
+    for aid, a in (doc or {}).get("assets", {}).items():
+        proxy = pl.proxy_path(p, aid)
+        urls[aid] = {"file": file_url(slug, p / a["file"]),
+                     "proxy": file_url(slug, proxy) if a["kind"] == "video" and proxy.exists() else None,
+                     "waveform": f"/api/projects/{slug}/editor/waveform/{aid}" if a["kind"] == "audio" else None}
+    return {"doc": doc, "urls": urls, "frames": pl.timeline_length(doc) if doc else 0,
+            "size": list(pl.canvas_size(doc)) if doc else None, "tracks": pl.TRACKS, "state": pl.editor_state(p)}
+
+
+@app.get("/api/projects/<slug>/editor")
+def api_editor(slug):
+    p = project_dir(slug)
+    return jsonify(editor_payload(slug, p, pl.load_document(p)))
+
+
+@app.post("/api/projects/<slug>/editor/new")
+def api_editor_new(slug):
+    """An empty document (the Start screen's blank canvas). An existing edit is replaced only when asked to
+    ("replace"), and is kept as a revision first."""
+    p = project_dir(slug)
+    require_idle(slug)
+    data = body()
+    canvas = str(data.get("canvas") or "9:16")
+    current = pl.load_document(p)
+    if current and not data.get("replace"):
+        abort(409, "This video already has an edit")
+    if current:
+        pl.keep_revision(p, current, "replace")
+    return jsonify(editor_payload(slug, p, pl.save_document(p, pl.new_document(canvas), None)))
+
+
+@app.put("/api/projects/<slug>/editor")
+def api_save_editor(slug):
+    p = project_dir(slug)
+    require_idle(slug)
+    data = body()
+    doc, rev, keep = data.get("doc"), data.get("rev"), data.get("keep") or "autosave"
+    if not isinstance(doc, dict):
+        raise ValueError("Expected the timeline document")
+    if not isinstance(rev, int) or isinstance(rev, bool):
+        raise ValueError("Expected the revision the document was based on")
+    if keep not in ("autosave", "leave"):
+        raise ValueError("keep must be autosave or leave")
+    try:
+        saved = pl.save_document(p, doc, rev, keep=keep)
+    except pl.StaleRevision as e:
+        return jsonify({"error": str(e), "stale": True, "current": editor_payload(slug, p, e.current)}), 409
+    return jsonify(editor_payload(slug, p, saved))
+
+
+@app.get("/api/projects/<slug>/editor/revisions")
+def api_editor_revisions(slug):
+    return jsonify(pl.list_revisions(project_dir(slug)))
+
+
+@app.post("/api/projects/<slug>/editor/restore")
+def api_editor_restore(slug):
+    p = project_dir(slug)
+    require_idle(slug)
+    rev = body().get("rev")
+    if not isinstance(rev, int) or isinstance(rev, bool):
+        raise ValueError("Say which revision to restore")
+    return jsonify(editor_payload(slug, p, pl.restore_revision(p, rev)))
+
+
+@app.post("/api/projects/<slug>/editor/media")
+def api_editor_media(slug):
+    """A file added in the editor: an image, a clip, a sound, or an SRT file whose cues become captions."""
+    p = project_dir(slug)
+    require_idle(slug)
+    f = request.files.get("file")
+    if not f or not f.filename:
+        raise ValueError("Choose a file")
+    suffix = Path(f.filename).suffix.lower()
+    if suffix != ".srt" and not pl.media_kind(Path(f.filename)):
+        raise ValueError("Use a PNG, JPG or WebP image, an MP4, MOV or WebM clip, an MP3, WAV, M4A or OGG sound, "
+                         "or an SRT caption file")
+    upload_dir = p / "uploads"
+    upload_dir.mkdir(exist_ok=True)
+    tmp = upload_dir / f"editor_{int(time.time() * 1000)}{suffix}"
+    f.save(tmp)
+    try:
+        if suffix == ".srt":
+            try:
+                at = max(int(request.form.get("at") or 0), 0)
+            except ValueError:
+                at = 0
+            doc = pl.add_captions(p, pl.parse_srt(tmp.read_text(encoding="utf-8", errors="replace")), at)
+            return jsonify(dict(editor_payload(slug, p, doc), asset=None))
+        aid, doc = pl.add_media(p, tmp, request.form.get("name") or Path(f.filename).name)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return jsonify(dict(editor_payload(slug, p, doc), asset=aid))
+
+
+@app.get("/api/projects/<slug>/editor/waveform/<aid>")
+def api_editor_waveform(slug, aid):
+    p = project_dir(slug)
+    doc = pl.load_document(p)
+    if not doc or aid not in doc["assets"] or doc["assets"][aid]["kind"] != "audio":
+        abort(404, "Unknown sound")
+    try:
+        return jsonify(pl.waveform(p, aid))
+    except Exception as e:   # FFmpeg could not decode it
+        abort(500, f"Could not read that sound ({type(e).__name__})")
+
+
+# ----------------------------------------------------------------------------
 # Routes: jobs
 # ----------------------------------------------------------------------------
 @app.get("/api/jobs")
@@ -2004,7 +2143,8 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "AI_VISUALS": "choice", "AI_IMAGE_MODEL": "text", "AI_VIDEO_MODEL": "text", "AI_IMAGE_COST": "float",
     "AI_VIDEO_COST": "float", "AI_ANIMATE_MODEL": "text", "AI_ANIMATE_COST": "float", "CLAUDE_IMAGE_PROMPTS": "bool",
     "CLAUDE_DIRECTION": "bool", "AUTO_AI_IMAGES": "float", "AUTO_AI_CLIPS": "float", "AUTO_APPLY_FIXES": "bool",
-    "ELEVENLABS_COST_PER_1K": "float",
+    "ELEVENLABS_COST_PER_1K": "float", "EDITOR_REVISIONS": "float", "EDITOR_PROXY_HEIGHT": "float",
+    "EDITOR_CHUNK_SECONDS": "float",
 }
 
 
@@ -2040,7 +2180,9 @@ def current_settings() -> dict:
             "AI_ANIMATE_MODEL": pl.AI_ANIMATE_MODEL, "AI_ANIMATE_COST": pl.AI_ANIMATE_COST,
             "CLAUDE_IMAGE_PROMPTS": pl.CLAUDE_IMAGE_PROMPTS, "CLAUDE_DIRECTION": pl.CLAUDE_DIRECTION,
             "AUTO_AI_IMAGES": pl.AUTO_AI_IMAGES, "AUTO_AI_CLIPS": pl.AUTO_AI_CLIPS, "AUTO_APPLY_FIXES": pl.AUTO_APPLY_FIXES,
-            "ELEVENLABS_COST_PER_1K": pl.ELEVENLABS_COST_PER_1K}
+            "ELEVENLABS_COST_PER_1K": pl.ELEVENLABS_COST_PER_1K,
+            "EDITOR_REVISIONS": pl.EDITOR_REVISIONS, "EDITOR_PROXY_HEIGHT": pl.EDITOR_PROXY_HEIGHT,
+            "EDITOR_CHUNK_SECONDS": pl.EDITOR_CHUNK_SECONDS}
 
 
 def write_env(updates: dict[str, str]) -> None:

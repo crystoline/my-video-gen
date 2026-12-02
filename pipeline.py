@@ -31,7 +31,7 @@ import types
 from datetime import datetime
 from pathlib import Path
 
-from videogen import config, common, costs, claude, channels, writer, voice, visuals, render, youtube, auto
+from videogen import config, common, costs, claude, channels, writer, voice, visuals, render, youtube, auto, editor
 
 
 # ----------------------------------------------------------------------------
@@ -72,6 +72,12 @@ def settings_problems() -> list[str]:
         problems.append(f"AI_VISUALS is '{config.AI_VISUALS}'; use off, images or images_and_video")
     if not 0 <= config.AUTO_AI_IMAGES <= 20 or not 0 <= config.AUTO_AI_CLIPS <= 10:
         problems.append("AUTO_AI_IMAGES must be 0 to 20 and AUTO_AI_CLIPS 0 to 10 (what preparing a video may spend on)")
+    if not 5 <= config.EDITOR_REVISIONS <= 500:
+        problems.append(f"EDITOR_REVISIONS is {config.EDITOR_REVISIONS}; keep 5 to 500 revisions of a timeline")
+    if not 240 <= config.EDITOR_PROXY_HEIGHT <= 1080:
+        problems.append(f"EDITOR_PROXY_HEIGHT is {config.EDITOR_PROXY_HEIGHT}; use 240 to 1080 pixels")
+    if not 1 <= config.EDITOR_CHUNK_SECONDS <= 30:
+        problems.append(f"EDITOR_CHUNK_SECONDS is {config.EDITOR_CHUNK_SECONDS:g}; use 1 to 30 seconds")
     if config.AI_IMAGE_COST < 0 or config.AI_VIDEO_COST < 0 or config.AI_ANIMATE_COST < 0:
         problems.append("AI_IMAGE_COST, AI_VIDEO_COST and AI_ANIMATE_COST cannot be negative")
     if not 0 <= config.ELEVENLABS_COST_PER_1K <= 5:
@@ -311,7 +317,7 @@ def main() -> None:
 # tests use them: reading one gives its module's current value, and setting one (a test's fake, say) sets
 # it on the module that defines it, so every caller sees the change.
 # ----------------------------------------------------------------------------
-MODULES = (config, common, costs, claude, channels, writer, voice, visuals, render, youtube, auto)
+MODULES = (config, common, costs, claude, channels, writer, voice, visuals, render, youtube, auto, editor)
 
 
 class _Pipeline(types.ModuleType):

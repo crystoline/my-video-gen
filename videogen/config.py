@@ -63,7 +63,7 @@ def configure() -> None:
     global UNSPLASH_ACCESS_KEY, SMITHSONIAN_API_KEY, VISUAL_PROVIDERS, ALLOW_SHARE_ALIKE, AUTO_PICK, VISION_MODEL
     global FAL_KEY, AI_VISUALS, AI_IMAGE_MODEL, AI_VIDEO_MODEL, AI_IMAGE_COST, AI_VIDEO_COST, AI_ANIMATE_MODEL, AI_ANIMATE_COST
     global CLAUDE_IMAGE_PROMPTS, CLAUDE_DIRECTION, AUTO_AI_IMAGES, AUTO_AI_CLIPS, AUTO_APPLY_FIXES
-    global SCENE_PAUSE, END_PAUSE
+    global SCENE_PAUSE, END_PAUSE, EDITOR_REVISIONS, EDITOR_PROXY_HEIGHT, EDITOR_CHUNK_SECONDS
     global RENDER_JOBS, SHOT_SECONDS, AUTO_CHAPTERS, CAPTION_LANGUAGES, CALLOUTS, YT_CLIENT_SECRETS, YT_TOKEN, THUMB_FONT, PROJECTS_DIR, MAX_ATTEMPTS
     ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
     FACTCHECK_MODEL = os.getenv("ANTHROPIC_FACTCHECK_MODEL", "claude-opus-5-5")
@@ -112,6 +112,13 @@ def configure() -> None:
     AUTO_AI_IMAGES = int(float(os.getenv("AUTO_AI_IMAGES") or 4))
     AUTO_AI_CLIPS = int(float(os.getenv("AUTO_AI_CLIPS") or 2))
     AUTO_APPLY_FIXES = _flag("AUTO_APPLY_FIXES", True)
+    # The Editor: how many kept revisions of a video's timeline, and the height of the preview proxies made for
+    # clips added in the editor (the export always uses the originals)
+    EDITOR_REVISIONS = int(float(os.getenv("EDITOR_REVISIONS") or 50))
+    EDITOR_PROXY_HEIGHT = int(float(os.getenv("EDITOR_PROXY_HEIGHT") or 540))
+    # An export renders in chunks of this many seconds, each cached by what it shows (a change re-renders only
+    # the chunks it touches)
+    EDITOR_CHUNK_SECONDS = float(os.getenv("EDITOR_CHUNK_SECONDS") or 5)
     MUSIC_PATH = _path("MUSIC_PATH", "") if os.getenv("MUSIC_PATH") else None
     MUSIC_VOLUME = float(os.getenv("MUSIC_VOLUME", "0.10"))
     MUSIC_DUCKING = _flag("MUSIC_DUCKING", True)

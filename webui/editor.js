@@ -20,6 +20,9 @@ const SNAP_PX = 6;
 const AUTOSAVE_MS = 1500;
 const COALESCE_MS = 700;    // slider nudges this close together are one undo step
 const DEFAULT_LEN = { image: 90, title: 75 };
+// The same as videogen/compose.py, so the preview and the export draw alike
+const CAPTION_SIZE = 0.034, CAPTION_BOTTOM = 0.93, CAPTION_WIDTH = 0.88, SHADOW = 0.015, SHADOW_OPACITY = 0.7;
+const TITLE_SHADOW = [0.03, 0.17, 0.6], CAPTION_BOX = "rgba(15,16,18,.85)";
 
 export function mountEditor(root, ctx) {
   const ed = new Editor(root, ctx);
@@ -38,6 +41,30 @@ const isPicture = c => PICTURE.includes(c.track);
 const isAudio = c => !!trackOf(c.track).audio;
 const clone = doc => JSON.parse(JSON.stringify(doc));
 const endOf = c => c.start + c.len;
+function wrapText(ctx, text, width) {
+  const lines = [];
+  let line = "";
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    const trial = line ? `${line} ${word}` : word;
+    if (line && ctx.measureText(trial).width > width) { lines.push(line); line = word; } else line = trial;
+  }
+  if (line) lines.push(line);
+  return lines.length ? lines : [""];
+}
+function roundedBox(ctx, x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.arcTo(x + w, y, x + w, y + r, r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+  ctx.lineTo(x + r, y + h);
+  ctx.arcTo(x, y + h, x, y + h - r, r);
+  ctx.lineTo(x, y + r);
+  ctx.arcTo(x, y, x + r, y, r);
+  ctx.closePath();
+}
 
 class Editor {
   constructor(root, ctx) {
@@ -51,7 +78,7 @@ class Editor {
     this.zoom = 36; this.snap = true; this.binTab = "media";
     this.past = []; this.future = []; this.lastCommit = 0;
     this.dirty = false; this.saving = false; this.saveTimer = null; this.conflict = null; this.saveError = null;
-    this.waves = {}; this.modal = null; this.startMode = "scenes"; this.startCanvas = "9:16"; this.showStart = false;
+    this.waves = {}; this.media = {}; this.buffers = {}; this.loads = {}; this.sources = []; this.audio = null; this.modal = null; this.startMode = "scenes"; this.startCanvas = "9:16"; this.showStart = false;
     this.onKey = e => this.keydown(e);
     this.onUnload = e => { if (this.dirty) { e.preventDefault(); e.returnValue = ""; } };
   }
@@ -67,13 +94,14 @@ class Editor {
       return;
     }
     this.render();
+    if (document.fonts && document.fonts.load) document.fonts.load('700 32px "Geist"').then(() => this.paint()).catch(() => {});
   }
 
   async unmount() {
     window.removeEventListener("keydown", this.onKey);
     window.removeEventListener("beforeunload", this.onUnload);
-    cancelAnimationFrame(this.raf);
-    this.playing = false;
+    this.stop();
+    if (this.audio) { try { await this.audio.close(); } catch (e) { /* already closed */ } this.audio = null; }
     clearTimeout(this.saveTimer);
     if (this.dirty && this.doc && !this.conflict) await this.save("leave", true);
   }
@@ -99,6 +127,7 @@ class Editor {
   // Apply a change to a copy of the document, keep the old one for undo (unless this is a nudge following
   // another within COALESCE_MS) and autosave.
   commit(mutate, coalesce = false, parts = null) {
+    if (this.playing) this.stop();
     const next = clone(this.doc);
     if (mutate(next) === false) return;
     const now = Date.now();
@@ -184,7 +213,8 @@ class Editor {
         h("div", { id: "ed-preview", class: "ed-preview" }),
         h("div", { id: "ed-inspector", class: "ed-inspector" })),
       h("div", { id: "ed-timeline", class: "ed-timeline" }),
-      h("div", { id: "ed-modal" })));
+      h("div", { id: "ed-modal" }),
+      h("div", { class: "ed-media", "aria-hidden": "true" })));
     this.update();
   }
 
@@ -194,30 +224,9 @@ class Editor {
     for (const name of parts || Object.keys(all)) {
       const box = this.root.querySelector(`#ed-${name}`);
       if (!box) continue;
-      const kids = all[name]();
-      if (name === "preview") this.keepMedia(box, () => box.replaceChildren(...[kids].flat()));
-      else box.replaceChildren(...[kids].flat());
+      box.replaceChildren(...[all[name]()].flat());
+      if (name === "preview") this.paint();
     }
-  }
-
-  // Pictures and clips of the preview are moved into the new layout instead of being created again, so a
-  // video keeps its decoded frame and nothing flickers.
-  keepMedia(box, build) {
-    this.pool = new Map();
-    box.querySelectorAll("[data-src]").forEach(el => {
-      const list = this.pool.get(el.dataset.src) || [];
-      list.push(el);
-      this.pool.set(el.dataset.src, list);
-    });
-    try { build(); } finally { this.pool = null; }
-  }
-  mediaEl(tag, src, attrs) {
-    const kept = this.pool && this.pool.get(src);
-    if (kept && kept.length) { const el = kept.shift(); Object.assign(el.style, attrs.style || {}); el.className = attrs.class || ""; return el; }
-    const el = this.h(tag, { ...attrs, src, style: undefined });
-    Object.assign(el.style, attrs.style || {});
-    el.dataset.src = src;
-    return el;
   }
 
   // ---------------------------------------------------------------- the Start screen
@@ -403,7 +412,10 @@ class Editor {
     this.update(["inspector", "timeline", "preview"]);
   }
 
-  // ---------------------------------------------------------------- the preview
+  // ---------------------------------------------------------------- the preview: the frame painted on a canvas
+  // with the compositor's maths (pose.js and the same constants as videogen/compose.py), video layers from
+  // hidden <video> elements, titles and captions in the bundled font. Transparent overlays above the canvas
+  // give the layers their selection outline and their drag.
   activeAt(track, n = this.frame) { return this.doc.clips.filter(c => c.track === track && c.start <= n && n < endOf(c)); }
   captionAt(n = this.frame) {
     let shown = null;
@@ -414,60 +426,37 @@ class Editor {
     }
     return shown;
   }
+  transitionFrom(c, n) {
+    const tr = c.transition;
+    if (!tr || n >= c.start + tr.frames) return null;
+    return this.doc.clips.find(x => x.track === "bg" && x.id !== c.id && endOf(x) === c.start) || null;
+  }
 
-  preview() {
-    const h = this.h, [W, H] = this.size(), n = this.frame;
-    const layers = [];
-    const place = (c, el, lay, extra = {}) => {
-      const pose = poseAt(c, n);
-      const filters = [c.tint ? "sepia(1) saturate(2.2) hue-rotate(-18deg)" : "", c.shadow ? "drop-shadow(0 1.5cqmin 1.5cqmin rgba(0,0,0,.7))" : ""].filter(Boolean).join(" ");
-      Object.assign(el.style, { left: `${lay.cx / W * 100}%`, top: `${lay.cy / H * 100}%`, opacity: String(pose.op / 100),
-        transform: `translate(-50%,-50%) rotate(${lay.rot}deg)`, filter: filters || "none", ...extra });
-      el.classList.toggle("on", c.id === this.sel);
-      el.onmousedown = e => this.layerDrag(e, c.id);
-      return el;
-    };
-    for (const c of this.activeAt("bg")) {
-      const a = this.asset(c), url = this.urls[c.asset] || {};
-      if (!a) continue;
-      const lay = layout("bg", poseAt(c, n), W, H, a.width || W, a.height || H);
-      const el = a.kind === "image"
-        ? this.mediaEl("img", url.file, { class: "ed-layer bg", alt: "", draggable: false })
-        : this.mediaEl("video", url.proxy || url.file, { class: "ed-layer bg", muted: true, playsinline: true, preload: "auto" });
-      if (a.kind === "video") this.seek(el, (c.in || 0) + (n - c.start));
-      layers.push(place(c, el, lay, { width: `${lay.w / W * 100}%`, height: `${lay.h / H * 100}%` }));
-    }
-    for (const c of this.activeAt("char")) {
-      const a = this.asset(c), url = this.urls[c.asset] || {};
-      if (!a) continue;
-      const lay = layout("char", poseAt(c, n), W, H, a.width || 4, a.height || 3);
-      const el = a.kind === "image"
-        ? this.mediaEl("img", url.file, { class: "ed-layer char", alt: "", draggable: false })
-        : this.mediaEl("video", url.proxy || url.file, { class: "ed-layer char", muted: true, playsinline: true, preload: "auto" });
-      if (a.kind === "video") this.seek(el, (c.in || 0) + (n - c.start));
-      layers.push(place(c, el, lay, { width: `${lay.w / W * 100}%`, height: `${lay.h / H * 100}%` }));
-    }
-    for (const c of this.activeAt("title")) {
-      const lay = layout("title", poseAt(c, n), W, H);
-      layers.push(place(c, h("div", { class: "ed-layer title" }, c.text), lay, { fontSize: `${lay.font / Math.min(W, H) * 100}cqmin` }));
-    }
-    const cap = this.captionAt();
-    const box = h("div", { class: "ed-canvas", style: `aspect-ratio:${W}/${H}`, onmousedown: e => { if (e.target === e.currentTarget) { this.sel = null; this.update(["inspector", "timeline", "preview"]); } } },
-      h("div", { class: "ed-canvas-bg" }, layers.length ? null : h("span", { class: "ed-mono" }, "empty canvas")),
-      ...layers,
-      cap ? h("div", { class: "ed-caption" }, h("span", {}, cap.text)) : null);
-    const aspect = h("div", { class: "seg" }, [["9:16", "9:16"], ["16:9", "16:9"]].map(([v, label]) =>
-      h("button", { type: "button", class: this.doc.canvas === v ? "active" : "", "aria-pressed": String(this.doc.canvas === v),
-        onclick: () => { if (this.doc.canvas !== v) this.commit(d => { d.canvas = v; }); } }, label)));
-    return [
-      h("div", { class: "ed-stage" }, box),
-      h("div", { class: "ed-transport" },
-        h("button", { class: "ed-play", onclick: () => this.togglePlay() }, this.playing ? "Pause" : "Play"),
-        h("button", { class: "small", onclick: () => this.setFrame(0) }, "To start"),
-        h("span", { class: "ed-timecode" }, timecode(n)),
-        h("span", { class: "muted small ed-mono" }, `/ ${timecode(this.length())} · frame ${n} · ${FPS} fps`),
-        h("span", { class: "grow" }), aspect),
-    ];
+  // The decoded picture of an asset: an Image, or a hidden <video> (kept in .ed-media across redraws)
+  source(aid) {
+    const url = this.urls[aid] || {};
+    const key = `${aid}|${url.proxy || url.file}`;
+    let s = this.media[key];
+    if (s) return s;
+    const a = this.doc.assets[aid];
+    if (!a || !url.file) return null;
+    if (a.kind === "image") {
+      const img = new Image();
+      img.onload = () => this.paint();
+      img.src = url.file;
+      s = { kind: "image", img };
+    } else if (a.kind === "video") {
+      const v = document.createElement("video");
+      v.muted = true; v.playsInline = true; v.preload = "auto";
+      v.addEventListener("seeked", () => { if (!this.playing) this.paint(); });
+      v.addEventListener("loadeddata", () => this.paint());
+      v.src = url.proxy || url.file;
+      const holder = this.root.querySelector(".ed-media");
+      if (holder) holder.append(v);
+      s = { kind: "video", video: v };
+    } else return null;
+    this.media[key] = s;
+    return s;
   }
 
   seek(video, sourceFrame) {
@@ -477,29 +466,294 @@ class Editor {
     }
   }
 
-  setFrame(n) {
-    this.frame = clamp(Math.round(n), 0, Math.max(this.length(), 0));
-    this.update(["preview", "inspector"]);
-    const ph = this.root.querySelector(".ed-playhead");
-    if (ph) ph.style.left = `${this.frame * this.ppf()}px`;
-    const ruler = this.root.querySelector(".ed-ruler");
-    if (ruler) this.update(["timeline"]);
+  paint() {
+    const canvas = this.root.querySelector("canvas.ed-paint");
+    if (!canvas || !this.doc) return;
+    const [W, H] = this.size(), n = this.frame;
+    if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    if ("filter" in ctx) ctx.filter = "none";
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, W, H);
+    for (const c of this.activeAt("bg", n)) {
+      const prev = this.transitionFrom(c, n);
+      if (!prev) { this.drawClip(ctx, c, n, W, H); continue; }
+      const tr = c.transition, t = tr.frames > 1 ? (n - c.start) / (tr.frames - 1) : 1;
+      this.mixDraw(ctx, W, H, tr.effect, t, g => this.drawClip(g, prev, n, W, H), g => this.drawClip(g, c, n, W, H));
+    }
+    for (const c of this.activeAt("char", n)) this.drawClip(ctx, c, n, W, H);
+    for (const c of this.activeAt("title", n)) this.drawClip(ctx, c, n, W, H);
+    const cap = this.captionAt(n);
+    if (cap) this.drawCaption(ctx, cap.text, W, H);
   }
 
-  togglePlay() {
-    if (this.playing) { cancelAnimationFrame(this.raf); this.playing = false; this.update(["preview"]); return; }
+  drawClip(ctx, c, n, W, H) {
+    const pose = poseAt(c, n);
+    if (pose.op <= 0) return;
+    ctx.save();
+    const filters = [];
+    if (c.tint) filters.push("sepia(1) saturate(2.2) hue-rotate(-18deg)");
+    if (c.shadow) { const px = SHADOW * Math.min(W, H); filters.push(`drop-shadow(0 ${px}px ${px}px rgba(0,0,0,${SHADOW_OPACITY}))`); }
+    if ("filter" in ctx) ctx.filter = filters.join(" ") || "none";
+    ctx.globalAlpha = pose.op / 100;
+    if (c.track === "title") {
+      const lay = layout("title", pose, W, H);
+      ctx.translate(lay.cx, lay.cy);
+      ctx.rotate(lay.rot * Math.PI / 180);
+      ctx.font = `700 ${lay.font}px Geist, system-ui, sans-serif`;
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.shadowColor = `rgba(0,0,0,${TITLE_SHADOW[2]})`; ctx.shadowBlur = TITLE_SHADOW[1] * lay.font; ctx.shadowOffsetY = TITLE_SHADOW[0] * lay.font;
+      ctx.fillStyle = "#fff";
+      ctx.fillText(c.text, 0, 0);
+    } else {
+      const s = this.source(c.asset), a = this.asset(c);
+      if (s && a) {
+        const el = s.kind === "image" ? s.img : s.video;
+        const ready = s.kind === "image" ? (el.complete && el.naturalWidth > 0) : el.readyState >= 2;
+        if (s.kind === "video" && !this.playing) this.seek(el, (c.in || 0) + (n - c.start));
+        if (ready) {
+          const w0 = a.width || el.naturalWidth || el.videoWidth || 16, h0 = a.height || el.naturalHeight || el.videoHeight || 9;
+          const lay = layout(c.track, pose, W, H, w0, h0);
+          ctx.translate(lay.cx, lay.cy);
+          ctx.rotate(lay.rot * Math.PI / 180);
+          ctx.drawImage(el, -lay.w / 2, -lay.h / 2, lay.w, lay.h);
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  // The transition picture between the outgoing and the incoming background, t from 0 to 1 (as compose.mix)
+  mixDraw(ctx, W, H, effect, t, drawA, drawB) {
+    const offscreen = () => {
+      const c = document.createElement("canvas");
+      c.width = W; c.height = H;
+      const g = c.getContext("2d");
+      g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
+      return [c, g];
+    };
+    const [ca, ga] = offscreen(), [cb, gb] = offscreen();
+    drawA(ga); drawB(gb);
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    if ("filter" in ctx) ctx.filter = "none";
+    if (effect === "fadeblack" || effect === "fadewhite") {
+      ctx.fillStyle = effect === "fadewhite" ? "#fff" : "#000";
+      ctx.fillRect(0, 0, W, H);
+      if (t < 0.5) { ctx.globalAlpha = 1 - 2 * t; ctx.drawImage(ca, 0, 0); } else { ctx.globalAlpha = 2 * t - 1; ctx.drawImage(cb, 0, 0); }
+    } else if (effect === "wipeleft" || effect === "wiperight") {
+      ctx.drawImage(ca, 0, 0);
+      const edge = Math.round(effect === "wipeleft" ? W * (1 - t) : W * t);
+      ctx.beginPath();
+      if (effect === "wipeleft") ctx.rect(edge, 0, W - edge, H); else ctx.rect(0, 0, edge, H);
+      ctx.clip();
+      ctx.drawImage(cb, 0, 0);
+    } else if (effect === "slideleft" || effect === "slideright") {
+      const shift = Math.round(W * t) * (effect === "slideleft" ? -1 : 1);
+      ctx.drawImage(ca, shift, 0);
+      ctx.drawImage(cb, shift + (effect === "slideleft" ? W : -W), 0);
+    } else {   // fade
+      ctx.drawImage(ca, 0, 0);
+      ctx.globalAlpha = t;
+      ctx.drawImage(cb, 0, 0);
+    }
+    ctx.restore();
+  }
+
+  drawCaption(ctx, text, W, H) {
+    const size = CAPTION_SIZE * Math.min(W, H), padX = 0.7 * size, padY = 0.3 * size, radius = 0.4 * size, lineH = size * 1.25;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    if ("filter" in ctx) ctx.filter = "none";
+    ctx.font = `700 ${size}px Geist, system-ui, sans-serif`;
+    const lines = wrapText(ctx, text, CAPTION_WIDTH * W - 2 * padX);
+    const textW = Math.max(...lines.map(l => ctx.measureText(l).width));
+    const w = Math.ceil(textW + 2 * padX), h = Math.ceil(lines.length * lineH + 2 * padY);
+    const left = Math.round((W - w) / 2), top = Math.round(CAPTION_BOTTOM * H - h);
+    roundedBox(ctx, left, top, w, h, radius);
+    ctx.fillStyle = CAPTION_BOX;
+    ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    lines.forEach((line, k) => ctx.fillText(line, left + w / 2, top + padY + k * lineH + lineH / 2));
+    ctx.restore();
+  }
+
+  measure(text, font) {
+    const g = (this.measureCtx ||= document.createElement("canvas").getContext("2d"));
+    if (!g) return text.length * font * 0.55;
+    g.font = `700 ${font}px Geist, system-ui, sans-serif`;
+    return g.measureText(text).width;
+  }
+
+  // Transparent boxes over the characters and titles, for selecting and dragging them on the canvas
+  overlays(W, H, n) {
+    const h = this.h, out = [];
+    const place = (c, lay, w, hh) => h("div", { class: "ed-hit" + (c.id === this.sel ? " on" : ""), title: c.name || c.text || "",
+      style: `left:${lay.cx / W * 100}%;top:${lay.cy / H * 100}%;width:${w / W * 100}%;height:${hh / H * 100}%;transform:translate(-50%,-50%) rotate(${lay.rot}deg)`,
+      onmousedown: e => this.layerDrag(e, c.id) });
+    for (const c of this.activeAt("char", n)) {
+      const a = this.asset(c);
+      if (!a) continue;
+      const lay = layout("char", poseAt(c, n), W, H, a.width || 4, a.height || 3);
+      out.push(place(c, lay, lay.w, lay.h));
+    }
+    for (const c of this.activeAt("title", n)) {
+      const lay = layout("title", poseAt(c, n), W, H);
+      out.push(place(c, lay, this.measure(c.text, lay.font), lay.font * 1.1));
+    }
+    return out;
+  }
+
+  preview() {
+    const h = this.h, [W, H] = this.size(), n = this.frame;
+    const canvas = h("canvas", { class: "ed-paint", width: W, height: H });
+    const box = h("div", { class: "ed-canvas", style: `aspect-ratio:${W}/${H}`,
+      onmousedown: e => { if (e.target === e.currentTarget || e.target === canvas) { this.sel = null; this.update(["inspector", "timeline", "preview"]); } } },
+      canvas, ...this.overlays(W, H, n),
+      this.doc.clips.length ? null : h("div", { class: "ed-canvas-empty" }, h("span", { class: "ed-mono" }, "empty canvas")));
+    const aspect = h("div", { class: "seg" }, [["9:16", "9:16"], ["16:9", "16:9"]].map(([v, label]) =>
+      h("button", { type: "button", class: this.doc.canvas === v ? "active" : "", "aria-pressed": String(this.doc.canvas === v),
+        onclick: () => { if (this.doc.canvas !== v) this.commit(d => { d.canvas = v; }); } }, label)));
+    return [
+      h("div", { class: "ed-stage" }, box),
+      h("div", { class: "ed-transport" },
+        h("button", { class: "ed-play", onclick: () => this.togglePlay() }, this.playing ? "Pause" : "Play"),
+        h("button", { class: "small", onclick: () => this.setFrame(0) }, "To start"),
+        h("span", { class: "ed-timecode" }, timecode(n)),
+        h("span", { class: "muted small ed-mono ed-frameinfo" }, `/ ${timecode(this.length())} · frame ${n} · ${FPS} fps`),
+        h("span", { class: "grow" }), aspect),
+    ];
+  }
+
+  updateTransport() {
+    const tc = this.root.querySelector(".ed-timecode");
+    if (tc) tc.textContent = timecode(this.frame);
+    const info = this.root.querySelector(".ed-frameinfo");
+    if (info) info.textContent = `/ ${timecode(this.length())} · frame ${this.frame} · ${FPS} fps`;
+    const ph = this.root.querySelector(".ed-playhead");
+    if (ph) ph.style.left = `${this.frame * this.ppf()}px`;
+  }
+
+  setFrame(n) {
+    if (this.playing) this.stop();
+    this.frame = clamp(Math.round(n), 0, Math.max(this.length(), 0));
+    this.update(["preview", "inspector"]);
+    this.updateTransport();
+  }
+
+  // ---------------------------------------------------------------- playback: the sound through Web Audio (each
+  // clip at its volume and fades) is the clock; the picture follows it, video layers play along
+  togglePlay() { if (this.playing) this.stop(); else this.play(); }
+
+  async play() {
     const total = this.length();
-    const f0 = this.frame >= total - 1 ? 0 : this.frame, t0 = performance.now();
+    if (!total || this.playing) return;
+    const f0 = this.frame >= total - 1 ? 0 : this.frame;
+    this.frame = f0;
     this.playing = true;
-    const tick = now => {
+    this.update(["preview"]);
+    let clock = null;
+    try { clock = await this.startAudio(f0); } catch (e) { clock = null; }
+    if (!this.playing) return;   // stopped while the sound was loading
+    const now = clock ? clock.now : () => performance.now() / 1000;
+    const t0 = clock ? clock.t0 : now();
+    let shown = "";
+    const tick = () => {
       if (!this.playing) return;
-      const f = f0 + Math.floor((now - t0) / 1000 * FPS);
-      if (f >= total) { this.playing = false; this.frame = total; this.update(["preview", "timeline", "inspector"]); return; }
-      if (f !== this.frame) { this.frame = f; this.update(["preview"]); const ph = this.root.querySelector(".ed-playhead"); if (ph) ph.style.left = `${f * this.ppf()}px`; }
+      const f = f0 + Math.floor((now() - t0) * FPS);
+      if (f >= total) { this.stop(total); return; }
+      if (f !== this.frame) {
+        this.frame = f;
+        const sig = this.doc.clips.filter(c => isPicture(c) && c.start <= f && f < endOf(c)).map(c => c.id).join(",");
+        if (sig !== shown) { shown = sig; this.update(["preview"]); } else this.paint();
+        this.updateTransport();
+        this.syncVideos(true);
+      }
       this.raf = requestAnimationFrame(tick);
     };
+    this.syncVideos(true);
     this.raf = requestAnimationFrame(tick);
-    this.update(["preview"]);
+  }
+
+  stop(at) {
+    const was = this.playing;
+    this.playing = false;
+    cancelAnimationFrame(this.raf);
+    this.stopAudio();
+    this.syncVideos(false);
+    if (at !== undefined) this.frame = Math.min(at, this.length());
+    if (was || at !== undefined) this.update(["preview", "timeline", "inspector"]);
+  }
+
+  syncVideos(playing) {
+    for (const [key, s] of Object.entries(this.media)) {
+      if (s.kind !== "video") continue;
+      const aid = key.split("|")[0], v = s.video;
+      const c = this.doc.clips.find(x => x.asset === aid && isPicture(x) && x.start <= this.frame && this.frame < endOf(x));
+      if (!playing || !c) { if (!v.paused) v.pause(); continue; }
+      const target = ((c.in || 0) + (this.frame - c.start)) / FPS;
+      if (v.paused) { try { v.currentTime = target; } catch (e) { /* not loaded */ } const p = v.play(); if (p && p.catch) p.catch(() => {}); }
+      else if (Math.abs(v.currentTime - target) > 0.2) v.currentTime = target;
+    }
+  }
+
+  async loadBuffer(aid) {
+    if (this.buffers[aid] !== undefined) return this.buffers[aid];
+    if (!this.loads[aid]) {
+      this.loads[aid] = (async () => {
+        try {
+          const r = await fetch((this.urls[aid] || {}).file);
+          this.buffers[aid] = await this.audio.decodeAudioData(await r.arrayBuffer());
+        } catch (e) {
+          this.buffers[aid] = null;
+          this.ctx.toast(`Could not load ${(this.doc.assets[aid] || {}).name || "a sound"} for playback (${e.message})`, true);
+        }
+      })();
+    }
+    await this.loads[aid];
+    return this.buffers[aid];
+  }
+
+  // Schedule every audible clip from frame f0 on; returns the clock {now, t0} or null without Web Audio
+  async startAudio(f0) {
+    if (typeof AudioContext === "undefined") return null;
+    const ctx = (this.audio ||= new AudioContext());
+    if (ctx.state === "suspended") await ctx.resume();
+    const muted = this.doc.muted || {};
+    const clips = this.doc.clips.filter(c => isAudio(c) && !muted[c.track] && c.vol > 0 && endOf(c) > f0 && this.asset(c));
+    await Promise.all(clips.map(c => this.loadBuffer(c.asset)));
+    if (!this.playing) return null;
+    const t0 = ctx.currentTime + 0.05;
+    this.sources = [];
+    for (const c of clips) {
+      const buffer = this.buffers[c.asset];
+      if (!buffer) continue;
+      const passed = Math.max(0, f0 - c.start), dur = (c.len - passed) / FPS;
+      if (dur <= 0) continue;
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      const gain = ctx.createGain();
+      src.connect(gain);
+      gain.connect(ctx.destination);
+      const clipStart = t0 + (c.start - f0) / FPS, end = clipStart + c.len / FPS;
+      const v = c.vol / 100, fi = (c.fade_in || 0) / FPS, fo = (c.fade_out || 0) / FPS;
+      gain.gain.setValueAtTime(fi ? 0 : v, Math.max(0, clipStart));
+      if (fi) gain.gain.linearRampToValueAtTime(v, clipStart + fi);
+      if (fo) { gain.gain.setValueAtTime(v, Math.max(0, end - fo)); gain.gain.linearRampToValueAtTime(0, end); }
+      src.start(Math.max(t0, clipStart), ((c.in || 0) + passed) / FPS, dur);
+      this.sources.push(src);
+    }
+    return { now: () => ctx.currentTime, t0 };
+  }
+
+  stopAudio() {
+    for (const s of this.sources || []) { try { s.stop(); } catch (e) { /* already ended */ } }
+    this.sources = [];
   }
 
   // ---------------------------------------------------------------- the Inspector
@@ -746,7 +1000,7 @@ class Editor {
     if (e.button !== 0) return;
     const inner = this.root.querySelector(".ed-inner");
     const set = x => { const r = inner.getBoundingClientRect(); this.frame = clamp(Math.round((x - r.left) / this.ppf()), 0, this.length()); };
-    cancelAnimationFrame(this.raf); this.playing = false;
+    if (this.playing) this.stop();
     set(e.clientX);
     this.update(["preview", "inspector"]);
     const ph = () => { const el = this.root.querySelector(".ed-playhead"); if (el) el.style.left = `${this.frame * this.ppf()}px`; };
@@ -794,7 +1048,6 @@ class Editor {
     else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
       e.preventDefault();
       const step = (e.shiftKey ? FPS : 1) * (e.key === "ArrowLeft" ? -1 : 1);
-      cancelAnimationFrame(this.raf); this.playing = false;
       this.setFrame(this.frame + step);
     }
   }

@@ -36,7 +36,18 @@ class El {
   querySelectorAll(sel) { const out = []; walk(this, el => { if (matches(el, sel)) out.push(el); }); return out; }
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   getBoundingClientRect() { return { left: 0, top: 0, width: 1000, height: 500 }; }
-  getContext() { return { fillStyle: "", fillRect() {} }; }
+  getContext() {   // a 2D context whose every method is a no-op and whose measureText counts characters
+    this.drawn = this.drawn || [];
+    const calls = this.drawn;
+    return new Proxy({ filter: "none" }, {
+      get: (t, k) => k === "measureText" ? (s => ({ width: String(s).length * 10 })) : k in t ? t[k]
+        : typeof k === "string" ? (...a) => { calls.push([k, ...a]); } : undefined,
+      set: (t, k, v) => { t[k] = v; return true; },
+      has: (t, k) => k === "filter" || k in t,
+    });
+  }
+  play() { this.paused = false; return Promise.resolve(); }
+  pause() { this.paused = true; }
   focus() {}
   click() { (this.listeners.click || []).forEach(f => f({ target: this, preventDefault() {} })); }
   fire(type, event = {}) {
@@ -47,13 +58,21 @@ class El {
 }
 function textNode(v) { const t = new El("#text"); t._text = String(v); return t; }
 function walk(el, fn) { for (const c of el.children) { if (c.tagName !== "#TEXT") { fn(c); walk(c, fn); } } }
-function matches(el, sel) {
+function matches(el, sel) {   // simple selectors, compound (tag.class#id[attr]) and comma lists
   return sel.split(",").some(s => {
-    s = s.trim();
-    if (s.startsWith("#")) return el.attrs.id === s.slice(1);
-    if (s.startsWith(".")) return el._cls.has(s.slice(1));
-    if (s.startsWith("[")) { const m = /^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(s); if (!m) return false; const key = m[1].startsWith("data-") ? "dataset" : "attrs"; const name = key === "dataset" ? m[1].slice(5) : m[1]; const v = el[key][name]; return m[2] === undefined ? v !== undefined : v === m[2]; }
-    return el.tagName === s.toUpperCase();
+    const parts = s.trim().match(/^[a-z]+|[.#][\w-]+|\[[^\]]+\]/g) || [];
+    return parts.every(part => {
+      if (part.startsWith("#")) return el.attrs.id === part.slice(1);
+      if (part.startsWith(".")) return el._cls.has(part.slice(1));
+      if (part.startsWith("[")) {
+        const m = /^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(part);
+        if (!m) return false;
+        const key = m[1].startsWith("data-") ? "dataset" : "attrs", name = key === "dataset" ? m[1].slice(5) : m[1];
+        const v = el[key][name];
+        return m[2] === undefined ? v !== undefined : v === m[2];
+      }
+      return el.tagName === part.toUpperCase();
+    });
   });
 }
 function h(tag, attrs, ...kids) {   // the app's h(), as app.js defines it
@@ -74,6 +93,7 @@ function h(tag, attrs, ...kids) {   // the app's h(), as app.js defines it
   return el;
 }
 globalThis.Node = El;
+globalThis.Image = class extends El { constructor() { super("img"); this.complete = false; this.naturalWidth = 0; } };
 globalThis.window = globalThis;
 globalThis.document = { createElement: tag => new El(tag) };
 globalThis.addEventListener = () => {};
@@ -94,7 +114,7 @@ const assets = {
 const clips = [
   { id: "b1", track: "bg", asset: "bg", start: 0, len: 300, in: 0, x: 50, y: 50, scale: 100, rot: 0, op: 100, kfs: [{ f: 0, x: 50, y: 50, scale: 100, rot: 0, op: 100 }, { f: 300, x: 50, y: 50, scale: 120, rot: 0, op: 100 }] },
   { id: "b2", track: "bg", asset: "clip", start: 300, len: 300, in: 0, x: 50, y: 50, scale: 100, rot: 0, op: 100, kfs: [], transition: { effect: "fade", frames: 15 } },
-  { id: "c1", track: "char", asset: "rover", start: 30, len: 240, in: 0, x: 50, y: 66, scale: 100, rot: 0, op: 100, kfs: [], shadow: true },
+  { id: "c1", track: "char", asset: "rover", name: "Rover drawing.png", start: 30, len: 240, in: 0, x: 50, y: 66, scale: 100, rot: 0, op: 100, kfs: [], shadow: true },
   { id: "t1", track: "title", text: "Why is Mars red?", name: "Title", start: 0, len: 75, x: 50, y: 22, scale: 100, rot: 0, op: 100, kfs: [], tint: true },
   { id: "n1", track: "nar", asset: "n1", name: "Narration · scene 1", start: 6, len: 264, in: 0, vol: 80, fade_in: 0, fade_out: 0 },
   { id: "k1", track: "cap", link: "n1", text: "Mars looks red from Earth.", start: 6, len: 60 },
@@ -152,10 +172,16 @@ test("the start screen imports the scenes, and every part of the editor renders 
   assert.ok(server.calls.some(c => c[0] === "POST" && c[1] === "/import" && c[2].canvas === "9:16"));
   for (const part of ["bar", "bin", "preview", "inspector", "timeline"]) assert.ok(root.querySelector(`#ed-${part}`).children.length, part);
   assert.equal(root.querySelectorAll(".ed-clip").length, 8);
-  assert.equal(root.querySelectorAll(".ed-layer").length, 2, "the background and the title at frame 0 (the character starts at 30)");
+  assert.equal(root.querySelectorAll(".ed-hit").length, 1, "the title's overlay at frame 0 (the character starts at 30)");
   ed.frame = 40; ed.update(["preview"]);
-  assert.equal(root.querySelectorAll(".ed-layer").length, 3, "the background, the character and the title at frame 40");
-  assert.ok(root.querySelector(".ed-caption"), "the linked caption at frame 40");
+  assert.equal(root.querySelectorAll(".ed-hit").length, 2, "the character's and the title's overlays at frame 40");
+  const paint = root.querySelector("canvas.ed-paint");
+  assert.deepEqual([paint.width, paint.height], [1080, 1920]);
+  const drawnText = paint.drawn.filter(c => c[0] === "fillText").map(c => c[1]);
+  assert.ok(drawnText.includes("Why is Mars red?") && drawnText.includes("Mars looks red from Earth."), "the title and the linked caption are painted");
+  ed.frame = 305; ed.update(["preview"]);   // inside b2's transition from b1: painted through the offscreen mix
+  assert.ok(root.querySelector("canvas.ed-paint").drawn.some(c => c[0] === "drawImage"), "the transition mixes two offscreen pictures");
+  assert.ok(root.querySelector(".ed-media").children.some(el => el.tagName === "VIDEO"), "the clip of b2 gets a hidden video element");
   ed.frame = 0; ed.update(["preview"]);
   assert.ok(root.querySelector("#ed-bar").textContent.includes("Autosaved · revision 1"));
   // Each kind of clip in the Inspector
@@ -172,8 +198,8 @@ test("the start screen imports the scenes, and every part of the editor renders 
   assert.ok(Array.isArray(ed.waves.n1), "waveforms are fetched for sound clips");
   ed.update(["timeline"]);
   ed.frame = 350; ed.update();
-  assert.equal(root.querySelectorAll(".ed-layer").length, 1, "only the clip background at frame 350");
-  assert.ok(!root.querySelector(".ed-caption"), "the unlinked caption starts at 400");
+  assert.equal(root.querySelectorAll(".ed-hit").length, 0, "no character or title at frame 350");
+  assert.ok(!root.querySelector("canvas.ed-paint").drawn.some(c => c[0] === "fillText"), "no caption painted: the unlinked one starts at 400");
   await ed.unmount();
 });
 
@@ -238,7 +264,12 @@ test("edits, keyframes, presets, split, delete, undo and redo, keys, and autosav
   key("z", { ctrlKey: true, shiftKey: true });
   key(" ");
   assert.equal(ed.playing, true);
+  await settle();   // without Web Audio in Node, the clock is performance.now and the frames still advance
+  await new Promise(r => setTimeout(r, 80));
+  assert.ok(ed.frame > 529, "playback advanced the frame");
   key(" ");
+  assert.equal(ed.playing, false);
+  ed.setField("t1", "tint", false);   // an edit while playing stops it; here it is already stopped
   assert.equal(ed.playing, false);
   // Autosave: one save carries the latest edit, the reply adopts the server's copy
   assert.equal(ed.dirty, true);
@@ -277,7 +308,7 @@ test("edits, keyframes, presets, split, delete, undo and redo, keys, and autosav
   assert.equal(ed.clip("b1").start, Math.round(100 / ed.ppf()));
   assert.equal(ed.clip("b1").start, ed.doc.clips.find(c => c.id === "b1").start);
   ed.frame = 40; ed.update();   // (the character starts at frame 30)
-  const layer = root.querySelectorAll(".ed-layer").find(el => el._cls.has("char"));
+  const layer = root.querySelectorAll(".ed-hit").find(el => el.attrs.title === "Rover drawing.png");
   layer.fire("mousedown");
   move({ clientX: 100, clientY: 0 }); up();
   assert.equal(ed.clip("c1").x, 40, "10 % of the canvas width to the right");

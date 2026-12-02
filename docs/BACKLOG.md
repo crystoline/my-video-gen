@@ -36,7 +36,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-030 | The sound mix | Editor: export matches preview | P0 | 3 | DONE |
 | TASK-031 | Import prepared scenes | Editor: import prepared scenes | P0 | 5 | DONE |
 | TASK-032 | The Editor interface | Editor: edit on a timeline | P0 | 8 | DONE |
-| TASK-033 | The browser preview | Editor: export matches preview | P0 | 5 | TODO |
+| TASK-033 | The browser preview | Editor: export matches preview | P0 | 5 | DONE |
 | TASK-034 | Transform, keyframes, presets and effects | Editor: animate layers | P0 | 3 | DONE |
 | TASK-035 | Captions | Editor: captions follow their narration | P0 | 3 | TODO |
 | TASK-036 | The export job and dialog | Editor: export a 1080p MP4 in either layout | P0 | 3 | TODO |
@@ -431,3 +431,10 @@ Verification: VERIFIED in Node by `webui/tests/editor.test.mjs` (run by `tests/t
 Delivered inside TASK-032: the Inspector needed every part of it to be usable at all. The Transform sliders (a keyframe at the playhead when the clip has keyframes, else the clip's own pose), **Add keyframe at**, **Clear keyframes**, Slide in, Bounce and Fade through `pose.js`'s `presetKeyframes`, Tint, Drop shadow, **Transition in** for a Background clip that follows another, and Title text.
 
 Verification: the preset maths by `webui/tests/pose.test.mjs` against the shared vectors; the Inspector paths by `webui/tests/editor.test.mjs`. Not yet seen in a browser (with TASK-032).
+
+## TASK-033: The browser preview
+
+- [x] The preview paints the playhead's frame on a canvas with the compositor's maths (`pose.js` and the same constants as `compose.py`): the backgrounds cover-fit and posed, a transition mixed from two offscreen pictures by the same rules (fade, dips, wipes, slides), the characters, the titles and the caption box in the bundled font (loaded with `@font-face` from `/static/fonts/`), opacity, the tint and the drop shadow as canvas filters. Clips come from hidden video elements kept across redraws: they seek to the frame when scrubbing and play along during playback. Transparent overlays above the canvas give characters and titles their selection outline and their drag.
+- [x] Playback: every audible clip is scheduled through Web Audio from the playhead at its volume with its fades (muted tracks left out), and the audio clock drives the frame; the picture repaints each frame and the transport, playhead and overlays follow. Without Web Audio the frames still advance. An edit, a scrub or a frame step stops playback; leaving the tab closes the audio context.
+
+Verification: VERIFIED in Node by `webui/tests/editor.test.mjs`: what is painted at frame 0, at frame 40 (the title and the linked caption as text, the overlays) and inside a transition (the offscreen mix), the hidden video element, playback advancing the frame on the fallback clock. NOT VERIFIED in a browser: the painted picture next to an export of the same timeline (the agreement check the plan asks the creator for), Web Audio timing, video seeking and play-along, the drop-shadow and tint filters; Safari has no canvas `filter`, so there the tint and shadow are not previewed.

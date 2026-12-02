@@ -37,7 +37,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-031 | Import prepared scenes | Editor: import prepared scenes | P0 | 5 | DONE |
 | TASK-032 | The Editor interface | Editor: edit on a timeline | P0 | 8 | DONE |
 | TASK-033 | The browser preview | Editor: export matches preview | P0 | 5 | TODO |
-| TASK-034 | Transform, keyframes, presets and effects | Editor: animate layers | P0 | 3 | TODO |
+| TASK-034 | Transform, keyframes, presets and effects | Editor: animate layers | P0 | 3 | DONE |
 | TASK-035 | Captions | Editor: captions follow their narration | P0 | 3 | TODO |
 | TASK-036 | The export job and dialog | Editor: export a 1080p MP4 in either layout | P0 | 3 | TODO |
 | TASK-037 | The shared library | Editor: a shared asset library | P1 | 5 | TODO |
@@ -425,3 +425,9 @@ The design's screens ([design/](design/)) as the sixth project tab, in the app's
 - [x] `app.js`: the Editor tab (the only tab with Log for a project of kind `animation`, which opens on it), the editor's root kept across redraws of the project page, unmounting on leaving, **New animation** on the Videos page (title, canvas, channel), cards opening the editor for `edit`, `exported` and `published`; `index.html` loads `editor.css`.
 
 Verification: VERIFIED in Node by `webui/tests/editor.test.mjs` (run by `tests/test_editor.py` too): the module mounted on a stand-in DOM with a stand-in server, the Start screen importing, every part rendering with each kind of clip, the Inspector for each, waveform fetches, poses and keyframes, presets, transitions, text, split, delete, undo and redo, adding from the bin, the keys, autosave with a reply for an older edit, a stale save and the reload, revisions, dragging a clip and a layer, and the flush on unmount. The served files are tested. NOT VERIFIED in a browser: the look, the drag feel, video seeking, fonts and the layout at the app's widths; the creator's first run will show what to fix, and TASK-033 (sound and a canvas-painted preview) follows.
+
+## TASK-034: Transform, keyframes, presets and effects
+
+Delivered inside TASK-032: the Inspector needed every part of it to be usable at all. The Transform sliders (a keyframe at the playhead when the clip has keyframes, else the clip's own pose), **Add keyframe at**, **Clear keyframes**, Slide in, Bounce and Fade through `pose.js`'s `presetKeyframes`, Tint, Drop shadow, **Transition in** for a Background clip that follows another, and Title text.
+
+Verification: the preset maths by `webui/tests/pose.test.mjs` against the shared vectors; the Inspector paths by `webui/tests/editor.test.mjs`. Not yet seen in a browser (with TASK-032).

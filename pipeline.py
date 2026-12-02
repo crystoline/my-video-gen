@@ -80,13 +80,13 @@ def settings_problems() -> list[str]:
         problems.append(f"EDITOR_CHUNK_SECONDS is {config.EDITOR_CHUNK_SECONDS:g}; use 1 to 30 seconds")
     if config.LIBRARY_DIR.exists() and not config.LIBRARY_DIR.is_dir():
         problems.append(f"LIBRARY_DIR points to {config.LIBRARY_DIR}, which is a file, not a folder")
-    if config.AI_IMAGE_COST < 0 or config.AI_VIDEO_COST < 0 or config.AI_ANIMATE_COST < 0:
-        problems.append("AI_IMAGE_COST, AI_VIDEO_COST and AI_ANIMATE_COST cannot be negative")
+    if config.AI_IMAGE_COST < 0 or config.AI_VIDEO_COST < 0 or config.AI_ANIMATE_COST < 0 or config.AI_REMOVE_BG_COST < 0:
+        problems.append("AI_IMAGE_COST, AI_VIDEO_COST, AI_ANIMATE_COST and AI_REMOVE_BG_COST cannot be negative")
     if not 0 <= config.ELEVENLABS_COST_PER_1K <= 5:
         problems.append(f"ELEVENLABS_COST_PER_1K is {config.ELEVENLABS_COST_PER_1K:g}; use the price of 1,000 characters "
                         "in USD (e.g. 0.22), or 0 to count characters only")
     for name, model in (("AI_IMAGE_MODEL", config.AI_IMAGE_MODEL), ("AI_VIDEO_MODEL", config.AI_VIDEO_MODEL),
-                        ("AI_ANIMATE_MODEL", config.AI_ANIMATE_MODEL)):
+                        ("AI_ANIMATE_MODEL", config.AI_ANIMATE_MODEL), ("AI_REMOVE_BG_MODEL", config.AI_REMOVE_BG_MODEL)):
         if not re.fullmatch(r"[a-z0-9][a-z0-9._/-]{2,120}", model):
             problems.append(f"{name} '{model}' does not look like a fal.ai model id (e.g. fal-ai/flux/dev)")
     bad_langs = [c for c in config.CAPTION_LANGUAGES if c not in channels.LANGUAGES]

@@ -92,6 +92,9 @@ def test_generating_from_the_editor_is_priced_per_take(client, fakes):
     assert e["usd"] == 1.0 and line(e) == "• fal.ai: 2 5-second AI video clips (about $1.00)"
     e = estimate(client, slug, action="editor_generate", kind="animate", takes=1)
     assert e["usd"] == 0.2 and line(e) == "• fal.ai: animate the picture into 1 5-second clip (about $0.20)"
+    settings(AI_REMOVE_BG_COST=0.02)
+    e = estimate(client, slug, action="editor_remove_bg", source="x")
+    assert e["usd"] == 0.02 and line(e) == "• fal.ai: remove the background of 1 picture (about $0.02)"
     settings(AI_IMAGE_COST=0)
     assert line(estimate(client, slug, action="editor_generate", kind="still", takes=1)) == "• fal.ai: 1 AI image (no price set)"
     assert estimate(client, slug, action="editor_export", layout="9:16")["items"] == [], "exporting is free"

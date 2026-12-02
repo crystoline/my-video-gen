@@ -79,6 +79,9 @@ def test_editor_jobs_are_refused_with_the_fix_and_the_editor_is_told(client, fak
     assert "FAL_KEY" in setup["generate"][0] and "AI_VISUALS" in setup["generate"][0]
     r = start(client, slug, action="editor_generate", kind="still", prompt="A red planet", takes=1)
     assert r.status_code == 409 and r.get_json()["error"] == setup["generate"][0]
+    r = start(client, slug, action="editor_remove_bg", source="nope")
+    assert r.status_code == 409 and r.get_json()["error"] == setup["generate"][0], \
+        "removing a background needs fal.ai too, and the set-up is checked before the picture"
 
     pl.YT_TOKEN.unlink()
     r = start(client, slug, action="editor_publish", export="r1-9x16-20261202T120000")

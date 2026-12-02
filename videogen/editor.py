@@ -27,7 +27,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from . import common, config, render, visuals, voice
+from . import common, config, costs, render, visuals, voice
 
 SCHEMA_VERSION = 1
 EDITOR_DIR = "editor"
@@ -1329,6 +1329,102 @@ def editor_generate(project: Path, kind: str, style: str, prompt: str, takes: in
         start_derived(project, aid, k)
     common.log(f"{len(added)} AI take{'s' if len(added) != 1 else ''} added to the edit")
     return [aid for aid, _ in added]
+
+
+def add_picture_from(project: Path, src: Path, source: str, name: str, meta: str, text: str, clip: str | None = None,
+                     prov_extra: dict | None = None) -> tuple[str, dict]:
+    """A picture made from another picture of the edit (its background removed, or touched up): copied into
+    editor/media/ as a new asset that keeps the source's credit, licence and AI status, with `prov_extra` added to
+    its provenance. When `clip` shows the source on Characters or Background, it shows the new picture instead
+    (and is no longer the library's copy). One new revision. Returns the asset id and the saved document."""
+    project, src = Path(project), Path(src)
+    with editor_lock(project):
+        doc = load_document(project)
+        if doc is None:
+            raise ValueError("This video has no edit yet; open the editor first")
+        before = doc["assets"].get(source)
+        if not before or before["kind"] != "image":
+            raise ValueError("Choose a picture of the edit")
+        aid = new_id()
+        dest_dir = project / EDITOR_DIR / "media"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / f"{aid}.png"
+        shutil.copy2(src, dest)
+        try:
+            asset = describe_asset(dest, "image", name)
+        except Exception as e:
+            dest.unlink(missing_ok=True)
+            raise ValueError(f"The picture could not be read ({type(e).__name__}: {str(e)[:120]})") from None
+        asset["file"] = dest.relative_to(project).as_posix()
+        asset["meta"] = meta
+        old = before.get("prov") or {}
+        ai = {k: v for k, v in (old.get("ai") or {}).items() if k != "job"}   # an AI still stays AI media; the job was another's
+        asset["prov"] = {"provider": old.get("provider") or "Your file", "chosen": old.get("chosen") or "upload",
+                         "credit": old.get("credit") or "", "license": old.get("license") or "", "text": text,
+                         **({"ai": ai} if ai else {}), **(prov_extra or {})}
+        doc["assets"][aid] = asset
+        if clip:
+            c = next((c for c in doc["clips"] if c["id"] == clip), None)
+            if c and c.get("asset") == source and c["track"] in ("char", "bg"):
+                c["asset"] = aid
+                c.pop("saved", None)
+        doc = save_document(project, doc, None)
+    return aid, doc
+
+
+def editor_remove_bg(project: Path, source: str, clip: str | None = None, job_id: str | None = None,
+                     progress=None) -> str:
+    """Cut a picture of the edit out of its background with fal.ai's matting model (config.AI_REMOVE_BG_MODEL:
+    it takes image_url and answers image.url, a PNG with transparency): the picture is uploaded, the result
+    downloaded into editor/media/ and added as a new picture that keeps the original's credit (one revision; the
+    original stays). The spend is recorded. Returns the new asset id."""
+    project = Path(project)
+    doc = load_document(project)
+    if doc is None:
+        raise RuntimeError("This video has no edit yet")
+    picture = doc["assets"].get(source or "")
+    if not picture or picture["kind"] != "image":
+        raise RuntimeError("Only a picture of the edit can have its background removed")
+    name = picture.get("name") or "picture"
+    model = config.AI_REMOVE_BG_MODEL
+    if progress:
+        progress("Uploading the picture", 1, 3)
+    url = visuals.fal_picture_url(project / picture["file"], None, f"{source}.jpg")
+    if progress:
+        progress("Removing the background", 2, 3)
+    result = visuals.fal_run(model, {"image_url": url})
+    costs.record_cost("fal.ai", "remove_bg", f"background removed from {name}", usd=config.AI_REMOVE_BG_COST,
+                      project=project, model=model, count=1)
+    out = result.get("image") or (result.get("images") or [{}])[0] or {}
+    if not out.get("url"):
+        raise RuntimeError(f"{model} answered without a picture ({str(result)[:200]})")
+    if progress:
+        progress("Saving the cut-out", 3, 3)
+    tmp = project / "uploads" / f"cutout_{source}.png"
+    tmp.parent.mkdir(exist_ok=True)
+    try:
+        common.download(out["url"], tmp)
+        aid, _ = add_picture_from(project, tmp, source, f"{name} · cut out", "Transparent PNG · background removed",
+                                  f"Background removed · fal.ai · from {name}", clip,
+                                  {"cutout": {"model": model, "from": source, **({"job": job_id} if job_id else {})}})
+    finally:
+        tmp.unlink(missing_ok=True)
+    common.log(f"Background removed from {name}; the cut-out joined the edit")
+    return aid
+
+
+def add_touchup(project: Path, src: Path, source: str, clip: str | None = None, name: str | None = None) -> tuple[str, dict]:
+    """A picture of the edit touched up in the browser's brush tool (a PNG drawn over the original): added as a
+    new picture that keeps the original's credit, shown by `clip` in the original's place."""
+    project = Path(project)
+    doc = load_document(project)
+    before = (doc or {}).get("assets", {}).get(source or "")
+    if not before or before["kind"] != "image":
+        raise ValueError("Choose a picture of the edit to touch up")
+    shown = " ".join(str(name or "").split())[:120] or f"{before.get('name') or 'picture'} · touched up"
+    old_text = (before.get("prov") or {}).get("text") or "Your file"
+    return add_picture_from(project, src, source, shown, "Touched up · with the brush", f"{old_text} · touched up", clip,
+                            {"touched": source})
 
 
 # ----------------------------------------------------------------------------

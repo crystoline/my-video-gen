@@ -1,6 +1,7 @@
 """The Editor's outside-world jobs through the web UI with the services faked: stills, clips and animated pictures
 generated from the editor in a style, estimated first and kept as takes of the edit (TASK-038, fal.ai); a finished
-export published to YouTube from the Publish screen, its record settled when the answer never came (TASK-040)."""
+export published to YouTube from the Publish screen, its record settled when the answer never came (TASK-040); a
+picture's background removed by fal.ai's matting model and a picture touched up with the brush (TASK-046)."""
 from __future__ import annotations
 
 import io
@@ -332,3 +333,102 @@ def test_an_upload_whose_answer_never_came_is_settled_before_another_attempt(cli
     youtube.fail = None
     run_job(client, slug, action="editor_publish", export=e3["id"])
     assert pl.load_publish(p, e3["id"])["status"] == "uploaded"
+
+
+def rgb_png(size=(64, 32)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", size, (200, 60, 40)).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def with_clip(client, slug: str, aid: str, cid: str = "c1", track: str = "char") -> None:
+    doc = client.get(f"/api/projects/{slug}/editor").get_json()["doc"]
+    doc["clips"].append({"id": cid, "track": track, "asset": aid, "start": 0, "len": 90})
+    r = client.put(f"/api/projects/{slug}/editor", json={"rev": doc["rev"], "doc": doc, "keep": "autosave"}, headers=H)
+    assert r.status_code == 200, r.get_json()
+
+
+def test_a_pictures_background_is_removed_through_fal_and_the_clip_shows_the_cut_out(client, fal, monkeypatch):
+    monkeypatch.setattr(pl, "AI_REMOVE_BG_COST", 0.02)
+    slug, p = animation(client, "Remove background")
+    r = upload(client, slug, rgb_png(), "rover.png", name="Rover photo.png")
+    assert r.status_code == 200, r.get_json()
+    aid = r.get_json()["asset"]
+    assert r.get_json()["doc"]["assets"][aid]["alpha"] is False
+    with_clip(client, slug, aid)
+    e = client.post(f"/api/projects/{slug}/estimate", headers=H, json={"action": "editor_remove_bg", "source": aid}).get_json()
+    assert [(i["service"], i["what"], i["usd"]) for i in e["items"]] == [("fal.ai", "remove the background of 1 picture", 0.02)]
+    # Wrong requests are refused before anything is sent
+    for bad in ({"source": "nope"}, {"source": aid, "clip": "c9"}):
+        r = client.post(f"/api/projects/{slug}/jobs", headers=H, json={"action": "editor_remove_bg", **bad})
+        assert r.status_code == 400, bad
+    assert fal.calls["posts"] == [] and fal.calls["uploads"] == []
+    fal.state["result"] = {"image": {"url": "https://v3.fal.media/files/cut.png", "content_type": "image/png"}}
+    monkeypatch.setattr(pl, "download", lambda u, dest: dest.write_bytes(rgba_png((64, 32))))
+    j = run_job(client, slug, action="editor_remove_bg", source=aid, clip="c1")
+    [(_, _, data, _)] = fal.calls["uploads"]
+    assert data[:2] == b"\xff\xd8", "the picture goes up once, as a JPEG"
+    [(url, _, body)] = fal.calls["posts"]
+    assert url == "https://queue.fal.run/fal-ai/birefnet" and body == {"image_url": "https://v3.fal.media/files/uploaded1.jpg"}
+    assert j["stage"] == {"name": "Saving the cut-out", "step": 3, "of": 3}
+    doc = pl.load_document(p)
+    [cut] = [k for k, a in doc["assets"].items() if (a.get("prov") or {}).get("cutout")]
+    a = doc["assets"][cut]
+    assert a["kind"] == "image" and a["alpha"] is True and a["name"] == "Rover photo.png · cut out"
+    assert a["meta"] == "Transparent PNG · background removed" and a["file"] == f"editor/media/{cut}.png" and (p / a["file"]).is_file()
+    assert a["prov"]["text"] == "Background removed · fal.ai · from Rover photo.png" and "ai" not in a["prov"], "your own photo, cut out, is still yours"
+    assert a["prov"]["cutout"] == {"model": "fal-ai/birefnet", "from": aid, "job": j["id"]} and a["prov"]["provider"] == "Your file"
+    assert aid in doc["assets"], "the original stays"
+    assert next(c for c in doc["clips"] if c["id"] == "c1")["asset"] == cut
+    costs = pl.load_costs(p)
+    assert costs[-1]["usd"] == pytest.approx(0.02) and costs[-1]["job"] == j["id"]
+    # A model that answers without a picture fails the job, and nothing joins the edit
+    fal.state["result"] = {"detail": "busy"}
+    j2 = run_job(client, slug, "failed", action="editor_remove_bg", source=aid)
+    assert "answered without a picture" in j2["error"] and len(pl.load_document(p)["assets"]) == len(doc["assets"])
+    # With AI visuals off the job is refused with the fix
+    monkeypatch.setattr(pl, "AI_VISUALS", "off")
+    r = client.post(f"/api/projects/{slug}/jobs", headers=H, json={"action": "editor_remove_bg", "source": aid})
+    assert r.status_code == 409 and "FAL_KEY" in r.get_json()["error"]
+
+
+def test_a_picture_touched_up_with_the_brush_takes_the_clips_place(client):
+    slug, p = animation(client, "Touch up")
+    r = upload(client, slug, rgba_png(), "rover.png", name="Rover drawing.png")
+    assert r.status_code == 200, r.get_json()
+    aid = r.get_json()["asset"]
+    with_clip(client, slug, aid)
+    before = client.get(f"/api/projects/{slug}/editor").get_json()["doc"]["rev"]
+
+    def touch(**form):
+        data = {"file": (io.BytesIO(rgba_png((64, 32))), "touchup.png"), "source": aid, "clip": "c1",
+                "name": "Rover drawing.png · touched up", **form}
+        data = {k: v for k, v in data.items() if v is not None}
+        return client.post(f"/api/projects/{slug}/editor/touchup", headers=H, content_type="multipart/form-data", data=data)
+
+    r = touch()
+    assert r.status_code == 200, r.get_json()
+    new, doc = r.get_json()["asset"], r.get_json()["doc"]
+    a = doc["assets"][new]
+    assert a["kind"] == "image" and a["alpha"] is True and a["name"] == "Rover drawing.png · touched up"
+    assert a["meta"] == "Touched up · with the brush" and a["file"] == f"editor/media/{new}.png" and (p / a["file"]).is_file()
+    assert a["prov"] == {"provider": "Your file", "chosen": "upload", "credit": "", "license": "",
+                         "text": "Your drawing · original · touched up", "touched": aid}
+    assert next(c for c in doc["clips"] if c["id"] == "c1")["asset"] == new and aid in doc["assets"]
+    assert doc["rev"] == before + 1, "one revision: the picture and the clip together"
+    # Refused: no drawing, an unknown source, a file that is no picture
+    assert touch(file=None).status_code == 400
+    assert touch(source="nope").status_code == 400
+    r = touch(file=(io.BytesIO(b"not a png"), "touchup.png"))
+    assert r.status_code == 400 and "could not be read" in r.get_json()["error"]
+    # A touched-up AI still is still AI media (its job was the still's, not this picture's); no clip named, nothing swaps
+    doc = client.get(f"/api/projects/{slug}/editor").get_json()["doc"]
+    doc["assets"][aid]["prov"] = {"provider": "fal.ai", "chosen": "ai", "text": "AI-generated · fal.ai · Cartoon style",
+                                  "ai": {"model": "fal-ai/flux-2-pro", "job": "old"}}
+    assert client.put(f"/api/projects/{slug}/editor", json={"rev": doc["rev"], "doc": doc}, headers=H).status_code == 200
+    r = touch(clip="", name="")
+    assert r.status_code == 200, r.get_json()
+    a2 = r.get_json()["doc"]["assets"][r.get_json()["asset"]]
+    assert a2["name"] == "Rover drawing.png · touched up" and a2["prov"]["chosen"] == "ai"
+    assert a2["prov"]["ai"] == {"model": "fal-ai/flux-2-pro"} and a2["prov"]["text"] == "AI-generated · fal.ai · Cartoon style · touched up"
+    assert next(c for c in r.get_json()["doc"]["clips"] if c["id"] == "c1")["asset"] == new

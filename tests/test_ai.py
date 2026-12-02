@@ -248,8 +248,14 @@ def test_ai_settings_are_validated(client):
     assert r.status_code == 200, r.get_json()
     assert pl.AI_VISUALS == "images_and_video" and pl.AI_IMAGE_COST == 0.03 and pl.AI_IMAGE_MODEL == "fal-ai/flux-pro/v1.1"
     for bad in ({"AI_VISUALS": "everything"}, {"AI_VIDEO_COST": -1}, {"AI_IMAGE_MODEL": "rm -rf /"},
-                {"AI_ANIMATE_MODEL": "not a model"}, {"AI_ANIMATE_COST": -1}):
+                {"AI_ANIMATE_MODEL": "not a model"}, {"AI_ANIMATE_COST": -1}, {"AI_REMOVE_BG_MODEL": "not a model"},
+                {"AI_REMOVE_BG_COST": -1}):
         assert client.put("/api/settings", headers=H, json=bad).status_code == 400, bad
+    r = client.put("/api/settings", headers=H, json={"AI_REMOVE_BG_MODEL": "fal-ai/imageutils/rembg", "AI_REMOVE_BG_COST": 0.005})
+    assert r.status_code == 200, r.get_json()
+    assert pl.AI_REMOVE_BG_MODEL == "fal-ai/imageutils/rembg" and pl.AI_REMOVE_BG_COST == 0.005
+    st = client.get("/api/status").get_json()["settings"]
+    assert st["AI_REMOVE_BG_MODEL"] == "fal-ai/imageutils/rembg" and st["AI_REMOVE_BG_COST"] == 0.005
 
 
 @needs_ffmpeg

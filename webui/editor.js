@@ -343,6 +343,8 @@ class Editor {
     if (m.kind === "rig") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.rigDialog(m, close));
     if (m.kind === "template") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.templateDialog(m, close));
     if (m.kind === "gen") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.genDialog(m, close));
+    if (m.kind === "rembg") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.rembgDialog(m, close));
+    if (m.kind === "brush") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.brushDialog(m, close));
     let body;
     if (m.kind === "revisions") {
       const list = m.list;
@@ -765,6 +767,213 @@ class Editor {
     }
   }
 
+  // Remove background (TASK-046): fal.ai's matting model cuts the clip's picture out; the cut-out joins the edit
+  // as a new picture and the clip shows it. The estimate comes first, like every generation.
+  openRemoveBg(c) {
+    const a = this.asset(c);
+    if (!a || a.kind !== "image") { this.ctx.toast("Only a picture can have its background removed", true); return; }
+    this.modal = { kind: "rembg", phase: "form", clip: c.id, source: c.asset, name: a.name || "picture", estimate: null, error: null, stage: null, job: null };
+    this.update(["modal"]);
+    this.estimateRemoveBg();
+  }
+
+  async estimateRemoveBg() {
+    const m = this.modal;
+    if (!m || m.kind !== "rembg") return;
+    try {
+      const est = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/estimate`, { action: "editor_remove_bg", source: m.source });
+      if (this.modal === m) m.estimate = est;
+    } catch (e) { if (this.modal === m) m.estimate = { error: e.message }; }
+    if (this.modal === m) this.update(["modal"]);
+  }
+
+  rembgDialog(m, close) {
+    const h = this.h, settings = (this.ctx.status && this.ctx.status.settings) || {}, a = this.doc.assets[m.source] || {};
+    const fact = (x, y) => h("div", { class: "ed-fact" }, h("span", { class: "muted" }, x), h("span", {}, y));
+    const est = m.estimate, cost = est && !est.error ? `$${(est.usd || 0).toFixed(2)}` : "…";
+    const heading = `Remove the background of ${m.name}`;
+    let body;
+    if (m.phase === "busy") {
+      body = [h("p", { class: "muted" }, m.stage ? `${m.stage}…` : "Removing the background…"),
+        h("p", { class: "muted small" }, "fal.ai usually answers in seconds; a slow upload can take a minute. Closing this keeps the job running; the cut-out still joins Project media.")];
+    } else {
+      body = [
+        h("p", { class: "muted small" }, "The picture is sent to fal.ai, which answers with the same picture cut out of its background as a transparent PNG. The original stays in Project media; the clip shows the cut-out."),
+        h("div", { class: "ed-facts ed-gen-facts" },
+          fact("Provider", `fal.ai · ${settings.AI_REMOVE_BG_MODEL || "the model set in Settings"}`),
+          fact("Source", `${m.name} · ${a.width || "?"}×${a.height || "?"}`),
+          fact("Expected output", "1 transparent PNG · the same size"),
+          h("div", { class: "ed-fact" }, h("span", { class: "muted" }, "Estimated cost"), h("strong", { class: "ed-cost" }, cost),
+            h("span", { class: "muted small" }, est && !est.error && est.spent != null ? `Spent in this project: $${est.spent.toFixed(2)}` : ""))),
+        est && est.error ? h("p", { class: "ed-state bad" }, `The estimate could not load (${est.error}).`) : null,
+        this.setupNote("generate"),
+        m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
+        h("button", { class: "primary", disabled: !est || !!est.error || this.setupProblems("generate").length > 0, onclick: () => this.runRemoveBg() }, `Confirm ${cost} and remove the background`),
+      ];
+    }
+    return h("div", { class: "ed-dialog", role: "dialog", "aria-label": heading },
+      h("div", { class: "row between" }, h("h2", {}, heading), h("button", { class: "small", onclick: close }, "Close")),
+      ...body);
+  }
+
+  async runRemoveBg() {
+    const m = this.modal;
+    if (!m || m.kind !== "rembg") return;
+    if (this.dirty && !(await this.save("leave"))) { m.error = "The edit could not be saved, so nothing was sent."; this.update(["modal"]); return; }
+    m.phase = "busy"; m.error = null; m.stage = null;
+    this.busy = "Removing the background…";
+    this.update(["modal", "bar"]);
+    try {
+      const job = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`, { action: "editor_remove_bg", source: m.source, clip: m.clip });
+      m.job = job;
+      for (;;) {
+        await new Promise(r => setTimeout(r, 1000));
+        const j = await this.ctx.api("GET", `/api/jobs/${job.id}?since=0`);
+        if (j.stage && j.stage.name) m.stage = j.stage.name;
+        if (j.status === "done" || j.status === "failed") {
+          const p = await this.ctx.api("GET", this.base);   // the cut-out joined the document as a new revision
+          const cut = Object.keys(p.doc.assets).find(id => { const x = p.doc.assets[id].prov && p.doc.assets[id].prov.cutout; return !!(x && x.job === job.id); });
+          if (this.dirty) {   // edits made meanwhile go out with the next save, from the new revision, with the cut-out shown
+            this.doc.assets = { ...p.doc.assets, ...this.doc.assets };
+            const c = this.doc.clips.find(c => c.id === m.clip);
+            if (c && cut && c.asset === m.source) { c.asset = cut; delete c.saved; }
+            this.doc.rev = p.doc.rev; this.rev = p.doc.rev; this.urls = p.urls || this.urls; this.payload = p;
+          } else this.setPayload(p, true);
+          if (j.status === "failed") { m.phase = "form"; m.error = `The background could not be removed: ${j.error || "see the Log tab"}`; }
+          else if (!cut) { m.phase = "form"; m.error = "The job finished, but no cut-out was found in the edit."; }
+          else { this.modal = null; this.sel = m.clip; this.ctx.toast(`${this.doc.assets[cut].name} added; the clip shows it`); }
+          break;
+        }
+        if (this.modal === m) this.update(["modal"]);
+      }
+    } catch (e) {
+      m.phase = "form"; m.error = e.message;
+    } finally {
+      this.busy = null;
+      this.update();
+    }
+  }
+
+  // Touch up (TASK-046): the clip's picture on a canvas with an eraser and a brush; Save adds the drawing as a new
+  // picture in the clip's place. The canvas lives in the modal's state, so re-rendering the dialog keeps the strokes.
+  openTouchUp(c) {
+    const a = this.asset(c);
+    if (!a || a.kind !== "image") { this.ctx.toast("Only a picture can be touched up", true); return; }
+    this.modal = { kind: "brush", clip: c.id, source: c.asset, name: a.name || "picture", tool: "erase", size: 24, color: "#1f2937",
+      canvas: null, ctx2: null, img: null, loaded: false, history: [], stroke: null, busy: false, error: null, width: a.width, height: a.height };
+    this.update(["modal"]);
+  }
+
+  brushCanvas(m) {
+    if (m.canvas) return m.canvas;
+    const h = this.h, url = (this.urls[m.source] || {}).file;
+    const canvas = h("canvas", { class: "ed-brush-canvas", width: m.width, height: m.height });
+    m.canvas = canvas;
+    m.ctx2 = canvas.getContext ? canvas.getContext("2d") : null;
+    const img = new Image();
+    m.img = img;
+    img.onload = () => {
+      if (m.ctx2) { m.ctx2.clearRect(0, 0, m.width, m.height); m.ctx2.drawImage(img, 0, 0, m.width, m.height); }
+      m.loaded = true;
+      if (this.modal === m) this.update(["modal"]);
+    };
+    img.onerror = () => { m.error = "The picture could not be loaded"; if (this.modal === m) this.update(["modal"]); };
+    if (url) img.src = url;
+    const at = e => {
+      const r = canvas.getBoundingClientRect();
+      return [(e.clientX - r.left) * m.width / (r.width || m.width), (e.clientY - r.top) * m.height / (r.height || m.height)];
+    };
+    canvas.addEventListener("pointerdown", e => {
+      if (!m.loaded || m.busy || !m.ctx2) return;
+      e.preventDefault();
+      if (canvas.setPointerCapture) canvas.setPointerCapture(e.pointerId);
+      m.history.push(m.ctx2.getImageData(0, 0, m.width, m.height));
+      if (m.history.length > 20) m.history.shift();
+      const [x, y] = at(e);
+      m.stroke = { x, y };
+      this.brushLine(m, x, y, x, y);
+      this.update(["modal"]);
+    });
+    canvas.addEventListener("pointermove", e => {
+      if (!m.stroke) return;
+      const [x, y] = at(e);
+      this.brushLine(m, m.stroke.x, m.stroke.y, x, y);
+      m.stroke = { x, y };
+    });
+    const end = () => { m.stroke = null; };
+    canvas.addEventListener("pointerup", end);
+    canvas.addEventListener("pointercancel", end);
+    canvas.addEventListener("pointerleave", end);
+    return canvas;
+  }
+
+  brushLine(m, x0, y0, x1, y1) {
+    const c = m.ctx2;
+    if (!c) return;
+    c.save();
+    c.globalCompositeOperation = m.tool === "erase" ? "destination-out" : "source-over";
+    c.strokeStyle = m.color; c.lineWidth = m.size; c.lineCap = "round"; c.lineJoin = "round";
+    c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
+    c.restore();
+  }
+
+  brushUndo() {
+    const m = this.modal;
+    if (!m || m.kind !== "brush" || !m.history.length || !m.ctx2) return;
+    m.ctx2.putImageData(m.history.pop(), 0, 0);
+    this.update(["modal"]);
+  }
+
+  brushDialog(m, close) {
+    const h = this.h, canvas = this.brushCanvas(m);
+    const seg = (options, value, onpick) => h("div", { class: "seg" }, options.map(([v, label]) =>
+      h("button", { type: "button", class: value === v ? "active" : "", "aria-pressed": String(value === v), onclick: () => onpick(v) }, label)));
+    return h("div", { class: "ed-dialog ed-dialog-wide", role: "dialog", "aria-label": `Touch up ${m.name}` },
+      h("div", { class: "row between" }, h("h2", {}, `Touch up ${m.name}`), h("button", { class: "small", onclick: close, disabled: m.busy }, "Close")),
+      h("p", { class: "muted small" }, "Erase what should be transparent, or paint over a spot. Saving adds the result as a new picture that the clip shows; the original stays in Project media."),
+      h("div", { class: "ed-brush-tools" },
+        seg([["erase", "Erase"], ["paint", "Paint"]], m.tool, v => { m.tool = v; this.update(["modal"]); }),
+        h("label", { class: "row" }, h("span", { class: "muted small" }, "Size"),
+          h("input", { type: "range", min: 2, max: 120, value: m.size, oninput: e => { m.size = Number(e.target.value); } }),
+          h("span", { class: "muted small ed-brush-size" }, `${m.size} px`)),
+        m.tool === "paint" ? h("label", { class: "row" }, h("span", { class: "muted small" }, "Colour"),
+          h("input", { type: "color", value: m.color, oninput: e => { m.color = e.target.value; } })) : null,
+        h("button", { class: "small", disabled: !m.history.length || m.busy, onclick: () => this.brushUndo() }, "Undo")),
+      h("div", { class: "ed-brush-wrap" }, canvas),
+      m.loaded ? null : h("p", { class: "muted small" }, "Loading the picture…"),
+      m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
+      h("div", { class: "ed-actions-end" },
+        h("button", { onclick: close, disabled: m.busy }, "Cancel"),
+        h("button", { class: "primary", disabled: m.busy || !m.loaded || !m.history.length, onclick: () => this.saveTouchUp() }, m.busy ? "Saving…" : "Save as new picture")));
+  }
+
+  async saveTouchUp() {
+    const m = this.modal;
+    if (!m || m.kind !== "brush" || !m.canvas || m.busy) return;
+    if (this.dirty && !(await this.save("leave"))) { m.error = "The edit could not be saved, so the drawing was not sent."; this.update(["modal"]); return; }
+    m.busy = true; m.error = null;
+    this.update(["modal"]);
+    try {
+      const blob = await new Promise((ok, no) => m.canvas.toBlob
+        ? m.canvas.toBlob(b => b ? ok(b) : no(new Error("The drawing could not be read from the canvas")), "image/png")
+        : no(new Error("This browser cannot save the drawing")));
+      const form = new FormData();
+      form.append("file", blob, "touchup.png");
+      form.append("source", m.source);
+      form.append("clip", m.clip);
+      form.append("name", `${m.name} · touched up`);
+      const p = await this.ctx.api("POST", `${this.base}/touchup`, form, true);
+      this.setPayload(p, true);
+      this.modal = null;
+      this.sel = m.clip;
+      this.ctx.toast(p.asset && this.doc.assets[p.asset] ? `${this.doc.assets[p.asset].name} added; the clip shows it` : "Touch-up added");
+      this.update();
+    } catch (e) {
+      m.busy = false; m.error = e.message;
+      this.update(["modal"]);
+    }
+  }
+
   // The ticked takes become clips at the playhead, one after another
   insertTakes() {
     const m = this.modal;
@@ -908,7 +1117,7 @@ class Editor {
           h("input", { id: "ed-save-name", value: m.name, oninput: e => { m.name = e.target.value; }, onkeydown: e => { if (e.key === "Enter") this.saveCharacter(); } }),
           h("p", { class: "muted small" }, "Saved with its source, licence and credit. Each project keeps its own copy, so edits reopen even if the library entry is removed."),
           a && a.kind === "rig" ? h("p", { class: "muted small" }, `Its ${a.parts.length} part${a.parts.length === 1 ? "" : "s"}, their pivots and parents, and its ${Object.keys(a.poses || {}).length} saved pose${Object.keys(a.poses || {}).length === 1 ? "" : "s"} go with it.`) : null,
-          a && !a.alpha ? h("p", { class: "small ed-note" }, "This picture has no transparency, so it keeps its background. Background removal is later work.") : null)),
+          a && !a.alpha ? h("p", { class: "small ed-note" }, "This picture has no transparency, so it keeps its background. Cancel and press Remove background… in the Inspector first if it should be cut out.") : null)),
       m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
       h("div", { class: "ed-actions-end" },
         h("button", { onclick: close, disabled: m.busy }, "Cancel"),
@@ -1624,7 +1833,11 @@ class Editor {
         : h("button", { onclick: () => this.openSaveCharacter(c) }, "Save to library")) : null,
       c.track === "char" || c.track === "bg" ? (a && a.kind === "image"
         ? h("button", { class: "ed-ai", onclick: () => this.openGenerate(c.asset) }, "Animate with AI")
-        : h("button", { class: "ed-ai", disabled: true, title: "Only a picture can be animated" }, "Animate with AI")) : null));
+        : h("button", { class: "ed-ai", disabled: true, title: "Only a picture can be animated" }, "Animate with AI")) : null,
+      (c.track === "char" || c.track === "bg") && a && a.kind === "image" ? [
+        a.alpha ? h("button", { disabled: true, title: "This picture is already transparent" }, "Remove background…")
+          : h("button", { class: "ed-ai", onclick: () => this.openRemoveBg(c) }, "Remove background…"),
+        h("button", { onclick: () => this.openTouchUp(c) }, "Touch up…")] : null));
     return out;
   }
 

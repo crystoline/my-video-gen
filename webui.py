@@ -175,9 +175,9 @@ STAGES = {
     "chapters": ("Chapters", "video"), "translate": ("Translations", "video"), "dub": ("Dubbed version", "video"),
     "upload": ("Upload", "video"), "short": ("Short", "short"), "upload_short": ("Short upload", "short"),
     "build": ("Build", "video"), "editor_export": ("Export", "editor"), "editor_generate": ("Generate", "editor"),
-    "editor_publish": ("Publish", "editor"),
+    "editor_publish": ("Publish", "editor"), "editor_remove_bg": ("Background removal", "editor"),
 }
-EDITOR_ACTIONS = {"editor_export", "editor_generate", "editor_publish"}   # jobs of the Editor: they need its document, not a script
+EDITOR_ACTIONS = {"editor_export", "editor_generate", "editor_publish", "editor_remove_bg"}   # jobs of the Editor: they need its document, not a script
 SCENE_VISUAL_ACTIONS = {"find_visual", "pick_visual", "generate_visual", "use_chart", "write_prompt", "animate_visual"}
 # A job that succeeds also settles earlier failures of these actions (a render fetches missing visuals and needs
 # the voiceover done, so it also completes a build; a build does all three)
@@ -1290,7 +1290,7 @@ NEEDS = {
     "direction": ("claude",), "prepare": ("claude",),
     "chapters": ("claude",), "translate": ("claude",), "dub": ("claude",), "write_prompt": ("claude",),
     "upload": ("youtube",), "upload_short": ("youtube",), "editor_export": ("ffmpeg",), "editor_generate": ("fal",),
-    "editor_publish": ("youtube",),
+    "editor_publish": ("youtube",), "editor_remove_bg": ("fal",),
 }
 
 
@@ -1518,7 +1518,7 @@ def estimate_summary(items: list[dict]) -> dict:
 # Request fields kept with a job, so "Try again" can repeat the request exactly
 RETRY_FIELDS = ("action", "scene", "minutes", "language", "kind", "prompt", "count", "candidate", "query", "shot",
                 "seconds", "privacy", "publish_at", "synthetic", "source", "layout", "range", "captions", "style", "takes",
-                "export", "title", "description", "confirm", "channel")
+                "export", "title", "description", "confirm", "channel", "clip")
 
 
 def publish_time(value) -> str | None:
@@ -1657,7 +1657,9 @@ def api_estimate(slug):
     data = body()
     action = str(data.get("action") or "")
     if action in EDITOR_ACTIONS:   # exporting spends nothing; generating spends fal.ai's price per take
-        items = editor_generate_costs(data) if action == "editor_generate" else []
+        items = (editor_generate_costs(data) if action == "editor_generate"
+                 else [_cost("fal.ai", "remove the background of 1 picture", pl.AI_REMOVE_BG_COST)] if action == "editor_remove_bg"
+                 else [])
         return jsonify(dict(estimate_summary(items), spent=spend(pl.load_costs(p))["usd"]))
     script = need_script(p)
     if action in ("revoice", "find_visual", "generate_visual", "animate_visual"):
@@ -2049,6 +2051,27 @@ def api_editor_media(slug):
     return jsonify(dict(editor_payload(slug, p, doc), asset=aid))
 
 
+@app.post("/api/projects/<slug>/editor/touchup")
+def api_editor_touchup(slug):
+    """A picture touched up with the editor's brush: the PNG drawn in the browser (file), the picture it came from
+    (source) and the clip that shows it (clip) become a new picture in the clip's place."""
+    p = project_dir(slug)
+    require_idle(slug)
+    f = request.files.get("file")
+    if not f or not f.filename:
+        raise ValueError("The drawing did not arrive")
+    upload_dir = p / "uploads"
+    upload_dir.mkdir(exist_ok=True)
+    tmp = upload_dir / f"touchup_{int(time.time() * 1000)}.png"
+    f.save(tmp)
+    try:
+        aid, doc = pl.add_touchup(p, tmp, request.form.get("source") or "", request.form.get("clip") or None,
+                                  request.form.get("name"))
+    finally:
+        tmp.unlink(missing_ok=True)
+    return jsonify(dict(editor_payload(slug, p, doc), asset=aid))
+
+
 @app.post("/api/projects/<slug>/editor/rig")
 def api_editor_rig(slug):
     """A character rig assembled from pictures of the edit (the bin's Assemble character)."""
@@ -2099,6 +2122,8 @@ def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
         return start_editor_generate(p, slug, doc, data, retry)
     if action == "editor_publish":
         return start_editor_publish(p, slug, data, retry)
+    if action == "editor_remove_bg":
+        return start_editor_remove_bg(p, slug, doc, data, retry)
     layout = str(data.get("layout") or doc["canvas"])
     if layout not in pl.CANVASES:
         raise ValueError("Choose the 9:16 or the 16:9 layout")
@@ -2172,6 +2197,26 @@ def job_editor_generate(slug: str, kind: str, style: str, prompt: str, takes: in
                                job_id=job.id if job else None,
                                progress=lambda n, of: set_stage(f"Generating take {n}", n, of))
     pl.log(f"Generated {_count(len(added), 'take')}; tick the ones to insert in the Generate dialog")
+
+
+def start_editor_remove_bg(p: Path, slug: str, doc: dict, data: dict, retry: dict) -> Job:
+    """Queue a background removal: a picture of the edit (`source`), and the clip that shows it (`clip`), which
+    will show the cut-out instead. The estimate was shown in the dialog; the job records the spend."""
+    source = str(data.get("source") or "")
+    picture = doc["assets"].get(source)
+    if not picture or picture["kind"] != "image":
+        raise ValueError("Choose a picture of the edit")
+    clip = str(data.get("clip") or "") or None
+    if clip and not any(c["id"] == clip and c.get("asset") == source for c in doc["clips"]):
+        raise ValueError("That clip does not show the picture")
+    return enqueue(slug, "editor_remove_bg", f"Remove the background of {picture.get('name') or 'a picture'}",
+                   job_editor_remove_bg, retry=retry, slug=slug, source=source, clip=clip)
+
+
+def job_editor_remove_bg(slug: str, source: str, clip: str | None) -> None:
+    job = getattr(_current, "job", None)
+    pl.editor_remove_bg(pl.PROJECTS_DIR / slug, source, clip, job_id=job.id if job else None,
+                        progress=lambda name, n, of: set_stage(name, n, of))
 
 
 def start_editor_publish(p: Path, slug: str, data: dict, retry: dict) -> Job:
@@ -2490,6 +2535,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "VISUAL_PROVIDERS": "providers", "ALLOW_SHARE_ALIKE": "bool", "AUTO_PICK": "choice",
     "AI_VISUALS": "choice", "AI_IMAGE_MODEL": "text", "AI_VIDEO_MODEL": "text", "AI_IMAGE_COST": "float",
     "AI_VIDEO_COST": "float", "AI_ANIMATE_MODEL": "text", "AI_ANIMATE_COST": "float", "CLAUDE_IMAGE_PROMPTS": "bool",
+    "AI_REMOVE_BG_MODEL": "text", "AI_REMOVE_BG_COST": "float",
     "CLAUDE_DIRECTION": "bool", "AUTO_AI_IMAGES": "float", "AUTO_AI_CLIPS": "float", "AUTO_APPLY_FIXES": "bool",
     "ELEVENLABS_COST_PER_1K": "float", "EDITOR_REVISIONS": "float", "EDITOR_PROXY_HEIGHT": "float",
     "EDITOR_CHUNK_SECONDS": "float", "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text",
@@ -2527,6 +2573,7 @@ def current_settings() -> dict:
             "AI_IMAGE_MODEL": pl.AI_IMAGE_MODEL, "AI_VIDEO_MODEL": pl.AI_VIDEO_MODEL,
             "AI_IMAGE_COST": pl.AI_IMAGE_COST, "AI_VIDEO_COST": pl.AI_VIDEO_COST,
             "AI_ANIMATE_MODEL": pl.AI_ANIMATE_MODEL, "AI_ANIMATE_COST": pl.AI_ANIMATE_COST,
+            "AI_REMOVE_BG_MODEL": pl.AI_REMOVE_BG_MODEL, "AI_REMOVE_BG_COST": pl.AI_REMOVE_BG_COST,
             "CLAUDE_IMAGE_PROMPTS": pl.CLAUDE_IMAGE_PROMPTS, "CLAUDE_DIRECTION": pl.CLAUDE_DIRECTION,
             "AUTO_AI_IMAGES": pl.AUTO_AI_IMAGES, "AUTO_AI_CLIPS": pl.AUTO_AI_CLIPS, "AUTO_APPLY_FIXES": pl.AUTO_APPLY_FIXES,
             "ELEVENLABS_COST_PER_1K": pl.ELEVENLABS_COST_PER_1K,

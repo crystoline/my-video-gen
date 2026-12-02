@@ -195,9 +195,17 @@ const api = async (method, url, body, isForm) => {
     server.doc = { ...server.doc, rev: server.rev, assets: { ...server.doc.assets, rig1: rig } };
     return { ...payloadFor(server.doc), asset: "rig1" };
   }
+  if (method === "POST" && path === "/touchup") {   // the brush's PNG: a new picture in the clip's place
+    server.rev += 1; server.touch = body;
+    const assets = { ...server.doc.assets, touch1: { kind: "image", file: "editor/media/touch1.png", name: "Rover drawing.png · touched up", width: 800, height: 600, alpha: true,
+      meta: "Touched up · with the brush", prov: { text: "Your drawing · original · touched up", touched: "rover" } } };
+    server.doc = { ...server.doc, rev: server.rev, assets, clips: server.doc.clips.map(c => c.id === "c1" ? { ...c, asset: "touch1" } : c) };
+    return { ...payloadFor(server.doc), asset: "touch1" };
+  }
   if (method === "POST" && path === "/media") { server.rev += 1; server.doc = { ...server.doc, rev: server.rev, assets: { ...server.doc.assets, new1: { kind: "image", file: "editor/media/new1.png", name: "new.png", width: 10, height: 10, alpha: false } } }; return { ...payloadFor(server.doc), asset: "new1" }; }
   if (method === "POST" && url === "/api/projects/x/estimate") {
     (server.estimates ||= []).push(body);
+    if (body.action === "editor_remove_bg") return { items: [{ service: "fal.ai", what: "remove the background of 1 picture", usd: 0.01 }], usd: 0.01, text: "x", spent: 0.42 };
     return { items: [{ service: "fal.ai", what: `${body.takes} AI images`, usd: 0.05 * body.takes }], usd: 0.05 * body.takes, text: "x", spent: 0.42 };
   }
   if (method === "POST" && url === "/api/projects/x/jobs") {
@@ -220,6 +228,13 @@ const api = async (method, url, body, isForm) => {
             prov: { text: "AI-animated · fal.ai · from Rover drawing.png", ai: { job: server.job.id, from: body.source } } };
       }
       server.doc = { ...server.doc, rev: server.rev, assets };
+    }
+    if (body.action === "editor_remove_bg") {   // the cut-out joins the document and the clip shows it
+      server.rev += 1;
+      const id = `${server.job.id}-cut`, src = server.doc.assets[body.source];
+      const assets = { ...server.doc.assets, [id]: { kind: "image", file: `editor/media/${id}.png`, name: `${src.name} · cut out`, width: src.width, height: src.height, alpha: true,
+        meta: "Transparent PNG · background removed", prov: { text: `Background removed · fal.ai · from ${src.name}`, cutout: { job: server.job.id, from: body.source, model: "fal-ai/birefnet" } } } };
+      server.doc = { ...server.doc, rev: server.rev, assets, clips: server.doc.clips.map(c => c.id === body.clip && c.asset === body.source ? { ...c, asset: id } : c) };
     }
     return server.job;
   }
@@ -581,6 +596,11 @@ test("the dialogs say what a job still needs set up and hold their button", asyn
   assert.ok(modal().textContent.includes("FAL_KEY"), "the Generate dialog carries the setup problem");
   assert.ok(button("Confirm").hasAttribute("disabled"), "and holds its button");
   ed.modal = null; ed.update(["modal"]);
+  ed.openRemoveBg(ed.doc.clips.find(c => c.id === "b1"));
+  await settle();
+  assert.ok(modal().textContent.includes("FAL_KEY"), "the Remove background dialog carries it too");
+  assert.ok(button("Confirm").hasAttribute("disabled"));
+  ed.modal = null; ed.update(["modal"]);
   ed.openExport();
   assert.ok(!modal().textContent.includes("FAL_KEY"), "exporting needs nothing more");
   assert.ok(!button("Render revision").hasAttribute("disabled"));
@@ -684,4 +704,85 @@ test("a template: offered on the Start screen, a new edit started from it, and t
   assert.ok(bin.textContent.includes("Start over…"), "the hint on a template");
   ed.unmount();
   library.items = library.items.filter(it => it.kind !== "template");
+});
+
+test("remove background and touch up: the Inspector's buttons, the estimate, the cut-out shown by the clip, the brush and its upload", async () => {
+  server.rev = 0; server.doc = null; server.calls = []; toasts.length = 0;
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  ed.startCanvas = "9:16";
+  await ed.openEditor();
+  const inspector = () => root.querySelector("#ed-inspector"), modal = () => root.querySelector("#ed-modal");
+  const button = (where, text) => where().querySelectorAll("button").find(b => b.textContent === text);
+  ed.sel = "c1"; ed.update(["inspector"]);
+  assert.ok(button(inspector, "Remove background…").hasAttribute("disabled"), "a transparent picture needs no cutting out");
+  assert.ok(button(inspector, "Touch up…") && !button(inspector, "Touch up…").hasAttribute("disabled"));
+  ed.sel = "b1"; ed.update(["inspector"]);
+  assert.ok(!button(inspector, "Remove background…").hasAttribute("disabled"), "an opaque picture can be cut out");
+  // The dialog: the estimate, the provider and model from Settings, the confirmation; then the clip shows the cut-out
+  ctx.status.settings = { AI_REMOVE_BG_MODEL: "fal-ai/birefnet" };
+  button(inspector, "Remove background…").click();
+  await settle();
+  assert.equal(ed.modal.kind, "rembg");
+  assert.deepEqual(server.estimates.at(-1), { action: "editor_remove_bg", source: "bg" });
+  assert.ok(modal().textContent.includes("Remove the background of Mars landscape") && modal().textContent.includes("fal.ai · fal-ai/birefnet"));
+  assert.ok(modal().textContent.includes("Confirm $0.01 and remove the background") && modal().textContent.includes("Spent in this project: $0.42"));
+  await ed.runRemoveBg();
+  assert.deepEqual(server.job.request, { action: "editor_remove_bg", source: "bg", clip: "b1" });
+  const cut = `${server.job.id}-cut`;
+  assert.equal(ed.modal, null, "done: the dialog closes");
+  assert.equal(ed.doc.clips.find(c => c.id === "b1").asset, cut, "the clip shows the cut-out");
+  assert.ok(ed.doc.assets[cut].alpha && ed.doc.assets.bg, "the cut-out is transparent; the original stays");
+  assert.equal(ed.sel, "b1");
+  assert.ok(toasts.at(-1).includes("Mars landscape · cut out added"));
+  assert.equal(ed.busy, null);
+  // A failed job keeps the dialog open with the reason
+  const origApi = ctx.api;
+  ctx.api = async (method, url, body, isForm) => { const r = await origApi(method, url, body, isForm); if (method === "POST" && url.endsWith("/jobs")) r.fail = true; return r; };
+  ed.openRemoveBg(ed.doc.clips.find(c => c.id === "b1"));
+  await settle();
+  await ed.runRemoveBg();
+  ctx.api = origApi;
+  assert.equal(ed.modal.phase, "form");
+  assert.ok(ed.modal.error.includes("could not be removed"));
+  ed.modal = null; ed.update(["modal"]);
+  delete ctx.status.settings;
+  // Touch up: the canvas keeps its strokes across renders, Undo takes one back, Save uploads the PNG and the clip shows the result
+  ed.sel = "c1"; ed.update(["inspector"]);
+  button(inspector, "Touch up…").click();
+  const b = ed.modal;
+  assert.equal(b.kind, "brush");
+  assert.ok(modal().textContent.includes("Touch up Rover drawing.png") && modal().textContent.includes("Loading the picture…"));
+  assert.ok(button(modal, "Save as new picture").hasAttribute("disabled"), "nothing to save until the picture is there and a stroke is made");
+  assert.equal(b.img.src, "/files/x/editor/media/rover.png?v=1");
+  b.img.onload();
+  assert.ok(b.loaded && b.canvas.drawn.some(c => c[0] === "drawImage"), "the picture is drawn onto the canvas");
+  assert.ok(!modal().textContent.includes("Loading the picture…"));
+  const canvas = b.canvas;
+  canvas.fire("pointerdown", { clientX: 100, clientY: 50, pointerId: 1 });
+  canvas.fire("pointermove", { clientX: 200, clientY: 60, pointerId: 1 });
+  canvas.fire("pointerup", { pointerId: 1 });
+  assert.equal(b.history.length, 1, "one stroke, one undo step");
+  assert.ok(canvas.drawn.filter(c => c[0] === "lineTo").length >= 2);
+  assert.strictEqual(modal().querySelector("canvas"), canvas, "re-rendering keeps the same canvas");
+  assert.ok(!button(modal, "Save as new picture").hasAttribute("disabled"));
+  button(modal, "Undo").click();
+  assert.equal(b.history.length, 0);
+  assert.ok(canvas.drawn.some(c => c[0] === "putImageData"));
+  assert.ok(button(modal, "Save as new picture").hasAttribute("disabled"), "nothing changed again");
+  b.tool = "paint"; ed.update(["modal"]);
+  assert.ok(modal().querySelectorAll("input").some(i => i.getAttribute("type") === "color"), "Paint offers a colour");
+  canvas.fire("pointerdown", { clientX: 10, clientY: 10, pointerId: 1 });
+  canvas.fire("pointerup", { pointerId: 1 });
+  canvas.toBlob = (cb, type) => cb(new Blob(["png"], { type }));
+  await ed.saveTouchUp();
+  const sent = server.touch;
+  assert.deepEqual(sent.parts.map(p => p[0]), ["file", "source", "clip", "name"]);
+  assert.deepEqual(sent.parts.slice(1).map(p => p[1]), ["rover", "c1", "Rover drawing.png · touched up"]);
+  assert.equal(sent.parts[0][2], "touchup.png");
+  assert.equal(ed.modal, null);
+  assert.equal(ed.doc.clips.find(c => c.id === "c1").asset, "touch1");
+  assert.ok(toasts.at(-1).includes("touched up added"));
+  await ed.unmount();
 });

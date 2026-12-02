@@ -62,6 +62,7 @@ def configure() -> None:
     global VOICE_TONE, PEXELS_API_KEY, PIXABAY_API_KEY, MUSIC_PATH, MUSIC_VOLUME, MUSIC_DUCKING, CROSSFADE, TRANSITION
     global UNSPLASH_ACCESS_KEY, SMITHSONIAN_API_KEY, VISUAL_PROVIDERS, ALLOW_SHARE_ALIKE, AUTO_PICK, VISION_MODEL
     global FAL_KEY, AI_VISUALS, AI_IMAGE_MODEL, AI_VIDEO_MODEL, AI_IMAGE_COST, AI_VIDEO_COST, AI_ANIMATE_MODEL, AI_ANIMATE_COST
+    global AI_REMOVE_BG_MODEL, AI_REMOVE_BG_COST
     global CLAUDE_IMAGE_PROMPTS, CLAUDE_DIRECTION, AUTO_AI_IMAGES, AUTO_AI_CLIPS, AUTO_APPLY_FIXES
     global SCENE_PAUSE, END_PAUSE, EDITOR_REVISIONS, EDITOR_PROXY_HEIGHT, EDITOR_CHUNK_SECONDS, LIBRARY_DIR
     global AI_STYLE_CARTOON, AI_STYLE_ANIME, AI_STYLE_REALISTIC
@@ -102,6 +103,9 @@ def configure() -> None:
     AI_IMAGE_COST = float(os.getenv("AI_IMAGE_COST") or 0.045)   # USD per image, shown before generating
     AI_VIDEO_COST = float(os.getenv("AI_VIDEO_COST") or 0.35)    # USD per 5-second clip
     AI_ANIMATE_COST = float(os.getenv("AI_ANIMATE_COST") or 0.35)   # USD per animated 5-second clip
+    # Background removal in the Editor (a matting model that takes image_url and answers image.url)
+    AI_REMOVE_BG_MODEL = (os.getenv("AI_REMOVE_BG_MODEL") or "fal-ai/birefnet").strip()
+    AI_REMOVE_BG_COST = float(os.getenv("AI_REMOVE_BG_COST") or 0.01)   # USD per picture
     # Claude writes each AI-generated scene's image prompt from the narration (about a cent per video); off = the
     # scene's visual search words are the prompt
     CLAUDE_IMAGE_PROMPTS = _flag("CLAUDE_IMAGE_PROMPTS", True)

@@ -47,6 +47,7 @@ The primary user is the same solo faceless-channel creator. The Editor adds the 
 | Make an animated short from scratch | Videos → **New animation** (addition), or any project → **Editor** → **Blank canvas** | Places a generated background, drops a drawing, keyframes it, aligns sound, exports |
 | Reuse a character across episodes | Inspector → **Save to library**; media bin → **Library** | Saves a drawing once; adds it from the library in the next project |
 | Generate a background or a motion take in a style | **Generate with AI** in the media bin, or **Animate with AI** on a selected layer | Confirms the estimate, ticks the takes to insert |
+| Cut a picture out of its background, or fix a spot on it | **Remove background…** or **Touch up…** on a selected picture | Confirms the estimate; or erases and paints, then saves |
 | A vertical cut for Reels or TikTok | **Export** → **9:16 vertical** | Checks the vertical layout, **Download MP4**, **Copy post text** (addition) |
 | Publish the approved cut | **Export** → **Publish to YouTube** | Confirms channel, render, title, description, visibility and disclosure |
 
@@ -72,7 +73,7 @@ The copy below is the design's. Measurements and colours come from the design fi
   - Title: **Title text**.
   - Visual (title, character, background): **Transform** with "*n* keyframes" and sliders **X** (−50 to 150 %), **Y** (−50 to 150 %), **Scale** (10 to 300 %), **Rotation** (−180 to 180°), **Opacity** (0 to 100 %); **Add keyframe at 00:02:00** (or "Move playhead onto clip"); **Clear keyframes**; **Motion presets**: **Slide in**, **Bounce**, **Fade**; **Effects**: **Tint**, **Drop shadow**. (Addition: **Transition in** for a Background clip that starts where the previous one ends.)
   - Audio: **Audio** with **Volume** (0 to 100 %), **Fade in** (0 to 60 frames), **Fade out** (0 to 60 frames).
-  - Below, for a character: **Save to library** / **Saved in library**; for a character or background: **Animate with AI**.
+  - Below, for a character: **Save to library** / **Saved in library**; for a character or background: **Animate with AI**; for a picture on either (milestone 3): **Remove background…** (disabled when it is already transparent) and **Touch up…**.
   - Character rig (milestone 3): **Parts** (the parts as buttons, back to front; **Width**, **Centre X**, **Centre Y**, **Pivot X**, **Pivot Y**; **Follows**; **Further back**, **Further front**) and **Poses** (**Rest (parts as placed)** or a saved pose; **New pose**; **Turn**, **Move X**, **Move Y** for the picked part; **Set <pose> at 00:02:00**; **Delete pose**; the clip's pose keys as chips). Each part also offers its mouth pictures (**Small**, **Open**, **Round**); **Speech** (**Mouth**: **Does not speak** or a part with shapes; **Follows**: **The narration playing** or a narration clip).
 - **Timeline** (bottom, at most 42 % of the height). Toolbar: **Split at playhead**, **Delete**, **Snap**, the hint "Drag a clip to move, its right edge to trim, the ruler to scrub", **Zoom**. Seven tracks with colour dots: **Titles**, **Characters**, **Background**, **Captions**, **Narration**, **Sound effects**, **Music**; audio tracks have an **M** mute button and dim when muted. Clips show their name (captions show their text), a waveform on audio tracks, keyframe diamonds and a right-edge trim handle; the ruler shows seconds; the playhead is a purple line with a handle. (Addition: Space plays and pauses, Delete deletes, S splits, Ctrl+Z and Ctrl+Shift+Z undo and redo.)
 
@@ -103,11 +104,11 @@ The copy below is the design's. Measurements and colours come from the design fi
 | P1 | Generate in a style from the editor | Cartoon, Anime, Realistic and Custom guide a still, a clip or an animated still from the existing provider; the estimate shows first; takes keep their settings and cost. | Planned: TASK-038 |
 | P1 | Publish a specific export | The publish screen names channel, export, title, description, visibility and disclosure, lists credits, defaults to private, and records the provider response so an ambiguous failure is reconciled before another attempt. Reels and TikTok get the vertical MP4 and post text. | Planned: TASK-040 |
 | P1 | Cost, setup and settings at the point of use | Estimates for generation; setup checks for fal.ai and YouTube before queuing; an Editor section in Settings. | Planned: TASK-041 |
-| P2 | Character and distribution tools | Layered rigs, poses, lip sync, editable templates, direct Reels posting where eligible. | Done: TASK-042 (rigs and poses), TASK-043 (lip sync), TASK-044 (templates). Later: TASK-045 and TASK-046 |
+| P2 | Character and distribution tools | Layered rigs, poses, lip sync, editable templates, direct Reels posting where eligible. | Done: TASK-042 (rigs and poses), TASK-043 (lip sync), TASK-044 (templates), TASK-046 (background removal and touch-ups). Later: TASK-045 |
 
 ## Functional requirements
 
-FR-E1 to FR-E48 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 captions, FR-23 upload), the Editor reuses the implementation behind it.
+FR-E1 to FR-E50 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 captions, FR-23 upload), the Editor reuses the implementation behind it.
 
 ### Timeline document
 
@@ -192,6 +193,11 @@ FR-E1 to FR-E48 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 c
 
 - **FR-E47** **Save as template…** saves the edit into the library as a template: its clips, canvas, style and muting, the media files its clips use (a rig's parts and mouth pictures, a narration's word timings), a name, a note and a thumbnail of the middle frame. The library lists templates with the other items; a template is removed like them, and the videos made from it keep their copies.
 - **FR-E48** A video starts from a template on the Start screen (**From a template**) or from the Videos page's **New animation** form (**Template**): the template's clips and media become the video's own copies on the template's canvas, with the template and its source video in each asset's provenance. An edit that already has clips is replaced only after a confirmation and is kept as a revision.
+
+### Background removal and touch-ups (milestone 3)
+
+- **FR-E49** **Remove background…** on a picture of the edit shows the provider and model (`AI_REMOVE_BG_MODEL`), the source, the expected output and the estimate (`AI_REMOVE_BG_COST`) before anything is sent, then has fal.ai cut the picture out of its background. The cut-out joins Project media as a new transparent picture that keeps the original's credit, licence and AI status and records the model and the job; the clip shows it instead; the original stays. The spend is recorded; a failed job says why.
+- **FR-E50** **Touch up…** opens the picture on a canvas with an eraser and a brush (size, colour), **Undo** and **Save as new picture**: the drawing joins Project media as a new picture in the clip's place, with the original's credit. Nothing leaves the machine.
 
 ## Non-functional requirements
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import array
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -25,7 +26,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from . import common, config
+from . import common, config, render, visuals, voice
 
 SCHEMA_VERSION = 1
 EDITOR_DIR = "editor"
@@ -586,3 +587,258 @@ def add_captions(project: Path, cues: list[tuple[float, float, str]], at: int = 
             doc["clips"].append({"id": new_id(), "track": "cap", "text": text, "start": at + round(start * config.FPS),
                                  "len": max(1, round((end - start) * config.FPS))})
         return save_document(project, doc, None)
+
+
+# ----------------------------------------------------------------------------
+# Import of prepared scenes: a snapshot of the scene workflow's visuals, narration, music, callouts and
+# captions on the seven tracks, timed as the next render would time them. Run on request only; the scene
+# workflow is never written to.
+# ----------------------------------------------------------------------------
+NARRATION_VOL = 80.0   # the design's default volume; the music is set relative to it
+
+
+def provenance_text(asset: dict) -> str:
+    """The one line the Inspector and the publish screen show for a scene visual."""
+    provider, source, chosen = asset.get("provider") or "", asset.get("source"), asset.get("chosen")
+    if source == "chart" or chosen == "chart":
+        return "Chart made from the narration"
+    if source == "ai" or chosen == "ai" or provider == "fal.ai":
+        return "AI-generated · fal.ai"
+    if chosen == "upload" or provider == "Your file":
+        return "Your file"
+    licence = asset.get("license") or visuals.PROVIDER_LICENSES.get(provider)
+    return " · ".join(x for x in (provider or "Stock footage", licence) if x)
+
+
+def import_preview(project: Path) -> dict:
+    """The Start screen's facts about the prepared scenes: how many shots, narration clips and captions."""
+    path = project / "script.json"
+    script = common.load_json(path) if path.exists() else None
+    if not script:
+        return {"scenes": 0, "shots": 0, "narration": 0, "captions": "None"}
+    scenes = script["scenes"]
+    manifest = common.load_manifest(project)[:len(scenes)]
+    shots = sum(len(visuals.scene_visuals(a)) for a in manifest if a and Path(a.get("path", "")).exists())
+    narration = sum(1 for i, s in enumerate(scenes)
+                    if voice.silent_seconds(s) is None and voice.audio_files(project, i)["mp3"].exists())
+    return {"scenes": len(scenes), "shots": shots, "narration": narration,
+            "captions": "Linked to narration" if narration else "None"}
+
+
+def _relative(project: Path, path: Path) -> str:
+    return Path(path).resolve().relative_to(Path(project).resolve()).as_posix()
+
+
+def _fade_out(clip: dict, frames: int) -> list[dict]:
+    """The clip's keyframes with its opacity falling to 0 over its last `frames` (the video's ending). An
+    imported clip has at most two keyframes, linear in scale, so the pose at any frame is a straight blend."""
+    end = clip["len"]
+    kfs = clip.get("kfs") or []
+    base = {k: float(clip.get(k, v)) for k, v in POSE.items()}
+
+    def pose(f: float) -> dict:
+        if len(kfs) < 2:
+            return {k: float(kfs[0].get(k, base[k])) for k in POSE} if kfs else dict(base)
+        a, b = kfs[0], kfs[-1]
+        t = (f - a["f"]) / (b["f"] - a["f"]) if b["f"] > a["f"] else 1
+        return {k: float(a.get(k, base[k])) + (float(b.get(k, base[k])) - float(a.get(k, base[k]))) * t for k in POSE}
+
+    start = max(0, end - frames)
+    out = [dict(pose(0), f=0)]
+    if start > 0:
+        out.append(dict(pose(start), f=start))
+    out.append(dict(pose(end), f=end, op=0.0))
+    return out
+
+
+def import_scenes(project: Path, canvas: str = "16:9") -> dict:
+    """A document made from the prepared scenes and saved as a new revision (an existing edit is kept as a
+    revision first): every scene's visuals as Background clips (shots split as the render splits them, a clip's
+    used part as its offset, a short clip repeated as the render loops it, a still with the render's slow zoom),
+    the scene's transition on its first clip, the narration (the speech, without its padding) on Narration,
+    the music as the cues run it on Music at a level matching the mix, callouts as Titles, captions linked to
+    their narration clip, and the ending as a fade of the last picture and the music."""
+    if canvas not in CANVASES:
+        raise ValueError(f"Unknown canvas {canvas!r}; use {' or '.join(CANVASES)}")
+    path = project / "script.json"
+    script = common.load_json(path) if path.exists() else None
+    if not script:
+        raise ValueError("This video has no script to import; write or paste one first")
+    scenes = script["scenes"]
+    n = len(scenes)
+    timeline = voice.current_timeline(project, script)
+    manifest = common.load_manifest(project)[:n]
+    fps = config.FPS
+    doc = new_document(canvas)
+    assets, clips = doc["assets"], doc["clips"]
+    starts, at = [], 0
+    for tl in timeline:
+        starts.append(at)
+        at += tl["frames"]
+    by_file: dict[str, str] = {}
+
+    def register(shot: dict, i: int, k: int) -> str | None:
+        src = Path(shot.get("path") or "")
+        if not src.is_file():
+            return None
+        rel = _relative(project, src)
+        if rel in by_file:
+            return by_file[rel]
+        aid = f"v{i:02d}" + (f"_{k + 1}" if k else "")
+        name = " ".join(str(shot.get("query") or f"Scene {i + 1}").split())[:80] + (f" · shot {k + 1}" if k else "")
+        about = shot.get("provider") or (visuals.SOURCE_ALIASES.get(shot.get("source"), shot.get("source")) or "")
+        record = {"kind": shot["kind"], "file": rel, "name": name, "alpha": False,
+                  "meta": f"Prepared shot · {about}" if about else "Prepared shot",
+                  "prov": {"provider": shot.get("provider") or "", "license": shot.get("license") or "",
+                           "credit": shot.get("credit") or "", "chosen": shot.get("chosen") or "",
+                           "text": provenance_text(shot)}}
+        if shot["kind"] == "image":
+            from PIL import Image
+            with Image.open(src) as img:
+                record["width"], record["height"] = img.size
+        else:
+            info = probe_media(src)
+            record.update(width=info["width"], height=info["height"], frames=max(1, int(info["duration"] * fps)))
+        assets[aid] = record
+        by_file[rel] = aid
+        return aid
+
+    xf = render.crossfade_frames()
+    notes = []
+    for i, (scene, tl) in enumerate(zip(scenes, timeline)):
+        asset = manifest[i] if i < len(manifest) and manifest[i] and Path(manifest[i].get("path", "")).exists() else None
+        shots = visuals.scene_shots(asset, tl["duration"], visuals.shot_setting(scene)) if asset else []
+        counts = visuals.split_frames(tl["frames"], shots) if shots else []
+        pos, first_clip = starts[i], None
+        for k, (shot, count) in enumerate(zip(shots, counts)):
+            aid = register(shot, i, k)
+            if aid is None:
+                notes.append(f"Scene {i + 1}, shot {k + 1}: its file is missing, so it was left out")
+                pos += count
+                continue
+            name = assets[aid]["name"]
+            if shot["kind"] == "video":
+                used = visuals.clip_range(shot) or (0.0, assets[aid]["frames"] / fps)
+                offset = min(int(used[0] * fps), assets[aid]["frames"] - 1)
+                avail = max(1, min(int((used[1] - used[0]) * fps), assets[aid]["frames"] - offset))
+                left, repeat = count, 0
+                while left > 0:   # a clip shorter than its slot plays again, as the render loops it
+                    length = min(avail, left)
+                    clip = {"id": f"s{i:02d}_{k + 1}" + (f"_{repeat + 1}" if repeat else ""), "track": "bg", "asset": aid,
+                            "name": name, "start": pos, "len": length, "in": offset}
+                    clips.append(clip)
+                    first_clip = first_clip or clip
+                    pos += length
+                    left -= length
+                    repeat += 1
+            else:
+                zoom_in = (i + k) % 2 == 0   # the render alternates its slow zoom in and out
+                clip = {"id": f"s{i:02d}_{k + 1}", "track": "bg", "asset": aid, "name": name, "start": pos, "len": count,
+                        "kfs": [{"f": 0, "scale": 100.0 if zoom_in else 120.0},
+                                {"f": count, "scale": 120.0 if zoom_in else 100.0}]}
+                clips.append(clip)
+                first_clip = first_clip or clip
+                pos += count
+        effect = render.transition_setting(scene) or config.TRANSITION
+        if i > 0 and first_clip is not None and xf > 0 and effect != "cut":
+            if effect not in EDITOR_TRANSITIONS:
+                notes.append(f"Scene {i + 1}: its {config.TRANSITIONS.get(effect, effect)} transition became a cross-fade "
+                             "(the editor has cross-fade, dips, wipes and slides)")
+                effect = "fade"
+            first_clip["transition"] = {"effect": effect, "frames": min(xf, first_clip["len"])}
+        # Narration: the speech itself (the padded .wav is for the scene render)
+        files = voice.audio_files(project, i)
+        if voice.silent_seconds(scene) is None and files["mp3"].exists():
+            frames = max(1, int(common.media_duration(files["mp3"]) * fps))
+            aid = f"n{i:02d}"
+            assets[aid] = {"kind": "audio", "file": _relative(project, files["mp3"]), "name": f"Narration · scene {i + 1}",
+                           "frames": frames, "align": _relative(project, files["json"]) if files["json"].exists() else None,
+                           "meta": f"Narration · {clock_text(frames)}",
+                           "prov": {"provider": "ElevenLabs", "text": "ElevenLabs narration · AI voice"}}
+            clips.append({"id": f"nar{i:02d}", "track": "nar", "asset": aid, "name": assets[aid]["name"], "start": starts[i],
+                          "len": min(frames, max(1, round(tl["speech"] * fps))), "vol": NARRATION_VOL})
+    # Music, as the cues run it, at the mix's level under the narration
+    track = render.project_music(project, save=False)
+    sections = render.music_sections(script, timeline, track) if n else []
+    ending = round(render.ending_fade() * fps)
+    voice_lufs = None
+    for i in range(n):
+        f = voice.audio_files(project, i)["mp3"]
+        if f.exists() and (lufs := render.integrated_loudness(f)) is not None:
+            voice_lufs = lufs
+            break
+    music_clips = 0
+    for s, section in enumerate(sections):
+        if not section["track"]:
+            continue
+        src = Path(section["track"])
+        if not src.is_file():
+            continue
+        key = f"music_{src.name}"
+        aid = by_file.get(key)
+        if aid is None:
+            dest = project / EDITOR_DIR / "media" / key
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if not dest.exists():
+                shutil.copy2(src, dest)
+            try:
+                frames = max(1, int(probe_media(dest)["duration"] * fps))
+            except (RuntimeError, ValueError, OSError) as e:
+                notes.append(f"The music {src.name} could not be read ({type(e).__name__}), so it was left out")
+                continue
+            aid = f"m{sum(1 for a in assets if a.startswith('m')):02d}"
+            assets[aid] = {"kind": "audio", "file": _relative(project, dest), "name": src.stem, "frames": frames,
+                           "meta": f"Music · {clock_text(frames)}",
+                           "prov": {"provider": "Your music library", "text": "Your music library"}}
+            by_file[key] = aid
+        lufs = render.integrated_loudness(src)
+        if voice_lufs is not None and lufs is not None:
+            narration_db = voice_lufs + 20 * math.log10(NARRATION_VOL / 100)
+            vol = 100 * 10 ** ((narration_db + 20 * math.log10(config.MUSIC_VOLUME) - lufs) / 20)
+            vol = float(min(100, max(1, round(vol))))
+        else:
+            vol = 35.0   # the design's default, when the levels cannot be measured
+        last_scene = sections[s + 1]["first"] - 1 if s + 1 < len(sections) else n - 1
+        pos = starts[section["first"]]
+        left, repeat = sum(timeline[k]["frames"] for k in range(section["first"], last_scene + 1)), 0
+        while left > 0:
+            piece = min(assets[aid]["frames"], left)
+            clip = {"id": f"mus{s + 1}" + (f"_{repeat + 1}" if repeat else ""), "track": "mus", "asset": aid,
+                    "name": assets[aid]["name"], "start": pos, "len": piece, "vol": vol}
+            if ending and pos + piece == at and left == piece:
+                clip["fade_out"] = min(MAX_FADE, ending)
+            clips.append(clip)
+            music_clips += 1
+            pos += piece
+            left -= piece
+            repeat += 1
+    if music_clips and config.MUSIC_DUCKING:
+        notes.append("The music is at the mix's level under the narration, but the editor's mix does not duck it "
+                     "while the narrator speaks")
+    # Callouts as titles, captions linked to their narration
+    for i, callout in enumerate(render.scene_callouts(project, script, timeline)):
+        if callout:
+            length = max(1, round((callout["end"] - callout["start"]) * fps))
+            clips.append({"id": f"call{i:02d}", "track": "title", "text": callout["text"], "name": "On-screen text",
+                          "start": starts[i] + round(callout["start"] * fps), "len": length, "y": 80.0, "scale": 60.0})
+    nar_ids = {c["start"]: c["id"] for c in clips if c["track"] == "nar"}
+    for k, (s, e, text) in enumerate(render.build_cues(project, script, timeline)):
+        start = round(s * fps)
+        scene_i = max((i for i in range(n) if starts[i] <= start), default=0)
+        clip = {"id": f"cap{k + 1}", "track": "cap", "text": text, "start": start, "len": max(1, round((e - s) * fps))}
+        if starts[scene_i] in nar_ids:
+            clip["link"] = nar_ids[starts[scene_i]]
+        clips.append(clip)
+    # The ending: the last picture fades to black with the music
+    if ending:
+        last_bg = next((c for c in reversed(clips) if c["track"] == "bg"), None)
+        if last_bg:
+            last_bg["kfs"] = _fade_out(last_bg, min(ending, last_bg["len"]))
+    for note in notes:
+        common.log(f"Import: {note}")
+    current = load_document(project)
+    if current:
+        keep_revision(project, current, "replace")
+    saved = save_document(project, doc, None, keep="import")
+    common.log(f"Imported {n} scenes into the editor: {len(clips)} clips on a {canvas} canvas (revision {saved['rev']})")
+    return saved

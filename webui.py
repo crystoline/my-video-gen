@@ -1921,7 +1921,21 @@ def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
                      "proxy": file_url(slug, proxy) if a["kind"] == "video" and proxy.exists() else None,
                      "waveform": f"/api/projects/{slug}/editor/waveform/{aid}" if a["kind"] == "audio" else None}
     return {"doc": doc, "urls": urls, "frames": pl.timeline_length(doc) if doc else 0,
-            "size": list(pl.canvas_size(doc)) if doc else None, "tracks": pl.TRACKS, "state": pl.editor_state(p)}
+            "size": list(pl.canvas_size(doc)) if doc else None, "tracks": pl.TRACKS, "state": pl.editor_state(p),
+            "preview": pl.import_preview(p)}
+
+
+@app.post("/api/projects/<slug>/editor/import")
+def api_editor_import(slug):
+    """The prepared scenes as a new document (the Start screen's "Use prepared scenes"). An existing edit is
+    replaced only when asked to ("replace"), and is kept as a revision first."""
+    p = project_dir(slug)
+    require_idle(slug)
+    data = body()
+    canvas = str(data.get("canvas") or "16:9")
+    if pl.load_document(p) and not data.get("replace"):
+        abort(409, "This video already has an edit")
+    return jsonify(editor_payload(slug, p, pl.import_scenes(p, canvas)))
 
 
 @app.get("/api/projects/<slug>/editor")

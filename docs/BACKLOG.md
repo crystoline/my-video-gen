@@ -33,8 +33,8 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-027 | Prepare the whole video with Claude, up to the review | Build a preview after script approval | P0 | 8 | DONE |
 | TASK-028 | Editor document, revisions and scriptless projects | Editor: a versioned timeline document | P0 | 5 | DONE |
 | TASK-029 | Compositor spike and chunked export | Editor: export matches preview | P0 | 8 | DONE |
-| TASK-030 | The sound mix | Editor: export matches preview | P0 | 3 | TODO |
-| TASK-031 | Import prepared scenes | Editor: import prepared scenes | P0 | 5 | TODO |
+| TASK-030 | The sound mix | Editor: export matches preview | P0 | 3 | DONE |
+| TASK-031 | Import prepared scenes | Editor: import prepared scenes | P0 | 5 | DONE |
 | TASK-032 | The Editor interface | Editor: edit on a timeline | P0 | 8 | TODO |
 | TASK-033 | The browser preview | Editor: export matches preview | P0 | 5 | TODO |
 | TASK-034 | Transform, keyframes, presets and effects | Editor: animate layers | P0 | 3 | TODO |
@@ -397,3 +397,20 @@ The Editor's render approach ([EDITOR_PLAN.md](EDITOR_PLAN.md), D2) proved befor
 Measured (2026-12-02, 20-core machine, idle): the 30 s three-layer timeline (a 1080p clip with a Ken Burns zoom, a drawn character sliding in with a drop shadow, a fading title, a caption every 2 s) exports 900 frames at 1080p in 43.7 s as 9:16 and 46.8 s as 16:9 with 4 chunk workers (about 20 fps; 9 to 13 fps on one thread), peak memory 271 MB. The exit criterion was under 2 minutes, so D2 stands and its FFmpeg-only fallback is not needed. The same run made while the full test suite was running took 52 minutes (load average above 60), so the number holds only for an otherwise idle machine; the first drawing path (affine warp for every layer and float32 blending in numpy) was 3 to 4 fps on one thread and was replaced.
 
 Verification: VERIFIED by `tests/test_compose.py` (16 tests: the vectors in Python and in Node, a character landing where the layout says, opacity over a background, rotation about the centre, the shadow below a layer, the tint, the title, the caption box and its wrapping, a linked caption ending with its narration, every transition effect, chunk keys changing only with what a chunk shows and the plain-chunk detection, a frame source against FFmpeg's own frame extraction, and a chunked export of a 15 s timeline that re-renders one chunk after a change, in both layouts). Not yet verified: how the export looks next to the browser preview (TASK-033) and a rotated phone clip's picture size (the rotation tag is read, the swap untested).
+
+## TASK-030: The sound mix
+
+- [x] `compose.mix_audio`: every audio clip of the range cut from its source at its offset, at its volume (0 to 100, linear), faded in and out, delayed to its frame; the clips summed; the whole brought to the pipeline's −14 LUFS with one gain, so the levels the creator set stay as they are (the pipeline's single-pass `loudnorm` would even them out), and limited at −1 dBTP; muted tracks left out; a timeline without sound gets silence, so every export has an audio stream. The picture is copied, not re-encoded.
+- [x] `compose.export_video`: the picture from `render_picture`, the mix, and `thumbnail.jpg` from a third of the way in, in an export folder. The waveform endpoint was already part of TASK-028.
+
+Verification: VERIFIED by two tests in `tests/test_compose.py` that measure the export's loudness section by section: the mix near −14 LUFS, silence between clips, a clip at volume 10 twenty dB under one at 100, a fade in, a muted track gone, a range export cut at its edges, and a silent timeline exporting with an audio stream and a thumbnail. Ducking under the narration is not part of the editor's mix (the PRD says so).
+
+## TASK-031: Import prepared scenes
+
+- [x] `editor.import_scenes(project, canvas)`: a document from the scene workflow, timed with `voice.current_timeline` as the next render would be: each scene's visuals as Background clips (shots split by `split_frames`, a clip's used part as its offset, a short clip repeated as the render loops it, a still with the render's slow zoom in or out alternating), the scene's transition on its first clip (`CROSSFADE` frames; effects the editor lacks become a cross-fade with a log line), the narration's speech file on Narration at the design's volume 80, the music as `music_sections` runs it, copied into `editor/media/`, repeated to fill its sections, at a volume under the narration that matches the mix (from the measured loudness of both; 35 when unmeasurable), callouts as Titles at the lower third, captions from the word timings linked to their narration clip, and the ending as a fade of the last picture and of the music. A scene without a visual leaves a gap. The existing edit is kept as a revision ("replace"); the import is kept as one ("import").
+- [x] `editor.import_preview` for the Start screen's facts (scenes, shots, narration clips, captions) and `provenance_text` for the line shown per visual.
+- [x] `POST /api/projects/<slug>/editor/import` (canvas; replace only when asked; refused during a job); the editor payload carries `preview`.
+
+Assumption: the music's level is set once at import from measured loudness; ducking is not applied (logged). A video that was never narrated imports with estimated scene lengths and no narration or captions.
+
+Verification: VERIFIED by `tests/test_editor_import.py` (3 tests on a project with fake narration and visuals: starts and lengths against the timeline, alternating zooms, transitions, narration clips and their alignment files, captions linked by scene, the ending's fade with the zoom continuing underneath; a trimmed clip repeated to fill its scene, a silent scene's gap, a callout title, a music cue stopping the music and the track copied in at a level under the narration; the API round trip with revisions kept). The browser Start screen is TASK-032.

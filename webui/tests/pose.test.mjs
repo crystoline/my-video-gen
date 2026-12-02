@@ -1,0 +1,33 @@
+// The pose maths in webui/pose.js against tests/vectors/pose.json, the same cases videogen/compose.py answers.
+// Run with: node --test webui/tests/pose.test.mjs
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { poseAt, layout, presetKeyframes } from "../pose.js";
+
+const vectors = JSON.parse(fs.readFileSync(new URL("../../tests/vectors/pose.json", import.meta.url), "utf8"));
+
+function close(got, want, where) {
+  if (typeof want === "number") {
+    assert.ok(typeof got === "number" && Math.abs(got - want) <= 1e-6, `${where}: got ${got}, want ${want}`);
+  } else if (Array.isArray(want)) {
+    assert.equal(got.length, want.length, `${where}: ${got.length} items, want ${want.length}`);
+    want.forEach((w, i) => close(got[i], w, `${where}[${i}]`));
+  } else {
+    assert.deepEqual(Object.keys(got).sort(), Object.keys(want).sort(), `${where}: keys`);
+    for (const k of Object.keys(want)) close(got[k], want[k], `${where}.${k}`);
+  }
+}
+
+test("pose_at", () => {
+  for (const c of vectors.pose_at) close(poseAt(c.clip, c.frame), c.want, c.name);
+});
+
+test("layout", () => {
+  for (const c of vectors.layout) close(layout(c.track, c.pose, c.W, c.H, c.w, c.h), c.want, c.name);
+});
+
+test("presets", () => {
+  for (const c of vectors.presets) close(presetKeyframes(c.preset, c.clip), c.want, c.name);
+  assert.throws(() => presetKeyframes("spin", { start: 0, len: 10 }), /Unknown motion preset/);
+});

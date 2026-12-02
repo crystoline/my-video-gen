@@ -1086,6 +1086,7 @@ def use_chart(project: Path, i: int, chart: dict) -> dict:
 def load_font(size: int):
     from PIL import ImageFont
     candidates = [config.THUMB_FONT,
+                  str(config.SCRIPT_DIR / "webui" / "fonts" / "Geist-Bold.ttf"),   # bundled for the Editor (OFL)
                   "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
                   "C:/Windows/Fonts/arialbd.ttf",
                   "/System/Library/Fonts/Supplemental/Arial Bold.ttf",

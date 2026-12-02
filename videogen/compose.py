@@ -1,0 +1,703 @@
+"""The Editor's compositor and export picture (docs/EDITOR_PLAN.md, "Rendering"): the pose maths shared with
+webui/pose.js (tests/vectors/pose.json keeps the two identical), one frame of the timeline drawn as an array
+with numpy and Pillow, chunks of frames encoded by FFmpeg and cached by what they show, and the joined
+picture. Sound is mixed separately and added last by the export job.
+
+A frame: the canvas starts black; the Background clips under the playhead draw first (cover-fit, posed; a clip
+with a transition blends with the clip that ends where it starts), then Characters (36 % of the canvas width at
+scale 100), then Titles, then the caption. Every layer is one affine warp (scale, rotation, position) of its
+source picture into canvas pixels, with opacity, an optional warm tint and an optional drop shadow.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+from . import config, common, editor, render
+
+COMPOSE_VERSION = 1        # bump when a frame's look changes, so cached chunks are rendered again
+CHAR_WIDTH = 0.36          # a character's width at scale 100, as a share of the canvas width
+TITLE_SIZE = 0.065         # a title's text size at scale 100, as a share of the canvas's smaller side
+CAPTION_SIZE = 0.034       # the caption text size, as a share of the smaller side
+CAPTION_BOTTOM = 0.93      # the caption box's bottom edge, as a share of the canvas height
+CAPTION_WIDTH = 0.88       # the widest a caption line may be, as a share of the canvas width
+SHADOW = 0.015             # drop shadow blur and offset, as a share of the smaller side
+SHADOW_OPACITY = 0.7
+TITLE_SHADOW = (0.03, 0.17, 0.6)   # a title's text shadow: offset and blur as shares of the text size, opacity
+CAPTION_BOX = (15, 16, 18, 217)    # the design's rgba(15,16,18,.85)
+FONT_FILE = config.SCRIPT_DIR / "webui" / "fonts" / "Geist-Bold.ttf"   # bundled; preview and export share it
+RAW_FORMAT = "rgb24"
+
+
+# ----------------------------------------------------------------------------
+# Pose maths: the same functions as webui/pose.js, checked against tests/vectors/pose.json in both languages
+# ----------------------------------------------------------------------------
+def pose_of(src: dict) -> dict:
+    return {k: float(src.get(k, v)) for k, v in editor.POSE.items()}
+
+
+def pose_at(clip: dict, frame: int) -> dict:
+    """x, y, scale, rot and op at a timeline frame: the clip's own pose when it has no keyframes; with them,
+    the first keyframe's pose before it, the last's after it, and a linear blend between neighbours."""
+    kfs = clip.get("kfs") or []
+    if not kfs:
+        return pose_of(clip)
+    lf = frame - clip["start"]
+    if lf <= kfs[0]["f"]:
+        return pose_of(kfs[0])
+    if lf >= kfs[-1]["f"]:
+        return pose_of(kfs[-1])
+    for a, b in zip(kfs, kfs[1:]):
+        if a["f"] <= lf <= b["f"]:
+            t = (lf - a["f"]) / (b["f"] - a["f"])
+            pa, pb = pose_of(a), pose_of(b)
+            return {k: pa[k] + (pb[k] - pa[k]) * t for k in editor.POSE}
+    return pose_of(clip)
+
+
+def layout(track: str, pose: dict, W: int, H: int, w: int | None = None, h: int | None = None) -> dict:
+    """Where a layer goes on a W × H canvas, in pixels: its centre (cx, cy), its drawn width and height (a
+    title: its text size `font` instead), rotation in degrees and opacity 0 to 1. `w` and `h` are the source
+    picture's size. A Background covers the canvas at scale 100; a Character is CHAR_WIDTH of the canvas width."""
+    s = pose["scale"] / 100
+    out = {"cx": pose["x"] / 100 * W, "cy": pose["y"] / 100 * H, "rot": pose["rot"], "op": pose["op"] / 100}
+    if track == "title":
+        out["font"] = TITLE_SIZE * min(W, H) * s
+    elif track == "char":
+        dw = CHAR_WIDTH * W * s
+        out.update(w=dw, h=dw * h / w)
+    else:
+        base = max(W / w, H / h)
+        out.update(w=w * base * s, h=h * base * s)
+    return out
+
+
+def _round_half_up(v: float) -> int:
+    return math.floor(v + 0.5)   # JavaScript's Math.round, for the same frames on both sides
+
+
+def preset_keyframes(name: str, clip: dict) -> list[dict]:
+    """The keyframes a motion preset writes on a clip (replacing its own): from the clip's current position
+    (its last keyframe's, if it has keyframes) at scale 100, upright and opaque."""
+    kfs = clip.get("kfs") or []
+    last = kfs[-1] if kfs else clip
+    base = {"x": float(last.get("x", 50)), "y": float(last.get("y", 50)), "scale": 100.0, "rot": 0.0, "op": 100.0}
+    end = int(clip["len"])
+
+    def k(f, **changes):
+        return {"f": f, **base, **changes}
+
+    if name == "slide_in":
+        frames = [k(0, x=-30.0), k(min(20, end))]
+    elif name == "bounce":
+        s = min(1.0, end / 28)
+        frames = [k(_round_half_up(f * s), y=base["y"] + dy) for f, dy in
+                  ((0, -40), (8, 0), (14, -14), (20, 0), (24, -4), (28, 0))]
+    elif name == "fade":
+        fade_in = min(15, end // 2)
+        fade_out = max(end - 15, fade_in)
+        frames = [k(0, op=0.0), k(fade_in), k(fade_out), k(end, op=0.0)]
+    else:
+        raise ValueError(f"Unknown motion preset {name!r}; use {', '.join(editor.EDITOR_PRESETS)}")
+    out = []
+    for kf in frames:   # a short clip can put two on one frame: the first wins
+        if not out or out[-1]["f"] != kf["f"]:
+            out.append(kf)
+    return out
+
+
+# ----------------------------------------------------------------------------
+# What a frame shows
+# ----------------------------------------------------------------------------
+def active_clips(doc: dict, n: int, track: str) -> list[dict]:
+    return [c for c in doc["clips"] if c["track"] == track and c["start"] <= n < c["start"] + c["len"]]
+
+
+def transition_from(doc: dict, clip: dict, n: int) -> dict | None:
+    """The Background clip this one transitions from at frame n: the one ending where it starts, while the
+    transition lasts."""
+    tr = clip.get("transition")
+    if not tr or n >= clip["start"] + tr["frames"]:
+        return None
+    return next((c for c in doc["clips"] if c["track"] == "bg" and c is not clip
+                 and c["start"] + c["len"] == clip["start"]), None)
+
+
+def caption_at(doc: dict, n: int) -> dict | None:
+    """The caption shown at frame n: the last active one, where a linked caption also stops at the end of its
+    narration clip (trimming the narration hides the captions past its end)."""
+    by_id = {c["id"]: c for c in doc["clips"]}
+    shown = None
+    for c in active_clips(doc, n, "cap"):
+        link = by_id.get(c.get("link") or "")
+        if link and n >= link["start"] + link["len"]:
+            continue
+        shown = c
+    return shown
+
+
+def scene_at(doc: dict, n: int, captions: bool) -> dict:
+    """The layers of frame n, bottom to top: Background clips (each with the clip it transitions from, or
+    None), Characters, Titles, and the caption (or None)."""
+    return {"bg": [(c, transition_from(doc, c, n)) for c in active_clips(doc, n, "bg")],
+            "char": active_clips(doc, n, "char"), "title": active_clips(doc, n, "title"),
+            "cap": caption_at(doc, n) if captions else None}
+
+
+def chunk_clip_ids(doc: dict, first: int, last: int, captions: bool) -> set[str]:
+    """Every clip that shapes frames first..last-1 (including a caption's narration clip and a transition's
+    outgoing clip), for the chunk's cache key."""
+    by_id = {c["id"]: c for c in doc["clips"]}
+    ids: set[str] = set()
+    for n in range(first, last):
+        scene = scene_at(doc, n, captions)
+        for clip, prev in scene["bg"]:
+            ids.add(clip["id"])
+            if prev:
+                ids.add(prev["id"])
+        ids.update(c["id"] for c in scene["char"] + scene["title"])
+        if scene["cap"]:
+            ids.add(scene["cap"]["id"])
+            if scene["cap"].get("link") in by_id:
+                ids.add(scene["cap"]["link"])
+    return ids
+
+
+# ----------------------------------------------------------------------------
+# Source pictures: images decoded once, a clip's frames in order from an FFmpeg pipe
+# ----------------------------------------------------------------------------
+class FrameSource:
+    """Frames of a clip at config.FPS from `first` on, decoded by FFmpeg into raw RGB. Frames are asked for in
+    order; one past the end is the last one shown (a transition's outgoing clip holds its last frame)."""
+
+    def __init__(self, path: Path, first: int, w: int, h: int):
+        from PIL import Image
+        self.w, self.h, self.next, self.last = w, h, first, None
+        self.blank = Image.new("RGB", (w, h), (0, 0, 0))
+        vf = f"fps={config.FPS},scale={w}:{h}:in_color_matrix={render.source_matrix(path)}:flags=bilinear"
+        self.proc = subprocess.Popen(["ffmpeg", "-v", "error", "-ss", f"{first / config.FPS:.6f}", "-i", str(path),
+                                      "-vf", vf, "-f", "rawvideo", "-pix_fmt", RAW_FORMAT, "-"],
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    def get(self, index: int):
+        from PIL import Image
+        size = self.w * self.h * 3
+        while self.next <= index and self.proc.stdout:
+            data = self.proc.stdout.read(size)
+            if len(data) < size:   # the end of the clip
+                self.proc.stdout.close()
+                self.proc.stdout = None
+                break
+            self.last = Image.frombytes("RGB", (self.w, self.h), data)
+            self.next += 1
+        return self.last or self.blank
+
+    def close(self) -> None:
+        try:
+            if self.proc.stdout:
+                self.proc.stdout.close()
+            self.proc.kill()
+            self.proc.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
+_images: dict = {}
+_images_lock = threading.Lock()
+
+
+def load_image(path: Path):
+    """An image as RGBA, decoded once per file version (shared by every chunk and export)."""
+    from PIL import Image
+    key = (str(path), *render._file_sig(path))
+    with _images_lock:
+        img = _images.get(key)
+        if img is None:
+            with Image.open(path) as src:
+                img = src.convert("RGBA")
+            if len(_images) > 64:
+                _images.clear()
+            _images[key] = img
+    return img
+
+
+class Sources:
+    """The pictures one chunk needs: images from the cache, clips through one FrameSource each."""
+
+    def __init__(self, project: Path, doc: dict):
+        self.project, self.doc, self.videos = project, doc, {}
+
+    def frame(self, clip: dict, n: int):
+        asset = self.doc["assets"][clip["asset"]]
+        path = self.project / asset["file"]
+        if asset["kind"] == "image":
+            return load_image(path)
+        index = min(clip.get("in", 0) + (n - clip["start"]), (asset.get("frames") or 1) - 1)
+        vs = self.videos.get(clip["id"])
+        if vs is None:
+            vs = self.videos[clip["id"]] = FrameSource(path, index, asset["width"], asset["height"])
+        return vs.get(index)
+
+    def close(self) -> None:
+        for vs in self.videos.values():
+            vs.close()
+        self.videos.clear()
+
+
+# ----------------------------------------------------------------------------
+# Drawing: fonts, titles, captions, the tint matrix, one layer's warp and the alpha blend
+# ----------------------------------------------------------------------------
+_fonts: dict = {}
+
+
+def title_font(size: float):
+    """The bundled bold font at a size (Geist, which the design uses), or the thumbnail font as a fallback."""
+    from PIL import ImageFont
+    px = max(1, int(round(size)))
+    font = _fonts.get(px)
+    if font is None:
+        font = ImageFont.truetype(str(FONT_FILE), px) if FONT_FILE.exists() else render.load_font(px)
+        if len(_fonts) > 64:
+            _fonts.clear()
+        _fonts[px] = font
+    return font
+
+
+def _css_matrix(kind: str, v: float):
+    import numpy as np
+    if kind == "sepia":
+        return np.array([[0.393, 0.769, 0.189], [0.349, 0.686, 0.168], [0.272, 0.534, 0.131]])
+    if kind == "saturate":
+        return np.array([[0.213 + 0.787 * v, 0.715 - 0.715 * v, 0.072 - 0.072 * v],
+                         [0.213 - 0.213 * v, 0.715 + 0.285 * v, 0.072 - 0.072 * v],
+                         [0.213 - 0.213 * v, 0.715 - 0.715 * v, 0.072 + 0.928 * v]])
+    c, s = math.cos(math.radians(v)), math.sin(math.radians(v))   # hue-rotate
+    return np.array([[0.213 + c * 0.787 - s * 0.213, 0.715 - c * 0.715 - s * 0.715, 0.072 - c * 0.072 + s * 0.928],
+                     [0.213 - c * 0.213 + s * 0.143, 0.715 + c * 0.285 + s * 0.140, 0.072 - c * 0.072 - s * 0.283],
+                     [0.213 - c * 0.213 - s * 0.787, 0.715 - c * 0.715 + s * 0.715, 0.072 + c * 0.928 + s * 0.072]])
+
+
+_tint = None
+
+
+def tint_matrix():
+    """The design's Tint as one 3 × 3 colour matrix: CSS sepia(1) saturate(2.2) hue-rotate(-18deg), applied in
+    that order (the preview uses the CSS filter itself)."""
+    global _tint
+    if _tint is None:
+        _tint = _css_matrix("hue", -18) @ _css_matrix("saturate", 2.2) @ _css_matrix("sepia", 1)
+    return _tint
+
+
+_text_images: dict = {}
+_text_lock = threading.Lock()
+
+
+def title_image(text: str, size: float):
+    """A title's text in the bold font with its soft shadow, as an RGBA image (cached)."""
+    from PIL import Image, ImageDraw, ImageFilter
+    key = ("title", text, round(size, 1))
+    with _text_lock:
+        img = _text_images.get(key)
+    if img is not None:
+        return img
+    font = title_font(size)
+    offset, blur, opacity = TITLE_SHADOW[0] * size, TITLE_SHADOW[1] * size, TITLE_SHADOW[2]
+    pad = int(math.ceil(3 * blur + offset)) + 2
+    left, top, right, bottom = font.getbbox(text)
+    w, h = right - left + 2 * pad, bottom - top + 2 * pad
+    shadow = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(shadow).text((pad - left, pad - top + offset), text, font=font, fill=int(255 * opacity))
+    if blur >= 0.5:
+        shadow = shadow.filter(ImageFilter.GaussianBlur(blur))
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    img.putalpha(shadow)
+    ImageDraw.Draw(img).text((pad - left, pad - top), text, font=font, fill=(255, 255, 255, 255))
+    with _text_lock:
+        if len(_text_images) > 64:
+            _text_images.clear()
+        _text_images[key] = img
+    return img
+
+
+def wrap_caption(text: str, font, width: float) -> list[str]:
+    lines, line = [], ""
+    for word in text.split():
+        trial = f"{line} {word}".strip()
+        if line and font.getlength(trial) > width:
+            lines.append(line)
+            line = word
+        else:
+            line = trial
+    return lines + [line] if line else []
+
+
+def caption_image(text: str, W: int, H: int):
+    """The caption box for a canvas: bold white text on the dark rounded box, as an RGBA image and where its
+    top-left corner goes (centred, its bottom at CAPTION_BOTTOM of the height)."""
+    from PIL import Image, ImageDraw
+    key = ("cap", text, W, H)
+    with _text_lock:
+        hit = _text_images.get(key)
+    if hit is not None:
+        return hit
+    size = CAPTION_SIZE * min(W, H)
+    font = title_font(size)
+    pad_x, pad_y, radius = 0.7 * size, 0.3 * size, 0.4 * size
+    lines = wrap_caption(text, font, CAPTION_WIDTH * W - 2 * pad_x) or [""]
+    line_h = size * 1.25
+    text_w = max(font.getlength(line) for line in lines)
+    w, h = int(math.ceil(text_w + 2 * pad_x)), int(math.ceil(len(lines) * line_h + 2 * pad_y))
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle((0, 0, w - 1, h - 1), radius=radius, fill=CAPTION_BOX)
+    ascent = font.getbbox("Hg")[1]
+    for k, line in enumerate(lines):
+        lw = font.getlength(line)
+        draw.text(((w - lw) / 2, pad_y + k * line_h + (line_h - size) / 2 - ascent * 0.5), line,
+                  font=font, fill=(255, 255, 255, 255))
+    out = (img, int(round((W - w) / 2)), int(round(CAPTION_BOTTOM * H - h)))
+    with _text_lock:
+        if len(_text_images) > 64:
+            _text_images.clear()
+        _text_images[key] = out
+    return out
+
+
+def _reduced(img, sx: float, sy: float):
+    """A source shrunk by an integer factor first when it is drawn much smaller than it is, so the warp's
+    bilinear sampling does not alias."""
+    factor = int(min(1 / sx, 1 / sy)) if sx > 0 and sy > 0 else 1
+    if factor >= 2:
+        return img.reduce(factor), factor
+    return img, 1
+
+
+def warp(img, lay: dict, W: int, H: int, pad: int = 0):
+    """The layer as canvas pixels: the source picture scaled to lay['w'] × lay['h'], rotated by lay['rot']
+    about its centre and centred on (lay['cx'], lay['cy']), produced only for the part on the canvas (plus
+    `pad` transparent pixels around it, for a shadow). Returns (RGBA image, left, top) or None when it is off
+    the canvas. An unrotated layer is a scaled copy of the part that shows (Pillow's quick resize); a rotated
+    one is an affine warp."""
+    from PIL import Image
+    if lay["w"] <= 0 or lay["h"] <= 0 or lay["op"] <= 0:
+        return None
+    w0, h0 = img.size
+    img, factor = _reduced(img, lay["w"] / w0, lay["h"] / h0)
+    w0, h0 = img.size
+    sx, sy = lay["w"] / w0, lay["h"] / h0
+    rot = lay["rot"] % 360
+    if rot < 1e-6 or rot > 360 - 1e-6:
+        left, top = lay["cx"] - lay["w"] / 2, lay["cy"] - lay["h"] / 2
+        x0, y0 = max(0, int(math.floor(left))), max(0, int(math.floor(top)))
+        x1, y1 = min(W, int(math.ceil(left + lay["w"]))), min(H, int(math.ceil(top + lay["h"])))
+        if x1 <= x0 or y1 <= y0:
+            return None
+        box = (max(0.0, (x0 - left) / sx), max(0.0, (y0 - top) / sy),
+               min(float(w0), (x1 - left) / sx), min(float(h0), (y1 - top) / sy))
+        region = img.resize((x1 - x0, y1 - y0), Image.BILINEAR, box=box)   # RGB stays RGB: it pastes faster
+        if pad:
+            padded = Image.new("RGBA", (region.width + 2 * pad, region.height + 2 * pad), (0, 0, 0, 0))
+            padded.paste(region.convert("RGBA"), (pad, pad))
+            return padded, x0 - pad, y0 - pad
+        return region, x0, y0
+    th = math.radians(lay["rot"])
+    c, s = math.cos(th), math.sin(th)
+    hw, hh = lay["w"] / 2, lay["h"] / 2
+    corners = [(lay["cx"] + c * dx - s * dy, lay["cy"] + s * dx + c * dy)
+               for dx, dy in ((-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh))]
+    x0 = max(0, int(math.floor(min(x for x, _ in corners))) - pad)
+    y0 = max(0, int(math.floor(min(y for _, y in corners))) - pad)
+    x1 = min(W, int(math.ceil(max(x for x, _ in corners))) + pad)
+    y1 = min(H, int(math.ceil(max(y for _, y in corners))) + pad)
+    if x1 <= x0 or y1 <= y0:
+        return None
+    # The inverse mapping, canvas pixel -> source pixel, for Image.transform
+    a, b, cc = c / sx, s / sx, (-c * lay["cx"] - s * lay["cy"]) / sx + w0 / 2
+    d, e, f = -s / sy, c / sy, (s * lay["cx"] - c * lay["cy"]) / sy + h0 / 2
+    data = (a, b, a * x0 + b * y0 + cc, d, e, d * x0 + e * y0 + f)
+    if img.mode != "RGBA":
+        img = img.convert("RGBA")
+    region = img.transform((x1 - x0, y1 - y0), Image.AFFINE, data, resample=Image.BILINEAR)
+    return region, x0, y0
+
+
+_alpha_luts: dict = {}
+
+
+def blend(canvas, rgba, left: int, top: int, opacity: float) -> None:
+    """Alpha-composite an RGBA image onto the RGBA canvas (opaque) at (left, top), its alpha scaled by
+    `opacity`; the part off the canvas is dropped. Pillow does the compositing, so it is quick and releases
+    the GIL for the other chunks."""
+    if opacity <= 0:
+        return
+    W, H = canvas.size
+    w, h = rgba.size
+    x0, y0, x1, y1 = max(left, 0), max(top, 0), min(left + w, W), min(top + h, H)
+    if x1 <= x0 or y1 <= y0:
+        return
+    if (x0, y0, x1, y1) != (left, top, left + w, top + h):
+        rgba = rgba.crop((x0 - left, y0 - top, x1 - left, y1 - top))
+    if rgba.mode == "RGB":   # an opaque picture: a plain copy when it is fully visible
+        if opacity >= 1:
+            canvas.paste(rgba, (x0, y0))
+            return
+        rgba = rgba.convert("RGBA")
+    if opacity < 1:
+        key = round(opacity, 3)
+        lut = _alpha_luts.get(key)
+        if lut is None:
+            lut = _alpha_luts[key] = [int(v * key) for v in range(256)]
+        rgba = rgba.copy()
+        rgba.putalpha(rgba.getchannel("A").point(lut))
+    canvas.alpha_composite(rgba, dest=(x0, y0))
+
+
+def draw_layer(canvas, img, lay: dict, W: int, H: int, tint: bool = False, shadow: bool = False) -> None:
+    """One picture layer onto the canvas: its drop shadow first (the layer's alpha, blurred and offset down),
+    then the warped picture, tinted if asked, at the layer's opacity."""
+    import numpy as np
+    from PIL import Image, ImageFilter
+    blur = SHADOW * min(W, H) if shadow else 0
+    pad = int(math.ceil(4 * blur)) if shadow else 0
+    placed = warp(img, lay, W, H, pad)
+    if placed is None:
+        return
+    region, x0, y0 = placed
+    if shadow:
+        alpha = region.getchannel("A") if region.mode == "RGBA" else Image.new("L", region.size, 255)
+        sh = Image.new("RGBA", region.size, (0, 0, 0, 0))
+        sh.putalpha(alpha.filter(ImageFilter.GaussianBlur(blur)))
+        blend(canvas, sh, x0, y0 + int(round(blur)), lay["op"] * SHADOW_OPACITY)
+    if tint:
+        arr = np.asarray(region, dtype=np.float32)
+        rgb = np.clip(arr[..., :3] @ tint_matrix().T.astype(np.float32), 0, 255).astype(np.uint8)
+        region = (Image.fromarray(np.concatenate([rgb, arr[..., 3:4].astype(np.uint8)], axis=2), "RGBA")
+                  if region.mode == "RGBA" else Image.fromarray(rgb, "RGB"))
+    blend(canvas, region, x0, y0, lay["op"])
+
+
+def draw_clip(canvas, doc: dict, clip: dict, n: int, sources: Sources, W: int, H: int) -> None:
+    pose = pose_at(clip, n)
+    if clip["track"] == "title":
+        lay = layout("title", pose, W, H)
+        img = title_image(clip["text"], lay["font"])
+        lay.update(w=img.width, h=img.height)
+    else:
+        img = sources.frame(clip, n)
+        lay = layout(clip["track"], pose, W, H, img.width, img.height)
+    draw_layer(canvas, img, lay, W, H, bool(clip.get("tint")), bool(clip.get("shadow")))
+
+
+def mix(a, b, effect: str, t: float, W: int):
+    """The transition picture between the outgoing frame `a` and the incoming `b`, `t` from 0 to 1."""
+    if effect == "fade":
+        return a * (1 - t) + b * t
+    if effect in ("fadeblack", "fadewhite"):
+        level = 255.0 if effect == "fadewhite" else 0.0
+        if t < 0.5:
+            return a * (1 - 2 * t) + level * (2 * t)
+        return b * (2 * t - 1) + level * (2 - 2 * t)
+    out = a.copy()
+    if effect == "wipeleft":      # the new picture comes in from the right edge, moving left
+        edge = int(round(W * (1 - t)))
+        out[:, edge:] = b[:, edge:]
+    elif effect == "wiperight":
+        edge = int(round(W * t))
+        out[:, :edge] = b[:, :edge]
+    elif effect == "slideleft":   # both pictures move left; the new one follows the old
+        shift = int(round(W * t))
+        if shift:
+            out[:, :W - shift] = a[:, shift:]
+            out[:, W - shift:] = b[:, :shift]
+    elif effect == "slideright":
+        shift = int(round(W * t))
+        if shift:
+            out[:, shift:] = a[:, :W - shift]
+            out[:, :shift] = b[:, W - shift:]
+    else:
+        return a * (1 - t) + b * t
+    return out
+
+
+def render_frame(doc: dict, n: int, size: tuple[int, int], captions: bool, sources: Sources):
+    """Frame n of the timeline as an H × W × 3 uint8 array."""
+    import numpy as np
+    from PIL import Image
+    W, H = size
+    canvas = Image.new("RGBA", (W, H), (0, 0, 0, 255))
+    scene = scene_at(doc, n, captions)
+    for clip, prev in scene["bg"]:
+        if prev is None:
+            draw_clip(canvas, doc, clip, n, sources, W, H)
+            continue
+        tr = clip["transition"]
+        t = (n - clip["start"]) / (tr["frames"] - 1) if tr["frames"] > 1 else 1.0
+        outgoing, incoming = canvas.copy(), canvas.copy()
+        draw_clip(outgoing, doc, prev, n, sources, W, H)
+        draw_clip(incoming, doc, clip, n, sources, W, H)
+        mixed = mix(np.asarray(outgoing.convert("RGB"), np.float32), np.asarray(incoming.convert("RGB"), np.float32),
+                    tr["effect"], t, W)
+        canvas = Image.fromarray(np.clip(mixed, 0, 255).astype(np.uint8), "RGB").convert("RGBA")
+    for clip in scene["char"] + scene["title"]:
+        draw_clip(canvas, doc, clip, n, sources, W, H)
+    if scene["cap"]:
+        img, left, top = caption_image(scene["cap"]["text"], W, H)
+        blend(canvas, img, left, top, 1.0)
+    return np.asarray(canvas.convert("RGB"))
+
+
+# ----------------------------------------------------------------------------
+# Chunks: about EDITOR_CHUNK_SECONDS of frames each, encoded by FFmpeg and cached by what they show
+# ----------------------------------------------------------------------------
+def chunk_frames() -> int:
+    return max(1, int(round(config.EDITOR_CHUNK_SECONDS * config.FPS)))
+
+
+def chunk_ranges(first: int, last: int) -> list[tuple[int, int]]:
+    step = chunk_frames()
+    return [(a, min(a + step, last)) for a in range(first, last, step)]
+
+
+def chunk_key(project: Path, doc: dict, size: tuple[int, int], first: int, last: int, captions: bool) -> str:
+    """What frames first..last-1 are made of: the clips that shape them, their files' signatures, the canvas
+    size and the compositor version. The same key means the same picture."""
+    ids = chunk_clip_ids(doc, first, last, captions)
+    clips = sorted((c for c in doc["clips"] if c["id"] in ids), key=lambda c: c["id"])
+    files = {}
+    for c in clips:
+        if c.get("asset") and c["asset"] not in files:
+            a = doc["assets"][c["asset"]]
+            files[c["asset"]] = [a["file"], *render._file_sig(project / a["file"])]
+    raw = json.dumps([COMPOSE_VERSION, list(size), first, last, captions, clips, files], sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
+
+
+def encoder(out: Path, size: tuple[int, int]) -> subprocess.Popen:
+    """FFmpeg taking raw RGB frames on stdin and writing an H.264 chunk with the pipeline's encoder settings
+    and colour tags (bt709), so chunks join and match the scene renderer's output."""
+    W, H = size
+    vf = f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,{render.TAG_BT709}"
+    return subprocess.Popen(["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", RAW_FORMAT, "-s", f"{W}x{H}",
+                             "-r", str(config.FPS), "-i", "-", "-vf", vf, "-an", *config.ENCODE, str(out)],
+                            stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def plain_background(doc: dict, first: int, last: int, captions: bool) -> dict | None:
+    """The one Background clip that is all of frames first..last-1 (no keyframes, the default pose, no tint,
+    shadow or transition, nothing drawn over it, no caption), or None. Such a chunk is FFmpeg's alone."""
+    clip = None
+    for n in range(first, last):
+        scene = scene_at(doc, n, captions)
+        if len(scene["bg"]) != 1 or scene["bg"][0][1] or scene["char"] or scene["title"] or scene["cap"]:
+            return None
+        c = scene["bg"][0][0]
+        if clip is None:
+            clip = c
+        elif c is not clip:
+            return None
+    if clip is None or clip.get("kfs") or clip.get("tint") or clip.get("shadow") or clip.get("transition"):
+        return None
+    if any(float(clip.get(k, v)) != v for k, v in editor.POSE.items()):
+        return None
+    return clip
+
+
+def render_plain(project: Path, doc: dict, clip: dict, first: int, last: int, size: tuple[int, int], out: Path) -> None:
+    """A chunk that is one full-frame Background clip, scaled and cropped by FFmpeg (the scene renderer's chain)."""
+    W, H = size
+    asset = doc["assets"][clip["asset"]]
+    src = project / asset["file"]
+    tail = (f"crop={W}:{H},setsar=1,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,{render.TAG_BT709}")
+    if asset["kind"] == "image":
+        inputs = ["-loop", "1", "-framerate", str(config.FPS), "-i", str(src)]
+        vf = f"scale={W}:{H}:force_original_aspect_ratio=increase:flags=bilinear,{tail}"
+    else:
+        start = clip.get("in", 0) + (first - clip["start"])
+        inputs = ["-ss", f"{start / config.FPS:.6f}", "-i", str(src)]
+        vf = (f"fps={config.FPS},scale={W}:{H}:force_original_aspect_ratio=increase"
+              f":in_color_matrix={render.source_matrix(src)}:flags=bilinear,{tail}")
+    common.run(["ffmpeg", "-y", "-v", "error", *inputs, "-vf", vf, "-an", "-frames:v", last - first, *config.ENCODE, out])
+
+
+def render_chunk(project: Path, doc: dict, size: tuple[int, int], first: int, last: int, captions: bool,
+                 out: Path) -> Path:
+    """Frames first..last-1 as one H.264 file (video only), through FFmpeg alone when the chunk is a plain
+    Background clip, otherwise frame by frame through the compositor."""
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.stem + ".part.mp4")
+    plain = plain_background(doc, first, last, captions)
+    if plain is not None:
+        render_plain(project, doc, plain, first, last, size, tmp)
+        tmp.replace(out)
+        return out
+    sources = Sources(project, doc)
+    proc = encoder(tmp, size)
+    try:
+        for n in range(first, last):
+            proc.stdin.write(render_frame(doc, n, size, captions, sources).tobytes())
+        proc.stdin.close()
+        err = proc.stderr.read().decode("utf-8", "replace") if proc.stderr else ""
+        if proc.wait() != 0:
+            raise RuntimeError(f"FFmpeg could not encode frames {first}-{last}: {err[-800:]}")
+    except BaseException:
+        proc.kill()
+        tmp.unlink(missing_ok=True)
+        raise
+    finally:
+        sources.close()
+    tmp.replace(out)
+    return out
+
+
+def chunk_cache(project: Path) -> Path:
+    return project / editor.EDITOR_DIR / "cache" / "chunks"
+
+
+def render_picture(project: Path, doc: dict, layout_name: str, first: int, last: int, captions: bool, out: Path,
+                   progress=None) -> Path:
+    """The picture of frames first..last-1 at a layout ("9:16" or "16:9") as one video-only MP4: chunks
+    rendered where missing from the cache (several at a time), then joined without re-encoding. `progress`
+    (done, total) is called as chunks finish."""
+    if last <= first:
+        raise ValueError("There is nothing to export: the timeline is empty")
+    size = editor.CANVASES[layout_name]
+    cache = chunk_cache(project)
+    cache.mkdir(parents=True, exist_ok=True)
+    ranges = chunk_ranges(first, last)
+    paths = [cache / f"{chunk_key(project, doc, size, a, b, captions)}.mp4" for a, b in ranges]
+    todo = [(r, p) for r, p in zip(ranges, paths) if not p.exists()]
+    done = len(ranges) - len(todo)
+    if progress:
+        progress(done, len(ranges))
+    if todo:
+        workers = max(1, min(render.render_jobs(), len(todo)))
+        common.log(f"Rendering {len(todo)} of {len(ranges)} chunks ({size[0]}x{size[1]}, {last - first} frames)"
+                   + (f", {workers} at a time" if workers > 1 else ""))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(render_chunk, project, doc, size, a, b, captions, p): (a, b) for (a, b), p in todo}
+            try:
+                for future in as_completed(futures):
+                    future.result()
+                    done += 1
+                    if progress:
+                        progress(done, len(ranges))
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                raise
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    listing = out.with_name(out.stem + "_chunks.txt")
+    listing.write_text("".join(f"file '{p.resolve().as_posix()}'\n" for p in paths), encoding="utf-8")
+    common.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", listing, "-c", "copy",
+                "-movflags", "+faststart", out])
+    listing.unlink(missing_ok=True)
+    return out

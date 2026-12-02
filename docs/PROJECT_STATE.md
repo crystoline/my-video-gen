@@ -2,9 +2,9 @@
 
 **Project:** MyVideoGen · **Type:** BROWNFIELD · **Mode:** EXTEND · **Phase:** TESTING
 
-**Milestone:** PRD creator-workflow priorities (P0, then P1), the roadmap's module split and cost tracking, then shaping each scene — see [BACKLOG.md](BACKLOG.md). TASK-001 to TASK-007 and TASK-009 to TASK-027 are DONE; TASK-008 is DEFERRED. **Next milestone:** the Editor ([EDITOR_PRD.md](EDITOR_PRD.md), [EDITOR_PLAN.md](EDITOR_PLAN.md)): TASK-028 to TASK-041 are the first release, TASK-042 to TASK-046 later. Nothing of it is built yet.
+**Milestone:** PRD creator-workflow priorities (P0, then P1), the roadmap's module split and cost tracking, then shaping each scene — see [BACKLOG.md](BACKLOG.md). TASK-001 to TASK-007 and TASK-009 to TASK-027 are DONE; TASK-008 is DEFERRED. **Next milestone:** the Editor ([EDITOR_PRD.md](EDITOR_PRD.md), [EDITOR_PLAN.md](EDITOR_PLAN.md)): TASK-028 to TASK-041 are the first release, TASK-042 to TASK-046 later. TASK-028 (the document) and TASK-029 (the compositor spike) are DONE; the decisions were taken on 2026-12-02 (numpy, `library/`, Geist, every addition kept).
 
-**Last completed:** TASK-016 to TASK-024 (Automatic visuals that fill each scene, pauses and a fading ending, animating any picture with a choice of motions, reusing AI visuals across videos, silent scenes, Claude's transitions and motion, the Visuals card's main view and strip, Claude's silent scenes, trimming clips) and TASK-027 (prepare the whole video with Claude) · **Suite:** 196 passed (2026-12-01)
+**Last completed:** TASK-016 to TASK-024 (Automatic visuals that fill each scene, pauses and a fading ending, animating any picture with a choice of motions, reusing AI visuals across videos, silent scenes, Claude's transitions and motion, the Visuals card's main view and strip, Claude's silent scenes, trimming clips) and TASK-027 (prepare the whole video with Claude); then TASK-028 (the Editor's document) and TASK-029 (the compositor spike: 30 s at 1080p in under a minute) · **Suite:** 234 passed (2026-12-02)
 
 **Verification:** server behaviour is covered by automated tests with faked paid services and real FFmpeg renders. The browser changes of TASK-001 to TASK-007 were syntax-checked only: no session exercised them in a browser, and the YouTube channel lookup has not run against the real API.
 

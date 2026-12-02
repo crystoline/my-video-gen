@@ -479,15 +479,21 @@ def add_media(project: Path, src: Path, name: str | None = None, background: boo
         asset["file"] = dest.relative_to(project).as_posix()
         doc["assets"][aid] = asset
         doc = save_document(project, doc, None)
-    if kind != "image":
-        work = make_proxy if kind == "video" else waveform
-        if background:
-            t = threading.Thread(target=_quietly, args=(work, project, aid), daemon=True, name=f"editor-{kind}-{aid}")
-            _derived.append(t)
-            t.start()
-        else:
-            _quietly(work, project, aid)
+    start_derived(project, aid, kind, background)
     return aid, doc
+
+
+def start_derived(project: Path, aid: str, kind: str, background: bool = True) -> None:
+    """Make a clip's proxy or a sound's waveform, in a thread unless `background` is off (nothing for a picture)."""
+    if kind == "image":
+        return
+    work = make_proxy if kind == "video" else waveform
+    if background:
+        t = threading.Thread(target=_quietly, args=(work, project, aid), daemon=True, name=f"editor-{kind}-{aid}")
+        _derived.append(t)
+        t.start()
+    else:
+        _quietly(work, project, aid)
 
 
 def _quietly(work, project: Path, aid: str) -> None:
@@ -958,3 +964,116 @@ def post_text(project: Path, doc: dict, first: int, last: int) -> str:
     if tags:
         lines += ["", " ".join(f"#{t}" for t in tags)]
     return "\n".join(lines)
+
+
+# ----------------------------------------------------------------------------
+# Generating with AI from the editor (FR-E20 to FR-E23): a style adds guidance to the prompt; every take is kept
+# in ai/ (so Project media and the other videos' AI picker see it) and joins the document as an asset.
+# ----------------------------------------------------------------------------
+STYLE_LABELS = {"cartoon": "Cartoon", "anime": "Anime", "realistic": "Realistic", "custom": "Custom"}
+MAX_TAKES = 3
+
+
+def style_guidance(style: str, custom: str = "") -> str:
+    """What a style adds to a prompt: the Settings text for Cartoon, Anime and Realistic; the video's own text for
+    Custom."""
+    if style == "custom":
+        return " ".join((custom or "").split())[:500]
+    return " ".join(str(getattr(config, f"AI_STYLE_{style.upper()}", "") or "").split())
+
+
+def style_texts(doc: dict | None) -> dict:
+    """Every style with its label and guidance, for the Generate dialog."""
+    custom = ((doc or {}).get("style") or {}).get("custom", "")
+    return {s: {"label": STYLE_LABELS[s], "text": style_guidance(s, custom)} for s in STYLES}
+
+
+def generation_prompt(prompt: str, style: str, custom: str = "") -> str:
+    """The prompt sent for a still or a clip: the request, the style's guidance, then the usual "no text"."""
+    return " ".join(f"{prompt.strip().rstrip('.')}. {style_guidance(style, custom)} {visuals.AI_CLEAN}".split())[:1500]
+
+
+def editor_generate(project: Path, kind: str, style: str, prompt: str, takes: int = MAX_TAKES,
+                    source: str | None = None, job_id: str | None = None, progress=None) -> list[str]:
+    """Generate stills ("still") or 5-second clips ("clip") from a prompt, or animate a picture of the edit
+    ("animate", `source` an image asset) through fal.ai (visuals.generate_ai_visual). Every take is kept in ai/ with
+    its style, request, model and job, and added to the document as an asset (one new revision) whose provenance
+    names the job, so the Generate dialog finds its takes. Returns the new asset ids in order."""
+    project = Path(project)
+    doc = load_document(project)
+    if doc is None:
+        raise RuntimeError("This video has no edit yet")
+    takes = min(max(int(takes), 1), MAX_TAKES)
+    prompt = " ".join(str(prompt or "").split())[:1500]
+    label = STYLE_LABELS.get(style, style.title())
+    custom = (doc.get("style") or {}).get("custom", "")
+    picture = None
+    if kind == "animate":
+        picture = doc["assets"].get(source or "")
+        if not picture or picture["kind"] != "image":
+            raise RuntimeError("Only a picture on the timeline can be animated")
+        still_id = ((picture.get("prov") or {}).get("ai") or {}).get("item")
+        still = next((x for x in visuals.ai_items(project) if x["id"] == still_id and x["kind"] == "image"), None) \
+            if still_id else None
+        if still:   # one of this video's AI stills: read from where fal.ai has it, its prompt saying what it shows
+            def call():
+                return visuals.generate_ai_visual(project, visuals.animation_prompt(prompt, still.get("prompt") or ""),
+                                                  "video", source=still["id"])
+        else:       # any other picture: uploaded once, then every take starts from it
+            prov = picture.get("prov") or {}
+            pic = {"id": f"editor:{source}", "credit": prov.get("credit") or "", "license": prov.get("license") or "",
+                   "fal_url": visuals.fal_picture_url(project / picture["file"], None, f"{source}.jpg")}
+
+            def call():
+                return visuals.generate_ai_visual(project, visuals.animation_prompt(prompt, ""), "video", picture=pic)
+        calls = [call] * takes
+    elif kind in ("still", "clip"):
+        if not prompt:
+            raise RuntimeError("Describe what the AI should make")
+        full = generation_prompt(prompt, style, custom)
+        if kind == "still":
+            calls = [lambda: visuals.generate_ai_visual(project, full, "image", takes)]
+        else:
+            calls = [lambda: visuals.generate_ai_visual(project, full, "video", 1)] * takes
+    else:
+        raise RuntimeError(f"Unknown kind of generation {kind!r}; use still, clip or animate")
+    new: list[dict] = []
+    for n, call in enumerate(calls):
+        if progress and len(calls) > 1:
+            progress(n + 1, len(calls))
+        new += call()   # (each take is kept before the next request, so a failure loses nothing paid for)
+    # The takes remember how they were asked for
+    ids = {x["id"] for x in new}
+    items = visuals.ai_items(project)
+    for it in items:
+        if it["id"] in ids:
+            it.update(style=style, style_text=style_guidance(style, custom), request=prompt, editor=True,
+                      **({"job": job_id} if job_id else {}))
+    common.save_json(project / "ai" / "index.json", items)
+    # ... and join the document as assets
+    added: list[tuple[str, str]] = []
+    with editor_lock(project):
+        doc = load_document(project) or doc
+        for it in new:
+            aid = new_id()
+            path = project / "ai" / it["file"]
+            name = f"{picture['name']} · animated" if kind == "animate" else prompt[:60]
+            asset = describe_asset(path, it["kind"], name)
+            asset["file"] = _relative(project, path)
+            if kind == "animate":
+                asset["meta"] = f"AI clip · from {picture['name']}"
+                text = f"AI-animated · fal.ai · from {picture['name']}"
+            else:
+                asset["meta"] = f"AI {'still' if it['kind'] == 'image' else 'clip'} · {label}"
+                text = f"AI-generated · fal.ai · {label} style"
+            asset["prov"] = {"provider": "fal.ai", "chosen": "ai", "credit": it.get("credit") or "",
+                             "license": it.get("license") or "", "text": text,
+                             "ai": {"model": it.get("model"), "style": style, "prompt": prompt, "item": it["id"],
+                                    **({"job": job_id} if job_id else {}), **({"from": source} if kind == "animate" else {})}}
+            doc["assets"][aid] = asset
+            added.append((aid, it["kind"]))
+        save_document(project, doc, None)
+    for aid, k in added:
+        start_derived(project, aid, k)
+    common.log(f"{len(added)} AI take{'s' if len(added) != 1 else ''} added to the edit")
+    return [aid for aid, _ in added]

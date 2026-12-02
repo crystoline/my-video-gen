@@ -158,8 +158,28 @@ const api = async (method, url, body, isForm) => {
     return { ...payloadFor(server.doc), asset: "lib1" };
   }
   if (method === "POST" && path === "/media") { server.rev += 1; server.doc = { ...server.doc, rev: server.rev, assets: { ...server.doc.assets, new1: { kind: "image", file: "editor/media/new1.png", name: "new.png", width: 10, height: 10, alpha: false } } }; return { ...payloadFor(server.doc), asset: "new1" }; }
-  if (method === "POST" && url === "/api/projects/x/jobs") { server.job = { id: "job1", action: body.action, status: "running", stage: { name: "Rendering the picture", step: 1, of: 2 }, request: body }; return server.job; }
-  if (method === "GET" && url.startsWith("/api/jobs/job1")) { server.job.polls = (server.job.polls || 0) + 1; if (server.job.polls >= 2) server.job.status = server.job.fail ? "failed" : "done"; return server.job; }
+  if (method === "POST" && url === "/api/projects/x/estimate") {
+    (server.estimates ||= []).push(body);
+    return { items: [{ service: "fal.ai", what: `${body.takes} AI images`, usd: 0.05 * body.takes }], usd: 0.05 * body.takes, text: "x", spent: 0.42 };
+  }
+  if (method === "POST" && url === "/api/projects/x/jobs") {
+    server.jobN = (server.jobN || 0) + 1;
+    server.job = { id: `job${server.jobN}`, action: body.action, status: "running", stage: { name: "Rendering the picture", step: 1, of: 2 }, request: body };
+    if (body.action === "editor_generate") {   // the takes join the document as assets named by the job
+      server.rev += 1;
+      const assets = { ...server.doc.assets };
+      for (let i = 1; i <= body.takes; i++) {
+        assets[`${server.job.id}-t${i}`] = body.kind === "still"
+          ? { kind: "image", file: `ai/${server.job.id}_${i}.jpg`, name: body.prompt.slice(0, 60), width: 1920, height: 1080, alpha: false, meta: "AI still · Cartoon",
+            prov: { text: "AI-generated · fal.ai · Cartoon style", ai: { job: server.job.id, style: body.style, prompt: body.prompt, model: "fal-ai/flux-2-pro" } } }
+          : { kind: "video", file: `ai/${server.job.id}_${i}.mp4`, name: "Rover drawing.png · animated", width: 1280, height: 720, alpha: false, frames: 150, meta: "AI clip · from Rover drawing.png",
+            prov: { text: "AI-animated · fal.ai · from Rover drawing.png", ai: { job: server.job.id, from: body.source } } };
+      }
+      server.doc = { ...server.doc, rev: server.rev, assets };
+    }
+    return server.job;
+  }
+  if (method === "GET" && url.startsWith("/api/jobs/")) { server.job.polls = (server.job.polls || 0) + 1; if (server.job.polls >= 2) server.job.status = server.job.fail ? "failed" : "done"; return server.job; }
   if (method === "GET" && path === "/exports") return [{ id: "r9-9x16-1", name: "Export r9", status: "done", layout: server.job.request.layout, frames: 600, seconds: 20, captions: server.job.request.captions, video_url: "/files/x/editor/exports/r9/video.mp4", srt_url: "/files/x/editor/exports/r9/captions.srt", post_text: "Why is Mars red?\n\n#mars" }];
   throw new Error(`unexpected ${method} ${url}`);
 };
@@ -351,7 +371,7 @@ test("edits, keyframes, presets, split, delete, undo and redo, keys, and autosav
   assert.equal(m.result.name, "Export r9");
   assert.ok(root.querySelector("#ed-modal").textContent.includes("Export r9 is ready"));
   assert.ok(root.querySelector("#ed-modal").textContent.includes("Later edits do not change this file"));
-  assert.equal(ed.exporting, false);
+  assert.equal(ed.busy, null, "the bar's job label is cleared");
   server.job = null;
   ed.modal = null; ed.update(["modal"]);
   ed.openExport();
@@ -394,6 +414,49 @@ test("edits, keyframes, presets, split, delete, undo and redo, keys, and autosav
   ed.sel = "c1"; ed.update(["inspector"]);
   assert.ok(root.querySelector("#ed-inspector").textContent.includes("Save to library"), "its library entry is gone, so the clip can be saved again");
   ed.binTab = "media"; ed.update(["bin"]);
+  // Generate with AI: the estimate in the dialog, the style kept on the video, the request, the takes ticked and
+  // inserted one after another at the playhead
+  ed.frame = 10; ed.sel = null;
+  ed.openGenerate();
+  await settle();
+  let g = ed.modal;
+  assert.equal(g.kind, "gen");
+  assert.equal(g.style, "cartoon");
+  assert.ok(root.querySelector("#ed-modal").textContent.includes("Confirm $0.15 and generate"), "the estimate for 3 stills");
+  assert.ok(root.querySelector("#ed-modal").textContent.includes("Spent in this project: $0.42"));
+  g.takes = 2;
+  await ed.estimateGen();
+  assert.ok(root.querySelector("#ed-modal").textContent.includes("Confirm $0.10 and generate"));
+  ed.setStyle("anime");
+  assert.equal(ed.doc.style.preset, "anime", "the style is the video's");
+  g.prompt = "A wide Martian plain at dusk";
+  await ed.runGenerate();
+  assert.deepEqual([server.job.request.kind, server.job.request.style, server.job.request.takes, server.job.request.prompt, server.job.request.source],
+    ["still", "anime", 2, "A wide Martian plain at dusk", null]);
+  assert.equal(g.phase, "done");
+  assert.equal(g.takeIds.length, 2);
+  assert.equal(root.querySelector("#ed-modal").querySelectorAll(".ed-take").length, 2);
+  assert.ok(root.querySelector("#ed-modal").textContent.includes("Select a take to insert"));
+  g.picked[g.takeIds[0]] = true; g.picked[g.takeIds[1]] = true; ed.update(["modal"]);
+  assert.ok(root.querySelector("#ed-modal").textContent.includes("Insert 2 at playhead"));
+  const beforeGen = ed.doc.clips.length;
+  ed.insertTakes();
+  assert.deepEqual(ed.doc.clips.slice(beforeGen).map(c => [c.track, c.start, c.len]), [["bg", 10, 90], ["bg", 100, 90]], "one after another at the playhead on Background");
+  assert.equal(ed.modal, null);
+  assert.ok(ed.binItems().some(it => it.aid === g.takeIds[0]), "every take is in Project media");
+  assert.equal(ed.busy, null);
+  // Animate a layer: the request carries the picture, the takes are clips
+  ed.openGenerate("rover");
+  await settle();
+  g = ed.modal;
+  assert.ok(root.querySelector("#ed-modal").textContent.includes("Animate Rover drawing.png"));
+  assert.equal(server.estimates.at(-1).kind, "animate");
+  g.prompt = "Waves roll in";
+  await ed.runGenerate();
+  assert.deepEqual([server.job.request.kind, server.job.request.source, server.job.request.takes], ["animate", "rover", 3]);
+  assert.equal(g.phase, "done");
+  assert.equal(ed.doc.assets[g.takeIds[0]].kind, "video");
+  ed.modal = null; ed.update(["modal"]);
   await ed.unmount();
   assert.equal(server.doc.rev, ed.rev, "leaving flushed the last save");
 });

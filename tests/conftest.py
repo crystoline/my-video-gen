@@ -33,7 +33,7 @@ TEST_ENV = {
     "FAL_KEY": "", "AI_VISUALS": "", "AI_IMAGE_MODEL": "", "AI_VIDEO_MODEL": "", "AI_IMAGE_COST": "", "AI_VIDEO_COST": "",
     "AI_ANIMATE_MODEL": "", "AI_ANIMATE_COST": "", "CLAUDE_IMAGE_PROMPTS": "", "CLAUDE_DIRECTION": "",
     "AUTO_AI_IMAGES": "", "AUTO_AI_CLIPS": "", "AUTO_APPLY_FIXES": "", "EDITOR_REVISIONS": "", "EDITOR_PROXY_HEIGHT": "", "EDITOR_CHUNK_SECONDS": "",
-    "LIBRARY_DIR": str(TMP / "library"),
+    "LIBRARY_DIR": str(TMP / "library"), "AI_STYLE_CARTOON": "", "AI_STYLE_ANIME": "", "AI_STYLE_REALISTIC": "",
     "ANTHROPIC_API_KEY": "test-not-a-real-key", "ELEVENLABS_API_KEY": "test-not-a-real-key",
     "ELEVENLABS_VOICE_ID": "test-voice", "ELEVENLABS_COST_PER_1K": "", "ANTHROPIC_MODEL": "claude-sonnet-5-5",
     "ANTHROPIC_FACTCHECK_MODEL": "claude-opus-5-5",

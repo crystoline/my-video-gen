@@ -64,6 +64,7 @@ def configure() -> None:
     global FAL_KEY, AI_VISUALS, AI_IMAGE_MODEL, AI_VIDEO_MODEL, AI_IMAGE_COST, AI_VIDEO_COST, AI_ANIMATE_MODEL, AI_ANIMATE_COST
     global CLAUDE_IMAGE_PROMPTS, CLAUDE_DIRECTION, AUTO_AI_IMAGES, AUTO_AI_CLIPS, AUTO_APPLY_FIXES
     global SCENE_PAUSE, END_PAUSE, EDITOR_REVISIONS, EDITOR_PROXY_HEIGHT, EDITOR_CHUNK_SECONDS, LIBRARY_DIR
+    global AI_STYLE_CARTOON, AI_STYLE_ANIME, AI_STYLE_REALISTIC
     global RENDER_JOBS, SHOT_SECONDS, AUTO_CHAPTERS, CAPTION_LANGUAGES, CALLOUTS, YT_CLIENT_SECRETS, YT_TOKEN, THUMB_FONT, PROJECTS_DIR, MAX_ATTEMPTS
     ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
     FACTCHECK_MODEL = os.getenv("ANTHROPIC_FACTCHECK_MODEL", "claude-opus-5-5")
@@ -122,6 +123,13 @@ def configure() -> None:
     # The shared library of characters and rendered clips saved from the Editor (index.json, the files, thumbs/);
     # relative to the MyVideoGen folder unless absolute
     LIBRARY_DIR = _path("LIBRARY_DIR", "library")
+    # The Editor's styles: the guidance each adds to a prompt when generating with AI (Custom is written per video)
+    AI_STYLE_CARTOON = (os.getenv("AI_STYLE_CARTOON") or "Flat 2D cartoon illustration, bold clean outlines, bright "
+                        "saturated colours, simple shapes, soft shading.").strip()
+    AI_STYLE_ANIME = (os.getenv("AI_STYLE_ANIME") or "Anime illustration, cel shading, expressive characters, detailed "
+                      "painted backgrounds, soft cinematic lighting.").strip()
+    AI_STYLE_REALISTIC = (os.getenv("AI_STYLE_REALISTIC") or "Photorealistic, cinematic documentary style, natural "
+                          "lighting, shallow depth of field.").strip()
     MUSIC_PATH = _path("MUSIC_PATH", "") if os.getenv("MUSIC_PATH") else None
     MUSIC_VOLUME = float(os.getenv("MUSIC_VOLUME", "0.10"))
     MUSIC_DUCKING = _flag("MUSIC_DUCKING", True)

@@ -174,9 +174,9 @@ STAGES = {
     "render": ("Render", "video"), "thumbnail": ("Thumbnail", "video"), "preview": ("Sound preview", "video"),
     "chapters": ("Chapters", "video"), "translate": ("Translations", "video"), "dub": ("Dubbed version", "video"),
     "upload": ("Upload", "video"), "short": ("Short", "short"), "upload_short": ("Short upload", "short"),
-    "build": ("Build", "video"), "editor_export": ("Export", "editor"),
+    "build": ("Build", "video"), "editor_export": ("Export", "editor"), "editor_generate": ("Generate", "editor"),
 }
-EDITOR_ACTIONS = {"editor_export"}   # jobs of the Editor: they need its document, not a script
+EDITOR_ACTIONS = {"editor_export", "editor_generate"}   # jobs of the Editor: they need its document, not a script
 SCENE_VISUAL_ACTIONS = {"find_visual", "pick_visual", "generate_visual", "use_chart", "write_prompt", "animate_visual"}
 # A job that succeeds also settles earlier failures of these actions (a render fetches missing visuals and needs
 # the voiceover done, so it also completes a build; a build does all three)
@@ -1281,7 +1281,7 @@ NEEDS = {
     "create": ("claude",), "factcheck": ("claude",), "rewrite": ("claude",), "extras": ("claude",),
     "direction": ("claude",), "prepare": ("claude",),
     "chapters": ("claude",), "translate": ("claude",), "dub": ("claude",), "write_prompt": ("claude",),
-    "upload": ("youtube",), "upload_short": ("youtube",), "editor_export": ("ffmpeg",),
+    "upload": ("youtube",), "upload_short": ("youtube",), "editor_export": ("ffmpeg",), "editor_generate": ("fal",),
 }
 
 
@@ -1304,6 +1304,8 @@ def setup_problems(p: Path, action: str) -> list[str]:
                             f"“{channel['name']}” its own voice in Settings.")
     if "ffmpeg" in needs and not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
         problems.append("Install FFmpeg (with ffprobe) and restart the web interface.")
+    if "fal" in needs and not pl.ai_enabled():
+        problems.append("Add your fal.ai key (FAL_KEY) to .env and switch AI visuals on in Settings (AI_VISUALS).")
     if "youtube" in needs:
         if not pl.YT_TOKEN.exists():
             problems.append("Uploading is not set up: client_secret.json is missing (see the README)."
@@ -1506,7 +1508,7 @@ def estimate_summary(items: list[dict]) -> dict:
 
 # Request fields kept with a job, so "Try again" can repeat the request exactly
 RETRY_FIELDS = ("action", "scene", "minutes", "language", "kind", "prompt", "count", "candidate", "query", "shot",
-                "seconds", "privacy", "publish_at", "synthetic", "source", "layout", "range", "captions")
+                "seconds", "privacy", "publish_at", "synthetic", "source", "layout", "range", "captions", "style", "takes")
 
 
 def publish_time(value) -> str | None:
@@ -1644,8 +1646,9 @@ def api_estimate(slug):
     p = project_dir(slug)
     data = body()
     action = str(data.get("action") or "")
-    if action in EDITOR_ACTIONS:   # exporting spends nothing
-        return jsonify(estimate_summary([]))
+    if action in EDITOR_ACTIONS:   # exporting spends nothing; generating spends fal.ai's price per take
+        items = editor_generate_costs(data) if action == "editor_generate" else []
+        return jsonify(dict(estimate_summary(items), spent=spend(pl.load_costs(p))["usd"]))
     script = need_script(p)
     if action in ("revoice", "find_visual", "generate_visual", "animate_visual"):
         i = data.get("scene")
@@ -1927,7 +1930,7 @@ def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
                      "waveform": f"/api/projects/{slug}/editor/waveform/{aid}" if a["kind"] == "audio" else None}
     return {"doc": doc, "urls": urls, "frames": pl.timeline_length(doc) if doc else 0,
             "size": list(pl.canvas_size(doc)) if doc else None, "tracks": pl.TRACKS, "state": pl.editor_state(p),
-            "preview": pl.import_preview(p)}
+            "preview": pl.import_preview(p), "styles": pl.style_texts(doc)}
 
 
 @app.post("/api/projects/<slug>/editor/import")
@@ -2042,8 +2045,19 @@ def export_range(doc: dict, data: dict) -> tuple[int, int]:
     raise ValueError("Unknown range: use all or clip:<id>")
 
 
+def editor_generate_costs(data: dict) -> list[dict]:
+    """What generating from the editor spends: fal.ai's price per take (Settings) times the takes asked for."""
+    kind = data.get("kind") or "still"
+    takes = min(max(int(data.get("takes") or pl.MAX_TAKES), 1), pl.MAX_TAKES)
+    if kind == "animate":
+        return [_cost("fal.ai", f"animate the picture into {_count(takes, '5-second clip')}", takes * pl.AI_ANIMATE_COST)]
+    if kind == "clip":
+        return [_cost("fal.ai", _count(takes, "5-second AI video clip"), takes * pl.AI_VIDEO_COST)]
+    return [_cost("fal.ai", _count(takes, "AI image"), takes * pl.AI_IMAGE_COST)]
+
+
 def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
-    """Queue an Editor job (an export; generation and publishing come later) after the same checks as the others."""
+    """Queue an Editor job (an export or a generation; publishing comes later) after the same checks as the others."""
     doc = pl.load_document(p)
     if not doc:
         abort(409, "This video has no edit yet. Open the Editor tab first.")
@@ -2051,6 +2065,8 @@ def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
     problems = setup_problems(p, action)
     if problems:
         abort(409, " ".join(problems))
+    if action == "editor_generate":
+        return start_editor_generate(p, slug, doc, data, retry)
     layout = str(data.get("layout") or doc["canvas"])
     if layout not in pl.CANVASES:
         raise ValueError("Choose the 9:16 or the 16:9 layout")
@@ -2086,6 +2102,44 @@ def job_editor_export(slug: str, layout: str, first: int, last: int, captions: b
                       error=(str(e) or type(e).__name__)[:300])
         pl.save_export(p, record)
         raise
+
+
+def start_editor_generate(p: Path, slug: str, doc: dict, data: dict, retry: dict) -> Job:
+    """Queue a generation from the editor: stills or clips from a prompt in a style, or a picture of the edit
+    animated; 1 to 3 takes. The estimate was shown in the dialog; the job records the spend."""
+    kind = str(data.get("kind") or "still")
+    if kind not in ("still", "clip", "animate"):
+        raise ValueError("Choose a still image, a short clip, or a picture to animate")
+    style = str(data.get("style") or doc["style"]["preset"])
+    if style not in pl.STYLES:
+        raise ValueError("Unknown style")
+    prompt = " ".join(str(data.get("prompt") or "").split())[:1500]
+    if kind != "animate" and not prompt:
+        raise ValueError("Describe what the AI should make")
+    try:
+        takes = min(max(int(data.get("takes") or pl.MAX_TAKES), 1), pl.MAX_TAKES)
+    except (TypeError, ValueError):
+        raise ValueError("Takes must be 1, 2 or 3") from None
+    source = str(data.get("source") or "") or None
+    picture = None
+    if kind == "animate":
+        picture = doc["assets"].get(source or "")
+        if not picture or picture["kind"] != "image":
+            raise ValueError("Choose a picture on the timeline to animate")
+    if kind != "still" and not pl.ai_enabled("video"):
+        raise ValueError("AI video clips are switched off in Settings (set AI_VISUALS to images_and_video)")
+    label = (f"Animate {picture['name'] or 'a picture'} with AI" if kind == "animate"
+             else f"Generate {_count(takes, 'AI still' if kind == 'still' else 'AI clip')}")
+    return enqueue(slug, "editor_generate", label, job_editor_generate, retry=retry, slug=slug, kind=kind,
+                   style=style, prompt=prompt, takes=takes, source=source)
+
+
+def job_editor_generate(slug: str, kind: str, style: str, prompt: str, takes: int, source: str | None) -> None:
+    job = getattr(_current, "job", None)
+    added = pl.editor_generate(pl.PROJECTS_DIR / slug, kind, style, prompt, takes, source,
+                               job_id=job.id if job else None,
+                               progress=lambda n, of: set_stage(f"Generating take {n}", n, of))
+    pl.log(f"Generated {_count(len(added), 'take')}; tick the ones to insert in the Generate dialog")
 
 
 def export_payload(slug: str, p: Path, record: dict) -> dict:
@@ -2312,7 +2366,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "AI_VIDEO_COST": "float", "AI_ANIMATE_MODEL": "text", "AI_ANIMATE_COST": "float", "CLAUDE_IMAGE_PROMPTS": "bool",
     "CLAUDE_DIRECTION": "bool", "AUTO_AI_IMAGES": "float", "AUTO_AI_CLIPS": "float", "AUTO_APPLY_FIXES": "bool",
     "ELEVENLABS_COST_PER_1K": "float", "EDITOR_REVISIONS": "float", "EDITOR_PROXY_HEIGHT": "float",
-    "EDITOR_CHUNK_SECONDS": "float",
+    "EDITOR_CHUNK_SECONDS": "float", "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text",
 }
 
 
@@ -2350,7 +2404,8 @@ def current_settings() -> dict:
             "AUTO_AI_IMAGES": pl.AUTO_AI_IMAGES, "AUTO_AI_CLIPS": pl.AUTO_AI_CLIPS, "AUTO_APPLY_FIXES": pl.AUTO_APPLY_FIXES,
             "ELEVENLABS_COST_PER_1K": pl.ELEVENLABS_COST_PER_1K,
             "EDITOR_REVISIONS": pl.EDITOR_REVISIONS, "EDITOR_PROXY_HEIGHT": pl.EDITOR_PROXY_HEIGHT,
-            "EDITOR_CHUNK_SECONDS": pl.EDITOR_CHUNK_SECONDS}
+            "EDITOR_CHUNK_SECONDS": pl.EDITOR_CHUNK_SECONDS, "AI_STYLE_CARTOON": pl.AI_STYLE_CARTOON,
+            "AI_STYLE_ANIME": pl.AI_STYLE_ANIME, "AI_STYLE_REALISTIC": pl.AI_STYLE_REALISTIC}
 
 
 def write_env(updates: dict[str, str]) -> None:

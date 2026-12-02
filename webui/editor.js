@@ -13,6 +13,7 @@ const TRACKS = [
 ];
 const PICTURE = ["title", "char", "bg"];
 const PRESETS = [["slide_in", "Slide in"], ["bounce", "Bounce"], ["fade", "Fade"]];
+const STYLES = [["cartoon", "Cartoon"], ["anime", "Anime"], ["realistic", "Realistic"], ["custom", "Custom"]];
 const TRANSITIONS = [["", "None"], ["fade", "Cross-fade"], ["fadeblack", "Dip to black"], ["fadewhite", "Dip to white"],
   ["wipeleft", "Wipe left"], ["wiperight", "Wipe right"], ["slideleft", "Slide left"], ["slideright", "Slide right"]];
 const MIN_LEN = 6;          // frames: the shortest a clip can be trimmed to
@@ -156,7 +157,7 @@ class Editor {
 
   async save(keep = "autosave", leaving = false) {
     if (!this.doc || this.saving || this.conflict) return false;
-    if (this.exporting) { clearTimeout(this.saveTimer); this.saveTimer = setTimeout(() => this.save(keep), AUTOSAVE_MS); return false; }
+    if (this.busy) { clearTimeout(this.saveTimer); this.saveTimer = setTimeout(() => this.save(keep), AUTOSAVE_MS); return false; }   // a job of ours runs: the server refuses saves meanwhile
     clearTimeout(this.saveTimer);
     this.saving = true; this.saveError = null;
     this.update(["bar"]);
@@ -283,7 +284,7 @@ class Editor {
         h("button", { class: "small", onclick: () => this.resolveConflict(true) }, "Overwrite"));
     } else if (this.saveError) {
       state = h("span", { class: "ed-state bad" }, `Not saved: ${this.saveError} `, h("button", { class: "small", onclick: () => this.save("autosave") }, "Try again"));
-    } else if (this.exporting) state = h("span", { class: "ed-state muted" }, "Exporting…");
+    } else if (this.busy) state = h("span", { class: "ed-state muted" }, this.busy);
     else if (this.saving) state = h("span", { class: "ed-state muted" }, "Saving…");
     else if (this.dirty) state = h("span", { class: "ed-state muted" }, "Unsaved changes");
     else state = h("span", { class: "ed-state muted" }, `Autosaved · revision ${this.rev}`);
@@ -297,7 +298,7 @@ class Editor {
       h("button", { class: "small", disabled: !this.future.length, onclick: () => this.redo(), title: "Ctrl+Shift+Z" }, "Redo"),
       h("button", { class: "small", onclick: () => this.openRevisions() }, "Revisions…"),
       h("button", { class: "small", onclick: () => { this.showStart = true; this.render(); } }, "Start over…"),
-      h("button", { class: "small primary", disabled: this.exporting || !this.doc.clips.length, onclick: () => this.openExport() }, "Export"),
+      h("button", { class: "small primary", disabled: !!this.busy || !this.doc.clips.length, onclick: () => this.openExport() }, "Export"),
     ];
   }
 
@@ -315,6 +316,7 @@ class Editor {
     const close = () => { this.modal = null; this.update(["modal"]); };
     if (m.kind === "export") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.exportDialog(m, close));
     if (m.kind === "save") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.saveDialog(m, close));
+    if (m.kind === "gen") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.genDialog(m, close));
     let body;
     if (m.kind === "revisions") {
       const list = m.list;
@@ -407,7 +409,7 @@ class Editor {
     const sel = this.sel ? this.clip(this.sel) : null;
     if (this.dirty && !(await this.save("leave"))) { m.error = "The edit could not be saved, so nothing was exported."; this.update(["modal"]); return; }
     m.phase = "busy"; m.pct = 0; m.rev = this.rev; m.error = null;
-    this.exporting = true;
+    this.busy = "Exporting…";
     this.update(["modal", "bar"]);
     try {
       const job = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`,
@@ -431,9 +433,166 @@ class Editor {
     } catch (e) {
       m.phase = "form"; m.error = e.message;
     } finally {
-      this.exporting = false;
+      this.busy = null;
       this.update(["modal", "bar"]);
     }
+  }
+
+  // ---------------------------------------------------------------- the Generate dialog: stills or clips from a
+  // prompt in the video's style, or a picture of the edit animated, through the editor_generate job (webui.py).
+  // The takes come back as assets whose provenance names the job, to tick and insert at the playhead.
+  openGenerate(source = null) {
+    if (!this.doc) return;
+    const a = source ? this.doc.assets[source] : null;
+    if (source && (!a || a.kind !== "image")) { this.ctx.toast("Only a picture can be animated", true); return; }
+    this.modal = { kind: "gen", phase: "form", source, sourceName: a ? a.name : null, output: "still", style: this.doc.style.preset,
+      prompt: "", takes: 3, estimate: null, error: null, stage: null, job: null, takeIds: [], picked: {} };
+    this.update(["modal"]);
+    this.estimateGen();
+  }
+  genKind(m) { return m.source ? "animate" : m.output === "clip" ? "clip" : "still"; }
+
+  async estimateGen() {
+    const m = this.modal;
+    if (!m || m.kind !== "gen") return;
+    const asked = { kind: this.genKind(m), takes: m.takes };
+    m.estimate = null;
+    try {
+      const est = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/estimate`, { action: "editor_generate", ...asked });
+      if (this.modal === m && this.genKind(m) === asked.kind && m.takes === asked.takes) m.estimate = est;
+    } catch (e) { if (this.modal === m) m.estimate = { error: e.message }; }
+    if (this.modal === m) this.update(["modal"]);
+  }
+
+  // The style is the video's (the next request starts from it); Custom's text too
+  setStyle(style) {
+    const m = this.modal;
+    if (m && m.kind === "gen") m.style = style;
+    if (this.doc.style.preset !== style) this.commit(d => { d.style.preset = style; }, false, []);
+    this.update(["modal"]);
+  }
+  setCustomStyle(text) {
+    const value = text.trim().slice(0, 500);
+    if (this.doc.style.custom !== value) this.commit(d => { d.style.custom = value; }, false, []);
+    this.update(["modal"]);
+  }
+
+  genDialog(m, close) {
+    const h = this.h, settings = (this.ctx.status && this.ctx.status.settings) || {};
+    const seg = (key, options, onpick) => h("div", { class: "seg ed-seg-fill" }, options.map(([v, label]) =>
+      h("button", { type: "button", class: m[key] === v ? "active" : "", "aria-pressed": String(m[key] === v), onclick: () => onpick(v) }, label)));
+    const fact = (a, b) => h("div", { class: "ed-fact" }, h("span", { class: "muted" }, a), h("span", {}, b));
+    const kind = this.genKind(m);
+    const model = kind === "animate" ? settings.AI_ANIMATE_MODEL : kind === "clip" ? settings.AI_VIDEO_MODEL : settings.AI_IMAGE_MODEL;
+    const styles = (this.payload && this.payload.styles) || {};
+    const guidance = m.style === "custom" ? this.doc.style.custom : ((styles[m.style] || {}).text || "");
+    const heading = m.source ? `Animate ${m.sourceName}` : "Generate with AI";
+    const est = m.estimate, cost = est && !est.error ? `$${(est.usd || 0).toFixed(2)}` : "…";
+    const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+    let body;
+    if (m.phase === "form") {
+      body = [
+        h("div", {}, h("div", { class: "muted small" }, "Style"), seg("style", STYLES, v => this.setStyle(v))),
+        m.style === "custom" ? h("textarea", { rows: 2, placeholder: "What every picture of this video should look like", value: this.doc.style.custom,
+          onchange: e => this.setCustomStyle(e.target.value) }) : null,
+        m.source ? null : h("div", {}, h("div", { class: "muted small" }, "Output"),
+          seg("output", [["still", "Still image"], ["clip", "Short clip"]], v => { m.output = v; this.update(["modal"]); this.estimateGen(); })),
+        h("div", {}, h("div", { class: "muted small" }, m.source ? "How it should move" : "Prompt"),
+          h("textarea", { rows: 3, value: m.prompt, placeholder: m.source ? "Empty: a slow, steady push-in with gentle motion" : "A wide Martian plain at dusk with rust-coloured dunes",
+            oninput: e => { m.prompt = e.target.value; } }),
+          m.source ? null : h("div", { class: "muted small" }, guidance ? `Project style adds: ${guidance}` : "The Custom style adds nothing until you write it above.")),
+        h("div", {}, h("div", { class: "muted small" }, "Takes"), seg("takes", [[1, "1"], [2, "2"], [3, "3"]], v => { m.takes = v; this.update(["modal"]); this.estimateGen(); })),
+        h("div", { class: "ed-facts ed-gen-facts" },
+          fact("Provider", `fal.ai · ${model || "the model set in Settings"}`),
+          fact("Source", m.source ? `${m.sourceName} (still)` : "Text prompt"),
+          fact("Expected output", kind === "still" ? `${plural(m.takes, "still")} · 16:9` : `${plural(m.takes, "take")} · 5 s each · silent`),
+          h("div", { class: "ed-fact" }, h("span", { class: "muted" }, "Estimated cost"), h("strong", { class: "ed-cost" }, cost),
+            h("span", { class: "muted small" }, est && !est.error && est.spent != null ? `Spent in this project: $${est.spent.toFixed(2)}` : ""))),
+        est && est.error ? h("p", { class: "ed-state bad" }, `The estimate could not load (${est.error}).`) : null,
+        m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
+        h("button", { class: "primary", disabled: !est || !!est.error, onclick: () => this.runGenerate() }, `Confirm ${cost} and generate`),
+      ];
+    } else if (m.phase === "busy") {
+      body = [
+        h("p", { class: "muted" }, m.stage ? `${m.stage}…` : "Generation job running. Takes appear here when it completes."),
+        h("p", { class: "muted small" }, "A clip can take fal.ai a few minutes. Closing this keeps the job running; its takes still join Project media."),
+      ];
+    } else {
+      const n = m.takeIds.filter(id => m.picked[id]).length;
+      body = [
+        h("p", { class: "muted" }, "Preview the takes and tick the ones to insert at the playhead. Every take is kept in Project media with its settings."),
+        h("div", { class: "ed-takes" }, m.takeIds.map((id, i) => {
+          const a = this.doc.assets[id], url = this.urls[id] || {};
+          if (!a) return null;
+          return h("button", { type: "button", class: "ed-take" + (m.picked[id] ? " on" : ""), "aria-pressed": String(!!m.picked[id]),
+            onclick: () => { m.picked[id] = !m.picked[id]; this.update(["modal"]); } },
+            a.kind === "video" ? h("video", { src: url.proxy || url.file, muted: true, loop: true, autoplay: true, playsinline: true }) : h("img", { src: url.file, alt: "" }),
+            h("div", { class: "row" }, h("span", { class: "ed-check" }), h("span", {}, `Take ${i + 1}`), h("span", { class: "muted small" }, a.kind === "video" ? timecode(a.frames) : `${a.width}×${a.height}`)));
+        })),
+        h("div", { class: "row" },
+          h("button", { onclick: () => { m.phase = "form"; m.error = null; this.update(["modal"]); this.estimateGen(); } }, "Change prompt"),
+          h("button", { class: "primary grow", disabled: !n, onclick: () => this.insertTakes() }, n ? `Insert ${n} at playhead` : "Select a take to insert")),
+      ];
+    }
+    return h("div", { class: "ed-dialog", role: "dialog", "aria-label": heading },
+      h("div", { class: "row between" }, h("h2", {}, heading), h("button", { class: "small", onclick: close }, "Close")),
+      ...body);
+  }
+
+  async runGenerate() {
+    const m = this.modal;
+    if (!m || m.kind !== "gen") return;
+    const prompt = m.prompt.trim();
+    if (!m.source && !prompt) { m.error = "Describe what the AI should make"; this.update(["modal"]); return; }
+    if (this.dirty && !(await this.save("leave"))) { m.error = "The edit could not be saved, so nothing was generated."; this.update(["modal"]); return; }
+    m.phase = "busy"; m.error = null; m.stage = null;
+    this.busy = "Generating…";
+    this.update(["modal", "bar"]);
+    try {
+      const job = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`,
+        { action: "editor_generate", kind: this.genKind(m), style: m.style, prompt, takes: m.takes, source: m.source });
+      m.job = job;
+      for (;;) {
+        await new Promise(r => setTimeout(r, 1000));
+        const j = await this.ctx.api("GET", `/api/jobs/${job.id}?since=0`);
+        if (j.stage && j.stage.name) m.stage = j.stage.name;
+        if (j.status === "done" || j.status === "failed") {
+          const p = await this.ctx.api("GET", this.base);   // the takes joined the document as a new revision
+          if (this.dirty) {   // edits made meanwhile go out with the next save, from the new revision, with the takes
+            this.doc.assets = { ...p.doc.assets, ...this.doc.assets };
+            this.doc.rev = p.doc.rev; this.rev = p.doc.rev; this.urls = p.urls || this.urls; this.payload = p;
+          } else this.setPayload(p, true);
+          m.takeIds = Object.keys(this.doc.assets).filter(id => { const ai = this.doc.assets[id].prov && this.doc.assets[id].prov.ai; return !!(ai && ai.job === job.id); });
+          if (j.status === "failed") { m.phase = "form"; m.error = `The generation failed: ${j.error || "see the Log tab"}`; }
+          else if (!m.takeIds.length) { m.phase = "form"; m.error = "The job finished, but no take was found in the edit."; }
+          else m.phase = "done";
+          break;
+        }
+        if (this.modal === m) this.update(["modal"]);
+      }
+    } catch (e) {
+      m.phase = "form"; m.error = e.message;
+    } finally {
+      this.busy = null;
+      this.update(["modal", "bar", "bin", "inspector"]);
+    }
+  }
+
+  // The ticked takes become clips at the playhead, one after another
+  insertTakes() {
+    const m = this.modal;
+    if (!m || m.kind !== "gen") return;
+    const ids = m.takeIds.filter(id => m.picked[id]);
+    let at = Math.max(0, this.frame);
+    for (const id of ids) {
+      const it = this.binItems().find(x => x.aid === id);
+      if (!it) continue;
+      this.addItem(it, at);
+      at += this.clip(this.sel).len;
+    }
+    this.modal = null;
+    this.update();
+    this.ctx.toast(`${ids.length} take${ids.length === 1 ? "" : "s"} inserted at the playhead`);
   }
 
   // ---------------------------------------------------------------- the media bin
@@ -466,7 +625,7 @@ class Editor {
       h("div", { class: "seg ed-bin-tabs" }, seg("media", "Project media"), seg("library", "Library")),
       h("div", { class: "ed-bin-list" }, list),
       h("div", { class: "ed-bin-actions" },
-        h("button", { class: "ed-ai", disabled: true, title: "Generating with AI arrives with a later update (TASK-038)" }, "Generate with AI"),
+        h("button", { class: "ed-ai", onclick: () => this.openGenerate() }, "Generate with AI"),
         h("button", { onclick: () => file.click() }, "Import media"), file),
     ];
   }
@@ -586,8 +745,8 @@ class Editor {
   }
 
   // An item from the bin becomes a clip at the playhead on its natural track
-  addItem(it) {
-    const at = Math.max(0, this.frame);
+  addItem(it, start = this.frame) {
+    const at = Math.max(0, start);
     const a = it.aid ? this.doc.assets[it.aid] : null;
     let len = it.title ? DEFAULT_LEN.title : a.kind === "image" ? DEFAULT_LEN.image : a.frames;
     len = Math.max(1, len);
@@ -1006,7 +1165,9 @@ class Editor {
       c.track === "char" ? (this.isSaved(c)
         ? h("button", { disabled: true, title: "This character is in the library (the bin's Library tab)" }, "Saved in library")
         : h("button", { onclick: () => this.openSaveCharacter(c) }, "Save to library")) : null,
-      c.track === "char" || c.track === "bg" ? h("button", { class: "ed-ai", disabled: true, title: "Animating with AI arrives with a later update (TASK-038)" }, "Animate with AI") : null));
+      c.track === "char" || c.track === "bg" ? (a && a.kind === "image"
+        ? h("button", { class: "ed-ai", onclick: () => this.openGenerate(c.asset) }, "Animate with AI")
+        : h("button", { class: "ed-ai", disabled: true, title: "Only a picture can be animated" }, "Animate with AI")) : null));
     return out;
   }
 

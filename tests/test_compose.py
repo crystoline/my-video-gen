@@ -301,3 +301,63 @@ def test_the_picture_exports_in_chunks_and_re_renders_only_what_changed(tmp_path
     assert tall.size == (360, 640)
     with pytest.raises(ValueError, match="nothing to export"):
         pl.render_picture(p, doc, "16:9", 10, 10, False, tmp_path / "none.mp4")
+
+
+# ---------------------------------------------------------------- sound
+def tone_file(path: Path, seconds: float, freq: int = 440, amp: float = 0.5) -> Path:
+    pl.run(["ffmpeg", "-y", "-f", "lavfi", "-i", f"aevalsrc={amp}*sin(2*PI*{freq}*t):s=44100:d={seconds}", "-ac", "2", path])
+    return path
+
+
+def loudness_between(video: Path, start: float, seconds: float, tmp: Path) -> float | None:
+    part = tmp / f"part_{start:.1f}.wav"
+    pl.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{seconds:.3f}", "-i", video, "-vn", part])
+    return pl.integrated_loudness(part)
+
+
+@needs_ffmpeg
+def test_the_mix_places_clips_at_their_volumes_and_fades_and_normalises(tmp_path, monkeypatch):
+    monkeypatch.setattr(pl, "CANVASES", SMALL)
+    p, doc = project_with(tmp_path, {"white": ((255, 255, 255), (10, 10))})
+    (p / "audio").mkdir()
+    tone_file(p / "audio" / "loud.wav", 6)
+    tone_file(p / "audio" / "quiet.wav", 6, freq=660)
+    doc["assets"]["loud"] = {"kind": "audio", "file": "audio/loud.wav", "name": "loud", "frames": 180}
+    doc["assets"]["quiet"] = {"kind": "audio", "file": "audio/quiet.wav", "name": "quiet", "frames": 180}
+    doc["clips"] = [{"id": "bg", "track": "bg", "asset": "white", "start": 0, "len": 300},
+                    {"id": "a", "track": "nar", "asset": "loud", "start": 0, "len": 90, "vol": 100},            # 0-3 s
+                    {"id": "b", "track": "sfx", "asset": "quiet", "start": 120, "len": 90, "vol": 10, "in": 30},  # 4-7 s
+                    {"id": "c", "track": "mus", "asset": "loud", "start": 240, "len": 60, "vol": 100, "fade_in": 60}]  # 8-10 s
+    doc = pl.validate_document(doc)
+    picture = pl.render_picture(p, doc, "16:9", 0, 300, False, tmp_path / "picture.mp4")
+    out = pl.mix_audio(p, doc, picture, tmp_path / "mixed.mp4", 0, 300)
+    assert pl.media_duration(out) == pytest.approx(10, abs=0.15) and pl.video_frames(out) == 300
+    streams = pl.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,sample_rate", "-of", "csv=p=0", out])
+    assert "audio,48000" in streams.replace("audio,48000,", "audio,48000")
+    full = loudness_between(out, 0, 3, tmp_path)
+    assert full is not None and -17 < full < -11                     # the whole mix sits near -14 LUFS
+    assert loudness_between(out, 3.2, 0.7, tmp_path) is None         # silence between the clips
+    assert loudness_between(out, 4.2, 2.5, tmp_path) < full - 15     # vol 10 is 20 dB under vol 100
+    assert loudness_between(out, 8.1, 0.6, tmp_path) < loudness_between(out, 9.3, 0.6, tmp_path) - 6   # fading in
+    # Muting a track and exporting a range
+    doc["muted"] = {"sfx": True}
+    out2 = pl.mix_audio(p, doc, picture, tmp_path / "muted.mp4", 0, 300)
+    assert loudness_between(out2, 4.2, 2.5, tmp_path) is None
+    part = pl.render_picture(p, doc, "16:9", 60, 150, False, tmp_path / "part_pic.mp4")
+    out3 = pl.mix_audio(p, doc, part, tmp_path / "part.mp4", 60, 150)
+    assert pl.media_duration(out3) == pytest.approx(3, abs=0.15)
+    assert loudness_between(out3, 0, 1, tmp_path) is not None and loudness_between(out3, 1.2, 1.5, tmp_path) is None
+
+
+@needs_ffmpeg
+def test_a_silent_timeline_still_exports_with_sound_and_a_thumbnail(tmp_path, monkeypatch):
+    monkeypatch.setattr(pl, "CANVASES", SMALL)
+    p, doc = project_with(tmp_path, {"blue": ((0, 0, 255), (10, 10))})
+    doc["clips"] = [{"id": "bg", "track": "bg", "asset": "blue", "start": 0, "len": 60}]
+    folder = tmp_path / "export"
+    video = pl.export_video(p, pl.validate_document(doc), "9:16", 0, 60, False, folder)
+    assert video == folder / "video.mp4" and (folder / "thumbnail.jpg").exists() and not (folder / "picture.mp4").exists()
+    streams = pl.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", video])
+    assert "audio" in streams and "video" in streams and pl.media_duration(video) == pytest.approx(2, abs=0.15)
+    with Image.open(folder / "thumbnail.jpg") as thumb:
+        assert thumb.size == (360, 640) and near(thumb.convert("RGB").getpixel((180, 320)), (0, 0, 255), 12)

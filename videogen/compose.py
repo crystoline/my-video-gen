@@ -661,6 +661,84 @@ def chunk_cache(project: Path) -> Path:
     return project / editor.EDITOR_DIR / "cache" / "chunks"
 
 
+# ----------------------------------------------------------------------------
+# Sound: every audio clip at its volume and fades, placed at its frame, mixed and normalised to the pipeline's
+# loudness; then onto the picture
+# ----------------------------------------------------------------------------
+def audio_clips(doc: dict, first: int, last: int) -> list[dict]:
+    """The audio clips that sound between frames first and last-1, on tracks that are not muted, in list order."""
+    muted = doc.get("muted") or {}
+    return [c for c in doc["clips"] if c["track"] in editor.AUDIO_TRACKS and not muted.get(c["track"])
+            and c.get("vol", 80) > 0 and c["start"] < last and c["start"] + c["len"] > first]
+
+
+def mix_audio(project: Path, doc: dict, picture: Path, out: Path, first: int, last: int) -> Path:
+    """The export: `picture` (video only) with the timeline's sound from frame `first` to `last`. Each audio
+    clip is cut from its source at its offset, set to its volume (0 to 100, linear), faded in and out and
+    delayed to its frame; all are summed, then the whole is brought to VOICE_LUFS with one gain (the levels
+    the creator set stay as they are) and limited at -1 dBTP. A timeline without sound gets silence, so every
+    export has an audio stream."""
+    fps = config.FPS
+    clips = audio_clips(doc, first, last)
+    inputs, chains, labels = [], [], []
+    for k, c in enumerate(clips):
+        asset = doc["assets"][c["asset"]]
+        skip = max(first - c["start"], 0)                         # frames of the clip before the export starts
+        offset = (c.get("in", 0) + skip) / fps
+        length = (min(c["start"] + c["len"], last) - max(c["start"], first)) / fps
+        delay = round((max(c["start"], first) - first) * 1000 / fps)
+        inputs += ["-ss", f"{offset:.6f}", "-t", f"{length:.6f}", "-i", str((project / asset["file"]).resolve())]
+        chain = [render.AUDIO_FORMAT, f"volume={c.get('vol', 80) / 100:.4f}"]
+        fade_in, fade_out = c.get("fade_in", 0), c.get("fade_out", 0)
+        if fade_in and not skip:
+            chain.append(f"afade=t=in:st=0:d={fade_in / fps:.3f}")
+        if fade_out and c["start"] + c["len"] <= last:
+            chain.append(f"afade=t=out:st={max(length - fade_out / fps, 0):.3f}:d={fade_out / fps:.3f}")
+        chain.append(f"adelay=delays={delay}:all=1")
+        chains.append(f"[{k}:a]{','.join(chain)}[s{k}]")
+        labels.append(f"[s{k}]")
+    seconds = (last - first) / fps
+    if len(clips) > 1:
+        chains.append(f"{''.join(labels)}amix=inputs={len(clips)}:normalize=0:duration=longest[m]")
+    elif clips:
+        chains.append(f"{labels[0]}acopy[m]")
+    else:
+        chains.append(f"anullsrc=r=48000:cl=stereo,{render.AUDIO_FORMAT}[m]")
+    chains.append(f"[m]apad,atrim=duration={seconds:.6f}[a]")
+    out = Path(out)
+    mixed = out.with_name(out.stem + "_mix.wav")
+    common.run(["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", ";".join(chains), "-map", "[a]",
+                "-c:a", "pcm_s16le", mixed], cwd=out.parent)
+    lufs = render.integrated_loudness(mixed)
+    gain = config.VOICE_LUFS - lufs if lufs is not None else 0.0
+    limiter = "alimiter=limit=0.891" + (":level=false" if common.ffmpeg_filter_has_option("alimiter", "level") else "")
+    common.run(["ffmpeg", "-y", "-v", "error", "-i", str(Path(picture).resolve()), "-i", mixed, "-filter_complex",
+                f"[1:a]volume={gain:.2f}dB,{limiter},{render.AUDIO_FORMAT}[a]", "-map", "0:v", "-c:v", "copy",
+                "-map", "[a]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", "-shortest", out],
+               cwd=out.parent)
+    mixed.unlink(missing_ok=True)
+    return out
+
+
+def thumbnail_frame(video: Path, out: Path, seconds: float) -> Path:
+    """One frame of a finished export as a JPEG (the publish screen's picture)."""
+    common.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{max(seconds, 0):.3f}", "-i", video, "-frames:v", "1", "-q:v", "3", out])
+    return out
+
+
+def export_video(project: Path, doc: dict, layout_name: str, first: int, last: int, captions: bool, folder: Path,
+                 progress=None) -> Path:
+    """A finished export in `folder`: video.mp4 (the picture from render_picture with the sound mixed on) and
+    thumbnail.jpg from a third of the way in. Returns video.mp4."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    picture = render_picture(project, doc, layout_name, first, last, captions, folder / "picture.mp4", progress)
+    video = mix_audio(project, doc, picture, folder / "video.mp4", first, last)
+    picture.unlink(missing_ok=True)
+    thumbnail_frame(video, folder / "thumbnail.jpg", (last - first) / config.FPS / 3)
+    return video
+
+
 def render_picture(project: Path, doc: dict, layout_name: str, first: int, last: int, captions: bool, out: Path,
                    progress=None) -> Path:
     """The picture of frames first..last-1 at a layout ("9:16" or "16:9") as one video-only MP4: chunks

@@ -1,0 +1,717 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap">
+<style>
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#0f1012;color:#ececee;font-family:"Geist",system-ui,sans-serif;font-size:13px;line-height:1.45;-webkit-font-smoothing:antialiased}
+a{color:#a3a9fb;text-underline-offset:3px}a:hover{color:#c3c7fd}
+:focus{outline:none}:focus-visible{outline:2px solid #7d85f7;outline-offset:2px}
+::selection{background:rgba(125,133,247,.4)}
+input[type=range],input[type=checkbox],input[type=radio]{accent-color:#7d85f7}
+button{font-family:inherit;color:inherit}button:disabled{opacity:.4;cursor:not-allowed}
+</style>
+</helmet>
+
+<sc-if value="{{ isStart }}" hint-placeholder-val="{{ true }}">
+<div data-screen-label="Start" style="min-height:100vh;display:flex;flex-direction:column">
+  <div style="display:flex;align-items:center;gap:20px;padding:12px 24px;border-bottom:1px solid rgba(255,255,255,.08)">
+    <div style="font-weight:700;font-size:15px;margin-right:auto">MyVideoGen</div>
+    <div style="color:#9a9ca3">Scenes</div>
+    <div style="font-weight:600;background:#1f2125;padding:5px 12px;border-radius:999px">Editor</div>
+  </div>
+  <div style="max-width:920px;width:100%;margin:0 auto;padding:56px 24px;display:flex;flex-direction:column;gap:28px">
+    <div>
+      <div style="color:#9a9ca3">Why is Mars red?</div>
+      <h1 style="font-weight:600;font-size:36px;line-height:1.1;letter-spacing:-.02em;margin:6px 0 0">Start a new edit</h1>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px">
+      <sc-for list="{{ startOpts }}" as="o" hint-placeholder-count="2">
+        <button onClick="{{ o.on }}" style="{{ o.style }}">
+          <div style="display:flex;align-items:center;gap:10px"><div style="{{ o.dot }}"></div><div style="font-weight:600;font-size:18px">{{ o.title }}</div></div>
+          <div style="font-size:14px;color:#9a9ca3">{{ o.body }}</div>
+          <div style="display:flex;flex-direction:column;gap:6px;margin-top:4px">
+            <sc-for list="{{ o.items }}" as="it" hint-placeholder-count="3"><div style="display:flex;gap:8px;border-top:1px solid rgba(255,255,255,.08);padding-top:6px"><div style="flex:1">{{ it.a }}</div><div style="color:#9a9ca3">{{ it.b }}</div></div></sc-for>
+          </div>
+        </button>
+      </sc-for>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:24px;align-items:flex-end">
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <div style="font-size:12px;color:#9a9ca3">Canvas</div>
+        <div style="display:inline-flex;gap:2px;padding:3px;background:#17181b;border:1px solid rgba(255,255,255,.08);border-radius:10px">
+          <sc-for list="{{ aspectOptsLong }}" as="o" hint-placeholder-count="2"><button style="{{ o.style }}" onClick="{{ o.on }}">{{ o.label }}</button></sc-for>
+        </div>
+      </div>
+      <button onClick="{{ openEditor }}" style="margin-left:auto;font-weight:600;font-size:14px;background:#7d85f7;color:#0f1012;border:none;border-radius:10px;padding:11px 20px;cursor:pointer" style-hover="background:#9299fa">Open editor</button>
+    </div>
+  </div>
+</div>
+</sc-if>
+
+<sc-if value="{{ isEditor }}" hint-placeholder-val="{{ false }}">
+<div data-screen-label="Editor" style="height:100vh;min-height:620px;min-width:1080px;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(260px,1fr) auto">
+  <div style="display:flex;align-items:center;gap:14px;padding:8px 14px;border-bottom:1px solid rgba(255,255,255,.08);background:#17181b">
+    <button onClick="{{ goStart }}" style="font-weight:700;font-size:15px;background:none;border:none;padding:0;cursor:pointer">MyVideoGen</button>
+    <div style="color:#9a9ca3">Scenes</div>
+    <div style="font-weight:600;background:#2b2e35;padding:4px 12px;border-radius:999px">Editor</div>
+    <div style="width:1px;align-self:stretch;background:rgba(255,255,255,.08)"></div>
+    <div style="font-weight:600">Why is Mars red?</div>
+    <div style="font-size:12px;color:#9a9ca3;margin-right:auto">Autosaved · revision {{ rev }}</div>
+    <button onClick="{{ undo }}" disabled="{{ noUndo }}" style="font-weight:500;font-size:12px;background:#1f2125;border:1px solid rgba(255,255,255,.08);border-radius:8px;padding:6px 10px;cursor:pointer" style-hover="background:#2b2e35">Undo</button>
+    <button onClick="{{ redo }}" disabled="{{ noRedo }}" style="font-weight:500;font-size:12px;background:#1f2125;border:1px solid rgba(255,255,255,.08);border-radius:8px;padding:6px 10px;cursor:pointer" style-hover="background:#2b2e35">Redo</button>
+    <button onClick="{{ openExport }}" style="font-weight:600;font-size:13px;background:#7d85f7;color:#0f1012;border:none;border-radius:8px;padding:7px 16px;cursor:pointer" style-hover="background:#9299fa">Export</button>
+  </div>
+
+  <div style="display:grid;grid-template-columns:244px minmax(0,1fr) 284px;min-height:0">
+    <div style="border-right:1px solid rgba(255,255,255,.08);background:#17181b;display:flex;flex-direction:column;min-height:0">
+      <div style="padding:10px 10px 6px">
+        <div style="display:flex;gap:2px;padding:3px;background:#0f1012;border-radius:9px">
+          <sc-for list="{{ binTabs }}" as="o" hint-placeholder-count="2"><button style="{{ o.style }}" onClick="{{ o.on }}">{{ o.label }}</button></sc-for>
+        </div>
+      </div>
+      <div style="flex:1;overflow:auto;min-height:0;padding:0 6px">
+        <sc-for list="{{ binItems }}" as="b" hint-placeholder-count="6">
+          <div style="display:flex;gap:10px;align-items:center;padding:6px;border-radius:8px" style-hover="background:#1f2125">
+            <div style="width:38px;height:38px;flex:none;border-radius:6px;background:repeating-linear-gradient(135deg,#2b2e35 0 4px,#24262b 4px 8px)"></div>
+            <div style="flex:1;min-width:0"><div style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ b.name }}</div><div style="font-size:11px;color:#9a9ca3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ b.meta }}</div></div>
+            <button onClick="{{ b.add }}" title="Add at playhead" style="width:26px;height:26px;flex:none;font-size:16px;line-height:1;background:#2b2e35;border:none;border-radius:7px;cursor:pointer;padding:0" style-hover="background:#7d85f7;color:#0f1012">+</button>
+          </div>
+        </sc-for>
+      </div>
+      <div style="padding:10px;border-top:1px solid rgba(255,255,255,.08);display:flex;flex-direction:column;gap:6px">
+        <button onClick="{{ openGen }}" style="font-weight:600;font-size:13px;background:rgba(125,133,247,.16);color:#c3c7fd;border:1px solid rgba(125,133,247,.4);border-radius:8px;padding:8px 12px;cursor:pointer" style-hover="background:rgba(125,133,247,.26)">Generate with AI</button>
+        <button style="font-weight:500;font-size:13px;background:#1f2125;border:1px solid rgba(255,255,255,.08);border-radius:8px;padding:8px 12px;cursor:pointer" style-hover="background:#2b2e35">Import media</button>
+      </div>
+    </div>
+
+    <div style="display:flex;flex-direction:column;min-height:0;min-width:0">
+      <div style="flex:1;min-height:0;padding:16px;container-type:size;display:flex;align-items:center;justify-content:center">
+        <div ref="{{ canvasRef }}" style="{{ canvasStyle }}">
+          <div onMouseDown="{{ deselect }}" style="position:absolute;inset:0;background:repeating-linear-gradient(135deg,#2b2e35 0 10px,#24262b 10px 20px);padding:3cqmin"><div style="display:inline-block;font-family:ui-monospace,Menlo,monospace;font-size:max(10px,2.6cqmin);background:#0f1012;color:#c9cbd1;padding:2px 6px;border-radius:4px">{{ bgLabel }}</div></div>
+          <sc-for list="{{ layers }}" as="l" hint-placeholder-count="1">
+            <div style="{{ l.style }}" onMouseDown="{{ l.down }}">
+              <sc-if value="{{ l.isImg }}" hint-placeholder-val="{{ true }}"><div style="{{ l.box }}"><div style="display:inline-block;font-family:ui-monospace,Menlo,monospace;font-size:max(9px,2.2cqmin);background:#0f1012;color:#c9cbd1;padding:1px 5px;border-radius:3px">{{ l.name }}</div></div></sc-if>
+              <sc-if value="{{ l.isText }}" hint-placeholder-val="{{ false }}"><div style="font-weight:700;font-size:max(14px,6.5cqmin);line-height:1.05;letter-spacing:-.02em;color:#fff;white-space:nowrap;text-shadow:0 2px 12px rgba(0,0,0,.6)">{{ l.text }}</div></sc-if>
+            </div>
+          </sc-for>
+          <sc-if value="{{ hasCaption }}" hint-placeholder-val="{{ false }}"><div style="position:absolute;left:6%;right:6%;bottom:7%;display:flex;justify-content:center;pointer-events:none"><div style="background:rgba(15,16,18,.85);color:#fff;font-weight:600;font-size:max(10px,3.4cqmin);padding:.3em .7em;border-radius:.4em;text-align:center">{{ caption }}</div></div></sc-if>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:12px;padding:8px 16px;border-top:1px solid rgba(255,255,255,.08)">
+        <button onClick="{{ togglePlay }}" style="width:68px;font-weight:600;font-size:13px;background:#ececee;color:#0f1012;border:none;border-radius:999px;padding:6px 0;cursor:pointer" style-hover="background:#fff">{{ playLabel }}</button>
+        <button onClick="{{ toStart }}" style="font-weight:500;font-size:12px;background:#1f2125;border:1px solid rgba(255,255,255,.08);border-radius:8px;padding:6px 10px;cursor:pointer" style-hover="background:#2b2e35">To start</button>
+        <div style="font-variant-numeric:tabular-nums;font-weight:600;font-size:15px">{{ timecode }}</div>
+        <div style="font-size:12px;color:#9a9ca3;margin-right:auto;font-variant-numeric:tabular-nums">/ 00:30:00 · frame {{ frame }} · 30 fps</div>
+        <div style="display:inline-flex;gap:2px;padding:3px;background:#17181b;border-radius:9px">
+          <sc-for list="{{ aspectOpts }}" as="o" hint-placeholder-count="2"><button style="{{ o.style }}" onClick="{{ o.on }}">{{ o.label }}</button></sc-for>
+        </div>
+      </div>
+    </div>
+
+    <div style="border-left:1px solid rgba(255,255,255,.08);background:#17181b;overflow:auto;min-height:0">
+      <sc-if value="{{ noSel }}" hint-placeholder-val="{{ false }}"><div style="padding:16px;color:#9a9ca3">Select a clip on the timeline or a layer on the canvas to edit its properties.</div></sc-if>
+      <sc-if value="{{ hasSel }}" hint-placeholder-val="{{ true }}">
+        <div style="padding:14px 16px;border-bottom:1px solid rgba(255,255,255,.08)">
+          <div style="display:flex;align-items:center;gap:6px;font-size:11px;color:#9a9ca3"><div style="{{ selDot }}"></div><div>{{ selTrack }}</div></div>
+          <div style="font-weight:600;font-size:16px;line-height:1.25;margin-top:2px">{{ selName }}</div>
+          <div style="font-size:12px;color:#9a9ca3;font-variant-numeric:tabular-nums">Starts {{ selStart }} · {{ selLen }} frames</div>
+          <div style="font-size:11px;color:#9a9ca3;margin-top:4px">{{ selProv }}</div>
+        </div>
+        <sc-if value="{{ isCaption }}" hint-placeholder-val="{{ false }}">
+          <div style="padding:14px 16px;display:flex;flex-direction:column;gap:6px;border-bottom:1px solid rgba(255,255,255,.08)">
+            <div style="font-size:12px;color:#9a9ca3">Caption text</div>
+            <textarea value="{{ selText }}" onChange="{{ setText }}" style="min-height:70px;resize:vertical;font:inherit;padding:7px 10px;background:#0f1012;border:1px solid rgba(255,255,255,.1);border-radius:8px;color:#ececee"></textarea>
+            <div style="font-size:11px;color:#9a9ca3">Linked to its narration clip. Moving or trimming the narration moves this caption.</div>
+          </div>
+        </sc-if>
+        <sc-if value="{{ isTitle }}" hint-placeholder-val="{{ false }}">
+          <div style="padding:14px 16px;display:flex;flex-direction:column;gap:6px;border-bottom:1px solid rgba(255,255,255,.08)">
+            <div style="font-size:12px;color:#9a9ca3">Title text</div>
+            <input value="{{ selText }}" onChange="{{ setText }}" style="font:inherit;padding:7px 10px;background:#0f1012;border:1px solid rgba(255,255,255,.1);border-radius:8px;color:#ececee">
+          </div>
+        </sc-if>
+        <sc-if value="{{ isVisual }}" hint-placeholder-val="{{ true }}">
+          <div style="padding:14px 16px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid rgba(255,255,255,.08)">
+            <div style="display:flex;align-items:center;gap:8px"><div style="font-weight:600;margin-right:auto">Transform</div><div style="font-size:11px;color:#9a9ca3">{{ kfCount }} keyframes</div></div>
+            <sc-for list="{{ tprops }}" as="p" hint-placeholder-count="5">
+              <div style="display:grid;grid-template-columns:60px minmax(0,1fr) 44px;align-items:center;gap:8px"><div style="font-size:12px;color:#9a9ca3">{{ p.label }}</div><input type="range" min="{{ p.min }}" max="{{ p.max }}" value="{{ p.value }}" onChange="{{ p.on }}" style="width:100%"><div style="font-size:12px;text-align:right;font-variant-numeric:tabular-nums">{{ p.shown }}</div></div>
+            </sc-for>
+            <button onClick="{{ addKf }}" disabled="{{ kfDisabled }}" style="display:flex;align-items:center;justify-content:center;gap:8px;font-weight:500;font-size:12px;background:#1f2125;border:1px solid rgba(255,255,255,.08);border-radius:8px;padding:7px 10px;cursor:pointer" style-hover="background:#2b2e35"><span style="width:8px;height:8px;background:#7d85f7;transform:rotate(45deg);display:inline-block;border-radius:1px"></span><span>{{ kfLabel }}</span></button>
+            <sc-if value="{{ hasKfs }}" hint-placeholder-val="{{ false }}"><button onClick="{{ clearKfs }}" style="align-self:flex-start;font-size:12px;color:#a3a9fb;background:transparent;border:none;padding:2px 0;cursor:pointer" style-hover="color:#c3c7fd">Clear keyframes</button></sc-if>
+          </div>
+          <div style="padding:14px 16px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid rgba(255,255,255,.08)">
+            <div style="font-weight:600">Motion presets</div>
+            <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px">
+              <sc-for list="{{ presets }}" as="o" hint-placeholder-count="3"><button onClick="{{ o.on }}" style="font-weight:500;font-size:12px;background:#1f2125;border:1px solid rgba(255,255,255,.08);border-radius:8px;padding:8px 4px;cursor:pointer" style-hover="background:#2b2e35">{{ o.label }}</button></sc-for>
+            </div>
+          </div>
+          <div style="padding:14px 16px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid rgba(255,255,255,.08)">
+            <div style="font-weight:600">Effects</div>
+            <label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" checked="{{ fxTint }}" onChange="{{ toggleTint }}"><span>Tint</span></label>
+            <label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" checked="{{ fxShadow }}" onChange="{{ toggleShadow }}"><span>Drop shadow</span></label>
+          </div>
+        </sc-if>
+        <sc-if value="{{ isAudio }}" hint-placeholder-val="{{ false }}">
+          <div style="padding:14px 16px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid rgba(255,255,255,.08)">
+            <div style="font-weight:600">Audio</div>
+            <sc-for list="{{ aprops }}" as="p" hint-placeholder-count="3">
+              <div style="display:grid;grid-template-columns:60px minmax(0,1fr) 44px;align-items:center;gap:8px"><div style="font-size:12px;color:#9a9ca3">{{ p.label }}</div><input type="range" min="{{ p.min }}" max="{{ p.max }}" value="{{ p.value }}" onChange="{{ p.on }}" style="width:100%"><div style="font-size:12px;text-align:right;font-variant-numeric:tabular-nums">{{ p.shown }}</div></div>
+            </sc-for>
+          </div>
+        </sc-if>
+        <div style="padding:14px 16px;display:flex;flex-direction:column;gap:6px">
+          <sc-if value="{{ canSaveChar }}" hint-placeholder-val="{{ false }}"><button onClick="{{ openSave }}" disabled="{{ charSaved }}" style="font-weight:500;font-size:13px;background:#1f2125;border:1px solid rgba(255,255,255,.08);border-radius:8px;padding:8px 12px;cursor:pointer" style-hover="background:#2b2e35">{{ saveCharLabel }}</button></sc-if>
+          <sc-if value="{{ canAnimate }}" hint-placeholder-val="{{ false }}"><button onClick="{{ openGenAnimate }}" style="font-weight:500;font-size:13px;background:rgba(125,133,247,.16);color:#c3c7fd;border:1px solid rgba(125,133,247,.4);border-radius:8px;padding:8px 12px;cursor:pointer" style-hover="background:rgba(125,133,247,.26)">Animate with AI</button></sc-if>
+        </div>
+      </sc-if>
+    </div>
+  </div>
+
+  <div style="border-top:1px solid rgba(255,255,255,.08);background:#17181b;display:flex;flex-direction:column;min-width:0;max-height:42vh">
+    <div style="display:flex;align-items:center;gap:8px;padding:6px 14px;border-bottom:1px solid rgba(255,255,255,.08)">
+      <button onClick="{{ split }}" disabled="{{ noSplit }}" style="font-weight:500;font-size:12px;background:#1f2125;border:1px solid rgba(255,255,255,.08);border-radius:8px;padding:5px 10px;cursor:pointer" style-hover="background:#2b2e35">Split at playhead</button>
+      <button onClick="{{ del }}" disabled="{{ noSel }}" style="font-weight:500;font-size:12px;background:#1f2125;border:1px solid rgba(255,255,255,.08);border-radius:8px;padding:5px 10px;cursor:pointer" style-hover="background:#2b2e35">Delete</button>
+      <label style="display:flex;gap:6px;align-items:center;cursor:pointer;margin-left:8px"><input type="checkbox" checked="{{ snap }}" onChange="{{ toggleSnap }}"><span style="font-size:12px">Snap</span></label>
+      <div style="font-size:12px;color:#9a9ca3;margin-left:auto">Drag a clip to move, its right edge to trim, the ruler to scrub</div>
+      <div style="font-size:12px;margin-left:16px;color:#9a9ca3">Zoom</div>
+      <input type="range" min="20" max="120" value="{{ zoom }}" onChange="{{ setZoom }}" style="width:110px">
+    </div>
+    <div style="display:flex;align-items:flex-start;min-width:0;min-height:0;overflow-y:auto">
+      <div style="width:136px;flex:none;border-right:1px solid rgba(255,255,255,.08)">
+        <div style="height:24px;border-bottom:1px solid rgba(255,255,255,.06)"></div>
+        <sc-for list="{{ tracks }}" as="t" hint-placeholder-count="7">
+          <div style="{{ t.headStyle }}"><div style="{{ t.dot }}"></div><div style="font-weight:500;font-size:12px;flex:1">{{ t.name }}</div><sc-if value="{{ t.isAudio }}" hint-placeholder-val="{{ false }}"><button onClick="{{ t.mute }}" title="Mute" style="{{ t.muteStyle }}">M</button></sc-if></div>
+        </sc-for>
+      </div>
+      <div style="flex:1;min-width:0;overflow-x:auto;background:#121316">
+        <div ref="{{ innerRef }}" style="{{ innerStyle }}">
+          <div onMouseDown="{{ scrubDown }}" style="height:24px;position:relative;border-bottom:1px solid rgba(255,255,255,.06);cursor:ew-resize;user-select:none">
+            <sc-for list="{{ ticks }}" as="k" hint-placeholder-count="10"><div style="{{ k.style }}">{{ k.label }}</div></sc-for>
+          </div>
+          <sc-for list="{{ tracks }}" as="t" hint-placeholder-count="7">
+            <div style="{{ t.rowStyle }}">
+              <sc-for list="{{ t.clips }}" as="c" hint-placeholder-count="2">
+                <div style="{{ c.style }}" onMouseDown="{{ c.down }}">
+                  <sc-if value="{{ c.wave }}" hint-placeholder-val="{{ false }}"><div style="position:absolute;left:0;right:0;bottom:2px;height:45%;background:repeating-linear-gradient(90deg,rgba(15,16,18,.4) 0 2px,transparent 2px 5px);pointer-events:none"></div></sc-if>
+                  <div style="position:relative;font-size:11px;font-weight:600;padding:1px 7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none">{{ c.name }}</div>
+                  <sc-for list="{{ c.kfs }}" as="kf" hint-placeholder-count="0"><div style="{{ kf.style }}"></div></sc-for>
+                  <div onMouseDown="{{ c.trim }}" style="position:absolute;right:0;top:0;bottom:0;width:7px;cursor:ew-resize;border-radius:0 5px 5px 0" style-hover="background:rgba(15,16,18,.45)"></div>
+                </div>
+              </sc-for>
+            </div>
+          </sc-for>
+          <div style="{{ playheadStyle }}"><div style="position:absolute;top:0;left:-5px;width:12px;height:12px;background:#7d85f7;border-radius:3px 3px 6px 6px"></div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</sc-if>
+
+<sc-if value="{{ isPublish }}" hint-placeholder-val="{{ false }}">
+<div data-screen-label="Publish" style="min-height:100vh;display:flex;flex-direction:column">
+  <div style="display:flex;align-items:center;gap:14px;padding:10px 24px;border-bottom:1px solid rgba(255,255,255,.08);background:#17181b">
+    <div style="font-weight:700;font-size:15px">MyVideoGen</div>
+    <div style="font-weight:500;margin-right:auto;color:#9a9ca3">Why is Mars red? · Publish</div>
+    <button onClick="{{ backToEditor }}" style="font-weight:500;font-size:13px;background:#1f2125;border:1px solid rgba(255,255,255,.08);border-radius:8px;padding:7px 12px;cursor:pointer" style-hover="background:#2b2e35">Back to editor</button>
+  </div>
+  <div style="max-width:1040px;width:100%;margin:0 auto;padding:36px 24px;display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:24px;align-items:start">
+    <div style="display:flex;flex-direction:column;gap:16px">
+      <h1 style="font-weight:600;font-size:30px;line-height:1.1;letter-spacing:-.02em;margin:0">Publish to YouTube</h1>
+      <div style="display:flex;gap:16px;align-items:flex-start;background:#17181b;border:1px solid rgba(255,255,255,.08);border-radius:14px;padding:16px">
+        <div style="{{ pubThumbStyle }}"><div style="display:inline-block;font-family:ui-monospace,Menlo,monospace;font-size:10px;background:#0f1012;color:#c9cbd1;padding:1px 5px;border-radius:3px;margin:6px">export r{{ expRev }}</div></div>
+        <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:8px">
+          <sc-for list="{{ renderFacts }}" as="f" hint-placeholder-count="4"><div style="display:flex;gap:8px"><div style="width:76px;flex:none;color:#9a9ca3">{{ f.a }}</div><div style="flex:1">{{ f.b }}</div></div></sc-for>
+        </div>
+      </div>
+      <div style="background:#17181b;border:1px solid rgba(255,255,255,.08);border-radius:14px;padding:16px">
+        <div style="font-weight:600;margin-bottom:8px">Credits and provenance for media in this export</div>
+        <sc-for list="{{ credits }}" as="c" hint-placeholder-count="5"><div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:12px;padding:7px 0;border-top:1px solid rgba(255,255,255,.08)"><div style="font-weight:500">{{ c.a }}</div><div style="color:#9a9ca3">{{ c.b }}</div></div></sc-for>
+      </div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:14px;background:#17181b;border:1px solid rgba(255,255,255,.08);border-radius:14px;padding:20px">
+      <sc-if value="{{ pubForm }}" hint-placeholder-val="{{ true }}">
+        <div style="display:flex;flex-direction:column;gap:5px"><div style="font-size:12px;color:#9a9ca3">Channel</div><div style="padding:8px 10px;background:#0f1012;border:1px solid rgba(255,255,255,.1);border-radius:8px;display:flex;justify-content:space-between"><span style="font-weight:500">Red Planet Shorts</span><span style="color:#9a9ca3">Connected</span></div></div>
+        <div style="display:flex;flex-direction:column;gap:5px"><div style="font-size:12px;color:#9a9ca3">Title</div><input value="{{ pubTitle }}" onChange="{{ setPubTitle }}" style="font:inherit;font-size:14px;padding:8px 10px;background:#0f1012;border:1px solid rgba(255,255,255,.1);border-radius:8px;color:#ececee"></div>
+        <div style="display:flex;flex-direction:column;gap:5px"><div style="font-size:12px;color:#9a9ca3">Description</div><textarea value="{{ pubDesc }}" onChange="{{ setPubDesc }}" style="min-height:120px;resize:vertical;font:inherit;font-size:14px;padding:8px 10px;background:#0f1012;border:1px solid rgba(255,255,255,.1);border-radius:8px;color:#ececee"></textarea></div>
+        <div style="display:flex;flex-direction:column;gap:5px"><div style="font-size:12px;color:#9a9ca3">Visibility</div>
+          <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;padding:3px;background:#0f1012;border-radius:9px"><sc-for list="{{ visOpts }}" as="o" hint-placeholder-count="4"><button style="{{ o.style }}" onClick="{{ o.on }}">{{ o.label }}</button></sc-for></div>
+        </div>
+        <sc-if value="{{ needsConfirm }}" hint-placeholder-val="{{ false }}"><label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer;background:rgba(125,133,247,.12);border:1px solid rgba(125,133,247,.4);border-radius:8px;padding:10px"><input type="checkbox" checked="{{ pubConfirmed }}" onChange="{{ toggleConfirm }}" style="margin-top:3px"><span>{{ confirmText }}</span></label></sc-if>
+        <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer"><input type="checkbox" checked="{{ pubAi }}" onChange="{{ togglePubAi }}" style="margin-top:3px"><span>Disclose altered or synthetic content. This export uses AI-generated media.</span></label>
+        <button onClick="{{ upload }}" disabled="{{ uploadDisabled }}" style="font-weight:600;font-size:14px;background:#7d85f7;color:#0f1012;border:none;border-radius:10px;padding:11px 16px;cursor:pointer" style-hover="background:#9299fa">{{ uploadLabel }}</button>
+      </sc-if>
+      <sc-if value="{{ pubUploading }}" hint-placeholder-val="{{ false }}"><div><div style="font-weight:600;font-size:20px">Uploading export r{{ expRev }}</div><div style="color:#9a9ca3;margin-top:4px">The provider response is recorded so a retry can be reconciled before another post is attempted.</div></div></sc-if>
+      <sc-if value="{{ pubDone }}" hint-placeholder-val="{{ false }}"><div style="display:flex;flex-direction:column;gap:10px"><div style="font-weight:600;font-size:24px;line-height:1.15">Uploaded as {{ pubVis }}</div><div style="color:#9a9ca3">Export r{{ expRev }} is on Red Planet Shorts. The editable project stays available for revisions.</div><button onClick="{{ backToEditor }}" style="align-self:flex-start;font-weight:500;font-size:13px;background:#1f2125;border:1px solid rgba(255,255,255,.08);border-radius:8px;padding:8px 12px;cursor:pointer" style-hover="background:#2b2e35">Back to editor</button></div></sc-if>
+    </div>
+  </div>
+</div>
+</sc-if>
+
+<sc-if value="{{ mGen }}" hint-placeholder-val="{{ false }}">
+<div data-screen-label="Generate" style="position:fixed;inset:0;display:grid;place-items:center;padding:16px;background:rgba(0,0,0,.6);z-index:10">
+  <div style="width:min(600px,100%);max-height:92vh;overflow:auto;display:flex;flex-direction:column;gap:14px;padding:22px;background:#1b1c20;border:1px solid rgba(255,255,255,.1);border-radius:16px;box-shadow:0 24px 64px rgba(0,0,0,.5)">
+    <div style="display:flex;align-items:center"><div style="font-weight:600;font-size:20px;margin-right:auto">{{ genHeading }}</div><button onClick="{{ closeModal }}" style="font-size:12px;background:#2b2e35;border:none;border-radius:8px;padding:6px 10px;cursor:pointer" style-hover="background:#383b44">Close</button></div>
+    <sc-if value="{{ genForm }}" hint-placeholder-val="{{ true }}">
+      <div style="display:flex;flex-direction:column;gap:5px"><div style="font-size:12px;color:#9a9ca3">Style</div>
+        <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;padding:3px;background:#0f1012;border-radius:9px"><sc-for list="{{ styleOpts }}" as="o" hint-placeholder-count="4"><button style="{{ o.style }}" onClick="{{ o.on }}">{{ o.label }}</button></sc-for></div>
+      </div>
+      <sc-if value="{{ genFromText }}" hint-placeholder-val="{{ true }}"><div style="display:flex;flex-direction:column;gap:5px"><div style="font-size:12px;color:#9a9ca3">Output</div>
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px;padding:3px;background:#0f1012;border-radius:9px"><sc-for list="{{ kindOpts }}" as="o" hint-placeholder-count="2"><button style="{{ o.style }}" onClick="{{ o.on }}">{{ o.label }}</button></sc-for></div>
+      </div></sc-if>
+      <div style="display:flex;flex-direction:column;gap:5px"><div style="font-size:12px;color:#9a9ca3">Prompt</div><textarea value="{{ genPrompt }}" onChange="{{ setGenPrompt }}" style="min-height:76px;resize:vertical;font:inherit;font-size:14px;padding:8px 10px;background:#0f1012;border:1px solid rgba(255,255,255,.1);border-radius:8px;color:#ececee"></textarea><div style="font-size:11px;color:#9a9ca3">{{ genGuidance }}</div></div>
+      <div style="background:#0f1012;border-radius:10px;padding:4px 12px">
+        <sc-for list="{{ genFacts }}" as="f" hint-placeholder-count="4"><div style="display:flex;gap:8px;padding:7px 0;border-bottom:1px solid rgba(255,255,255,.06)"><div style="width:120px;flex:none;color:#9a9ca3">{{ f.a }}</div><div style="flex:1">{{ f.b }}</div></div></sc-for>
+        <div style="display:flex;gap:8px;padding:8px 0;align-items:baseline"><div style="width:120px;flex:none;color:#9a9ca3">Estimated cost</div><div style="font-weight:600;font-size:18px;font-variant-numeric:tabular-nums">{{ genCost }}</div><div style="color:#9a9ca3;margin-left:auto">Spent in this project: {{ spend }}</div></div>
+      </div>
+      <button onClick="{{ runGen }}" style="font-weight:600;font-size:14px;background:#7d85f7;color:#0f1012;border:none;border-radius:10px;padding:11px 16px;cursor:pointer" style-hover="background:#9299fa">Confirm {{ genCost }} and generate</button>
+    </sc-if>
+    <sc-if value="{{ genBusy }}" hint-placeholder-val="{{ false }}"><div style="padding:28px 0;color:#9a9ca3">Generation job running. Takes appear here when it completes.</div></sc-if>
+    <sc-if value="{{ genDone }}" hint-placeholder-val="{{ false }}">
+      <div style="color:#9a9ca3">Preview the takes and tick the ones to insert at the playhead. Every take is kept in project media with its settings.</div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px">
+        <sc-for list="{{ takes }}" as="t" hint-placeholder-count="3">
+          <button onClick="{{ t.on }}" style="{{ t.style }}">
+            <div style="aspect-ratio:1;border-radius:8px;background:repeating-linear-gradient(135deg,#2b2e35 0 6px,#24262b 6px 12px);display:flex;align-items:flex-end;padding:6px"><div style="font-family:ui-monospace,Menlo,monospace;font-size:10px;background:#0f1012;color:#c9cbd1;padding:1px 5px;border-radius:3px">{{ t.desc }}</div></div>
+            <div style="display:flex;align-items:center;gap:6px"><div style="{{ t.check }}"></div><div style="font-weight:500">{{ t.name }}</div></div>
+          </button>
+        </sc-for>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button onClick="{{ genAgain }}" style="font-weight:500;font-size:13px;background:#2b2e35;border:none;border-radius:10px;padding:10px 14px;cursor:pointer" style-hover="background:#383b44">Change prompt</button>
+        <button onClick="{{ insertTakes }}" disabled="{{ noTakes }}" style="flex:1;font-weight:600;font-size:14px;background:#7d85f7;color:#0f1012;border:none;border-radius:10px;padding:10px 16px;cursor:pointer" style-hover="background:#9299fa">{{ insertLabel }}</button>
+      </div>
+    </sc-if>
+  </div>
+</div>
+</sc-if>
+
+<sc-if value="{{ mSave }}" hint-placeholder-val="{{ false }}">
+<div data-screen-label="Save character" style="position:fixed;inset:0;display:grid;place-items:center;padding:16px;background:rgba(0,0,0,.6);z-index:10">
+  <div style="width:min(440px,100%);display:flex;flex-direction:column;gap:14px;padding:22px;background:#1b1c20;border:1px solid rgba(255,255,255,.1);border-radius:16px;box-shadow:0 24px 64px rgba(0,0,0,.5)">
+    <div style="font-weight:600;font-size:20px">Save character to library</div>
+    <div style="display:flex;gap:14px">
+      <div style="width:96px;height:96px;flex:none;border-radius:10px;background:repeating-linear-gradient(135deg,#2b2e35 0 6px,#24262b 6px 12px);display:flex;align-items:flex-end;padding:6px"><div style="font-family:ui-monospace,Menlo,monospace;font-size:10px;background:#0f1012;color:#c9cbd1;padding:1px 5px;border-radius:3px">thumbnail</div></div>
+      <div style="flex:1;display:flex;flex-direction:column;gap:5px"><div style="font-size:12px;color:#9a9ca3">Name</div><input value="{{ saveName }}" onChange="{{ setSaveName }}" style="font:inherit;font-size:14px;padding:8px 10px;background:#0f1012;border:1px solid rgba(255,255,255,.1);border-radius:8px;color:#ececee"><div style="font-size:12px;color:#9a9ca3;margin-top:4px">Saved with its source, licence and credit. Each project keeps its own copy, so edits reopen even if the library entry is removed.</div></div>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button onClick="{{ closeModal }}" style="font-weight:500;font-size:13px;background:#2b2e35;border:none;border-radius:10px;padding:10px 14px;cursor:pointer" style-hover="background:#383b44">Cancel</button>
+      <button onClick="{{ saveChar }}" style="font-weight:600;font-size:13px;background:#7d85f7;color:#0f1012;border:none;border-radius:10px;padding:10px 16px;cursor:pointer" style-hover="background:#9299fa">Save to library</button>
+    </div>
+  </div>
+</div>
+</sc-if>
+
+<sc-if value="{{ mExport }}" hint-placeholder-val="{{ false }}">
+<div data-screen-label="Export" style="position:fixed;inset:0;display:grid;place-items:center;padding:16px;background:rgba(0,0,0,.6);z-index:10">
+  <div style="width:min(480px,100%);display:flex;flex-direction:column;gap:14px;padding:22px;background:#1b1c20;border:1px solid rgba(255,255,255,.1);border-radius:16px;box-shadow:0 24px 64px rgba(0,0,0,.5)">
+    <div style="display:flex;align-items:center"><div style="font-weight:600;font-size:20px;margin-right:auto">{{ expHeading }}</div><button onClick="{{ closeModal }}" style="font-size:12px;background:#2b2e35;border:none;border-radius:8px;padding:6px 10px;cursor:pointer" style-hover="background:#383b44">Close</button></div>
+    <sc-if value="{{ expForm }}" hint-placeholder-val="{{ true }}">
+      <div style="display:flex;flex-direction:column;gap:5px"><div style="font-size:12px;color:#9a9ca3">Layout</div>
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px;padding:3px;background:#0f1012;border-radius:9px"><sc-for list="{{ aspectOptsLong }}" as="o" hint-placeholder-count="2"><button style="{{ o.style }}" onClick="{{ o.on }}">{{ o.label }}</button></sc-for></div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:5px"><div style="font-size:12px;color:#9a9ca3">Range</div>
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px;padding:3px;background:#0f1012;border-radius:9px"><sc-for list="{{ rangeOpts }}" as="o" hint-placeholder-count="2"><button style="{{ o.style }}" onClick="{{ o.on }}" disabled="{{ o.disabled }}">{{ o.label }}</button></sc-for></div>
+      </div>
+      <label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" checked="{{ expCaps }}" onChange="{{ toggleExpCaps }}"><span>Burn in captions</span></label>
+      <div style="color:#9a9ca3">{{ expSummary }}</div>
+      <button onClick="{{ runExport }}" style="font-weight:600;font-size:14px;background:#7d85f7;color:#0f1012;border:none;border-radius:10px;padding:11px 16px;cursor:pointer" style-hover="background:#9299fa">Render revision {{ rev }}</button>
+    </sc-if>
+    <sc-if value="{{ expBusy }}" hint-placeholder-val="{{ false }}">
+      <div style="height:8px;background:#0f1012;border-radius:999px;overflow:hidden"><div style="{{ expBar }}"></div></div>
+      <div style="color:#9a9ca3;font-variant-numeric:tabular-nums">Rendering a snapshot of revision {{ rev }} · {{ expPct }}%</div>
+    </sc-if>
+    <sc-if value="{{ expDone }}" hint-placeholder-val="{{ false }}">
+      <div style="color:#9a9ca3">{{ expSummary }}. Later edits do not change this file.</div>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <button onClick="{{ goPublish }}" style="font-weight:600;font-size:14px;background:#7d85f7;color:#0f1012;border:none;border-radius:10px;padding:11px 16px;cursor:pointer" style-hover="background:#9299fa">Publish to YouTube</button>
+        <button style="font-weight:500;font-size:13px;background:#2b2e35;border:none;border-radius:10px;padding:10px 14px;cursor:pointer" style-hover="background:#383b44">Download MP4</button>
+        <button onClick="{{ saveRender }}" disabled="{{ renderSaved }}" style="font-weight:500;font-size:13px;background:#2b2e35;border:none;border-radius:10px;padding:10px 14px;cursor:pointer" style-hover="background:#383b44">{{ saveRenderLabel }}</button>
+      </div>
+    </sc-if>
+  </div>
+</div>
+</sc-if>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;startScreen&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;Start&quot;,&quot;Editor&quot;],&quot;default&quot;:&quot;Start&quot;,&quot;tsType&quot;:&quot;'Start'|'Editor'&quot;},&quot;trackHeight&quot;:{&quot;editor&quot;:&quot;range&quot;,&quot;min&quot;:24,&quot;max&quot;:48,&quot;step&quot;:2,&quot;unit&quot;:&quot;px&quot;,&quot;default&quot;:30,&quot;tsType&quot;:&quot;number&quot;,&quot;section&quot;:&quot;Timeline&quot;},&quot;showCaptions&quot;:{&quot;editor&quot;:&quot;boolean&quot;,&quot;default&quot;:true,&quot;tsType&quot;:&quot;boolean&quot;,&quot;section&quot;:&quot;Preview&quot;}}">
+class Component extends DCLogic {
+  static TOTAL = 900;
+  static TRACKS = [
+    { id: 'title', name: 'Titles', color: 'oklch(0.8 0.1 200)' },
+    { id: 'char', name: 'Characters', color: 'oklch(0.8 0.1 330)' },
+    { id: 'bg', name: 'Background', color: 'oklch(0.8 0.1 275)' },
+    { id: 'cap', name: 'Captions', color: 'oklch(0.8 0.1 85)' },
+    { id: 'nar', name: 'Narration', color: 'oklch(0.8 0.1 150)', audio: true },
+    { id: 'sfx', name: 'Sound effects', color: 'oklch(0.8 0.1 150)', audio: true },
+    { id: 'mus', name: 'Music', color: 'oklch(0.8 0.1 150)', audio: true }
+  ];
+  static MEDIA = [
+    { name: 'Rover drawing.png', track: 'char', len: 240, meta: 'Transparent PNG · your drawing', prov: 'Your drawing · original' },
+    { name: 'Mars landscape', track: 'bg', len: 300, meta: 'AI still · Cartoon', prov: 'AI-generated · fal.ai · Cartoon style' },
+    { name: 'Olympus Mons', track: 'bg', len: 300, meta: 'Prepared shot · NASA', prov: 'NASA image library' },
+    { name: 'Desert dust', track: 'bg', len: 300, meta: 'Prepared shot · Pexels', prov: 'Pexels · free to use' },
+    { name: 'Motor hum.wav', track: 'sfx', len: 120, meta: 'Imported audio · 0:04', prov: 'Imported audio' },
+    { name: 'Impact.wav', track: 'sfx', len: 30, meta: 'Imported audio · 0:01', prov: 'Imported audio' },
+    { name: 'Ambient theme', track: 'mus', len: 900, meta: 'Music · 0:30', prov: 'YouTube Audio Library' },
+    { name: 'Title', track: 'title', len: 75, meta: 'Text layer', text: 'Title' }
+  ];
+  state = {
+    screen: 'start', startMode: 'scenes', aspect: '9:16', frame: 60, playing: false, sel: 'rover',
+    clips: this.seed('scenes'), past: [], future: [], rev: 12, zoom: 36, snap: true, binTab: 'media',
+    media: Component.MEDIA,
+    library: [{ name: 'Aurora sky', track: 'bg', len: 300, meta: 'AI still · from How do auroras form?', prov: 'AI-generated · fal.ai · Realistic style' }],
+    muted: {}, modal: null,
+    gen: { phase: 'form', style: 'Cartoon', kind: 'still', prompt: 'A wide Martian plain at dusk with rust-coloured dunes', source: null, picked: {} },
+    spend: 0.42, saveName: 'Rover',
+    exp: { phase: 'form', range: 'all', caps: true, pct: 0, rev: 12, saved: false },
+    pub: { phase: 'form', title: 'Why is Mars red?', desc: 'A short animated explainer about the iron oxide dust that colours Mars.', vis: 'Private', confirmed: false, ai: true }
+  };
+  canvasRef = React.createRef();
+  innerRef = React.createRef();
+  _n = 0;
+
+  seed(mode) {
+    if (mode === 'blank') return [];
+    const v = { x: 50, y: 50, scale: 100, rot: 0, op: 100, kfs: [] };
+    const a = { vol: 80, fadeIn: 0, fadeOut: 0 };
+    return [
+      { ...v, id: 'title', track: 'title', name: 'Title', text: 'Why is Mars red?', start: 0, len: 75, y: 22 },
+      { ...v, id: 'rover', track: 'char', name: 'Rover drawing.png', start: 30, len: 240, y: 66, prov: 'Your drawing · original',
+        kfs: [{ f: 0, x: -25, y: 66, scale: 100, rot: 0, op: 100 }, { f: 60, x: 50, y: 66, scale: 100, rot: 0, op: 100 }] },
+      { ...v, id: 'bg1', track: 'bg', name: 'Mars landscape', start: 0, len: 300, prov: 'AI-generated · fal.ai · Cartoon style' },
+      { ...v, id: 'bg2', track: 'bg', name: 'Olympus Mons', start: 300, len: 300, prov: 'NASA image library' },
+      { ...v, id: 'bg3', track: 'bg', name: 'Desert dust', start: 600, len: 300, prov: 'Pexels · free to use' },
+      { id: 'cap1', track: 'cap', link: 'nar1', name: 'Caption 1', text: 'Mars looks red from Earth.', start: 6, len: 264 },
+      { id: 'cap2', track: 'cap', link: 'nar2', name: 'Caption 2', text: 'Its dust is rich in iron oxide.', start: 306, len: 270 },
+      { id: 'cap3', track: 'cap', link: 'nar3', name: 'Caption 3', text: 'Winds spread that dust across the planet.', start: 606, len: 270 },
+      { ...a, id: 'nar1', track: 'nar', name: 'Narration · scene 1', start: 6, len: 264, prov: 'ElevenLabs narration · AI voice' },
+      { ...a, id: 'nar2', track: 'nar', name: 'Narration · scene 2', start: 306, len: 270, prov: 'ElevenLabs narration · AI voice' },
+      { ...a, id: 'nar3', track: 'nar', name: 'Narration · scene 3', start: 606, len: 270, prov: 'ElevenLabs narration · AI voice' },
+      { ...a, id: 'sfx1', track: 'sfx', name: 'Motor hum.wav', start: 30, len: 120, prov: 'Imported audio' },
+      { ...a, id: 'mus1', track: 'mus', name: 'Ambient theme', start: 0, len: 900, vol: 35, fadeOut: 30, prov: 'YouTube Audio Library' }
+    ];
+  }
+
+  componentDidMount() {
+    const patch = {};
+    if ((this.props.startScreen ?? 'Start') === 'Editor') patch.screen = 'editor';
+    try { const f = parseInt(localStorage.getItem('mvg-editor-frame'), 10); if (!isNaN(f)) patch.frame = Math.min(900, Math.max(0, f)); } catch (e) {}
+    if (Object.keys(patch).length) this.setState(patch);
+  }
+  componentDidUpdate(_, prev) {
+    if (prev.frame !== this.state.frame) { try { localStorage.setItem('mvg-editor-frame', String(this.state.frame)); } catch (e) {} }
+  }
+  componentWillUnmount() { cancelAnimationFrame(this._raf); clearInterval(this._iv); clearTimeout(this._to); }
+
+  fmt(f) { const p = n => String(n).padStart(2, '0'); const s = Math.floor(f / 30); return p(Math.floor(s / 60)) + ':' + p(s % 60) + ':' + p(f % 30); }
+  clamp(v, a, b) { return Math.min(b, Math.max(a, v)); }
+  ppf() { return this.state.zoom / 30; }
+  isVis(c) { return c.track === 'title' || c.track === 'char' || c.track === 'bg'; }
+  valAt(c, f) {
+    const k = c.kfs, base = { x: c.x, y: c.y, scale: c.scale, rot: c.rot, op: c.op };
+    if (!k || !k.length) return base;
+    const lf = f - c.start;
+    if (lf <= k[0].f) return k[0];
+    if (lf >= k[k.length - 1].f) return k[k.length - 1];
+    for (let i = 0; i < k.length - 1; i++) {
+      const a = k[i], b = k[i + 1];
+      if (lf >= a.f && lf <= b.f) { const t = (lf - a.f) / (b.f - a.f || 1), o = {}; for (const p of ['x', 'y', 'scale', 'rot', 'op']) o[p] = a[p] + (b[p] - a[p]) * t; return o; }
+    }
+    return base;
+  }
+  applyProps(c, obj, frame, forceKf) {
+    if (!(c.kfs && c.kfs.length) && !forceKf) return { ...c, ...obj };
+    const lf = this.clamp(frame - c.start, 0, c.len), v = this.valAt(c, frame);
+    const kf = { f: lf, x: Math.round(v.x), y: Math.round(v.y), scale: Math.round(v.scale), rot: Math.round(v.rot), op: Math.round(v.op), ...obj };
+    const kfs = [...(c.kfs || []).filter(k => k.f !== lf), kf].sort((a, b) => a.f - b.f);
+    return { ...c, kfs };
+  }
+  mutate(fn, coalesce) {
+    const now = Date.now(), push = !coalesce || now - (this._lc || 0) > 700;
+    this._lc = now;
+    this.setState(s => { const clips = fn(s.clips, s); return push ? { clips, past: [...s.past, s.clips].slice(-50), future: [], rev: s.rev + 1 } : { clips }; });
+  }
+  upd(id, fn, coalesce) { this.mutate((clips, s) => clips.map(c => c.id === id ? fn(c, s) : c), coalesce); }
+  snapTo(v, id, clips) {
+    if (!this.state.snap) return v;
+    let best = v, d = 6;
+    const cands = [0, 900, this.state.frame];
+    clips.forEach(c => { if (c.id !== id && c.link !== id) cands.push(c.start, c.start + c.len); });
+    cands.forEach(x => { if (Math.abs(x - v) < d) { d = Math.abs(x - v); best = x; } });
+    return best;
+  }
+  drag(e, onMove, onEnd) {
+    e.preventDefault(); e.stopPropagation();
+    const x0 = e.clientX, y0 = e.clientY;
+    const mv = ev => onMove(ev.clientX - x0, ev.clientY - y0, ev);
+    const up = () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); onEnd && onEnd(); };
+    window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
+  }
+  clipDrag(e, id, trim) {
+    const snapshot = this.state.clips, orig = snapshot.find(c => c.id === id), ppf = this.ppf();
+    let moved = false;
+    this.setState({ sel: id });
+    this.drag(e, dx => {
+      const df = Math.round(dx / ppf);
+      if (!df && !moved) return;
+      moved = true;
+      let start = orig.start, len = orig.len;
+      if (trim) { len = this.clamp(orig.len + df, 6, 900 - orig.start); len = this.clamp(this.snapTo(orig.start + len, id, snapshot) - orig.start, 6, 900 - orig.start); }
+      else {
+        start = this.clamp(orig.start + df, 0, 900 - orig.len);
+        const s1 = this.snapTo(start, id, snapshot), e1 = this.snapTo(start + orig.len, id, snapshot);
+        start = this.clamp(s1 !== start ? s1 : e1 - orig.len, 0, 900 - orig.len);
+      }
+      this.setState({ clips: snapshot.map(c => {
+        if (c.id === id) return { ...c, start, len };
+        if (c.link === id) return { ...c, start: this.clamp(c.start + start - orig.start, 0, 894), len: Math.max(6, c.len + len - orig.len) };
+        return c;
+      }) });
+    }, () => { if (moved) this.setState(s => ({ past: [...s.past, snapshot].slice(-50), future: [], rev: s.rev + 1 })); });
+  }
+  layerDrag(e, id) {
+    const snapshot = this.state.clips, orig = snapshot.find(c => c.id === id), r = this.canvasRef.current.getBoundingClientRect();
+    const v0 = this.valAt(orig, this.state.frame), frame = this.state.frame;
+    let moved = false;
+    this.setState({ sel: id });
+    this.drag(e, (dx, dy) => {
+      moved = true;
+      const obj = { x: Math.round(v0.x + dx / r.width * 100), y: Math.round(v0.y + dy / r.height * 100) };
+      this.setState({ clips: snapshot.map(c => c.id === id ? this.applyProps(orig, obj, frame) : c) });
+    }, () => { if (moved) this.setState(s => ({ past: [...s.past, snapshot].slice(-50), future: [], rev: s.rev + 1 })); });
+  }
+  scrub(e) {
+    const set = x => { const r = this.innerRef.current.getBoundingClientRect(); this.setState({ frame: this.clamp(Math.round((x - r.left) / this.ppf()), 0, 900), playing: false }); };
+    cancelAnimationFrame(this._raf); set(e.clientX);
+    this.drag(e, (dx, dy, ev) => set(ev.clientX));
+  }
+  togglePlay() {
+    if (this.state.playing) { cancelAnimationFrame(this._raf); this.setState({ playing: false }); return; }
+    const f0 = this.state.frame >= 899 ? 0 : this.state.frame, t0 = performance.now();
+    const tick = now => {
+      const f = f0 + Math.floor((now - t0) / 1000 * 30);
+      if (f >= 900) { this.setState({ frame: 900, playing: false }); return; }
+      this.setState({ frame: f }); this._raf = requestAnimationFrame(tick);
+    };
+    this.setState({ playing: true, frame: f0 }); this._raf = requestAnimationFrame(tick);
+  }
+  addItem(it, at, sel) {
+    const id = 'c' + (++this._n) + '_' + Date.now();
+    const start = this.clamp(at ?? this.state.frame, 0, 870), len = Math.min(it.len, 900 - start);
+    const audio = ['nar', 'sfx', 'mus'].includes(it.track);
+    const clip = audio ? { id, track: it.track, name: it.name, start, len, vol: 80, fadeIn: 0, fadeOut: 0, prov: it.prov }
+      : { id, track: it.track, name: it.name, start, len, x: 50, y: it.track === 'char' ? 66 : it.track === 'title' ? 22 : 50, scale: 100, rot: 0, op: 100, kfs: [], prov: it.prov, text: it.text, libSaved: it.libSaved };
+    this.mutate(clips => [...clips, clip]);
+    if (sel !== false) this.setState({ sel: id });
+  }
+  preset(name) {
+    this.upd(this.state.sel, c => {
+      const b = { x: c.kfs.length ? c.kfs[c.kfs.length - 1].x : c.x, y: c.kfs.length ? c.kfs[c.kfs.length - 1].y : c.y, scale: 100, rot: 0, op: 100 };
+      const end = c.len, k = (f, o) => ({ f, ...b, ...o });
+      const kfs = name === 'Slide in' ? [k(0, { x: -30 }), k(Math.min(20, end), {})]
+        : name === 'Bounce' ? [k(0, { y: b.y - 40 }), k(8, {}), k(14, { y: b.y - 14 }), k(20, {}), k(24, { y: b.y - 4 }), k(28, {})]
+        : [k(0, { op: 0 }), k(Math.min(15, end), {}), k(Math.max(16, end - 15), {}), k(end, { op: 0 })];
+      return { ...c, kfs };
+    });
+  }
+  split() {
+    const s = this.state, c = s.clips.find(x => x.id === s.sel);
+    if (!c || s.frame <= c.start || s.frame >= c.start + c.len) return;
+    const cut = s.frame - c.start, id2 = c.id + '_b' + (++this._n);
+    const a = { ...c, len: cut }, b = { ...c, id: id2, start: s.frame, len: c.len - cut, link: undefined };
+    if (c.kfs) { a.kfs = c.kfs.filter(k => k.f < cut); b.kfs = c.kfs.filter(k => k.f >= cut).map(k => ({ ...k, f: k.f - cut })); }
+    this.mutate(clips => clips.flatMap(x => x.id === c.id ? [a, b] : [x]));
+  }
+  cost() { const g = this.state.gen; return g.kind === 'still' ? 0.12 : 1.05; }
+  runGen() {
+    this.setState(s => ({ gen: { ...s.gen, phase: 'busy' } }));
+    this._to = setTimeout(() => this.setState(s => ({ gen: { ...s.gen, phase: 'done', picked: { 0: true } }, spend: s.spend + this.cost() })), 1400);
+  }
+  insertTakes() {
+    const s = this.state, g = s.gen, track = g.source ? 'char' : 'bg', len = g.kind === 'still' ? 90 : 150;
+    const base = g.source ? g.source + ' motion' : g.prompt.split(' ').slice(0, 3).join(' ');
+    const prov = 'AI-generated · fal.ai · ' + g.style + ' style';
+    const items = [0, 1, 2].map(i => ({ name: base + ' · take ' + (i + 1), track, len, meta: 'AI ' + g.kind + ' · ' + g.style, prov }));
+    const picked = items.filter((_, i) => g.picked[i]);
+    this.setState(st => ({ media: [...items, ...st.media], modal: null, binTab: 'media' }));
+    picked.forEach((it, i) => this.addItem(it, s.frame + i * len, i === 0));
+  }
+  runExport() {
+    this.setState(s => ({ exp: { ...s.exp, phase: 'busy', pct: 0, rev: s.rev, saved: false } }));
+    this._iv = setInterval(() => this.setState(s => {
+      const pct = Math.min(100, s.exp.pct + 9);
+      if (pct >= 100) clearInterval(this._iv);
+      return { exp: { ...s.exp, pct, phase: pct >= 100 ? 'done' : 'busy' } };
+    }), 120);
+  }
+
+  renderVals() {
+    const s = this.state, T = Component.TRACKS, ppf = this.ppf(), trackH = this.props.trackHeight ?? 30;
+    const sel = s.clips.find(c => c.id === s.sel) || null;
+    const seg = (on, extra) => ({ padding: '6px 12px', fontSize: 12, fontWeight: 500, border: 'none', cursor: 'pointer', borderRadius: 7, background: on ? '#2b2e35' : 'transparent', color: on ? '#ececee' : '#9a9ca3', flex: 1, ...extra });
+    const dot = color => ({ width: 8, height: 8, borderRadius: 3, background: color, flex: 'none' });
+    const trackOf = id => T.find(t => t.id === id);
+    const ar = s.aspect === '9:16' ? 9 / 16 : 16 / 9;
+    const active = id => s.clips.filter(c => c.track === id && s.frame >= c.start && s.frame < c.start + c.len);
+    const bg = active('bg').slice(-1)[0];
+    const cap = (this.props.showCaptions ?? true) ? active('cap').slice(-1)[0] : null;
+    const layers = [...active('char'), ...active('title')].map(c => {
+      const v = this.valAt(c, s.frame), on = c.id === s.sel;
+      const filt = [c.tint ? 'sepia(1) saturate(2.2) hue-rotate(-18deg)' : '', c.shadow ? 'drop-shadow(0 1.5cqmin 1.5cqmin rgba(0,0,0,.7))' : ''].join(' ').trim();
+      return {
+        isImg: c.track === 'char', isText: c.track === 'title', name: c.name, text: c.text,
+        down: e => this.layerDrag(e, c.id),
+        style: { position: 'absolute', left: v.x + '%', top: v.y + '%', width: c.track === 'char' ? '36%' : 'auto', transform: `translate(-50%,-50%) rotate(${v.rot}deg) scale(${v.scale / 100})`, opacity: v.op / 100, cursor: 'move', userSelect: 'none', outline: on ? '2px solid #7d85f7' : 'none', outlineOffset: 3, borderRadius: 4, filter: filt || 'none' },
+        box: { aspectRatio: '4/3', borderRadius: 6, padding: '4%', background: 'repeating-linear-gradient(135deg,oklch(0.8 0.1 330) 0 6px,oklch(0.72 0.1 330) 6px 12px)' }
+      };
+    });
+    const tracks = T.map(t => {
+      const muted = !!s.muted[t.id];
+      return {
+        name: t.name, isAudio: !!t.audio, dot: dot(t.color),
+        mute: () => this.setState(st => ({ muted: { ...st.muted, [t.id]: !muted } })),
+        muteStyle: { width: 22, height: 20, padding: 0, fontSize: 10, fontWeight: 700, border: 'none', borderRadius: 5, cursor: 'pointer', background: muted ? '#7d85f7' : '#2b2e35', color: muted ? '#0f1012' : '#9a9ca3' },
+        headStyle: { height: trackH, display: 'flex', alignItems: 'center', gap: 8, padding: '0 10px', borderBottom: '1px solid rgba(255,255,255,.06)' },
+        rowStyle: { height: trackH, position: 'relative', borderBottom: '1px solid rgba(255,255,255,.06)', opacity: muted ? 0.35 : 1 },
+        clips: s.clips.filter(c => c.track === t.id).map(c => ({
+          name: c.track === 'cap' ? c.text : c.name, wave: !!t.audio,
+          down: e => this.clipDrag(e, c.id, false), trim: e => this.clipDrag(e, c.id, true),
+          style: { position: 'absolute', left: c.start * ppf, width: Math.max(4, c.len * ppf - 1), top: 3, bottom: 3, background: t.color, color: '#0f1012', borderRadius: 6, cursor: 'grab', overflow: 'hidden', userSelect: 'none', boxShadow: c.id === s.sel ? '0 0 0 2px #fff' : 'none', zIndex: c.id === s.sel ? 2 : 1 },
+          kfs: (c.kfs || []).map(k => ({ style: { position: 'absolute', left: k.f * ppf - 3, bottom: 2, width: 7, height: 7, background: '#0f1012', transform: 'rotate(45deg)', borderRadius: 1, pointerEvents: 'none' } }))
+        }))
+      };
+    });
+    const step = s.zoom < 30 ? 5 : s.zoom < 70 ? 2 : 1, ticks = [];
+    for (let sec = 0; sec < 30; sec += step) ticks.push({ label: '0:' + String(sec).padStart(2, '0'), style: { position: 'absolute', left: sec * 30 * ppf, top: 0, bottom: 0, paddingLeft: 5, fontSize: 10, lineHeight: '24px', color: '#9a9ca3', borderLeft: '1px solid rgba(255,255,255,.1)', pointerEvents: 'none', fontVariantNumeric: 'tabular-nums' } });
+    const selV = sel && this.isVis(sel) ? this.valAt(sel, s.frame) : null;
+    const inClip = sel && s.frame >= sel.start && s.frame <= sel.start + sel.len;
+    const setP = (p, val) => this.upd(s.sel, (c, st) => this.applyProps(c, { [p]: val }, st.frame), true);
+    const tp = (label, p, min, max, unit) => ({ label, min, max, value: Math.round(selV ? selV[p] : 0), shown: Math.round(selV ? selV[p] : 0) + unit, on: e => setP(p, +e.target.value) });
+    const ap = (label, p, max, unit) => ({ label, min: 0, max, value: sel ? sel[p] || 0 : 0, shown: (sel ? sel[p] || 0 : 0) + unit, on: e => this.upd(s.sel, c => ({ ...c, [p]: +e.target.value }), true) });
+    const g = s.gen, cost = '$' + this.cost().toFixed(2);
+    const guidance = { Cartoon: 'flat colours, bold outlines, simple shapes', Anime: 'cel shading, expressive lighting', Realistic: 'photographic detail, natural light', Custom: 'your own style guidance' }[g.style];
+    const pickedN = [0, 1, 2].filter(i => g.picked[i]).length;
+    const dims = s.aspect === '9:16' ? '1080×1920' : '1920×1080';
+    const rangeLen = s.exp.range === 'sel' && sel ? sel.len : 900;
+    const expSummary = `${dims} MP4 · 30 fps · ${this.fmt(rangeLen)} · captions ${s.exp.caps ? 'burned in' : 'off'}`;
+    const seen = {}, credits = [];
+    s.clips.forEach(c => { if (c.prov && !seen[c.name]) { seen[c.name] = 1; credits.push({ a: c.name, b: c.prov }); } });
+    const p = s.pub, needsConfirm = p.vis === 'Public' || p.vis === 'Scheduled';
+    const setPub = o => this.setState(st => ({ pub: { ...st.pub, ...o } }));
+    const setGen = o => this.setState(st => ({ gen: { ...st.gen, ...o } }));
+    const setExp = o => this.setState(st => ({ exp: { ...st.exp, ...o } }));
+    const aspectList = long => [['9:16', long ? '9:16 vertical' : '9:16'], ['16:9', long ? '16:9 landscape' : '16:9']].map(([v, label]) => ({ label, style: seg(s.aspect === v), on: () => this.setState({ aspect: v }) }));
+    const card = on => ({ textAlign: 'left', display: 'flex', flexDirection: 'column', gap: 10, padding: 20, cursor: 'pointer', background: on ? '#1b1c20' : '#17181b', border: on ? '1px solid #7d85f7' : '1px solid rgba(255,255,255,.08)', borderRadius: 14, boxShadow: on ? '0 0 0 3px rgba(125,133,247,.2)' : 'none' });
+    const radio = on => ({ width: 16, height: 16, borderRadius: '50%', flex: 'none', border: on ? '5px solid #7d85f7' : '1.5px solid #6b6e76' });
+    const bin = s.binTab === 'media' ? s.media : s.library;
+
+    return {
+      isStart: s.screen === 'start', isEditor: s.screen === 'editor', isPublish: s.screen === 'publish',
+      startOpts: [
+        { title: 'Use prepared scenes', body: 'Import this project’s shots, narration and captions as editable tracks.', items: [{ a: 'Shots', b: '3' }, { a: 'Narration clips', b: '3' }, { a: 'Captions', b: 'Linked to narration' }], style: card(s.startMode === 'scenes'), dot: radio(s.startMode === 'scenes'), on: () => this.setState({ startMode: 'scenes' }) },
+        { title: 'Blank canvas', body: 'Start an animation from scratch with empty tracks.', items: [{ a: 'Project media', b: 'Available in the bin' }, { a: 'Asset library', b: 'Available in the bin' }, { a: 'Scene builds', b: 'Unaffected' }], style: card(s.startMode === 'blank'), dot: radio(s.startMode === 'blank'), on: () => this.setState({ startMode: 'blank' }) }
+      ],
+      aspectOpts: aspectList(false), aspectOptsLong: aspectList(true),
+      openEditor: () => this.setState(st => ({ screen: 'editor', clips: this.seed(st.startMode), sel: st.startMode === 'scenes' ? 'rover' : null, past: [], future: [], frame: st.startMode === 'scenes' ? 60 : 0 })),
+      goStart: () => { cancelAnimationFrame(this._raf); this.setState({ screen: 'start', playing: false }); },
+      rev: s.rev, noUndo: !s.past.length, noRedo: !s.future.length,
+      undo: () => this.setState(st => st.past.length ? { clips: st.past[st.past.length - 1], past: st.past.slice(0, -1), future: [st.clips, ...st.future], rev: st.rev + 1 } : null),
+      redo: () => this.setState(st => st.future.length ? { clips: st.future[0], future: st.future.slice(1), past: [...st.past, st.clips], rev: st.rev + 1 } : null),
+      binTabs: [['media', 'Project media'], ['library', 'Library']].map(([v, label]) => ({ label, style: seg(s.binTab === v), on: () => this.setState({ binTab: v }) })),
+      binItems: bin.map(it => ({ name: it.name, meta: it.meta, add: () => this.addItem(it) })),
+      canvasRef: this.canvasRef, innerRef: this.innerRef,
+      canvasStyle: { position: 'relative', overflow: 'hidden', containerType: 'size', borderRadius: 10, boxShadow: '0 8px 32px rgba(0,0,0,.4)', width: `min(100cqw, calc(100cqh * ${ar}))`, height: `min(100cqh, calc(100cqw / ${ar}))` },
+      bgLabel: bg ? 'background: ' + bg.name : 'empty canvas',
+      deselect: () => this.setState({ sel: null }),
+      layers, hasCaption: !!cap, caption: cap ? cap.text : '',
+      togglePlay: () => this.togglePlay(), playLabel: s.playing ? 'Pause' : 'Play',
+      toStart: () => { cancelAnimationFrame(this._raf); this.setState({ frame: 0, playing: false }); },
+      timecode: this.fmt(s.frame), frame: s.frame,
+      noSel: !sel, hasSel: !!sel,
+      selTrack: sel ? trackOf(sel.track).name : '', selDot: dot(sel ? trackOf(sel.track).color : '#fff'),
+      selName: sel ? sel.name : '', selStart: sel ? this.fmt(sel.start) : '', selLen: sel ? sel.len : 0, selProv: sel ? sel.prov || '' : '',
+      isCaption: !!sel && sel.track === 'cap', isTitle: !!sel && sel.track === 'title', isVisual: !!sel && this.isVis(sel),
+      isAudio: !!sel && !!trackOf(sel.track).audio,
+      selText: sel ? sel.text || '' : '',
+      setText: e => { const v = e.target.value; this.upd(s.sel, c => ({ ...c, text: v }), true); },
+      kfCount: sel && sel.kfs ? sel.kfs.length : 0, hasKfs: !!(sel && sel.kfs && sel.kfs.length),
+      tprops: [tp('X', 'x', -50, 150, '%'), tp('Y', 'y', -50, 150, '%'), tp('Scale', 'scale', 10, 300, '%'), tp('Rotation', 'rot', -180, 180, '°'), tp('Opacity', 'op', 0, 100, '%')],
+      aprops: [ap('Volume', 'vol', 100, '%'), ap('Fade in', 'fadeIn', 60, 'f'), ap('Fade out', 'fadeOut', 60, 'f')],
+      kfDisabled: !inClip, kfLabel: inClip ? 'Add keyframe at ' + this.fmt(s.frame) : 'Move playhead onto clip',
+      addKf: () => this.upd(s.sel, (c, st) => this.applyProps(c, {}, st.frame, true)),
+      clearKfs: () => this.upd(s.sel, (c, st) => ({ ...c, ...this.valAt(c, st.frame), kfs: [] })),
+      presets: ['Slide in', 'Bounce', 'Fade'].map(label => ({ label, on: () => this.preset(label) })),
+      fxTint: !!(sel && sel.tint), fxShadow: !!(sel && sel.shadow),
+      toggleTint: () => this.upd(s.sel, c => ({ ...c, tint: !c.tint })), toggleShadow: () => this.upd(s.sel, c => ({ ...c, shadow: !c.shadow })),
+      canSaveChar: !!sel && sel.track === 'char', charSaved: !!(sel && sel.libSaved), saveCharLabel: sel && sel.libSaved ? 'Saved in library' : 'Save to library',
+      canAnimate: !!sel && (sel.track === 'char' || sel.track === 'bg'),
+      openSave: () => this.setState({ modal: 'save', saveName: sel.name.replace(/ drawing\.png$|\.png$/, '') }),
+      setSaveName: e => this.setState({ saveName: e.target.value }),
+      saveChar: () => { const name = s.saveName || 'Character'; this.setState(st => ({ modal: null, binTab: 'library', library: [{ name, track: 'char', len: 240, meta: 'Character · your drawing', prov: 'Your drawing · original', libSaved: true }, ...st.library], clips: st.clips.map(c => c.id === st.sel ? { ...c, libSaved: true } : c) })); },
+      openGen: () => this.setState(st => ({ modal: 'gen', gen: { ...st.gen, phase: 'form', source: null, kind: 'still', picked: {} } })),
+      openGenAnimate: () => this.setState(st => ({ modal: 'gen', gen: { ...st.gen, phase: 'form', source: sel.name, kind: 'clip', prompt: 'Wheels turn and the body rocks gently as it rolls forward', picked: {} } })),
+      split: () => this.split(), noSplit: !sel || s.frame <= sel.start || s.frame >= sel.start + sel.len,
+      del: () => { this.mutate(clips => clips.filter(c => c.id !== s.sel && c.link !== s.sel)); this.setState({ sel: null }); },
+      snap: s.snap, toggleSnap: () => this.setState({ snap: !s.snap }),
+      zoom: s.zoom, setZoom: e => this.setState({ zoom: +e.target.value }),
+      tracks, ticks, scrubDown: e => this.scrub(e),
+      innerStyle: { position: 'relative', width: 900 * ppf + 40 },
+      playheadStyle: { position: 'absolute', left: s.frame * ppf, top: 0, bottom: 0, width: 2, marginLeft: -1, background: '#7d85f7', pointerEvents: 'none', zIndex: 5 },
+
+      mGen: s.modal === 'gen', mSave: s.modal === 'save', mExport: s.modal === 'export',
+      closeModal: () => { clearInterval(this._iv); clearTimeout(this._to); this.setState({ modal: null }); },
+      genHeading: g.source ? 'Animate ' + g.source : 'Generate with AI',
+      genForm: g.phase === 'form', genBusy: g.phase === 'busy', genDone: g.phase === 'done', genFromText: !g.source,
+      styleOpts: ['Cartoon', 'Anime', 'Realistic', 'Custom'].map(v => ({ label: v, style: seg(g.style === v), on: () => setGen({ style: v }) })),
+      kindOpts: [['still', 'Still image'], ['clip', 'Short clip']].map(([v, label]) => ({ label, style: seg(g.kind === v), on: () => setGen({ kind: v }) })),
+      genPrompt: g.prompt, setGenPrompt: e => setGen({ prompt: e.target.value }),
+      genGuidance: 'Project style adds: ' + guidance + '.',
+      genFacts: [
+        { a: 'Provider', b: 'fal.ai · project default model' },
+        { a: 'Source', b: g.source ? g.source + ' (still)' : 'Text prompt' },
+        { a: 'Expected output', b: (g.kind === 'still' ? '3 stills' : '3 takes · 5 s each') + ' · ' + dims }
+      ],
+      genCost: cost, spend: '$' + s.spend.toFixed(2),
+      runGen: () => this.runGen(), genAgain: () => setGen({ phase: 'form' }),
+      takes: [0, 1, 2].map(i => { const on = !!g.picked[i]; return { name: 'Take ' + (i + 1), desc: g.kind + ' preview', on: () => setGen({ picked: { ...g.picked, [i]: !on } }), style: { textAlign: 'left', display: 'flex', flexDirection: 'column', gap: 8, padding: 8, cursor: 'pointer', background: '#0f1012', borderRadius: 12, border: on ? '1px solid #7d85f7' : '1px solid rgba(255,255,255,.08)' }, check: { width: 14, height: 14, borderRadius: 4, flex: 'none', background: on ? '#7d85f7' : 'transparent', border: on ? 'none' : '1.5px solid #6b6e76' } }; }),
+      noTakes: !pickedN, insertLabel: pickedN ? `Insert ${pickedN} at playhead` : 'Select a take to insert',
+      insertTakes: () => this.insertTakes(),
+
+      openExport: () => this.setState(st => ({ modal: 'export', exp: { ...st.exp, phase: 'form', pct: 0, saved: false, range: st.exp.range === 'sel' && !sel ? 'all' : st.exp.range } })),
+      expHeading: s.exp.phase === 'done' ? 'Export r' + s.exp.rev + ' is ready' : 'Export',
+      expForm: s.exp.phase === 'form', expBusy: s.exp.phase === 'busy', expDone: s.exp.phase === 'done',
+      rangeOpts: [{ label: 'Whole timeline', style: seg(s.exp.range === 'all'), on: () => setExp({ range: 'all' }), disabled: false }, { label: 'Selected clip range', style: seg(s.exp.range === 'sel'), on: () => setExp({ range: 'sel' }), disabled: !sel }],
+      expCaps: s.exp.caps, toggleExpCaps: () => setExp({ caps: !s.exp.caps }),
+      expSummary, runExport: () => this.runExport(),
+      expPct: s.exp.pct, expBar: { height: '100%', width: s.exp.pct + '%', background: '#7d85f7', borderRadius: 999, transition: 'width .12s linear' },
+      renderSaved: s.exp.saved, saveRenderLabel: s.exp.saved ? 'Saved to library' : 'Save as reusable clip',
+      saveRender: () => this.setState(st => ({ exp: { ...st.exp, saved: true }, library: [{ name: 'Why is Mars red? · r' + st.exp.rev, track: 'bg', len: rangeLen, meta: 'Rendered clip · ' + this.fmt(rangeLen), prov: 'Rendered from this project' }, ...st.library] })),
+      goPublish: () => this.setState(st => ({ modal: null, screen: 'publish', playing: false, pub: { ...st.pub, phase: 'form', confirmed: false } })),
+
+      backToEditor: () => this.setState({ screen: 'editor' }),
+      expRev: s.exp.rev,
+      pubThumbStyle: { width: s.aspect === '9:16' ? 96 : 170, aspectRatio: s.aspect === '9:16' ? '9/16' : '16/9', flex: 'none', borderRadius: 8, background: 'repeating-linear-gradient(135deg,#2b2e35 0 6px,#24262b 6px 12px)' },
+      renderFacts: [{ a: 'Render', b: 'Export r' + s.exp.rev + ' · ' + dims + ' MP4' }, { a: 'Duration', b: this.fmt(rangeLen) }, { a: 'Captions', b: s.exp.caps ? 'Burned in' : 'Off' }, { a: 'Format', b: s.aspect === '9:16' ? 'YouTube Short' : 'YouTube video' }],
+      credits,
+      pubForm: p.phase === 'form', pubUploading: p.phase === 'uploading', pubDone: p.phase === 'done',
+      pubTitle: p.title, setPubTitle: e => setPub({ title: e.target.value }), pubDesc: p.desc, setPubDesc: e => setPub({ desc: e.target.value }),
+      visOpts: ['Private', 'Unlisted', 'Public', 'Scheduled'].map(v => ({ label: v, style: seg(p.vis === v), on: () => setPub({ vis: v, confirmed: false }) })),
+      needsConfirm, pubConfirmed: p.confirmed, toggleConfirm: () => setPub({ confirmed: !p.confirmed }),
+      confirmText: p.vis === 'Public' ? 'I confirm this video will be visible to everyone as soon as it uploads.' : 'I confirm this video will go public at the scheduled time.',
+      pubAi: p.ai, togglePubAi: () => setPub({ ai: !p.ai }),
+      uploadDisabled: needsConfirm && !p.confirmed, uploadLabel: 'Upload as ' + p.vis.toLowerCase(), pubVis: p.vis.toLowerCase(),
+      upload: () => { setPub({ phase: 'uploading' }); this._to = setTimeout(() => setPub({ phase: 'done' }), 1500); }
+    };
+  }
+}
+</script>
+</body>
+</html>

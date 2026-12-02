@@ -1,6 +1,6 @@
 # Backlog
 
-Work items for the open rows of the PRD's "Creator workflow and priorities" table ([PRD.md](PRD.md)). Order follows priority, then dependency: P0 first, and the build preview reuses the recovery and estimate work.
+Work items for the open rows of the PRD's "Creator workflow and priorities" table ([PRD.md](PRD.md)). Order follows priority, then dependency: P0 first, and the build preview reuses the recovery and estimate work. TASK-028 onwards are the Editor ([EDITOR_PRD.md](EDITOR_PRD.md)); their detail, order and verification live in [EDITOR_PLAN.md](EDITOR_PLAN.md) until each one is done and gets its section here.
 
 | ID | Task | PRD row | Priority | Estimate | Status |
 | --- | --- | --- | --- | --- | --- |
@@ -31,6 +31,25 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-025 | Claude suggests silent scenes | Shape each scene's look and sound | P1 | 2 | DONE |
 | TASK-026 | Use part of a clip: a start and end time | Review visuals quickly | P1 | 3 | DONE |
 | TASK-027 | Prepare the whole video with Claude, up to the review | Build a preview after script approval | P0 | 8 | DONE |
+| TASK-028 | Editor document, revisions and scriptless projects | Editor: a versioned timeline document | P0 | 5 | TODO |
+| TASK-029 | Compositor spike and chunked export | Editor: export matches preview | P0 | 8 | TODO |
+| TASK-030 | The sound mix | Editor: export matches preview | P0 | 3 | TODO |
+| TASK-031 | Import prepared scenes | Editor: import prepared scenes | P0 | 5 | TODO |
+| TASK-032 | The Editor interface | Editor: edit on a timeline | P0 | 8 | TODO |
+| TASK-033 | The browser preview | Editor: export matches preview | P0 | 5 | TODO |
+| TASK-034 | Transform, keyframes, presets and effects | Editor: animate layers | P0 | 3 | TODO |
+| TASK-035 | Captions | Editor: captions follow their narration | P0 | 3 | TODO |
+| TASK-036 | The export job and dialog | Editor: export a 1080p MP4 in either layout | P0 | 3 | TODO |
+| TASK-037 | The shared library | Editor: a shared asset library | P1 | 5 | TODO |
+| TASK-038 | Styles and generation from the editor | Editor: generate in a style | P1 | 5 | TODO |
+| TASK-039 | Save a render as a reusable clip | Editor: a shared asset library | P1 | 2 | TODO |
+| TASK-040 | The publish screen and uploading an export | Editor: publish a specific export | P1 | 5 | TODO |
+| TASK-041 | Estimates, setup checks, settings and docs | Editor: cost, setup and settings | P1 | 3 | TODO |
+| TASK-042 | Layered characters and poses | Editor: character tools | P2 | 8 | LATER |
+| TASK-043 | Lip sync from word timings | Editor: character tools | P2 | 5 | LATER |
+| TASK-044 | Editable scene templates | Editor: character tools | P2 | 3 | LATER |
+| TASK-045 | Instagram Reels direct posting, if eligible | Editor: distribution | P2 | 5 | LATER |
+| TASK-046 | Background removal and simple drawing | Editor: character tools | P2 | 5 | LATER |
 
 ## TASK-001: Persistent job history and failure recovery
 

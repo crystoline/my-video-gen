@@ -1,0 +1,280 @@
+# Editor implementation plan
+
+Last updated: 2026-12-02 · For [EDITOR_PRD.md](EDITOR_PRD.md) · Tasks TASK-028 to TASK-046 in [BACKLOG.md](BACKLOG.md)
+
+This plan turns the Editor PRD into tasks the way the rest of the backlog works: one task, one commit on `improvements`, tests passing first, the task's section written into BACKLOG.md when it is done. The estimates use the backlog's points (1 is a small change; 8 is the size of TASK-027, the largest so far).
+
+## Summary
+
+| Milestone | Tasks | Points | What it proves |
+| --- | --- | --- | --- |
+| 1. Timeline and export | TASK-028 to TASK-036 | 43 | A prepared project and a blank one open in the editor; a character animates over a background with a sound cue; the edit reopens; both layouts export with picture, captions and sound aligned; the scene workflow's tests still pass |
+| 2. AI, library and YouTube (first release with milestone 1) | TASK-037 to TASK-041 | 20 | The same drawing in a second project; a generated take after its estimate; a saved render; a private upload of a test export to the intended channel with credits and disclosure; recovery from a failed job |
+| 3. Character and distribution tools (later) | TASK-042 to TASK-046 | about 26 | Rigs, poses, lip sync, templates, direct Reels posting if eligible |
+
+The first release is milestones 1 and 2, about 63 points: roughly eight to ten working sessions at the pace of TASK-016 to TASK-027.
+
+**Before TASK-028 starts**, the creator decides the open questions at the end of the PRD: numpy, the library folder, the test cartoon, the font, and which additions to keep. The plan below assumes yes to numpy, `library/` beside `projects/`, Geist if its licence allows, and all additions kept.
+
+**Order.** TASK-028 (document) → TASK-029 (the spike: compositor and export) → TASK-030 (sound) → TASK-031 (import) → TASK-032 (the interface) → TASK-033 (preview) → TASK-034 (animation) → TASK-035 (captions) → TASK-036 (export job and dialog), then milestone 2 in number order. TASK-032 can start once TASK-028 exists, in parallel with TASK-029 to TASK-031, since it only needs the document and the pose vectors; everything in milestone 2 needs TASK-036.
+
+## Design decisions
+
+**D1. One document, frames at 30 fps, percentages for poses.** The document is JSON (schema below), validated with pydantic models in `videogen/editor.py` the way `writer.py` validates Claude's answers. Every time is an integer frame at `config.FPS`; every pose value is the design's unit (X and Y in percent of the canvas, scale in percent, rotation in degrees, opacity in percent). Seconds exist only in the interface. The canvas ratio is in the document; the export's layout can override it, since poses are relative.
+
+**D2. The compositor is Python (numpy) fed and encoded by FFmpeg.** Each export chunk is rendered frame by frame: FFmpeg decodes the source clips to raw RGBA frames over a pipe, numpy composites the layers (cover-fit background, scaled and rotated characters with alpha, titles and captions drawn with Pillow, tint and shadow, transitions), and FFmpeg encodes the raw frames with the pipeline's encoder settings. One implementation of the frame means the browser preview has only one thing to agree with, and effects need no FFmpeg expression tricks. The cost is speed: a frame costs about 10 to 20 ms per layer plus encoding, so a 30 s three-layer short takes about a minute, and a six-minute explainer imported into the editor would take ten minutes or more. Three things keep that acceptable: chunks render in parallel (`RENDER_JOBS`, as scenes do), a chunk whose only content is one full-frame Background clip with no keyframes, effects or layers goes through FFmpeg directly (the scene renderer's path), and chunks are cached by content so a change re-renders only what it touches.
+
+*Considered and not chosen:* an FFmpeg-only filter graph (overlay, zoompan, rotate, fade, xfade with per-frame expressions). It is faster, but keyframed opacity and rotation, drop shadows and two implementations of every effect (one in filter expressions, one in JavaScript) make preview agreement hard to keep. *Exit criterion for the spike (TASK-029):* the 30 s test timeline exports in under 2 minutes on the creator's machine with three layers at 1080p; if it does not, the fallback is FFmpeg filter graphs for Background clips and numpy only for the layers above them.
+
+**D3. The pose function is specified by test vectors.** `videogen/compose.py` and `webui/pose.js` both implement `pose_at(clip, frame)` (keyframe interpolation and hold), `layout(pose, asset, canvas)` (the placed rectangle, in pixels, for cover-fit backgrounds, 36 %-width characters and titles) and the preset expansions. `tests/vectors/pose.json` holds inputs and expected outputs; `tests/test_compose.py` runs them in Python and `webui/tests/pose.test.mjs` runs them in Node (`node --test`). A change to either side without the other fails a test.
+
+**D4. The browser preview is a 2D canvas and Web Audio.** `editor.js` paints the playhead's frame with `drawImage` (images decoded once; one hidden `<video>` per video asset, seeking the proxy to the frame's time) and the pose maths from `pose.js`; titles and captions are drawn with the bundled font; tint and shadow use canvas filters chosen to match the compositor. Sound is Web Audio: one decoded buffer per audio asset, a gain node per clip with the fades scheduled, the audio context's clock driving the frame counter during playback. Playback is best effort; the export is the truth, and it plays in the Export dialog when done.
+
+**D5. Storage, revisions and concurrency.** The document lives at `editor/timeline.json` with `rev`; a save sends the `rev` it started from and gets 409 with the live document when stale. Revision files go to `editor/revisions/<rev>.json` at most every two minutes, on import, export and leaving, keeping `EDITOR_REVISIONS` plus export snapshots. Saves are not jobs (they must be fast), so they take a per-project lock in `webui.py` and never run while a job that writes the document (import, generation insert, export snapshot) is running: the API refuses with 409 as `require_idle` does.
+
+**D6. Media stays in the project.** Everything the document references is a file under the project folder. Library items and uploads are copied into `editor/media/` with provenance; pipeline assets are referenced where they are (`assets/`, `ai/`, `audio/`, `charts/`). Proxies (`editor/proxies/`) and waveforms (`editor/waveforms/`) are derived and rebuilt when missing. AI takes are ordinary `ai/` items (`ai_items`) with extra fields, so **All my videos** in the scene picker sees them too.
+
+**D7. The import is a snapshot.** `editor.import_scenes(project)` builds a document from `script.json`, `timeline.json`, `assets.json`, the narration files, the music track and cues, callouts and captions. It runs on request, never automatically, and **Re-import** replaces the document after a confirmation (the old one is kept as a revision). The scene workflow is never written to by the editor.
+
+**D8. Exports are snapshots; publishing is per export.** `editor/exports/<id>/` holds `snapshot.json` (the document as rendered), `export.json` (layout, range, captions, status, chunk list, started and finished), the files and `publish.json`. `youtube.upload` is refactored into `upload_media(youtube, media, meta, status)` that both the scene uploader and the editor call, so one upload path is tested. An editor publish writes `publish.json` with status `uploading` before the call and `uploaded` or `failed` after; an exception after the upload request started leaves `unknown`, and the job refuses another attempt for that export until the creator resolves it.
+
+**D9. The interface is its own module.** `webui/editor.js` (an ES module, imported by `app.js` with a dynamic import when the Editor tab opens), `webui/pose.js`, `webui/editor.css`. `app.js` only adds the tab, the Start screen's route, the **New animation** form and the exports list on the Video tab. `webui.py` gets the routes and jobs; the logic lives in the three modules so the CLI could reach it later (`pipeline.<name>` forwarding, `MODULES` updated).
+
+**D10. Tests.** `tests/test_editor.py` (document, validation, revisions, 409, scriptless projects, media import, import of prepared scenes), `tests/test_compose.py` (vectors, layouts, synthetic-layer pixel checks, chunking and the cache, an FFmpeg export, the mix, captions, post text), `tests/test_library.py`, `tests/test_editor_ui.py` (routes and jobs with fakes, estimates, setup checks, publish and `unknown`). Synthetic layers are solid-colour PNGs and lavfi clips, as `tests/test_render.py` does, so a pixel at a known place has a known colour. No real fal.ai, Claude or YouTube call in any test.
+
+## The document (schema version 1)
+
+```json
+{
+  "version": 1,
+  "rev": 12,
+  "saved": "2026-12-02T12:00:00",
+  "canvas": "9:16",
+  "style": {"preset": "cartoon", "custom": ""},
+  "muted": {"mus": false, "sfx": false, "nar": false},
+  "assets": {
+    "a1": {"kind": "image", "file": "editor/media/rover.png", "name": "Rover drawing.png", "width": 800, "height": 600,
+           "alpha": true, "frames": null, "meta": "Transparent PNG · your drawing",
+           "prov": {"provider": "Your file", "license": "", "credit": "", "chosen": "upload", "text": "Your drawing · original",
+                    "library": "lib-7f3a", "from_project": null, "ai": null}},
+    "a2": {"kind": "video", "file": "assets/scene_01.mp4", "name": "Olympus Mons", "width": 1920, "height": 1080,
+           "alpha": false, "frames": 420, "audio": false, "proxy": "editor/proxies/a2.mp4", "meta": "Prepared shot · NASA",
+           "prov": {"provider": "NASA", "license": "Public domain", "credit": "NASA/JPL", "chosen": "auto", "text": "NASA image library"}},
+    "a3": {"kind": "audio", "file": "audio/scene_00.mp3", "name": "Narration · scene 1", "frames": 264,
+           "waveform": "editor/waveforms/a3.json", "align": "audio/scene_00.json", "meta": "Narration · 0:09",
+           "prov": {"provider": "ElevenLabs", "text": "ElevenLabs narration · AI voice"}},
+    "a4": {"kind": "image", "file": "ai/img_0003.png", "name": "Mars landscape", "width": 1920, "height": 1080, "alpha": false,
+           "meta": "AI still · Cartoon",
+           "prov": {"provider": "fal.ai", "chosen": "ai", "text": "AI-generated · fal.ai · Cartoon style",
+                    "ai": {"model": "fal-ai/flux-2-pro", "style": "cartoon", "prompt": "A wide Martian plain at dusk", "item": "img_0003"}}}
+  },
+  "clips": [
+    {"id": "title1", "track": "title", "text": "Why is Mars red?", "start": 0, "len": 75,
+     "x": 50, "y": 22, "scale": 100, "rot": 0, "op": 100, "kfs": [], "tint": false, "shadow": true},
+    {"id": "rover", "track": "char", "asset": "a1", "name": "Rover drawing.png", "start": 30, "len": 240, "in": 0,
+     "x": 50, "y": 66, "scale": 100, "rot": 0, "op": 100, "preset": "slide_in",
+     "kfs": [{"f": 0, "x": -25, "y": 66, "scale": 100, "rot": 0, "op": 100},
+             {"f": 20, "x": 50, "y": 66, "scale": 100, "rot": 0, "op": 100}],
+     "tint": false, "shadow": false, "saved": "lib-7f3a"},
+    {"id": "bg1", "track": "bg", "asset": "a4", "name": "Mars landscape", "start": 0, "len": 300, "in": 0,
+     "x": 50, "y": 50, "scale": 100, "rot": 0, "op": 100,
+     "kfs": [{"f": 0, "x": 50, "y": 50, "scale": 100, "rot": 0, "op": 100},
+             {"f": 299, "x": 50, "y": 50, "scale": 120, "rot": 0, "op": 100}]},
+    {"id": "bg2", "track": "bg", "asset": "a2", "name": "Olympus Mons", "start": 300, "len": 300, "in": 0,
+     "x": 50, "y": 50, "scale": 100, "rot": 0, "op": 100, "kfs": [], "transition": {"effect": "fade", "frames": 15}},
+    {"id": "cap1", "track": "cap", "link": "nar1", "text": "Mars looks red from Earth.", "start": 6, "len": 60},
+    {"id": "nar1", "track": "nar", "asset": "a3", "name": "Narration · scene 1", "start": 6, "len": 264, "in": 0,
+     "vol": 80, "fade_in": 0, "fade_out": 0},
+    {"id": "mus1", "track": "mus", "asset": "a9", "name": "Ambient theme", "start": 0, "len": 900, "in": 0,
+     "vol": 35, "fade_in": 0, "fade_out": 30}
+  ]
+}
+```
+
+| Field | Rules |
+| --- | --- |
+| `canvas` | `"9:16"` or `"16:9"`; sizes 1080×1920 and 1920×1080 |
+| `assets.<id>.file` | A path inside the project folder; `frames` is `null` for images; `alpha` says whether a PNG has transparency; `prov.text` is the one line the Inspector and the publish screen show |
+| `clips[].track` | `title`, `char`, `bg`, `cap`, `nar`, `sfx`, `mus`. Picture order on the canvas: `bg`, then `char`, then `title`; within a track, list order |
+| `start`, `len`, `in` | Frames; `in` is the offset into the source (0 for images and titles); `start + len` ends the clip; `in + len` never exceeds the source's frames for video and audio |
+| `x`, `y`, `scale`, `rot`, `op` | The design's units: percent of the canvas for the centre, percent scale, degrees, percent opacity. Present on `title`, `char` and `bg` clips only |
+| `kfs` | Sorted by `f` (frames from the clip's start, unique); each a full pose. The pose at a frame: hold before the first and after the last, linear between neighbours; no keyframes means the clip's own pose |
+| `preset` | The last preset applied (`slide_in`, `bounce`, `fade`) or absent; informational |
+| `tint`, `shadow` | Booleans; absent means off |
+| `transition` | `bg` clips only: `{"effect": "fade"|"fadeblack"|"fadewhite"|"wipeleft"|"wiperight"|"slideleft"|"slideright", "frames": n}`; drawn only when the previous `bg` clip in the list ends at this clip's `start`, else ignored |
+| `link` | `cap` clips: the id of a `nar` clip. A linked caption's `start` is kept relative to the clip (`offset = start - clip.start` on save); frames past the clip's end are hidden |
+| `vol`, `fade_in`, `fade_out` | Audio clips: 0–100 (linear gain `vol / 100`), frames 0–60 |
+| `saved` | A `char` clip saved to the library: the library id |
+| `muted` | Audio tracks only |
+
+Pose to pixels (`layout`), for a canvas of `W × H` pixels and the pose `(x, y, scale, rot, op)`:
+
+- Background (`bg`): the source is scaled to cover `W × H` (the larger of `W / w` and `H / h`), then by `scale / 100`, rotated by `rot` about its centre, centred on `(x / 100 · W, y / 100 · H)` and cropped to the canvas. A scale of 100 to 120 over the clip is the pipeline's Ken Burns zoom.
+- Character (`char`): the source is scaled so its width is `0.36 · W · scale / 100`, keeping its aspect ratio, rotated, centred on `(x, y)`.
+- Title: the text is set at `0.065 · min(W, H) · scale / 100` pixels in the bundled bold font with a soft shadow, rotated, centred on `(x, y)`.
+- Opacity multiplies the layer's alpha. Tint applies a fixed warm sepia (the design's `sepia(1) saturate(2.2) hue-rotate(-18deg)`, reproduced as a colour matrix). Drop shadow draws the layer's alpha, blurred by `0.015 · min(W, H)` and offset down by the same, at 70 % black, under the layer.
+- Captions: the current caption's text in the bold font at `0.034 · min(W, H)` on a rounded box of 85 % `#0f1012`, centred horizontally, its bottom at 93 % of `H`.
+
+Presets (applied at the clip's current base pose `b`, replacing `kfs`; `end` is the clip's last frame):
+
+- `slide_in`: `[(0, x: −30), (min(20, end), b)]`
+- `bounce`: `[(0, y: b.y − 40), (8, b), (14, y: b.y − 14), (20, b), (24, y: b.y − 4), (28, b)]`
+- `fade`: `[(0, op: 0), (min(15, end), b), (max(16, end − 15), b), (end, op: 0)]`
+
+## Rendering
+
+**Chunks.** The export range is cut into chunks of `EDITOR_CHUNK_SECONDS` (default 5 s, 150 frames); the last may be shorter. A chunk's key is the SHA-256 of: the layout, the chunk's frame range, every clip that overlaps it (its fields and its asset's file signature as `_file_sig` computes it), the caption setting, the compositor version. The chunk is rendered to `editor/cache/chunks/<key>.mp4` (video only, the pipeline's encoder settings, a keyframe at frame 0) when missing; chunks are joined with the concat demuxer and `-c copy`; the sound is mixed onto the joined picture with the existing `mix_final` pattern (`-c:v copy`, AAC, `loudnorm` to −14 LUFS, `-shortest`). Chunks render in parallel with a thread pool of `render_jobs()` workers, each running its own FFmpeg decoders and encoder. Progress is chunks done over chunks wanted.
+
+**A frame.** For frame `n` of the export: start from the canvas background (black), draw the active `bg` clips in list order (each cover-fit and posed; a clip with a `transition` whose predecessor ends at its start blends the two over the transition's frames), then the active `char` clips, then the active `title` clips, then the caption if captions are burned in. Each layer is an RGBA array placed into the canvas by its layout rectangle (Pillow handles the resize and rotation; numpy does the alpha composite). Video frames come from a per-asset FFmpeg decoder started at the chunk's first needed source frame (`-ss` to the keyframe before, then dropped frames, so a chunk never decodes more than it needs); image assets are decoded once per worker.
+
+**The direct path.** A chunk whose content is exactly one `bg` clip with no keyframes, pose `(50, 50, 100, 0, 100)`, no effects, no transition, nothing above it and no burned captions is rendered by FFmpeg alone with the scene renderer's scale-and-crop filter. This covers most of an imported explainer's chunks.
+
+**Sound.** One FFmpeg command: for each audio clip an input with `-ss in/fps -t len/fps`, then `volume=vol/100`, `afade=t=in:d=…` and `afade=t=out:st=…:d=…`, `adelay=start_ms|start_ms`, muted tracks left out, then `amix=inputs=N:normalize=0`, then `loudnorm` as `audio_filter` does, resampled and formatted with `AUDIO_FORMAT`. An export without audio clips gets `anullsrc` for its length.
+
+**The pose vectors** (`tests/vectors/pose.json`): about 40 cases covering no keyframes, hold before and after, linear midpoints, duplicate frames rejected, each preset at several clip lengths, `layout` for both canvases and each track kind with scale and rotation, and cover-fit for portrait and landscape sources.
+
+## Interface
+
+`app.js` adds the **Editor** tab to the project page (the sixth tab), routes `#/p/<slug>/editor` to `showEditor()`, which imports `editor.js` once and hands it the project and the mount point, and adds the **New animation** form on the Videos page and an **Exports** panel on the Video tab. `editor.js` keeps its own state (document, selection, playhead, zoom, snap, undo and redo stacks, dirty flag, save timer) and renders the Start screen or the Editor from it with the same `h()` helper (exported from `app.js` or copied into a small `dom.js`). The Editor replaces the project page's body below the app's top bar; **Scenes** in the editor's bar returns to the Script tab.
+
+Autosave: a change marks the document dirty and starts a 1.5 s timer; the save sends `{"rev", "doc"}`; success updates `rev` and the label "Autosaved · revision N"; a 409 shows "Changed elsewhere" with **Reload** and **Overwrite**. Leaving the tab with a pending save flushes it; `beforeunload` warns while dirty.
+
+The design's prototype logic (`docs/design/Video Editor.dc.html`, the `Component` class) is the reference for drag, trim, snap, scrub, split, keyframe editing on slider change, layer drag on the canvas and preset expansion; `editor.js` reimplements it against the document schema above, with `pose.js` for the maths.
+
+## Tasks
+
+Each task below lists what it delivers, what it depends on, its estimate and how it is verified. The section headings are the ones to copy into BACKLOG.md when the task is done.
+
+### TASK-028: Editor document, revisions and scriptless projects (5)
+
+- [ ] `videogen/editor.py`: pydantic models for the schema above; `load(project)`, `save(project, doc, rev)` with the stale-revision check, `new_document(canvas)`, `revisions(project)`, `keep_revision`, `restore(project, rev)`; `EDITOR_REVISIONS`.
+- [ ] Projects of kind `animation` (`project.json`): `project_state` and `list_projects` tolerate a project without a script (stage `edit`, `exported` or `published`; no words or scenes); `POST /api/projects` with `{"kind": "animation", "title", "canvas", "channel"}` creates one.
+- [ ] Media import: `add_media(project, path, name)` copies the file into `editor/media/`, checks it (Pillow for images, `media_duration` for media), fills the asset record (size, frames, alpha, provenance), makes a proxy with FFmpeg for video (`EDITOR_PROXY_HEIGHT`) and a waveform JSON for audio (one peak per frame, from a mono 8 kHz decode); `POST /api/projects/<slug>/editor/media`; SRT import to unlinked captions.
+- [ ] Routes: `GET`/`PUT /api/projects/<slug>/editor` (the PUT with `rev`; 409 with the live document when stale; refused while a job runs on the project), `GET …/editor/revisions`, `POST …/editor/restore`.
+- [ ] `pipeline.py` `MODULES` includes `editor`; settings `EDITOR_REVISIONS`, `EDITOR_PROXY_HEIGHT` in `config.py`, `.env.example` and `settings_problems`.
+
+Depends on: nothing. Verification: `tests/test_editor.py` covers validation errors, save and reload, the stale save, revision keeping and restoring, a scriptless project on the Videos list, media import of an image with and without alpha, a clip with its proxy and an audio file with its waveform (FFmpeg), SRT import.
+
+### TASK-029: Compositor spike and chunked export (8)
+
+- [ ] `videogen/compose.py`: `pose_at`, `layout`, the presets, `tests/vectors/pose.json`; `webui/pose.js` with the same functions and `webui/tests/pose.test.mjs`.
+- [ ] The frame compositor: `render_frame(doc, assets, n, size, captions)` returning an RGBA array; layers as described under Rendering (cover-fit, 36 % characters, titles with the bundled font, opacity, tint, shadow, transitions, captions).
+- [ ] Decoders (`FrameSource` per asset over an FFmpeg pipe, image cache), the encoder (raw RGB frames to FFmpeg stdin with `config.ENCODE`), chunk keys, `render_chunk`, the direct path, `render_picture(project, doc, layout, range, captions, progress)` with the thread pool and the cache, `join_chunks`.
+- [ ] The bundled font under `webui/fonts/` with its licence file; `load_font` in `render.py` falls back to it when `THUMB_FONT` is unset.
+- [ ] A measured run: the 30 s three-layer test timeline at 1080p, time and peak memory recorded in the task's BACKLOG section. If over 2 minutes, D2's fallback is adopted before TASK-032.
+
+Depends on: TASK-028. Verification: `tests/test_compose.py` runs the vectors; pixel tests on synthetic layers (a red 100×100 PNG at `(25, 75)` lands centred at the expected pixel on both canvases; a rotated square's corners; opacity 50 over white; the shadow below a square; a title's bounding box); chunk keys change only with the content they cover; a cached chunk is reused and a changed clip re-renders only its chunks; a real FFmpeg export of the test timeline has the right frame count and a sampled frame's colours (`needs_ffmpeg`); `node --test webui/tests` passes.
+
+### TASK-030: The sound mix (3)
+
+- [ ] `compose.mix(project, doc, picture, out, range, muted)` builds the FFmpeg command under Rendering (volume, fades, delay, mix, `loudnorm`), with `anullsrc` when there is nothing to mix; `export_video` = picture, join, mix, thumbnail frame.
+- [ ] Waveform endpoint `GET …/editor/waveform/<asset>` (built on request when missing).
+
+Depends on: TASK-029. Verification: an export with two overlapping clips at different volumes measures the expected loudness ratio in `integrated_loudness`-style checks (FFmpeg); fades change the first and last seconds' loudness; a muted track is absent; a silent timeline still exports with an audio stream; a waveform has one value per frame.
+
+### TASK-031: Import prepared scenes (5)
+
+- [ ] `editor.import_scenes(project)`: Background clips per scene and shot from `shot_plan` and `split_frames` with the trims of TASK-026 as `in`, Ken Burns keyframes for stills (alternating in and out as `render_segments` does), the scene's transition as `transition` (unsupported effects become `fade` with a log line); narration clips from each scene's speech file at the scene's start (`voice.current_timeline`); the music track as Music clips per `music_sections` section at a volume matching `music_gain_db`, and a log line that ducking is not applied; callouts as Title clips at `callout_timing`; captions from `build_cues` linked to their narration clips; silent scenes with no narration; the ending as opacity keyframes and an audio fade out.
+- [ ] The Start screen facts (shots, narration clips, captions) from `editor.import_preview(project)`.
+- [ ] `POST …/editor/import` (refused while a job runs; keeps the old document as a revision); `Re-import` is the same call.
+
+Depends on: TASK-028, TASK-030. Verification: `tests/test_editor.py` imports the fixture project (narration faked as sine tones, as `test_render.py` does) and checks clip starts against `timeline.json`, shot splits, trims, transitions, the music sections, the callout timing, the number and linkage of captions, the silent scene and the ending; the scene workflow's render test still passes on the same project.
+
+### TASK-032: The Editor interface (8)
+
+- [ ] `webui/editor.js`, `webui/editor.css`: the Start screen (cards, canvas, Open editor), the Editor bar, media bin (Project media, Library placeholder, Import media), the timeline (ruler, seven tracks, clips with names, waveforms from the endpoint, keyframe diamonds, trim handle, playhead, zoom, snap, split, delete), the Inspector's header and the audio and text sections, autosave with the revision label and the 409 flow, undo and redo, keyboard shortcuts, **Revisions**.
+- [ ] `app.js`: the Editor tab and route, **New animation** on the Videos page, the stage of scriptless projects on cards, `RESUME` and `STAGES` entries.
+- [ ] The preview area shows the Background clip's poster frame and the layers as outlined boxes until TASK-033 (so the timeline is usable on its own).
+
+Depends on: TASK-028, TASK-031 (for the Start facts). Verification: `node --check` on the files; `tests/test_editor_ui.py` for the routes it calls; the creator exercises it in a browser (the sessions cannot), noting what to fix in BACKLOG.md.
+
+### TASK-033: The browser preview (5)
+
+- [ ] Painting the frame on a canvas from the document with `pose.js`: images, proxies through hidden video elements, titles and captions in the bundled font (`@font-face` from `/static/fonts/`), opacity, tint and shadow through canvas filters, transitions.
+- [ ] Play and pause, To start, scrubbing the ruler, the timecode; Web Audio playback of clips with volume, fades and mutes, the audio clock driving the frame.
+- [ ] Layer drag on the canvas and the selection outline.
+
+Depends on: TASK-029, TASK-032. Verification: the vectors in Node; the creator compares the preview with an export of the test timeline in the browser (the agreement check), and the first mismatches are fixed in this task.
+
+### TASK-034: Transform, keyframes, presets and effects in the Inspector (3)
+
+- [ ] The Transform sliders with keyframe insertion at the playhead when the clip has keyframes, **Add keyframe at**, **Clear keyframes**, the three presets, **Tint**, **Drop shadow**, and **Transition in** for Background clips; Title text.
+
+Depends on: TASK-033. Verification: `pose.test.mjs` covers the preset expansion through the same functions; the creator checks the sliders and presets in the browser.
+
+### TASK-035: Captions (3)
+
+- [ ] Caption clips with `link`, kept relative to the narration clip on move and trim, hidden past the trimmed end, unlinked after a split, deleted with the narration; **Caption text** in the Inspector; SRT writing in `compose.write_srt(doc, range)` and burned-in captions in the compositor (already drawn in TASK-029, now wired to the export setting).
+
+Depends on: TASK-032. Verification: `tests/test_editor.py` moves and trims a narration clip and checks its captions; `tests/test_compose.py` writes an SRT and checks cue times after a move; an FFmpeg export with burned captions shows the caption box's colour at the expected place.
+
+### TASK-036: The export job and dialog (3)
+
+- [ ] `job_editor_export(slug, layout, range, captions)`: the snapshot, `export.json`, progress through `set_stage`, resume from the first missing chunk, `thumbnail.jpg`; `GET …/editor/exports`; downloads through `/files/`.
+- [ ] The Export dialog (layout, range, captions, the summary, **Render revision N**, progress, **Export rN is ready** with the export playing, **Download MP4**, **Copy post text**); the Video tab's **Exports** panel; `STAGES`, `NEEDS` and `failure_hint` entries; the open failure on the project.
+
+Depends on: TASK-030, TASK-035. Verification: `tests/test_editor_ui.py` runs an export through the job queue with FFmpeg, checks the folder, the record, the resume after a cancelled run (a chunk deleted) and that `final.mp4` is untouched.
+
+### TASK-037: The shared library (5)
+
+- [ ] `videogen/library.py`: `LIBRARY_DIR`, `index.json`, `save_character(project, asset, name)` (thumbnail with Pillow, the alpha note), `save_render(project, export_id, name)`, `items(kind)`, `add_to_project(project, item_id)` (copy into `editor/media/` with provenance), `remove(item_id)`.
+- [ ] Routes `GET`/`POST`/`DELETE /api/library`, `/library/<path>`; the **Library** tab in the bin, **Save to library** and the Save character dialog, **Saved in library** on the clip (`saved`).
+
+Depends on: TASK-032. Verification: `tests/test_library.py` saves a character from one project, adds it to another, deletes the library item and reopens the second project; thumbnails exist; a PNG without alpha saves with the note.
+
+### TASK-038: Styles and generation from the editor (5)
+
+- [ ] Styles in `config.py` (`AI_STYLE_*` guidance texts, Custom per project in the document's `style`); `editor.generate(project, kind, style, prompt, takes, source_asset)` calling `generate_ai_visual` (stills, clips, or animate with `picture=`) and recording style, prompt, model and settings on the `ai/` item; takes become assets in the document.
+- [ ] `job_editor_generate`; the estimate items (`AI_IMAGE_COST` or `AI_VIDEO_COST` or `AI_ANIMATE_COST` times takes); `NEEDS` fal; the Generate dialog in both forms (from text, animate a layer) with the facts, the spend line, the busy and done states, tick boxes, **Insert N at playhead**.
+
+Depends on: TASK-036. Verification: `tests/test_editor_ui.py` with the fal fake from `tests/test_ai.py`: a still request records the estimate and the cost, the takes appear in Project media and in the scene picker's **All my videos**, inserting two places them one after another at the playhead, an animate request passes the source picture.
+
+### TASK-039: Save a render as a reusable clip (2)
+
+- [ ] **Save as reusable clip** on a finished export: `library.save_render` with provenance from the snapshot's clips; **Saved to library**; a render from the library adds as a Background clip with sound on Sound effects (one asset, two clips).
+
+Depends on: TASK-037. Verification: `tests/test_library.py` saves an export and adds it to another project; the clips' lengths match the export.
+
+### TASK-040: The publish screen and uploading an export (5)
+
+- [ ] `youtube.upload_media(youtube, media, meta, status)` shared by `upload`, `upload_short` and the editor; `editor.publish(project, export_id, meta, args)` writing `publish.json` through `uploading`, `uploaded`, `failed` and `unknown`, and refusing a second attempt on `unknown` until `resolve(export_id, url)`.
+- [ ] `job_editor_publish`; the Publish screen (channel from `/api/youtube/channel`, title and description from the script, visibility with the confirmations, the scheduled date and time, the locked disclosure, credits from the snapshot, the states); the Video tab shows the publish; `STAGES`, `NEEDS` youtube, a failure hint for `unknown`.
+- [ ] Check the YouTube API revision history for the change the proposal cites (private-only uploads from unverified projects, 2026-11-02) and update the README's and PRD's operations notes accordingly.
+
+Depends on: TASK-036. Verification: `tests/test_editor_ui.py` with the YouTube fake from `tests/test_publish.py`: a private upload records the id and URL; Public without the confirmation is refused by the server too; a fake that raises after `insert` leaves `unknown` and the next attempt is refused; `resolve` with a URL marks it uploaded; the scene uploader's tests still pass through `upload_media`.
+
+### TASK-041: Estimates, setup checks, settings and docs (3)
+
+- [ ] `estimate_costs` items for `editor_generate`; `setup_problems` for the editor actions (fal.ai key and model, YouTube login, FFmpeg); the Settings page's **Editor** section (`LIBRARY_DIR`, `EDITOR_PROXY_HEIGHT`, `EDITOR_REVISIONS`, `EDITOR_CHUNK_SECONDS`, the three style texts); README section "Editor", `.env.example`, `docs/PRD.md` pointers, `docs/PROJECT_STATE.md`.
+
+Depends on: TASK-038, TASK-040. Verification: `tests/test_estimates.py` and `tests/test_setup_checks.py` gain cases; `tests/test_webui.py` saves the new settings.
+
+### Milestone 3 (later; estimates rough)
+
+- **TASK-042: Layered characters and poses (8).** A character made of parts with pivots and a parent transform; saved poses; the compositor and preview draw parts in order.
+- **TASK-043: Lip sync from word timings (5).** Mouth shapes on a part switched by the narration's alignment.
+- **TASK-044: Editable scene templates (3).** Save a document with its media as a template; start a project from one.
+- **TASK-045: Instagram Reels direct posting (5).** Only after an eligible professional account, the Facebook Page link and the permissions are verified on a real account.
+- **TASK-046: Background removal and simple drawing (5).** A fal.ai matting model behind the estimate flow; a minimal brush tool for touch-ups.
+
+## Milestone acceptance checks
+
+| Check (from the proposal) | Done by |
+| --- | --- |
+| Open a prepared project and a blank project | TASK-031, TASK-032 |
+| Import a character, animate it above a background, align a sound effect | TASK-032, TASK-033, TASK-034 |
+| Reopen the edit | TASK-028, TASK-032 |
+| Export in both aspect ratios with picture, captions and sound aligned | TASK-029, TASK-030, TASK-035, TASK-036 |
+| The existing scene and CLI builds still pass their regression tests | Every task runs the whole suite |
+| Use the same drawing in a second project | TASK-037 |
+| Generate a clip after confirming its estimate | TASK-038 |
+| Save a rendered range | TASK-039 |
+| Upload an approved test render privately to the intended YouTube channel; verify credits, disclosure and recovery from a failed job | TASK-040, TASK-041 |
+
+## Risks to delivery
+
+- **The spike fails its time budget.** Decided inside TASK-029 by the fallback in D2, before any interface work depends on the compositor.
+- **Browser work cannot be verified by the sessions.** TASK-032 to TASK-034 end with a short list of what the creator should click, and the fixes are folded into the next task's commit.
+- **The design's prototype uses one caption per narration clip.** Real narration has several cues per clip; the linked-offset rule in the schema handles that, and the import test checks it.
+- **Long imported explainers export slowly.** Stated in the PRD; the direct path and the cache are the mitigation, and the first release is judged on 30–60 s shorts.
+- **Dependencies.** numpy is new. Geist's licence must be confirmed before it is bundled; otherwise Noto Sans (OFL) is the fallback.

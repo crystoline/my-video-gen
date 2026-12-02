@@ -1,6 +1,6 @@
 # MyVideoGen — Product Requirements Document
 
-Last updated: 2026-11-24
+Last updated: 2026-12-02
 
 ## Overview
 
@@ -33,7 +33,7 @@ The product optimises for publishable, accurate videos at a low cost per video, 
 - Publishing to public without review. Unattended runs still upload as private.
 - Presenter, avatar or talking-head video. Videos are narration over visuals.
 - Full-length publishing outside YouTube. Cross-platform Short publishing is a later priority.
-- A full editing timeline. Editing works at the level of scenes and shots.
+- A full editing timeline in the scene workflow. Editing works at the level of scenes and shots; the layered Editor is specified separately in [EDITOR_PRD.md](EDITOR_PRD.md) and planned in [EDITOR_PLAN.md](EDITOR_PLAN.md).
 
 ## Target users and use cases
 
@@ -263,7 +263,11 @@ Proposed from the gaps in this document:
 - Log corrections made after publishing, to measure how well the fact-check works.
 - Hosted mode for a team or a single remote user: sign-in with per-user roles (creator, reviewer), each channel's YouTube login and API keys kept on the server, several jobs running at once, and project storage off the local disk. Real authentication would replace today's localhost-only safeguards.
 
+Proposed in December 2026:
+
+- A layered Editor (timeline, characters, keyframes, sound, AI styles, a shared library, publishing a specific export): [VIDEO_EDITOR_PROPOSAL.md](VIDEO_EDITOR_PROPOSAL.md), requirements in [EDITOR_PRD.md](EDITOR_PRD.md), tasks TASK-028 to TASK-046 in [EDITOR_PLAN.md](EDITOR_PLAN.md).
+
 Decided in review of the open questions:
 
-- Publish Shorts to TikTok and Instagram Reels as well as YouTube.
+- Publish Shorts to TikTok and Instagram Reels as well as YouTube. The Editor plan narrows this: a vertical MP4 and post text for both at launch, direct Reels posting only if an eligible account is verified, and no direct TikTok posting for a solo-creator tool.
 - Split `pipeline.py` into modules (script, voice, visuals, render, YouTube) before the next round of features. Done: see System architecture.

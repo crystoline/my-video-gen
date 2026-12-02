@@ -1,0 +1,253 @@
+# MyVideoGen Editor — Product Requirements Document
+
+Last updated: 2026-12-02 · Status: draft for review · Source: [VIDEO_EDITOR_PROPOSAL.md](VIDEO_EDITOR_PROPOSAL.md) and the Claude Design prototype in [design/](design/) ("Video Editor.dc.html": Start, Editor, Generate, Save character, Export and Publish) · Implementation: [EDITOR_PLAN.md](EDITOR_PLAN.md)
+
+Where this document goes beyond the design it says so with "(addition)". Where the proposal and the design differ, the design wins.
+
+## Overview
+
+The Editor adds a layered timeline to MyVideoGen. Inside a project, the creator opens **Editor** next to the existing scene tabs and either imports the prepared shots, narration and captions as editable tracks or starts on a blank canvas. Seven fixed tracks hold titles, characters, backgrounds, captions, narration, sound effects and music. A drawing becomes a reusable character, moves with keyframes or a motion preset, and plays over footage, a generated background or a title. Sound lines up on waveforms. The result previews in the browser, exports with FFmpeg as a 1080p MP4 in 9:16 or 16:9, and publishes through the existing YouTube sign-in or downloads for Reels and TikTok. Finished renders and drawings go into a library the next project can use.
+
+**Problem.** The scene workflow edits at the level of scenes and shots: one visual (or a run of them) under one narration clip, no overlap, no second layer, no sound effect timed to a frame, no character that persists between videos. Making an animated short, or adding a pointer, a title card or a footstep to an explainer, means another tool and a re-import.
+
+**What stays the same.** The script, fact-check, narration, visual search, scene render, Short and upload workflows continue unchanged ("Scene builds: unaffected" on the Start screen). The Editor takes a snapshot of a prepared project, or starts empty. It never narrates or changes the script.
+
+**Status.** Proposed. No code exists yet; the plan starts with a spike that proves the render approach before the interface is built.
+
+## Goals and non-goals
+
+The Editor optimises for a finished, publishable cut from prepared scenes or a drawing in one workspace, with the same cost discipline and human approval as the rest of the app.
+
+**Goals**
+
+1. **From prepared scenes to an edited cut in the app.** Import a project's shots, narration, music and captions as editable tracks, change them, and export without leaving the browser.
+2. **A reusable character.** Save a drawing once with a name and a thumbnail; place and animate the same drawing in any project. This is the dependable way to keep a character consistent; AI motion is an extra take to audition.
+3. **The preview is the export.** One timing model (integer frames at 30 fps), one layer order and one set of effect semantics for the browser preview and the FFmpeg export; a numeric agreement test keeps the two implementations identical.
+4. **Edits are recoverable.** Autosaved revisions, project-local copies of library media, and exports as immutable snapshots ("Later edits do not change this file"), so a project reopens after the library entry or the source project is gone.
+5. **Provenance travels.** Each asset keeps its source, licence, credit and AI settings, every clip derived from it inherits them, and the publish screen lists them for the media in the export.
+6. **Spend is shown first.** Every paid request shows the provider, source, expected output and estimated cost, with what the project has spent so far, before "Confirm $0.12 and generate"; the cost is recorded afterwards through the existing ledger.
+7. **Publish a specific revision.** A publish is tied to one completed export ("Export r12"). Private stays the default; Public and Scheduled need a ticked confirmation.
+
+**Non-goals (first release)**
+
+- Layered character rigs, poses, lip sync, in-app drawing and background removal. These are the third milestone.
+- Several people editing at once, or a hosted editor. The Editor runs on the creator's machine like the rest of the app.
+- Direct posting to TikTok (its Direct Post guidelines exclude tools for the developer's own accounts) and direct Instagram Reels posting (evaluated in milestone 3, not promised).
+- Recording audio in the app, automatic ducking in the editor's mix, AI-generated sound effects.
+- Free-form tracks ("Add track"), nested sequences, speed changes, masks, chroma key, transparent video sources, 4K, frame rates other than 30, keyframe easing curves.
+- Multi-shot AI consistency (the same generated character in several takes).
+
+## Target users and use cases
+
+The primary user is the same solo faceless-channel creator. The Editor adds the animator's use cases to the explainer's.
+
+| Use case | Entry point | Where the person steps in |
+| --- | --- | --- |
+| Polish a prepared explainer: a title card, a pointer, a sound effect, a character over the footage | Project → **Editor** → **Use prepared scenes** → **Open editor** | Edits the imported tracks, previews, exports, publishes the export |
+| Make an animated short from scratch | Videos → **New animation** (addition), or any project → **Editor** → **Blank canvas** | Places a generated background, drops a drawing, keyframes it, aligns sound, exports |
+| Reuse a character across episodes | Inspector → **Save to library**; media bin → **Library** | Saves a drawing once; adds it from the library in the next project |
+| Generate a background or a motion take in a style | **Generate with AI** in the media bin, or **Animate with AI** on a selected layer | Confirms the estimate, ticks the takes to insert |
+| A vertical cut for Reels or TikTok | **Export** → **9:16 vertical** | Checks the vertical layout, **Download MP4**, **Copy post text** (addition) |
+| Publish the approved cut | **Export** → **Publish to YouTube** | Confirms channel, render, title, description, visibility and disclosure |
+
+## Screens
+
+The copy below is the design's. Measurements and colours come from the design file.
+
+**Start** (the Editor tab of a project with no editor document yet, or **MyVideoGen** in the editor's bar). Header: **MyVideoGen · Scenes · Editor**, with Editor as the active pill; in the app, Scenes is the existing tab bar and Editor its sixth tab (`#/p/<slug>/editor`). The topic above the heading **Start a new edit**. Two cards:
+
+- **Use prepared scenes** — "Import this project's shots, narration and captions as editable tracks." Facts: Shots · *n*, Narration clips · *n*, Captions · Linked to narration. Hidden when the project has no scenes.
+- **Blank canvas** — "Start an animation from scratch with empty tracks." Facts: Project media · Available in the bin, Asset library · Available in the bin, Scene builds · Unaffected.
+
+**Canvas**: **9:16 vertical** / **16:9 landscape**. **Open editor**.
+
+**Editor**: a full-height screen in three rows.
+
+- **Bar.** **MyVideoGen** (back to Start), **Scenes**, the **Editor** pill, the project title, "**Autosaved · revision 12**", **Undo**, **Redo** (disabled when there is nothing to undo or redo), **Export**.
+- **Media bin** (left, 244 px). Tabs **Project media** / **Library**. Each item: a thumbnail, its name, a meta line ("Transparent PNG · your drawing", "AI still · Cartoon", "Prepared shot · NASA", "Imported audio · 0:04", "Music · 0:30", "Text layer") and **+** ("Add at playhead"). Below: **Generate with AI**, **Import media**.
+- **Preview** (centre). The canvas at the chosen ratio, scaled to fit. The Background clip under the playhead fills it; Character and Title layers draw on top and can be dragged; the selected layer shows an outline; the current caption shows at the bottom in the caption style (dark box, white bold text). Under the canvas: **Play** / **Pause**, **To start**, the timecode `00:02:00` (minutes, seconds, frames), "**/ 00:30:00 · frame 60 · 30 fps**", and the **9:16** / **16:9** switch.
+- **Inspector** (right, 284 px). Nothing selected: "Select a clip on the timeline or a layer on the canvas to edit its properties." Selected: the track's colour dot and name, the clip name, "**Starts 00:01:00 · 240 frames**", its provenance line ("Your drawing · original", "AI-generated · fal.ai · Cartoon style", "NASA image library", "Pexels · free to use", "ElevenLabs narration · AI voice", "YouTube Audio Library"). Then by kind:
+  - Caption: **Caption text**, "Linked to its narration clip. Moving or trimming the narration moves this caption."
+  - Title: **Title text**.
+  - Visual (title, character, background): **Transform** with "*n* keyframes" and sliders **X** (−50 to 150 %), **Y** (−50 to 150 %), **Scale** (10 to 300 %), **Rotation** (−180 to 180°), **Opacity** (0 to 100 %); **Add keyframe at 00:02:00** (or "Move playhead onto clip"); **Clear keyframes**; **Motion presets**: **Slide in**, **Bounce**, **Fade**; **Effects**: **Tint**, **Drop shadow**. (Addition: **Transition in** for a Background clip that starts where the previous one ends.)
+  - Audio: **Audio** with **Volume** (0 to 100 %), **Fade in** (0 to 60 frames), **Fade out** (0 to 60 frames).
+  - Below, for a character: **Save to library** / **Saved in library**; for a character or background: **Animate with AI**.
+- **Timeline** (bottom, at most 42 % of the height). Toolbar: **Split at playhead**, **Delete**, **Snap**, the hint "Drag a clip to move, its right edge to trim, the ruler to scrub", **Zoom**. Seven tracks with colour dots: **Titles**, **Characters**, **Background**, **Captions**, **Narration**, **Sound effects**, **Music**; audio tracks have an **M** mute button and dim when muted. Clips show their name (captions show their text), a waveform on audio tracks, keyframe diamonds and a right-edge trim handle; the ruler shows seconds; the playhead is a purple line with a handle. (Addition: Space plays and pauses, Delete deletes, S splits, Ctrl+Z and Ctrl+Shift+Z undo and redo.)
+
+**Generate with AI** (modal; **Animate Rover drawing.png** when started from a layer). **Style**: **Cartoon**, **Anime**, **Realistic**, **Custom**. **Output** (text prompts only): **Still image** / **Short clip**. **Prompt**, under it "Project style adds: flat colours, bold outlines, simple shapes." (Anime: "cel shading, expressive lighting"; Realistic: "photographic detail, natural light"; Custom: "your own style guidance"). Facts: Provider "fal.ai · project default model", Source "Text prompt" or "*name* (still)", Expected output "3 stills · 1920×1080" or "3 takes · 5 s each · 1080×1920", **Estimated cost** and "Spent in this project: $0.42". (Addition: **Takes** 1 / 2 / 3, since a clip take costs about $0.35.) **Confirm $0.12 and generate**. While running: "Generation job running. Takes appear here when it completes." Done: "Preview the takes and tick the ones to insert at the playhead. Every take is kept in project media with its settings.", the takes with tick boxes, **Change prompt**, **Insert 2 at playhead** / "Select a take to insert".
+
+**Save character to library** (modal). The thumbnail, **Name**, "Saved with its source, licence and credit. Each project keeps its own copy, so edits reopen even if the library entry is removed." **Cancel**, **Save to library**.
+
+**Export** (modal). **Layout**: **9:16 vertical** / **16:9 landscape**. **Range**: **Whole timeline** / **Selected clip range** (disabled without a selection). **Burn in captions**. The summary "1920×1080 MP4 · 30 fps · 00:30:00 · captions burned in". **Render revision 12**. While rendering: a progress bar and "Rendering a snapshot of revision 12 · 45%". Done, headed **Export r12 is ready**: "…. Later edits do not change this file.", **Publish to YouTube**, **Download MP4**, **Save as reusable clip** / **Saved to library**. (Addition: the finished export plays here, and **Copy post text** for Reels and TikTok.)
+
+**Publish** (a screen). Header: **MyVideoGen · Why is Mars red? · Publish**, **Back to editor**. Left: **Publish to YouTube**; the render card with its thumbnail ("export r12") and facts Render "Export r12 · 1920×1080 MP4", Duration, Captions "Burned in" / "Off", Format "YouTube Short" (9:16) or "YouTube video"; **Credits and provenance for media in this export**, one row per asset. Right: **Channel** (the signed-in channel · Connected), **Title**, **Description**, **Visibility**: **Private**, **Unlisted**, **Public**, **Scheduled**; for Public "I confirm this video will be visible to everyone as soon as it uploads." and for Scheduled "I confirm this video will go public at the scheduled time." (addition: a date and time for Scheduled); "Disclose altered or synthetic content. This export uses AI-generated media." (locked on when the export uses AI media); **Upload as private**. Uploading: "Uploading export r12" and "The provider response is recorded so a retry can be reconciled before another post is attempted." Done: "Uploaded as private", "Export r12 is on *channel*. The editable project stays available for revisions.", **Back to editor**.
+
+**Videos page** (addition). A **New animation** form (title, canvas, channel) beside the two script forms creates a project with no script and opens its Editor on the Start screen with Blank canvas chosen. Cards for such projects show **Editor** as their stage.
+
+## Creator workflow and priorities
+
+**Start → Build the scene → Animate and add effects → Build the soundtrack → Preview → Export → Publish or reuse.**
+
+| Priority | Requirement | Acceptance criteria | Status |
+| --- | --- | --- | --- |
+| P0 | A versioned timeline document with autosave | Edits autosave as numbered revisions ("Autosaved · revision 12"); the project reopens where it was; a second tab cannot silently overwrite the first; an earlier revision can be restored. | Planned: TASK-028, TASK-032 |
+| P0 | Export matches preview | A test timeline with an overlapping transparent character, keyframes, a title, captions and a sound cue exports with picture, captions and sound aligned, and the shared pose vectors pass in Python and JavaScript. | Planned: TASK-029, TASK-033 |
+| P0 | Import prepared scenes | A prepared project's shots, narration, music cues, callouts and captions appear on the seven tracks with the pipeline's timing, and the scene workflow still renders unchanged. | Planned: TASK-031 |
+| P0 | Edit on a timeline | Move, trim, split, delete, snap, zoom and scrub; add from the bin at the playhead; drag layers on the canvas; undo and redo. | Planned: TASK-032 |
+| P0 | Animate layers | Keyframes for X, Y, scale, rotation and opacity; Slide in, Bounce and Fade; Tint and Drop shadow; titles. | Planned: TASK-034 |
+| P0 | Captions follow their narration | Imported cues move and trim with their narration clip; text edits stay; the export writes an SRT and can burn captions in. | Planned: TASK-035 |
+| P0 | Export a 1080p MP4 in either layout | An immutable snapshot per export, resumable after a failure, with the download and the Video tab listing it. | Planned: TASK-036 |
+| P1 | A shared asset library | Save a character, save a rendered clip, and add either to another project through a project-local copy with provenance. | Planned: TASK-037, TASK-039 |
+| P1 | Generate in a style from the editor | Cartoon, Anime, Realistic and Custom guide a still, a clip or an animated still from the existing provider; the estimate shows first; takes keep their settings and cost. | Planned: TASK-038 |
+| P1 | Publish a specific export | The publish screen names channel, export, title, description, visibility and disclosure, lists credits, defaults to private, and records the provider response so an ambiguous failure is reconciled before another attempt. Reels and TikTok get the vertical MP4 and post text. | Planned: TASK-040 |
+| P1 | Cost, setup and settings at the point of use | Estimates for generation; setup checks for fal.ai and YouTube before queuing; an Editor section in Settings. | Planned: TASK-041 |
+| P2 | Character and distribution tools | Layered rigs, poses, lip sync, editable templates, direct Reels posting where eligible. | Later: TASK-042 to TASK-046 |
+
+## Functional requirements
+
+FR-E1 to FR-E40 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 captions, FR-23 upload), the Editor reuses the implementation behind it.
+
+### Timeline document
+
+- **FR-E1** Each project may hold one editor document, `editor/timeline.json`: a schema version, a revision number, the canvas ratio, the assets, the clips, which tracks are muted, and the project's AI style. The schema is in [EDITOR_PLAN.md](EDITOR_PLAN.md).
+- **FR-E2** Time is integer frames at 30 fps everywhere: clip starts and lengths, source offsets, keyframe frames. The interface shows `mm:ss:ff`.
+- **FR-E3** A layer's pose is X and Y as a percentage of the canvas (the layer's centre; 50/50 is the middle), scale in percent, rotation in degrees and opacity in percent, so one document renders on a 9:16 or a 16:9 canvas. A character at scale 100 is 36 % of the canvas width; a title's text is 6.5 % of the canvas's smaller side; a background fills the canvas (cover) and scales about its centre.
+- **FR-E4** Saving sends the revision it was based on; a stale save is refused and the current document returned, so a second tab cannot overwrite the first unnoticed. Autosave runs about 1.5 s after the last change and increments the revision; a revision file is kept at most every two minutes, on import, on export and when the editor is left, the last `EDITOR_REVISIONS` (default 50) plus every export's snapshot. Any kept revision can be restored (addition: a **Revisions** list reached from the revision label).
+- **FR-E5** Assets are files in the project folder: its own `assets/`, `ai/`, `audio/` and `charts/`, and `editor/media/` for files added in the editor, which are copied there from an upload or the library. Each asset records kind, pixel size, length in frames, whether it has transparency, and its provenance (provider, licence, credit, how it was chosen, AI model, style and prompt, library item and source project).
+- **FR-E6** A project of kind `animation` has no script; the Videos page creates it with a title, canvas and channel, and its card and stage reflect the editor's state (edit, exported, published). (Addition.)
+
+### Editing
+
+- **FR-E7** Seven fixed tracks: Titles, Characters, Background (picture, drawn in that order from top to bottom), Captions, Narration, Sound effects, Music. Clips on one track may overlap in time; a later clip in the list draws over an earlier one. Audio tracks can be muted. Free-form tracks are later work.
+- **FR-E8** Clips move by dragging, trim at the right edge within their source, split at the playhead (the second half loses any caption link), delete (with linked captions), snap to clip edges, the playhead and the start and end, and the timeline zooms and scrubs by frame. Items from the bin are added at the playhead; layers drag on the canvas, which sets a keyframe when the clip has keyframes.
+- **FR-E9** Undo and redo cover every document change in the session, at least 50 steps (the design) and up to 200; slider drags coalesce.
+- **FR-E10** The document's length is the end of its last clip; the ruler shows at least 30 s; the export runs to the end of the chosen range.
+
+### Characters and media
+
+- **FR-E11** **Import media** accepts PNG, JPEG and WebP images (a PNG with transparency becomes a character layer), MP4, MOV and WebM clips, MP3, WAV, M4A and OGG audio, and SRT captions. Files are checked (image opens, media has a duration) before they join the project, and a video gets a 540p proxy and an audio file a waveform in the background.
+- **FR-E12** **Save to library** on a character: name, generated thumbnail, the PNG and its provenance. A PNG without transparency saves with a note that background removal is later work. The clip then shows **Saved in library**.
+- **FR-E13** The media bin lists **Project media** (the project's visuals, narration clips, music, charts, imported files and AI takes, newest first) and **Library** (characters and rendered clips). Each item adds at the playhead on its track: pictures on Background, characters on Characters, titles on Titles, narration on Narration, imported audio on Sound effects, music on Music.
+
+### Animation and effects
+
+- **FR-E14** A keyframe is a full pose (X, Y, scale, rotation, opacity) at a frame relative to the clip's start. Between keyframes every value interpolates linearly; before the first and after the last the pose holds. A clip without keyframes uses its own pose. Easing curves are later work.
+- **FR-E15** Motion presets write keyframes when applied and replace the clip's existing ones: **Slide in** (from off-screen left over 20 frames), **Bounce** (a drop with two smaller bounces over 28 frames) and **Fade** (15 frames in and 15 out).
+- **FR-E16** Effects are toggles with fixed settings: **Tint** (a warm sepia tint) and **Drop shadow** (a soft shadow below the layer). Both render identically in preview and export.
+- **FR-E17** Titles are clips without a file: text, drawn bold in the bundled font with a soft shadow, at 6.5 % of the canvas's smaller side, centred on the pose. They transform and animate like any layer.
+- **FR-E18** (Addition.) A Background clip that starts where the previous Background clip ends can have a transition in: cross-fade, dip to black, dip to white, a wipe or a slide, over a chosen number of frames. The import maps the pipeline's other effects (circle, zoom, blur, pixelate, radial) to a cross-fade and says so.
+- **FR-E19** Pictures on Background fit the canvas by cover; characters keep their aspect ratio at 36 % of the canvas width; scale multiplies either.
+
+### AI generation
+
+- **FR-E20** Styles: Cartoon, Anime, Realistic and Custom. A style is prompt guidance added to the prompt; the project keeps its style, each request can change it, and the channel can carry a default later. The style never changes the script or the channel profile.
+- **FR-E21** Generate stills or short clips from a prompt, or animate a selected character or background still, through the existing fal.ai models and `generate_ai_visual`. Takes default to 3 (the design) and can be 1 or 2 (addition).
+- **FR-E22** Before a paid request show the provider and model, the source, the expected output and size, the estimated cost (`AI_IMAGE_COST`, `AI_VIDEO_COST`, `AI_ANIMATE_COST` times the takes) and the project's spend so far; record the spend in `costs.json`; keep every take in the project's `ai/` with its style, prompt, model and settings, so it appears in Project media and in other projects' AI picker.
+- **FR-E23** Only ticked takes reach the timeline, at the playhead one after another; the rest stay in Project media.
+
+### Audio
+
+- **FR-E24** Audio clips have volume (0 to 100 %, linear), fade in and fade out (0 to 60 frames); tracks can be muted. (Solo is later work.)
+- **FR-E25** The server computes a peak waveform per audio asset (one value per frame) for the timeline, cached in `editor/waveforms/`.
+- **FR-E26** The export mix sums the clips with FFmpeg at their volumes and fades and normalises the whole to the pipeline's −14 LUFS; the preview mix applies the same volumes and fades in the browser.
+- **FR-E27** Imported narration keeps its word timings for captions; imported music takes a volume matching the pipeline's loudness-matched level. Ducking is not applied in the editor's mix in the first release, and the import says so.
+
+### Captions
+
+- **FR-E28** A caption is a clip on Captions with text and a start and length in frames. A caption linked to a narration clip keeps its offset from that clip's start: it moves with the clip, and the part beyond the clip's trimmed end is hidden, not deleted. Deleting the narration deletes its captions; splitting it unlinks the captions after the cut.
+- **FR-E29** Import narration captions from the pipeline's word timings with the existing cue limits (8 words, 42 characters), linked to each narration clip; import an SRT as unlinked captions; edit text in the Inspector.
+- **FR-E30** The export writes `captions.srt` beside the video; **Burn in captions** draws them in the picture in the caption style the preview shows (a dark rounded box, bold white text, near the bottom).
+
+### Preview
+
+- **FR-E31** The browser draws the playhead's frame on the canvas from the same document: the Background clip under the playhead (the latest in the list when several overlap), then Characters, then Titles, each with its pose, opacity, effects and transition, and the current caption; sound plays through Web Audio with clip volumes and fades and track mutes, clocked by the audio context.
+- **FR-E32** Video assets get a 540p proxy (`EDITOR_PROXY_HEIGHT`) made in the background when they join the project; the preview uses it when present and the original until then. The export always uses originals.
+- **FR-E33** (Addition.) A finished export plays in the Export dialog and on the Video tab, which is the frame-accurate check of what the browser approximates.
+
+### Export
+
+- **FR-E34** Layouts 9:16 vertical (1080×1920) and 16:9 landscape (1920×1080), H.264 at the pipeline's encoder settings, AAC 192 kb/s, the whole timeline or the selected clip's range, optional burned-in captions. Each export is a folder `editor/exports/<id>/` with the document snapshot, the settings and status, `video.mp4`, `captions.srt` and a thumbnail frame; its name is "Export r*N*" after the revision rendered.
+- **FR-E35** The picture renders in chunks of about 5 s, each cached by the hash of what it shows, so a change re-renders only the chunks it touches and an interrupted export resumes. Chunks are joined without re-encoding; the mix is added last. Progress shows as a percentage.
+- **FR-E36** **Save as reusable clip** puts the finished export (picture and sound) into the library with provenance from the clips it contains; the button then reads **Saved to library**.
+- **FR-E37** The Video tab lists the project's exports with downloads and publishes; an export never overwrites the scene workflow's `final.mp4`.
+
+### Publishing
+
+- **FR-E38** Publish a completed export to YouTube through the existing sign-in: title and description from the script when there is one (editable), tags and category from the script and channel, the channel's language, visibility (private default; Public and Scheduled need the ticked confirmation and Scheduled a date and time), captions from the export, the export's thumbnail frame, and the synthetic-media disclosure locked on when any clip is AI-generated. Credits come from the export's media. A 9:16 export is described as a YouTube Short.
+- **FR-E39** The export folder records the publish: request, status (`uploading`, `uploaded`, `unknown`, `failed`), video id and URL. After a failure where the file may have reached YouTube, the status is `unknown` and another attempt is refused until the creator confirms in YouTube Studio or pastes the video URL.
+- **FR-E40** (Addition.) Instagram Reels and TikTok: the vertical export's **Download MP4** and **Copy post text** (title, the description's first paragraph, credits, the AI disclosure, hashtags). Direct Reels posting is evaluated against an eligible professional account in milestone 3; TikTok stays download-only.
+
+## Non-functional requirements
+
+| Area | Requirement | How it is met |
+| --- | --- | --- |
+| Resumability | Nothing edited is lost; an export resumes | Autosaved revisions; the chunk cache keyed by content; the export job records its chunks and resumes from the first missing one |
+| Agreement | Preview and export compute the same frame | One pose function (keyframe interpolation, fit and transform) specified by shared JSON test vectors that both the Python and the JavaScript implementation pass; pixel agreement is checked by eye on the early cut and by playing the export |
+| Cost control | No surprise spend | Generation goes through the existing estimate endpoint and cost ledger; export and publish cost nothing beyond the YouTube quota |
+| Render speed | A 30 s, three-layer 1080p export in about a minute on the creator's machine; a changed 5 s re-renders in seconds | Chunked parallel compositing (`RENDER_JOBS`), the cache, and a direct FFmpeg path for chunks that are one full-frame clip without layers |
+| Preview performance | Scrubbing a 30 s timeline with three layers feels immediate; playback keeps picture and sound together | Proxies at 540p, images decoded once, one decoded frame per video per paint, Web Audio as the clock |
+| Security | Same rules as the rest of the app | Localhost only, the `X-Requested-By` header on changes, uploads checked by type and size, file paths resolved inside the project or library folder |
+| Concurrency | No two jobs touch one project; saves never race | One job per project as today; the editor's saves are revisioned and a stale save is refused |
+| Observability | Every export and publish can be traced | Exports keep their snapshot and settings; publishes keep the provider response; jobs log as today |
+| Testability | The suite still costs nothing | fal.ai, Claude and YouTube faked; compositor tests use synthetic layers and check pixel colours and positions; FFmpeg tests skip without it; the JavaScript pose math runs in Node against the shared vectors |
+| Portability | Same as the app | Python 3.10+, FFmpeg 4.3+; numpy added for the compositor |
+
+## System architecture
+
+The Editor follows the module layout: three new modules in `videogen/`, routes in `webui.py`, and its own browser files, loaded only when the Editor tab opens.
+
+| Module | What it holds |
+| --- | --- |
+| `videogen/editor.py` | Document schema and validation, load and save with revisions, scriptless projects, media import with proxies and waveforms, the import of prepared scenes, export snapshots and records |
+| `videogen/compose.py` | Pose math, the frame compositor (numpy), FFmpeg decoding and encoding, chunked export with its cache, the audio mix, caption and title drawing, the post text |
+| `videogen/library.py` | The shared library: index, save, list, copy into a project, thumbnails, provenance |
+| `webui/editor.js`, `webui/pose.js`, `webui/editor.css` | The Editor tab as an ES module; `pose.js` is the JavaScript twin of the compositor's pose math and runs in Node for the vector tests |
+
+New routes: the document (`GET`/`PUT /api/projects/<slug>/editor`, revisions, restore), media (`POST …/editor/media`, waveforms, proxies), the import, exports (`GET`, the export job, downloads), the publish job, generation from the editor, and the library (`GET`/`POST`/`DELETE /api/library`, files at `/library/<path>`). New job actions `editor_export`, `editor_generate`, `editor_publish`, each in `STAGES` and `NEEDS` so failures recover like the others.
+
+**Project folder additions**
+
+| File or folder | Holds |
+| --- | --- |
+| `editor/timeline.json` | The document |
+| `editor/revisions/<rev>.json` | Kept revisions and export snapshots |
+| `editor/media/`, `editor/proxies/`, `editor/waveforms/` | Files added in the editor, their 540p proxies, peak waveforms |
+| `editor/cache/chunks/<hash>.mp4` | Rendered chunks, reused across exports |
+| `editor/exports/<id>/` | `snapshot.json`, `export.json`, `video.mp4`, `captions.srt`, `thumbnail.jpg`, `publish.json` |
+
+**Library folder** (`LIBRARY_DIR`, default `library/` beside `projects/`): `index.json` with one entry per item (id, kind: character or render; name; file; thumbnail; length; source project; provenance; created), the files, and `thumbs/`.
+
+**Settings**: `LIBRARY_DIR`, `EDITOR_PROXY_HEIGHT` (540), `EDITOR_REVISIONS` (50), `EDITOR_CHUNK_SECONDS` (5), the style guidance texts `AI_STYLE_CARTOON`, `AI_STYLE_ANIME` and `AI_STYLE_REALISTIC` (Custom is per project), all in Settings and `.env.example`.
+
+**Font.** Titles and burned-in captions use one bundled open-licence font in both preview and export. The design uses Geist, which is published under the SIL Open Font License; confirm the licence file before bundling it in `webui/fonts/`.
+
+## Success measures
+
+Measure the first few real projects before setting targets, as the main PRD does.
+
+| Metric | What to record | Where it comes from |
+| --- | --- | --- |
+| Time from first edit to a usable export | First save to first completed export, per project | Revision and export times |
+| Asset reuse | Library items used in a second project | Library provenance on project assets |
+| AI spend per exported minute | fal.ai cost in `costs.json` over exported length | Cost ledger and export records |
+| Render and upload success | Exports and publishes that complete, and retries | Job history and `publish.json` |
+| Preview trust | Mismatches the creator notices between preview and export | The creator's notes on the first projects |
+
+## Risks and open questions
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| The browser preview and the export drift | The creator cannot trust what they see | One specification, shared vectors tested in both languages, the early cut in milestone 1, the export playing in the dialog |
+| Compositing in Python is too slow for long timelines | Explainers of several minutes export slowly | The first release targets 30–60 s shorts; chunk cache and parallel chunks; a direct FFmpeg path for plain full-frame chunks; a measured spike before the interface is built |
+| Browser video decoding limits | Several clips at once stutter | Proxies, a single decoded frame per video per paint |
+| `webui.py` and `app.js` grow further | Slower iteration | The Editor lives in its own files; shared pieces move to modules only when both sides need them |
+| YouTube policy and API changes | Uploads fail or stay private | The existing preflight and private default; check the API revision history (the proposal says the private-only restriction for unverified projects was lifted on 2026-11-02) and revise the README and PRD notes when TASK-040 starts |
+| Instagram or TikTok eligibility | A promised integration cannot ship | Download and post text at launch; direct posting only after a real eligible account is verified |
+
+**Open questions and decisions needed**
+
+1. Numpy becomes a dependency for the compositor. Acceptable?
+2. Where the library lives: `library/` beside `projects/` by default, configurable.
+3. The first end-to-end test: a 30–60 s cartoon in the Cartoon style with one drawn character, as the proposal suggests. Which drawing and which topic?
+4. Whether to bundle Geist (after confirming its licence file) or another OFL font for titles and captions.
+5. The additions marked above (New animation, Takes 1–3, Transition in, Revisions, keyboard shortcuts, Copy post text, the scheduled date): keep, or trim to the design?

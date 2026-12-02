@@ -19,4 +19,7 @@ __pycache__/
 venv/
 
 # Windows download markers
-*:Zone.Identifier
+*Zone.Identifier
+
+# Design packages dropped into docs/ for reference (their unpacked files live in docs/design/)
+docs/*.zip

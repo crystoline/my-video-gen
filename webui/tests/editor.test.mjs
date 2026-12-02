@@ -5,6 +5,7 @@
 // Run with: node --test webui/tests/editor.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
+import { REST_POSE } from "../pose.js";
 
 // ---------------------------------------------------------------- a stand-in DOM
 class El {
@@ -123,7 +124,7 @@ const clips = [
 ];
 function payloadFor(doc) {
   const urls = {};
-  for (const [aid, a] of Object.entries(doc.assets)) urls[aid] = { file: `/files/x/${a.file}?v=1`, proxy: a.kind === "video" ? "/files/x/editor/proxies/clip.mp4" : null, waveform: a.kind === "audio" ? `/api/projects/x/editor/waveform/${aid}` : null };
+  for (const [aid, a] of Object.entries(doc.assets)) urls[aid] = a.kind === "rig" ? { file: null, proxy: null, waveform: null } : { file: `/files/x/${a.file}?v=1`, proxy: a.kind === "video" ? "/files/x/editor/proxies/clip.mp4" : null, waveform: a.kind === "audio" ? `/api/projects/x/editor/waveform/${aid}` : null };
   return { doc, urls, frames: doc.clips.reduce((m, c) => Math.max(m, c.start + c.len), 0), size: doc.canvas === "9:16" ? [1080, 1920] : [1920, 1080],
     tracks: {}, state: { exists: true, rev: doc.rev }, preview: { scenes: 4, shots: 4, narration: 4, captions: "Linked to narration" },
     setup: server.setup || {} };
@@ -178,6 +179,13 @@ const api = async (method, url, body, isForm) => {
       : { kind: "image", file: "editor/media/lib1.png", name: "Aurora", width: 10, height: 10, alpha: true, meta: "Character · from How do auroras form?", prov: { text: "Your drawing · original", library: body.item, from_project: "auroras" } };
     server.doc = { ...server.doc, rev: server.rev, assets: { ...server.doc.assets, [render ? "lib3" : "lib1"]: copy } };
     return { ...payloadFor(server.doc), asset: render ? "lib3" : "lib1" };
+  }
+  if (method === "POST" && path === "/rig") {
+    server.rev += 1;
+    const parts = body.parts.map((aid, i) => ({ id: `p${i + 1}`, asset: aid, name: server.doc.assets[aid].name.replace(/\.png$/, ""), x: 50, y: 50, w: 100, px: 50, py: 50, parent: null }));
+    const rig = { kind: "rig", file: "", name: body.name, width: 800, height: 600, alpha: true, meta: `Character rig · ${parts.length} parts`, parts, poses: {}, prov: { text: "Character rig · your drawing" } };
+    server.doc = { ...server.doc, rev: server.rev, assets: { ...server.doc.assets, rig1: rig } };
+    return { ...payloadFor(server.doc), asset: "rig1" };
   }
   if (method === "POST" && path === "/media") { server.rev += 1; server.doc = { ...server.doc, rev: server.rev, assets: { ...server.doc.assets, new1: { kind: "image", file: "editor/media/new1.png", name: "new.png", width: 10, height: 10, alpha: false } } }; return { ...payloadFor(server.doc), asset: "new1" }; }
   if (method === "POST" && url === "/api/projects/x/estimate") {
@@ -569,4 +577,53 @@ test("the dialogs say what a job still needs set up and hold their button", asyn
   assert.ok(!modal().textContent.includes("FAL_KEY"), "exporting needs nothing more");
   assert.ok(!button("Render revision").hasAttribute("disabled"));
   server.setup = null;
+});
+
+test("a character assembled from pictures: parts, a parent, poses set along the clip, and the paint", async () => {
+  server.rev = 0; server.doc = null; server.calls = [];
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  ed.startCanvas = "9:16";
+  await ed.openEditor();
+  ed.openRig();
+  assert.equal(ed.modal.kind, "rig");
+  assert.deepEqual(Object.keys(ed.modal.picked).filter(k => ed.modal.picked[k]), ["rover"], "the transparent pictures are ticked");
+  assert.ok(root.querySelector("#ed-modal").textContent.includes("Assemble from 1 part"));
+  ed.modal.picked.bg = true;
+  ed.frame = 12;
+  await ed.assembleRig();
+  const id = ed.sel, c = ed.clip(id);
+  assert.ok(c && c.track === "char" && c.asset === "rig1" && c.start === 12 && c.len === 90, "the rig is added at the playhead and selected");
+  assert.deepEqual(ed.doc.assets.rig1.parts.map(p => p.id), ["p1", "p2"]);
+  const insp = () => root.querySelector("#ed-inspector").textContent;
+  assert.ok(insp().includes("Parts") && insp().includes("Poses") && insp().includes("Rover drawing"));
+  ed.setPartParent("rig1", "p2", "p1");
+  ed.movePart("rig1", "p2", -1);
+  assert.deepEqual(ed.doc.assets.rig1.parts.map(p => [p.id, p.parent]), [["p2", "p1"], ["p1", null]]);
+  ed.newPose("rig1", REST_POSE);
+  assert.deepEqual(Object.keys(ed.doc.assets.rig1.poses), ["Pose 1"]);
+  assert.deepEqual(ed.clip(id).poses, [{ f: 0, pose: "Pose 1" }], "a new pose is set at the playhead");
+  ed.setPartPose("rig1", "Pose 1", "p2", "rot", 45);
+  assert.deepEqual(ed.doc.assets.rig1.poses["Pose 1"].p2, { rot: 45, dx: 0, dy: 0 });
+  ed.rigUi.rig1.part = "p2";
+  ed.update(["inspector"]);
+  assert.ok(insp().includes("Turn") && insp().includes("45°"), "the pose's sliders show for the selected part");
+  ed.frame = 40;
+  ed.setPoseKey(id, REST_POSE);
+  assert.deepEqual(ed.clip(id).poses.map(k => [k.f, k.pose]), [[0, "Pose 1"], [28, "rest"]]);
+  ed.update(["preview", "timeline", "inspector"]);
+  assert.equal(root.querySelectorAll(".ed-kf.pose").length, 2, "pose keys show on the clip");
+  assert.equal(root.querySelectorAll(".ed-hit.on").length, 1, "the selected rig gets one hit box, like a character");
+  ed.undo();
+  assert.deepEqual(ed.clip(id).poses.map(k => k.pose), ["Pose 1"], "setting a pose key is one undo step");
+  ed.redo();
+  ed.removePoseKey(id, 28);
+  ed.deletePose("rig1", "Pose 1");
+  assert.deepEqual(ed.doc.assets.rig1.poses, {});
+  assert.equal(ed.clip(id).poses, undefined, "the keys of a deleted pose go with it");
+  ed.openSaveCharacter(ed.clip(id));
+  assert.ok(root.querySelector("#ed-modal").textContent.includes("2 parts"), "the save dialog says what travels with a rig");
+  ed.modal = null;
+  ed.unmount();
 });

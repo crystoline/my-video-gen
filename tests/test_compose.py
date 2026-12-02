@@ -23,6 +23,8 @@ SMALL = {"16:9": (640, 360), "9:16": (360, 640)}   # the canvases, shrunk so FFm
 def close(got, want, where=""):
     if isinstance(want, (int, float)):
         assert isinstance(got, (int, float)) and abs(got - want) <= 1e-6, f"{where}: {got} != {want}"
+    elif isinstance(want, str):
+        assert got == want, f"{where}: {got!r} != {want!r}"
     elif isinstance(want, list):
         assert len(got) == len(want), f"{where}: {len(got)} items, want {len(want)}"
         for i, (g, w) in enumerate(zip(got, want)):
@@ -51,6 +53,14 @@ def test_presets_match_the_vectors():
              "kfs": c["want"]}]))   # what a preset writes is always a valid clip
     with pytest.raises(ValueError, match="Unknown motion preset"):
         pl.preset_keyframes("spin", {"start": 0, "len": 10})
+
+
+def test_part_poses_and_rig_layouts_match_the_vectors():
+    for c in VECTORS["part_pose_at"]:
+        close(pl.part_pose_at(c["rig"], c["clip"], c["frame"]), c["want"], c["name"])
+    for c in VECTORS["rig_layouts"]:
+        sizes = {k: tuple(v) for k, v in c["sizes"].items()}
+        close(pl.rig_layouts(c["rig"], c["clip"], c["frame"], c["W"], c["H"], sizes), c["want"], c["name"])
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not installed")
@@ -361,3 +371,25 @@ def test_a_silent_timeline_still_exports_with_sound_and_a_thumbnail(tmp_path, mo
     assert "audio" in streams and "video" in streams and pl.media_duration(video) == pytest.approx(2, abs=0.15)
     with Image.open(folder / "thumbnail.jpg") as thumb:
         assert thumb.size == (360, 640) and near(thumb.convert("RGB").getpixel((180, 320)), (0, 0, 255), 12)
+
+
+def test_a_rig_turns_a_part_about_its_pivot_and_draws_its_parts_back_to_front(tmp_path):
+    p, doc = project_with(tmp_path, {"red": ((255, 0, 0), (100, 100)), "blue": ((0, 0, 255), (50, 50))})
+    doc["assets"]["rig"] = {"kind": "rig", "file": "", "name": "R", "width": 100, "height": 100, "parts": [
+        {"id": "body", "asset": "red"}, {"id": "arm", "asset": "blue", "x": 75, "w": 50, "px": 0, "parent": "body"}],
+        "poses": {"up": {"arm": {"rot": -90}}}}
+    doc["clips"] = [{"id": "c", "track": "char", "asset": "rig", "start": 0, "len": 40,
+                     "poses": [{"f": 0, "pose": "rest"}, {"f": 20, "pose": "up"}]}]
+    # 36 % of 1920 is 691.2: the body is a red square that wide on (960, 540); the arm, half as wide, has its pivot
+    # at its left edge, which sits on the body's centre, so it points right at rest and up once the pose is "up"
+    rest = frame(p, doc, 0)
+    assert px(rest, 1200, 540) == (0, 0, 255) and px(rest, 1000, 540) == (0, 0, 255), "the arm, drawn over the body"
+    assert px(rest, 960, 300) == (255, 0, 0) and px(rest, 700, 540) == (255, 0, 0), "the body where the arm is not"
+    up = frame(p, doc, 30)
+    assert px(up, 960, 300) == (0, 0, 255) and px(up, 1000, 400) == (0, 0, 255), "the arm points up"
+    assert px(up, 1200, 540) == (255, 0, 0) and px(up, 960, 700) == (255, 0, 0)
+    assert px(up, 960, 150) == (0, 0, 0), "nothing above the body"
+    mid = frame(p, doc, 10)   # halfway between the keys: the arm at 45 degrees, up and to the right
+    assert px(mid, 1100, 400) == (0, 0, 255) and px(mid, 1250, 600) == (255, 0, 0)
+    assert pl.chunk_key(p, doc, (640, 360), 0, 20, False) != pl.chunk_key(p, dict(doc, assets=dict(doc["assets"],
+        rig=dict(doc["assets"]["rig"], poses={"up": {"arm": {"rot": -45}}}))), (640, 360), 0, 20, False), "a changed pose re-renders"

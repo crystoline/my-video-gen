@@ -2,7 +2,7 @@
 // the Inspector and the timeline, over the document webui.py keeps per video (GET/PUT /api/projects/<slug>/editor).
 // app.js loads this module when the tab opens and calls mountEditor(root, ctx); the instance's unmount() flushes
 // the last save. The pose maths comes from pose.js, the same functions the export uses.
-import { poseAt, layout, presetKeyframes, POSE, CANVASES } from "./pose.js";
+import { poseAt, layout, presetKeyframes, rigLayouts, POSE, PART_POSE, REST_POSE, CANVASES } from "./pose.js";
 
 const FPS = 30;
 const TRACKS = [
@@ -76,6 +76,7 @@ class Editor {
     this.slug = ctx.slug;
     this.base = `/api/projects/${encodeURIComponent(ctx.slug)}/editor`;
     this.doc = null; this.rev = 0; this.urls = {}; this.payload = null;
+    this.rigUi = {};          // per rig asset: which part and which pose the Inspector is on
     this.sel = null; this.frame = 0; this.playing = false; this.raf = 0;
     this.zoom = 36; this.snap = true; this.binTab = "media";
     this.past = []; this.future = []; this.lastCommit = 0;
@@ -325,6 +326,7 @@ class Editor {
     const close = () => { this.modal = null; this.update(["modal"]); };
     if (m.kind === "export") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.exportDialog(m, close));
     if (m.kind === "save") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.saveDialog(m, close));
+    if (m.kind === "rig") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.rigDialog(m, close));
     if (m.kind === "gen") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.genDialog(m, close));
     let body;
     if (m.kind === "revisions") {
@@ -770,7 +772,8 @@ class Editor {
     const items = [];
     for (const [aid, a] of Object.entries(this.doc.assets)) {
       let track = "sfx";
-      if (a.kind === "image") track = a.alpha || /^Character/.test(a.meta || "") ? "char" : "bg";   // a library character keeps its track
+      if (a.kind === "rig") track = "char";
+      else if (a.kind === "image") track = a.alpha || /^Character/.test(a.meta || "") ? "char" : "bg";   // a library character keeps its track
       else if (a.kind === "video") track = "bg";
       else if (/^Narration/.test(a.name || "")) track = "nar";
       else if (/^Music/.test(a.meta || "")) track = "mus";
@@ -785,8 +788,8 @@ class Editor {
     const seg = (k, label) => h("button", { type: "button", class: this.binTab === k ? "active" : "", "aria-pressed": String(this.binTab === k),
       onclick: () => { this.binTab = k; this.update(["bin"]); } }, label);
     const list = this.binTab === "library" ? this.libraryList() : this.binItems().map(it => h("div", { class: "ed-item" },
-        h("div", { class: "ed-item-thumb" + (it.kind ? ` ${it.kind}` : " title") }, it.aid && this.urls[it.aid] && it.kind === "image"
-          ? h("img", { src: this.urls[it.aid].file, alt: "" }) : null),
+        h("div", { class: "ed-item-thumb" + (it.kind ? ` ${it.kind}` : " title") }, it.aid && this.thumbUrl(it.aid)
+          ? h("img", { src: this.thumbUrl(it.aid), alt: "" }) : null),
         h("div", { class: "ed-item-text" }, h("div", { class: "ed-item-name" }, it.name), h("div", { class: "muted small" }, it.meta)),
         h("button", { class: "ed-add", title: "Add at playhead", onclick: () => this.addItem(it) }, "+")));
     const file = h("input", { type: "file", hidden: true, accept: ".png,.jpg,.jpeg,.webp,.mp4,.mov,.webm,.mp3,.wav,.m4a,.ogg,.srt",
@@ -796,6 +799,7 @@ class Editor {
       h("div", { class: "ed-bin-list" }, list),
       h("div", { class: "ed-bin-actions" },
         h("button", { class: "ed-ai", onclick: () => this.openGenerate() }, "Generate with AI"),
+        h("button", { onclick: () => this.openRig() }, "Assemble character"),
         h("button", { onclick: () => file.click() }, "Import media"), file),
     ];
   }
@@ -825,7 +829,8 @@ class Editor {
   }
   libraryItem(id) { return (this.library || []).find(it => it.id === id) || null; }
   libraryMeta(it) {   // an item's second line, as the server writes a copy's meta
-    const kind = it.kind === "render" ? `Rendered clip · ${clockText(it.frames || 0)}` : "Character";
+    const kind = it.kind === "render" ? `Rendered clip · ${clockText(it.frames || 0)}`
+      : it.kind === "rig" ? `Character rig · ${(it.parts || []).length} part${(it.parts || []).length === 1 ? "" : "s"}` : "Character";
     return `${kind} · from ${it.project_title || it.project || "a video"}`;
   }
   isSaved(c) {   // a character that is in the library: saved from here, or a copy of an item that is still there
@@ -875,7 +880,7 @@ class Editor {
   }
 
   saveDialog(m, close) {
-    const h = this.h, a = this.doc.assets[m.asset], url = this.urls[m.asset] && this.urls[m.asset].file;
+    const h = this.h, a = this.doc.assets[m.asset], url = this.thumbUrl(m.asset);
     return h("div", { class: "ed-dialog ed-dialog-narrow", role: "dialog", "aria-label": "Save character to library" },
       h("h2", {}, "Save character to library"),
       h("div", { class: "ed-save-row" },
@@ -884,6 +889,7 @@ class Editor {
           h("label", { class: "muted small", for: "ed-save-name" }, "Name"),
           h("input", { id: "ed-save-name", value: m.name, oninput: e => { m.name = e.target.value; }, onkeydown: e => { if (e.key === "Enter") this.saveCharacter(); } }),
           h("p", { class: "muted small" }, "Saved with its source, licence and credit. Each project keeps its own copy, so edits reopen even if the library entry is removed."),
+          a && a.kind === "rig" ? h("p", { class: "muted small" }, `Its ${a.parts.length} part${a.parts.length === 1 ? "" : "s"}, their pivots and parents, and its ${Object.keys(a.poses || {}).length} saved pose${Object.keys(a.poses || {}).length === 1 ? "" : "s"} go with it.`) : null,
           a && !a.alpha ? h("p", { class: "small ed-note" }, "This picture has no transparency, so it keeps its background. Background removal is later work.") : null)),
       m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
       h("div", { class: "ed-actions-end" },
@@ -919,10 +925,170 @@ class Editor {
   }
 
   // An item from the bin becomes a clip at the playhead on its natural track
+  // A picture for an asset's thumbnail: its own file, or a rig's first part
+  thumbUrl(aid) {
+    const a = this.doc.assets[aid];
+    if (!a) return null;
+    if (a.kind === "rig") { const first = a.parts[0]; return first && this.urls[first.asset] ? this.urls[first.asset].file : null; }
+    return a.kind === "image" && this.urls[aid] ? this.urls[aid].file : null;
+  }
+
+  // ---------------------------------------------------------------- character rigs: parts, pivots, parents and poses
+  openRig() {
+    const pics = Object.entries(this.doc.assets).filter(([, a]) => a.kind === "image");
+    if (!pics.length) { this.ctx.toast("Import or generate the character's pictures first: one transparent PNG per part", true); return; }
+    const picked = {};
+    for (const [aid, a] of pics) if (a.alpha) picked[aid] = true;
+    this.modal = { kind: "rig", name: "Character", picked, busy: false, error: null };
+    this.update(["modal"]);
+  }
+  rigDialog(m, close) {
+    const h = this.h, pics = Object.entries(this.doc.assets).filter(([, a]) => a.kind === "image");
+    const n = Object.keys(m.picked).filter(k => m.picked[k]).length;
+    return h("div", { class: "ed-dialog ed-dialog-narrow", role: "dialog", "aria-label": "Assemble a character" },
+      h("h2", {}, "Assemble a character"),
+      h("p", { class: "muted small" }, "Tick the pictures that are its parts: the layers of one drawing, exported at the same size, line up as they are. Each part then gets a pivot, a parent and poses in the Inspector."),
+      h("label", { class: "muted small", for: "ed-rig-name" }, "Name"),
+      h("input", { id: "ed-rig-name", value: m.name, oninput: e => { m.name = e.target.value; } }),
+      h("div", { class: "ed-rig-pick" }, pics.map(([aid, a]) => h("label", {},
+        h("input", { type: "checkbox", checked: !!m.picked[aid], onchange: e => { m.picked[aid] = e.target.checked; this.update(["modal"]); } }),
+        this.urls[aid] && this.urls[aid].file ? h("img", { src: this.urls[aid].file, alt: "" }) : h("span", { class: "ed-item-thumb image" }),
+        h("span", {}, a.name || aid, " ", h("span", { class: "muted small" }, a.alpha ? "transparent" : "no transparency"))))),
+      m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
+      h("div", { class: "ed-actions-end" },
+        h("button", { onclick: close, disabled: m.busy }, "Cancel"),
+        h("button", { class: "primary", disabled: m.busy || !n, onclick: () => this.assembleRig() }, m.busy ? "Assembling…" : n ? `Assemble from ${n} part${n === 1 ? "" : "s"}` : "Tick at least one picture")));
+  }
+  async assembleRig() {
+    const m = this.modal;
+    if (!m || m.kind !== "rig" || m.busy) return;
+    const parts = Object.keys(m.picked).filter(k => m.picked[k]), name = m.name.trim() || "Character";
+    if (!parts.length) { m.error = "Tick at least one picture"; this.update(["modal"]); return; }
+    if (this.dirty && !(await this.save("leave"))) { m.error = "The edit could not be saved first."; this.update(["modal"]); return; }
+    m.busy = true; m.error = null;
+    this.update(["modal"]);
+    try {
+      const p = await this.ctx.api("POST", `${this.base}/rig`, { name, parts });
+      this.setPayload(p, true);
+      this.modal = null;
+      this.update();
+      const it = this.binItems().find(x => x.aid === p.asset);
+      if (it) this.addItem(it);
+      this.ctx.toast(`${name} assembled from ${parts.length} part${parts.length === 1 ? "" : "s"}`);
+    } catch (e) {
+      m.busy = false; m.error = e.message;
+      this.update(["modal"]);
+    }
+  }
+  partDescends(a, pid, ancestor) {   // whether part pid is ancestor, or follows it through its parents
+    const byId = Object.fromEntries(a.parts.map(p => [p.id, p]));
+    let cur = pid, n = 0;
+    while (cur && n++ < 64) { if (cur === ancestor) return true; cur = (byId[cur] || {}).parent; }
+    return false;
+  }
+  rigSections(c, a, section, slider) {
+    const h = this.h, parts = a.parts || [], poses = a.poses || {}, names = Object.keys(poses);
+    const ui = this.rigUi[c.asset] || (this.rigUi[c.asset] = { part: parts[0] && parts[0].id, pose: REST_POSE });
+    if (!parts.some(p => p.id === ui.part)) ui.part = parts[0] && parts[0].id;
+    if (ui.pose !== REST_POSE && !poses[ui.pose]) ui.pose = REST_POSE;
+    const part = parts.find(p => p.id === ui.part), i = parts.indexOf(part), current = ui.pose;
+    const setPart = (key, v) => this.commit(d => { d.assets[c.asset].parts.find(p => p.id === part.id)[key] = v; }, true, ["preview"]);
+    const inClip = this.frame >= c.start && this.frame <= endOf(c);
+    const pp = part && current !== REST_POSE ? { ...PART_POSE, ...(poses[current][part.id] || {}) } : null;
+    const keys = c.poses || [];
+    return [
+      section("Parts",
+        h("p", { class: "muted small" }, "Drawn back to front in this order. A part sits at its centre, turns about its pivot and follows its parent."),
+        h("div", { class: "ed-parts" }, parts.map(p => h("button", { type: "button", class: "small" + (p.id === ui.part ? " primary" : ""), "aria-pressed": String(p.id === ui.part),
+          onclick: () => { ui.part = p.id; this.update(["inspector"]); } }, p.name || p.id))),
+        part ? [
+          slider("Width", 10, 200, Math.round(part.w), `${Math.round(part.w)}%`, v => setPart("w", v)),
+          slider("Centre X", -50, 150, Math.round(part.x), `${Math.round(part.x)}%`, v => setPart("x", v)),
+          slider("Centre Y", -50, 150, Math.round(part.y), `${Math.round(part.y)}%`, v => setPart("y", v)),
+          slider("Pivot X", 0, 100, Math.round(part.px), `${Math.round(part.px)}%`, v => setPart("px", v)),
+          slider("Pivot Y", 0, 100, Math.round(part.py), `${Math.round(part.py)}%`, v => setPart("py", v)),
+          h("label", { class: "ed-slider" }, h("span", { class: "muted small" }, "Follows"),
+            h("select", { onchange: e => this.setPartParent(c.asset, part.id, e.target.value) },
+              h("option", { value: "", selected: !part.parent ? true : null }, "Nothing (the whole character)"),
+              ...parts.filter(p => p.id !== part.id && !this.partDescends(a, p.id, part.id)).map(p => h("option", { value: p.id, selected: part.parent === p.id ? true : null }, p.name || p.id)))),
+          h("div", { class: "row" },
+            h("button", { class: "small", disabled: i <= 0, onclick: () => this.movePart(c.asset, part.id, -1) }, "Further back"),
+            h("button", { class: "small", disabled: i >= parts.length - 1, onclick: () => this.movePart(c.asset, part.id, 1) }, "Further front")),
+        ] : null),
+      section("Poses",
+        h("div", { class: "row" },
+          h("select", { "aria-label": "Pose", onchange: e => { ui.pose = e.target.value; this.update(["inspector"]); } },
+            h("option", { value: REST_POSE, selected: current === REST_POSE ? true : null }, "Rest (parts as placed)"),
+            ...names.map(name => h("option", { value: name, selected: current === name ? true : null }, name))),
+          h("button", { class: "small", onclick: () => this.newPose(c.asset, current) }, "New pose")),
+        part && pp ? [
+          slider("Turn", -180, 180, Math.round(pp.rot), `${Math.round(pp.rot)}°`, v => this.setPartPose(c.asset, current, part.id, "rot", v)),
+          slider("Move X", -50, 50, Math.round(pp.dx), `${Math.round(pp.dx)}%`, v => this.setPartPose(c.asset, current, part.id, "dx", v)),
+          slider("Move Y", -50, 50, Math.round(pp.dy), `${Math.round(pp.dy)}%`, v => this.setPartPose(c.asset, current, part.id, "dy", v)),
+        ] : h("p", { class: "muted small" }, names.length
+          ? "Choose a pose to turn and move its parts (the selected part above), or make a new one."
+          : "Make a new pose to turn and move the parts. Set poses along the clip and the character moves from one to the next."),
+        h("div", { class: "row" },
+          h("button", { class: "small", disabled: !inClip, onclick: () => this.setPoseKey(c.id, current) },
+            inClip ? `◆ Set ${current === REST_POSE ? "rest" : current} at ${timecode(this.frame)}` : "Move playhead onto clip"),
+          current !== REST_POSE ? h("button", { class: "small ed-link", onclick: () => this.deletePose(c.asset, current) }, "Delete pose") : null),
+        keys.length ? h("div", { class: "ed-pose-keys" }, keys.map(k => h("span", { class: "chip" }, `${timecode(c.start + k.f)} ${k.pose}`,
+          h("button", { class: "ed-remove", title: "Remove this pose key", onclick: () => this.removePoseKey(c.id, k.f) }, "×")))) : null),
+    ];
+  }
+  setPartParent(aid, pid, parent) {
+    this.commit(d => { d.assets[aid].parts.find(p => p.id === pid).parent = parent || null; }, false, ["preview", "inspector"]);
+  }
+  movePart(aid, pid, dir) {
+    this.commit(d => {
+      const ps = d.assets[aid].parts, i = ps.findIndex(p => p.id === pid), j = i + dir;
+      if (i < 0 || j < 0 || j >= ps.length) return;
+      [ps[i], ps[j]] = [ps[j], ps[i]];
+    }, false, ["preview", "inspector"]);
+  }
+  // A new saved pose, copied from the one shown; set at the playhead when it is on the selected clip of this rig
+  newPose(aid, from) {
+    const a = this.doc.assets[aid], names = Object.keys(a.poses || {});
+    let n = names.length + 1, name = `Pose ${n}`;
+    while (names.includes(name)) name = `Pose ${++n}`;
+    const base = from !== REST_POSE && a.poses && a.poses[from] ? clone(a.poses[from]) : {};
+    this.commit(d => { const r = d.assets[aid]; r.poses = { ...(r.poses || {}), [name]: base }; }, false, []);
+    (this.rigUi[aid] || (this.rigUi[aid] = {})).pose = name;
+    const c = this.sel ? this.clip(this.sel) : null;
+    if (c && c.asset === aid && this.frame >= c.start && this.frame <= endOf(c)) this.setPoseKey(c.id, name);
+    else this.update(["inspector", "preview"]);
+  }
+  setPartPose(aid, name, pid, key, v) {
+    this.commit(d => {
+      const r = d.assets[aid], pose = r.poses[name] || (r.poses[name] = {});
+      pose[pid] = { ...PART_POSE, ...(pose[pid] || {}), [key]: v };
+    }, true, ["preview"]);
+  }
+  deletePose(aid, name) {
+    if (!confirm(`Delete the pose “${name}”? Clips that set it lose those keys.`)) return;
+    this.commit(d => {
+      const r = d.assets[aid];
+      delete r.poses[name];
+      for (const c of d.clips) if (c.asset === aid && c.poses) { c.poses = c.poses.filter(k => k.pose !== name); if (!c.poses.length) delete c.poses; }
+    }, false, ["preview", "timeline"]);
+    if (this.rigUi[aid]) this.rigUi[aid].pose = REST_POSE;
+    this.update(["inspector"]);
+  }
+  setPoseKey(id, name) {
+    this.commit(d => {
+      const c = d.clips.find(x => x.id === id), lf = clamp(this.frame - c.start, 0, c.len);
+      c.poses = [...(c.poses || []).filter(k => k.f !== lf), { f: lf, pose: name }].sort((p, q) => p.f - q.f);
+    }, false, ["preview", "timeline", "inspector"]);
+  }
+  removePoseKey(id, f) {
+    this.commit(d => { const c = d.clips.find(x => x.id === id); c.poses = (c.poses || []).filter(k => k.f !== f); if (!c.poses.length) delete c.poses; },
+      false, ["preview", "timeline", "inspector"]);
+  }
+
   addItem(it, start = this.frame) {
     const at = Math.max(0, start);
     const a = it.aid ? this.doc.assets[it.aid] : null;
-    let len = it.title ? DEFAULT_LEN.title : a.kind === "image" ? DEFAULT_LEN.image : a.frames;
+    let len = it.title ? DEFAULT_LEN.title : a.kind === "image" || a.kind === "rig" ? DEFAULT_LEN.image : a.frames;
     len = Math.max(1, len);
     const id = this.newId(it.title ? "t" : it.track === "bg" ? "b" : it.track === "char" ? "c" : "a");
     const clip = it.title
@@ -1034,6 +1200,18 @@ class Editor {
       ctx.shadowColor = `rgba(0,0,0,${TITLE_SHADOW[2]})`; ctx.shadowBlur = TITLE_SHADOW[1] * lay.font; ctx.shadowOffsetY = TITLE_SHADOW[0] * lay.font;
       ctx.fillStyle = "#fff";
       ctx.fillText(c.text, 0, 0);
+    } else if ((this.asset(c) || {}).kind === "rig") {   // every part, back to front (pose.js rigLayouts, as compose.rig_layouts)
+      const a = this.asset(c), sizes = {}, byId = {};
+      for (const p of a.parts) { const pa = this.doc.assets[p.asset] || {}; sizes[p.asset] = [pa.width || 4, pa.height || 3]; byId[p.id] = p; }
+      for (const lay of rigLayouts(a, c, n, W, H, sizes)) {
+        const s = this.source(byId[lay.part].asset), el = s && s.img;
+        if (!el || !(el.complete && el.naturalWidth > 0)) continue;
+        ctx.save();
+        ctx.translate(lay.cx, lay.cy);
+        ctx.rotate(lay.rot * Math.PI / 180);
+        ctx.drawImage(el, -lay.w / 2, -lay.h / 2, lay.w, lay.h);
+        ctx.restore();
+      }
     } else {
       const s = this.source(c.asset), a = this.asset(c);
       if (s && a) {
@@ -1320,6 +1498,7 @@ class Editor {
       out.push(section("Effects",
         h("label", { class: "row" }, h("input", { type: "checkbox", checked: !!c.tint, onchange: e => this.setField(c.id, "tint", e.target.checked) }), "Tint"),
         h("label", { class: "row" }, h("input", { type: "checkbox", checked: !!c.shadow, onchange: e => this.setField(c.id, "shadow", e.target.checked) }), "Drop shadow")));
+      if (a && a.kind === "rig") out.push(...this.rigSections(c, a, section, slider));
       if (c.track === "bg") {
         const prev = this.doc.clips.find(x => x.track === "bg" && x.id !== c.id && endOf(x) === c.start);
         const tr = c.transition || null;
@@ -1425,6 +1604,7 @@ class Editor {
       isAudio(c) ? this.waveEl(c, ppf) : null,
       h("div", { class: "ed-clip-name" }, c.track === "cap" ? c.text : c.name || c.text || c.id),
       ...(c.kfs || []).map(k => h("div", { class: "ed-kf", style: `left:${k.f * ppf - 3}px` })),
+      ...(c.poses || []).map(k => h("div", { class: "ed-kf pose", style: `left:${k.f * ppf - 3}px`, title: `Pose: ${k.pose}` })),
       c.transition ? h("div", { class: "ed-transition", style: `width:${c.transition.frames * ppf}px`, title: `Transition in: ${c.transition.effect}` }) : null,
       h("div", { class: "ed-trim", onmousedown: e => this.clipDrag(e, c.id, true) }));
     return el;
@@ -1489,8 +1669,13 @@ class Editor {
       }
       const next = clone(before);
       for (const c of next.clips) {
-        if (c.id === id) { c.start = start; c.len = len; }
-        else if (c.link === id && !trim) c.start = Math.max(0, c.start + start - orig.start);
+        if (c.id === id) {
+          c.start = start; c.len = len;
+          if (trim) {   // keys past the new end would make the document invalid
+            if (c.kfs) c.kfs = c.kfs.filter(k => k.f <= len);
+            if (c.poses) c.poses = c.poses.filter(k => k.f <= len);
+          }
+        } else if (c.link === id && !trim) c.start = Math.max(0, c.start + start - orig.start);
       }
       this.doc = next;
       this.update(["timeline", "preview"]);
@@ -1547,6 +1732,7 @@ class Editor {
       const a = { ...src, len: cut }, b = { ...src, id: id2, start: this.frame, len: src.len - cut };
       if (src.asset && d.assets[src.asset].kind !== "image") b.in = (src.in || 0) + cut;
       if (src.kfs) { a.kfs = src.kfs.filter(k => k.f < cut); b.kfs = src.kfs.filter(k => k.f >= cut).map(k => ({ ...k, f: k.f - cut })); }
+      if (src.poses) { a.poses = src.poses.filter(k => k.f < cut); b.poses = src.poses.filter(k => k.f >= cut).map(k => ({ ...k, f: k.f - cut })); }
       if (src.link) delete b.link;
       if (src.transition) delete b.transition;
       d.clips.splice(i, 1, a, b);

@@ -18,7 +18,7 @@ from . import common, config, editor
 
 INDEX_FILE = "index.json"
 THUMBS_DIR = "thumbs"
-LIBRARY_KINDS = {"character": "Character", "render": "Rendered clip"}
+LIBRARY_KINDS = {"character": "Character", "render": "Rendered clip", "rig": "Character rig"}
 THUMB_SIZE = 192       # a thumbnail's longer side, in pixels
 NO_ALPHA_NOTE = "No transparency: the picture keeps its background (background removal is later work)"
 
@@ -91,6 +91,133 @@ def _project_title(project: Path) -> str:
     return " ".join((title or str(meta.get("topic") or project.name)).split())[:120]
 
 
+def _save_picture(project: Path, asset: dict, name: str) -> dict:
+    """A picture of the edit copied into the library with a thumbnail (save_character's plain case)."""
+    src = project / asset["file"]
+    if not src.is_file():
+        raise ValueError(f"The file {asset['file']} is missing from the video's folder")
+    item_id = f"lib-{editor.new_id()}"
+    with _library_lock:
+        index = library_index()   # read first: a damaged index stops the save before any file is copied
+        lib = library_dir()
+        lib.mkdir(parents=True, exist_ok=True)
+        dest = lib / f"{item_id}{src.suffix.lower()}"
+        shutil.copy2(src, dest)
+        thumb = lib / THUMBS_DIR / f"{item_id}.png"
+        try:
+            _thumbnail(dest, thumb)
+        except Exception as e:   # Pillow could not read it: nothing is kept
+            dest.unlink(missing_ok=True)
+            raise ValueError(f"Could not read the picture ({type(e).__name__})") from None
+        alpha = bool(asset.get("alpha"))
+        item = {"id": item_id, "kind": "character", "name": name or asset.get("name") or "Character",
+                "file": dest.name, "thumb": f"{THUMBS_DIR}/{thumb.name}", "width": asset.get("width"),
+                "height": asset.get("height"), "alpha": alpha, "frames": None,
+                "note": "" if alpha else NO_ALPHA_NOTE, "project": project.name,
+                "project_title": _project_title(project), "prov": dict(asset.get("prov") or {}),
+                "created": datetime.now().isoformat(timespec="seconds")}
+        index.append(item)
+        save_library_index(index)
+    return item
+
+
+def _rig_thumbnail(project: Path, doc: dict, rig: dict, dest: Path) -> None:
+    """The rig at rest, its parts pasted back to front at their places in the box, shrunk to THUMB_SIZE."""
+    from PIL import Image
+    scale = THUMB_SIZE / max(rig["width"], rig["height"])
+    canvas = Image.new("RGBA", (max(1, round(rig["width"] * scale)), max(1, round(rig["height"] * scale))), (0, 0, 0, 0))
+    for part in rig["parts"]:
+        with Image.open(project / doc["assets"][part["asset"]]["file"]) as img:
+            img = img.convert("RGBA")
+            pw = max(1, round(part["w"] / 100 * canvas.width))
+            ph = max(1, round(pw * img.height / img.width))
+            img = img.resize((pw, ph), Image.BILINEAR)
+        layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+        layer.paste(img, (round(part["x"] / 100 * canvas.width - pw / 2), round(part["y"] / 100 * canvas.height - ph / 2)))
+        canvas = Image.alpha_composite(canvas, layer)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(dest, "PNG")
+
+
+def _save_rig(project: Path, doc: dict, rig: dict, name: str) -> dict:
+    """A character rig copied into the library: every part's picture (as <item>-<part>.png), the parts with their
+    places, pivots, parents and provenance, the saved poses, and a thumbnail of the rig at rest."""
+    for part in rig["parts"]:
+        a = doc["assets"].get(part["asset"]) or {}
+        if not a.get("file") or not (project / a["file"]).is_file():
+            raise ValueError(f"The picture of the part {part.get('name') or part['id']} is missing from the video's folder")
+    item_id = f"lib-{editor.new_id()}"
+    with _library_lock:
+        index = library_index()
+        lib = library_dir()
+        lib.mkdir(parents=True, exist_ok=True)
+        copied, parts = [], []
+        try:
+            for part in rig["parts"]:
+                a = doc["assets"][part["asset"]]
+                src = project / a["file"]
+                dest = lib / f"{item_id}-{part['id']}{src.suffix.lower()}"
+                shutil.copy2(src, dest)
+                copied.append(dest)
+                parts.append({k: part.get(k) for k in ("id", "name", "x", "y", "w", "px", "py", "parent")}
+                             | {"file": dest.name, "width": a.get("width"), "height": a.get("height"),
+                                "alpha": bool(a.get("alpha")), "prov": dict(a.get("prov") or {})})
+            thumb = lib / THUMBS_DIR / f"{item_id}.png"
+            _rig_thumbnail(project, doc, rig, thumb)
+        except Exception as e:   # a picture Pillow could not read: nothing is kept
+            for path in copied:
+                path.unlink(missing_ok=True)
+            raise ValueError(f"Could not read the character's pictures ({type(e).__name__})") from None
+        item = {"id": item_id, "kind": "rig", "name": name or rig.get("name") or "Character", "file": None,
+                "files": {p["id"]: p["file"] for p in parts}, "thumb": f"{THUMBS_DIR}/{thumb.name}",
+                "width": rig.get("width"), "height": rig.get("height"), "alpha": True, "frames": None,
+                "parts": parts, "poses": dict(rig.get("poses") or {}), "note": "", "project": project.name,
+                "project_title": _project_title(project), "prov": dict(rig.get("prov") or {}),
+                "created": datetime.now().isoformat(timespec="seconds")}
+        index.append(item)
+        save_library_index(index)
+    return item
+
+
+def _add_rig(project: Path, item: dict) -> tuple[str, dict]:
+    """A library rig into a project: each part's picture copied in as the video's own image asset (with the part's
+    provenance and the library id), then the rig asset pointing at those copies, with the saved poses."""
+    lib = library_dir()
+    for part in item.get("parts") or []:
+        if not part.get("file") or not (lib / part["file"]).is_file():
+            raise ValueError(f"The library file for a part of {item.get('name') or item['id']} is missing")
+    with editor.editor_lock(project):
+        doc = editor.load_document(project)
+        if doc is None:
+            raise ValueError("This video has no edit yet; open the editor first")
+        dest_dir = project / editor.EDITOR_DIR / "media"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        origin = item.get("project_title") or item.get("project") or "the library"
+        parts = []
+        for part in item["parts"]:
+            src = lib / part["file"]
+            aid = editor.new_id()
+            dest = dest_dir / f"{aid}{src.suffix.lower()}"
+            shutil.copy2(src, dest)
+            try:
+                asset = editor.describe_asset(dest, "image", f"{item['name']} · {part.get('name') or part['id']}")
+            except Exception as e:
+                dest.unlink(missing_ok=True)
+                raise ValueError(f"Could not read a part of {item['name']} ({type(e).__name__}: {str(e)[:120]})") from None
+            asset["file"] = dest.relative_to(project).as_posix()
+            asset["meta"] = f"Part of {item['name']} · from {origin}"
+            asset["prov"] = dict(part.get("prov") or {}, library=item["id"], from_project=item.get("project"))
+            doc["assets"][aid] = asset
+            parts.append({k: part.get(k) for k in ("id", "name", "x", "y", "w", "px", "py", "parent")} | {"asset": aid})
+        rid = editor.new_id()
+        doc["assets"][rid] = {"kind": "rig", "file": "", "name": item["name"], "width": item.get("width"),
+                              "height": item.get("height"), "alpha": True, "meta": editor.rig_meta(len(parts), f"from {origin}"),
+                              "parts": parts, "poses": dict(item.get("poses") or {}),
+                              "prov": dict(item.get("prov") or {}, library=item["id"], from_project=item.get("project"))}
+        doc = editor.save_document(project, doc, None)
+    return rid, doc
+
+
 def save_character(project: Path, aid: str, name: str, clip_id: str | None = None) -> tuple[dict, dict | None]:
     """Save a picture of the project's edit as a character: the file copied into the library with a thumbnail,
     its size, transparency and provenance, and which video it came from. A picture without transparency is saved
@@ -105,33 +232,13 @@ def save_character(project: Path, aid: str, name: str, clip_id: str | None = Non
         asset = doc["assets"].get(aid)
         if not asset:
             raise ValueError("That picture is no longer in the edit")
-        if asset["kind"] != "image":
-            raise ValueError("Only a picture can be saved as a character")
-        src = project / asset["file"]
-        if not src.is_file():
-            raise ValueError(f"The file {asset['file']} is missing from the video's folder")
-        item_id = f"lib-{editor.new_id()}"
-        with _library_lock:
-            index = library_index()   # read first: a damaged index stops the save before any file is copied
-            lib = library_dir()
-            lib.mkdir(parents=True, exist_ok=True)
-            dest = lib / f"{item_id}{src.suffix.lower()}"
-            shutil.copy2(src, dest)
-            thumb = lib / THUMBS_DIR / f"{item_id}.png"
-            try:
-                _thumbnail(dest, thumb)
-            except Exception as e:   # Pillow could not read it: nothing is kept
-                dest.unlink(missing_ok=True)
-                raise ValueError(f"Could not read the picture ({type(e).__name__})") from None
-            alpha = bool(asset.get("alpha"))
-            item = {"id": item_id, "kind": "character", "name": name or asset.get("name") or "Character",
-                    "file": dest.name, "thumb": f"{THUMBS_DIR}/{thumb.name}", "width": asset.get("width"),
-                    "height": asset.get("height"), "alpha": alpha, "frames": None,
-                    "note": "" if alpha else NO_ALPHA_NOTE, "project": project.name,
-                    "project_title": _project_title(project), "prov": dict(asset.get("prov") or {}),
-                    "created": datetime.now().isoformat(timespec="seconds")}
-            index.append(item)
-            save_library_index(index)
+        if asset["kind"] == "rig":
+            item = _save_rig(project, doc, asset, name)
+        elif asset["kind"] != "image":
+            raise ValueError("Only a picture or a character rig can be saved as a character")
+        else:
+            item = _save_picture(project, asset, name)
+        item_id = item["id"]
         changed = False
         for c in doc["clips"]:
             if c["track"] == "char" and (c["id"] == clip_id or c.get("asset") == aid):
@@ -211,6 +318,8 @@ def add_library_item(project: Path, item_id: str) -> tuple[str, dict]:
         item = library_item(item_id)
         if not item:
             raise ValueError("That library item no longer exists")
+        if item.get("kind") == "rig":
+            return _add_rig(project, item)
         src = library_item_path(item)
         if not src or not src.is_file():
             raise ValueError(f"The library file for {item.get('name') or item_id} is missing")
@@ -257,5 +366,8 @@ def remove_library_item(item_id: str) -> list[dict]:
             path = library_item_path(item, key)
             if path:
                 path.unlink(missing_ok=True)
+        for rel in (item.get("files") or {}).values():   # a rig's parts
+            if rel:
+                (library_dir() / rel).unlink(missing_ok=True)
     common.log(f"Library: removed {item.get('name') or item_id} ({item_id})")
     return library_items()

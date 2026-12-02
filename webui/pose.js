@@ -80,3 +80,68 @@ export function presetKeyframes(name, clip) {
   }
   return out;
 }
+
+// ---------------------------------------------------------------- character rigs (compose.part_pose_at, rig_layouts)
+export const PART_POSE = { rot: 0, dx: 0, dy: 0 };   // a part's pose when a saved pose leaves it out
+export const REST_POSE = "rest";                       // every part as placed; always there, never saved over
+
+// Every part's (rot, dx, dy) at a timeline frame from the clip's pose keys: rest with none, the first key's pose
+// before it, the last's after it, a linear blend between neighbours. A part a pose leaves out is at rest.
+export function partPoseAt(rig, clip, frame) {
+  const saved = rig.poses || {}, parts = (rig.parts || []).map(p => p.id);
+  const of = name => {
+    const pose = saved[name] || {}, out = {};
+    for (const pid of parts) { out[pid] = {}; for (const k of Object.keys(PART_POSE)) out[pid][k] = Number((pose[pid] || {})[k] ?? PART_POSE[k]); }
+    return out;
+  };
+  const keys = clip.poses || [];
+  if (!keys.length) return of(REST_POSE);
+  const lf = frame - clip.start;
+  if (lf <= keys[0].f) return of(keys[0].pose);
+  if (lf >= keys[keys.length - 1].f) return of(keys[keys.length - 1].pose);
+  for (let i = 0; i < keys.length - 1; i++) {
+    const a = keys[i], b = keys[i + 1];
+    if (a.f <= lf && lf <= b.f) {
+      const t = (lf - a.f) / (b.f - a.f), pa = of(a.pose), pb = of(b.pose), out = {};
+      for (const pid of parts) { out[pid] = {}; for (const k of Object.keys(PART_POSE)) out[pid][k] = pa[pid][k] + (pb[pid][k] - pa[pid][k]) * t; }
+      return out;
+    }
+  }
+  return of(REST_POSE);
+}
+
+// Where each part of a character rig goes on the canvas at a frame, in drawing order (the rig's parts list):
+// the rig's box is laid out as a character; a part sits at its centre (x, y in percent of the box) at w percent
+// of the box's width, turns about its pivot (px, py in percent of the picture) by its pose and follows its
+// parent's turn and move; then the whole box is turned, scaled and placed by the clip's pose. sizes maps a
+// part's asset to [width, height]. Each layout carries the part's id with cx, cy, w, h, rot and op.
+export function rigLayouts(rig, clip, frame, W, H, sizes) {
+  const L = layout("char", poseAt(clip, frame), W, H, rig.width, rig.height);
+  const poses = partPoseAt(rig, clip, frame);
+  const ux = L.w / 100, uy = L.h / 100;
+  const byId = Object.fromEntries(rig.parts.map(p => [p.id, p]));
+  const rad = d => d * Math.PI / 180;
+  const rest = p => {
+    const [sw, sh] = sizes[p.asset], pw = p.w / 100 * L.w, ph = pw * sh / sw;
+    const cx = (p.x - 50) * ux, cy = (p.y - 50) * uy;
+    return { cx, cy, pw, ph, qx: cx + (p.px - 50) / 100 * pw, qy: cy + (p.py - 50) / 100 * ph };
+  };
+  const world = {};
+  const place = pid => {
+    if (world[pid]) return world[pid];
+    const p = byId[pid], { qx, qy } = rest(p), d = poses[pid];
+    if (p.parent) {
+      const [px, py, pa, pqx, pqy] = place(p.parent);
+      const ox = qx + d.dx * ux - pqx, oy = qy + d.dy * uy - pqy, ca = Math.cos(rad(pa)), sa = Math.sin(rad(pa));
+      world[pid] = [px + ca * ox - sa * oy, py + sa * ox + ca * oy, pa + d.rot, qx, qy];
+    } else world[pid] = [qx + d.dx * ux, qy + d.dy * uy, d.rot, qx, qy];
+    return world[pid];
+  };
+  const cr = Math.cos(rad(L.rot)), sr = Math.sin(rad(L.rot));
+  return rig.parts.map(p => {
+    const { cx, cy, pw, ph, qx, qy } = rest(p), [pivx, pivy, ang] = place(p.id);
+    const ca = Math.cos(rad(ang)), sa = Math.sin(rad(ang)), ox = cx - qx, oy = cy - qy;
+    const lx = pivx + ca * ox - sa * oy, ly = pivy + sa * ox + ca * oy;
+    return { part: p.id, cx: L.cx + cr * lx - sr * ly, cy: L.cy + sr * lx + cr * ly, w: pw, h: ph, rot: L.rot + ang, op: L.op };
+  });
+}

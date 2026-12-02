@@ -1929,6 +1929,9 @@ def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
     it exists), the waveform endpoint for sounds, the canvas size, the length and the editor's state."""
     urls = {}
     for aid, a in (doc or {}).get("assets", {}).items():
+        if a["kind"] == "rig":   # made of parts, each an asset with its own file
+            urls[aid] = {"file": None, "proxy": None, "waveform": None}
+            continue
         proxy = pl.proxy_path(p, aid)
         urls[aid] = {"file": file_url(slug, p / a["file"]),
                      "proxy": file_url(slug, proxy) if a["kind"] == "video" and proxy.exists() else None,
@@ -2038,6 +2041,19 @@ def api_editor_media(slug):
         aid, doc = pl.add_media(p, tmp, request.form.get("name") or Path(f.filename).name)
     finally:
         tmp.unlink(missing_ok=True)
+    return jsonify(dict(editor_payload(slug, p, doc), asset=aid))
+
+
+@app.post("/api/projects/<slug>/editor/rig")
+def api_editor_rig(slug):
+    """A character rig assembled from pictures of the edit (the bin's Assemble character)."""
+    p = project_dir(slug)
+    require_idle(slug)
+    data = body()
+    parts = data.get("parts")
+    if not isinstance(parts, list) or not parts:
+        raise ValueError("Say which pictures are the character's parts")
+    aid, doc = pl.make_rig(p, str(data.get("name") or ""), [str(x) for x in parts])
     return jsonify(dict(editor_payload(slug, p, doc), asset=aid))
 
 

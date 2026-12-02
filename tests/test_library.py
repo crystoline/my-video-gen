@@ -217,3 +217,60 @@ def test_a_render_saved_to_the_library_adds_to_another_video_with_its_sound(clie
     pl.save_export(pa, unfinished)
     r = client.post("/api/library", json={"project": slug_a, "export": unfinished["id"]}, headers=H)
     assert r.status_code == 400 and "finished" in r.get_json()["error"]
+
+
+def test_a_character_rig_is_assembled_saved_and_added_to_another_video_with_its_poses(client):
+    slug_a, pa, body = with_picture(client, "Rig episode one", rgba_png((100, 100)), "body.png")
+    r = client.post(f"/api/projects/{slug_a}/editor/media", headers=H, content_type="multipart/form-data",
+                    data={"file": (io.BytesIO(rgba_png((50, 50))), "arm.png"), "name": "arm.png"})
+    arm = r.get_json()["asset"]
+    r = client.post(f"/api/projects/{slug_a}/editor/rig", json={"name": "  Rover  rig ", "parts": [body, arm]}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    rid, doc = r.get_json()["asset"], r.get_json()["doc"]
+    rig = doc["assets"][rid]
+    assert rig["kind"] == "rig" and rig["name"] == "Rover rig" and (rig["width"], rig["height"]) == (100, 100)
+    assert [(p["id"], p["asset"], p["name"], p["w"], p.get("parent")) for p in rig["parts"]] == \
+        [("p1", body, "body", 100, None), ("p2", arm, "arm", 50, None)], "parts at their size against the first picture"
+    assert rig["meta"] == "Character rig · 2 parts" and rig["prov"]["text"] == "Character rig · your drawing"
+    assert r.get_json()["urls"][rid] == {"file": None, "proxy": None, "waveform": None}
+    for bad in ({"parts": []}, {"parts": ["nope"]}, {"parts": [rid]}):
+        assert client.post(f"/api/projects/{slug_a}/editor/rig", json=bad, headers=H).status_code == 400, bad
+    # A pivot, a parent and a pose; a clip holding the pose along its length
+    rig["parts"][1].update(x=75, px=0, parent="p1")
+    rig["poses"] = {"wave": {"p2": {"rot": -90, "dx": 0, "dy": 0}}}
+    doc["clips"].append({"id": "r1", "track": "char", "asset": rid, "name": "Rover rig", "start": 0, "len": 60,
+                         "poses": [{"f": 0, "pose": "rest"}, {"f": 30, "pose": "wave"}]})
+    r = client.put(f"/api/projects/{slug_a}/editor", json={"rev": doc["rev"], "doc": doc, "keep": "autosave"}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    assert pl.export_credits(r.get_json()["doc"], 0, 60) == [
+        {"name": "body.png", "provenance": "Your drawing · original", "credit": ""},
+        {"name": "Rover rig", "provenance": "Character rig · your drawing", "credit": ""},
+        {"name": "arm.png", "provenance": "Your drawing · original", "credit": ""}], "each picture once: the body's own clip first, then the rig and the part it alone uses"
+    # Saved to the library with every part and the poses
+    r = client.post("/api/library", json={"project": slug_a, "asset": rid, "clip": "r1", "name": "Rover rig"}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    item = r.get_json()["item"]
+    assert item["kind"] == "rig" and item["file"] is None and item["file_url"] is None and item["thumb_url"]
+    assert sorted(item["files"]) == ["p1", "p2"] and item["poses"] == {"wave": {"p2": {"rot": -90, "dx": 0, "dy": 0}}}
+    assert [p["parent"] for p in item["parts"]] == [None, "p1"] and item["parts"][1]["px"] == 0
+    assert item["parts"][0]["prov"]["text"] == "Your drawing · original" and item["parts"][1]["width"] == 50
+    lib = pl.library_dir()
+    assert all((lib / f).is_file() for f in item["files"].values()) and (lib / item["thumb"]).is_file()
+    assert r.get_json()["editor"]["doc"]["clips"][-1]["saved"] == item["id"]
+    # Added to a second video: the parts come in as its own pictures, the rig points at them, the poses travel
+    slug_b, pb = animation(client, "Rig episode two")
+    r = client.post(f"/api/projects/{slug_b}/editor/library", json={"item": item["id"]}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    rid_b, doc_b = r.get_json()["asset"], r.get_json()["doc"]
+    rig_b = doc_b["assets"][rid_b]
+    assert rig_b["kind"] == "rig" and rig_b["poses"] == item["poses"] and rig_b["prov"]["library"] == item["id"]
+    assert rig_b["meta"] == "Character rig · 2 parts · from Rig episode one"
+    parts_b = [doc_b["assets"][p["asset"]] for p in rig_b["parts"]]
+    assert [a["kind"] for a in parts_b] == ["image", "image"] and all((pb / a["file"]).is_file() for a in parts_b)
+    assert parts_b[0]["name"] == "Rover rig · body" and parts_b[0]["prov"]["library"] == item["id"]
+    assert parts_b[1]["meta"] == "Part of Rover rig · from Rig episode one"
+    assert (rig_b["parts"][1]["parent"], rig_b["parts"][1]["px"], rig_b["parts"][1]["x"]) == ("p1", 0, 75)
+    # Removing the item deletes every file; the videos keep their copies
+    assert client.delete(f"/api/library/{item['id']}", headers=H).status_code == 200
+    assert not any((lib / f).exists() for f in item["files"].values()) and not (lib / item["thumb"]).exists()
+    assert all((pb / a["file"]).is_file() for a in parts_b)

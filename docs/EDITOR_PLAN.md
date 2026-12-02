@@ -105,6 +105,10 @@ The first release is milestones 1 and 2, about 63 points: roughly eight to ten w
 | `link` | `cap` clips: the id of a `nar` clip. A linked caption's `start` is kept relative to the clip (`offset = start - clip.start` on save); frames past the clip's end are hidden |
 | `vol`, `fade_in`, `fade_out` | Audio clips: 0–100 (linear gain `vol / 100`), frames 0–60 |
 | `saved` | A `char` clip saved to the library: the library id |
+| `assets.<id>.kind = "rig"` | A character made of parts (milestone 3): `file` is empty, `width` and `height` size its box (laid out like a character picture), `parts` is a list drawn back to front, `poses` maps a pose name to each part's turn and move. The parts are image assets of the same document |
+| `parts[]` | `id`, `asset` (an image asset), `name`, `x`, `y` (the part's centre in percent of the box), `w` (its width in percent of the box's width; the height keeps the picture's ratio), `px`, `py` (its pivot in percent of the picture), `parent` (a part id or `null`; no loops). At most 32 parts |
+| `poses` | `{"<name>": {"<part id>": {"rot", "dx", "dy"}}}`: degrees about the pivot and a move in percent of the box, in the parent's frame; a part left out stays as placed. `"rest"` is reserved for every part as placed. At most 32 poses |
+| `clips[].poses` | A rig's clip only (on `char`): `[{"f", "pose"}]` sorted by `f`, unique, inside the clip; `pose` is a saved pose or `rest`. Blended like keyframes: hold before the first and after the last, linear between neighbours; none means rest |
 | `muted` | Audio tracks only |
 
 Pose to pixels (`layout`), for a canvas of `W × H` pixels and the pose `(x, y, scale, rot, op)`:
@@ -114,6 +118,8 @@ Pose to pixels (`layout`), for a canvas of `W × H` pixels and the pose `(x, y, 
 - Title: the text is set at `0.065 · min(W, H) · scale / 100` pixels in the bundled bold font with a soft shadow, rotated, centred on `(x, y)`.
 - Opacity multiplies the layer's alpha. Tint applies a fixed warm sepia (the design's `sepia(1) saturate(2.2) hue-rotate(-18deg)`, reproduced as a colour matrix). Drop shadow draws the layer's alpha, blurred by `0.015 · min(W, H)` and offset down by the same, at 70 % black, under the layer.
 - Captions: the current caption's text in the bold font at `0.034 · min(W, H)` on a rounded box of 85 % `#0f1012`, centred horizontally, its bottom at 93 % of `H`.
+
+A rig (`rig_layouts`, the same in `videogen/compose.py` and `webui/pose.js`): the box is `layout("char", pose, W, H, rig.width, rig.height)`, so a rig sits where a character picture of its box's size would. Inside the box each part at rest has its centre at `(x, y)` percent of the box, its width at `w` percent of the box's width (the height from the picture's ratio) and its pivot at `(px, py)` percent of the picture. The pose at the frame (`part_pose_at`: the clip's pose keys blended like keyframes, `rest` being all zeros) turns each part by `rot` about its pivot and moves its pivot by `(dx, dy)` percent of the box; a part that follows a parent is carried along: its pivot is the parent's pivot plus the parent's turn applied to (its rest pivot + its move - the parent's rest pivot), and its angle adds to the parent's, up the whole chain. The box is then scaled, turned and placed by the clip's pose, and each part draws in list order at the clip's opacity, with its tint and shadow.
 
 Presets (applied at the clip's current base pose `b`, replacing `kfs`; `end` is the clip's last frame):
 
@@ -131,7 +137,7 @@ Presets (applied at the clip's current base pose `b`, replacing `kfs`; `end` is 
 
 **Sound.** One FFmpeg command: for each audio clip an input with `-ss in/fps -t len/fps`, then `volume=vol/100`, `afade=t=in:d=…` and `afade=t=out:st=…:d=…`, `adelay=start_ms|start_ms`, muted tracks left out, then `amix=inputs=N:normalize=0`, then `loudnorm` as `audio_filter` does, resampled and formatted with `AUDIO_FORMAT`. An export without audio clips gets `anullsrc` for its length.
 
-**The pose vectors** (`tests/vectors/pose.json`): about 40 cases covering no keyframes, hold before and after, linear midpoints, duplicate frames rejected, each preset at several clip lengths, `layout` for both canvases and each track kind with scale and rotation, and cover-fit for portrait and landscape sources.
+**The pose vectors** (`tests/vectors/pose.json`): about 40 cases covering no keyframes, hold before and after, linear midpoints, duplicate frames rejected, each preset at several clip lengths, `layout` for both canvases and each track kind with scale and rotation, and cover-fit for portrait and landscape sources; `part_pose_at` (five cases) and `rig_layouts` (six: a part at rest, a turn about a pivot, a child following its parent's turn, the clip's pose on the whole rig, a move in the parent's frame, a blend midway on 16:9).
 
 ## Interface
 
@@ -249,9 +255,17 @@ Depends on: TASK-036. Verification: `tests/test_editor_ui.py` with the YouTube f
 
 Depends on: TASK-038, TASK-040. Verification: `tests/test_estimates.py` and `tests/test_setup_checks.py` gain cases; `tests/test_webui.py` saves the new settings.
 
-### Milestone 3 (later; estimates rough)
+### TASK-042: Layered characters and poses (8)
 
-- **TASK-042: Layered characters and poses (8).** A character made of parts with pivots and a parent transform; saved poses; the compositor and preview draw parts in order.
+- [x] Document: the `rig` asset kind (parts with a centre, a width, a pivot and a parent; saved poses; the box's size), `clips[].poses` on Characters, the checks (a part is a picture of this edit, no loops, known parents and parts, `rest` reserved, keys in order and inside the clip), `make_rig` from the ticked pictures, `range_assets` so credits and the AI disclosure see a rig's parts.
+- [x] Compositor and preview: `part_pose_at` and `rig_layouts` in `videogen/compose.py` and `webui/pose.js`, both against `tests/vectors/pose.json`; `draw_clip` and `drawClip` draw the parts back to front with the clip's tint and shadow; the chunk key hashes the rig (parts, poses, box, each part's file).
+- [x] Interface: **Assemble character** in the bin (the transparent pictures ticked); the Inspector's **Parts** (pick a part; Width, Centre, Pivot; Follows; Further back / Further front) and **Poses** (Rest or a saved pose; New pose; Turn and Move for the picked part; set the pose at the playhead; Delete pose; the keys as chips) sections; pose keys as orange markers on the clip; split and trim keep the keys in range.
+- [x] Library: a rig saves as kind `rig` with its parts' files, its poses and a thumbnail at rest; adding it to another video copies the parts in as that video's pictures and the rig as its own asset.
+
+Depends on: TASK-037. Verification: `tests/test_editor.py` (a rig validates; sixteen refusals), `tests/test_compose.py` (the vectors in Python and Node; a two-part rig's pixels at rest, midway and in its pose; a changed pose changes the chunk key), `tests/test_library.py` (assembled through the route, saved, added to another video with its poses, removed), `webui/tests/editor.test.mjs` (assemble, a parent, the order, poses and keys, undo, the save dialog).
+
+### Milestone 3, the rest (later; estimates rough)
+
 - **TASK-043: Lip sync from word timings (5).** Mouth shapes on a part switched by the narration's alignment.
 - **TASK-044: Editable scene templates (3).** Save a document with its media as a template; start a project from one.
 - **TASK-045: Instagram Reels direct posting (5).** Only after an eligible professional account, the Facebook Page link and the permissions are verified on a real account.

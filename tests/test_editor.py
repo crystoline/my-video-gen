@@ -286,3 +286,44 @@ def test_the_editor_module_passes_its_node_smoke_test():
     root = Path(pl.__file__).resolve().parent
     r = subprocess.run(["node", "--test", str(root / "webui" / "tests" / "editor.test.mjs")], capture_output=True, text=True, cwd=root)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+
+
+RIG = {"kind": "rig", "file": "", "name": "Rover", "width": 100, "height": 100,
+       "parts": [{"id": "body", "asset": "a", "name": "Body"},
+                 {"id": "arm", "asset": "a", "name": "Arm", "x": 75, "w": 50, "px": 0, "parent": "body"}],
+       "poses": {"wave": {"arm": {"rot": -60}}}}
+RIG_CLIP = {"id": "c", "track": "char", "asset": "r", "start": 0, "len": 60}
+
+
+def test_a_character_rig_validates_and_its_clip_holds_poses():
+    clip = dict(RIG_CLIP, poses=[{"f": 0, "pose": "rest"}, {"f": 30, "pose": "wave"}])
+    clean = pl.validate_document(doc_with({"a": IMG, "r": RIG}, [clip]))
+    rig = clean["assets"]["r"]
+    assert rig["parts"][0] == {"id": "body", "asset": "a", "name": "Body", "x": 50, "y": 50, "w": 100, "px": 50, "py": 50}, "no parent is left out"
+    assert rig["parts"][1]["parent"] == "body" and rig["parts"][1]["px"] == 0
+    assert rig["poses"]["wave"]["arm"] == {"rot": -60, "dx": 0, "dy": 0}, "a pose fills in what it leaves out"
+    assert clean["clips"][0]["poses"] == [{"f": 0, "pose": "rest"}, {"f": 30, "pose": "wave"}]
+    assert clean["clips"][0]["x"] == 50, "a rig's clip is posed like any character"
+
+
+@pytest.mark.parametrize("rig, clip, reason", [
+    (dict(RIG, file="x.png"), None, "made of parts, not a file"),
+    (dict(RIG, parts=[]), None, "at least one part"),
+    (dict(RIG, width=None), None, "size of its box"),
+    (dict(RIG, parts=[RIG["parts"][0], dict(RIG["parts"][1], asset="v")]), None, "needs a picture"),
+    (dict(RIG, parts=[{"id": "p", "asset": "a", "parent": "nope"}]), None, "unknown part"),
+    (dict(RIG, parts=[{"id": "a1", "asset": "a", "parent": "a2"}, {"id": "a2", "asset": "a", "parent": "a1"}]), None, "loop"),
+    (dict(RIG, parts=[{"id": "p", "asset": "a"}, {"id": "p", "asset": "a"}]), None, "same id"),
+    (dict(RIG, poses={"x": {"nope": {"rot": 1}}}), None, "unknown part"),
+    (dict(RIG, poses={"rest": {}}), None, "usable pose name"),
+    (dict(IMG, parts=[{"id": "p", "asset": "a"}]), None, "only a character rig has parts"),
+    (None, dict(RIG_CLIP, track="bg"), "Characters only"),
+    (None, dict(RIG_CLIP, poses=[{"f": 0, "pose": "nope"}]), "does not have"),
+    (None, dict(RIG_CLIP, asset="a", poses=[{"f": 0, "pose": "wave"}]), "only a character rig has poses"),
+    (None, dict(RIG_CLIP, poses=[{"f": 9, "pose": "wave"}, {"f": 3, "pose": "wave"}]), "in order"),
+    (None, dict(RIG_CLIP, poses=[{"f": 70, "pose": "wave"}]), "past the clip"),
+    (None, dict(RIG_CLIP, **{"in": 3}), "no offset"),
+])
+def test_what_a_rig_refuses(rig, clip, reason):
+    with pytest.raises(ValueError, match=reason):
+        pl.validate_document(doc_with({"a": IMG, "v": CLIP, "r": RIG if rig is None else rig}, [RIG_CLIP if clip is None else clip]))

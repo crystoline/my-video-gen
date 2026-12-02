@@ -3,13 +3,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { poseAt, layout, presetKeyframes } from "../pose.js";
+import { poseAt, layout, presetKeyframes, partPoseAt, rigLayouts } from "../pose.js";
 
 const vectors = JSON.parse(fs.readFileSync(new URL("../../tests/vectors/pose.json", import.meta.url), "utf8"));
 
 function close(got, want, where) {
   if (typeof want === "number") {
     assert.ok(typeof got === "number" && Math.abs(got - want) <= 1e-6, `${where}: got ${got}, want ${want}`);
+  } else if (typeof want === "string") {
+    assert.equal(got, want, where);
   } else if (Array.isArray(want)) {
     assert.equal(got.length, want.length, `${where}: ${got.length} items, want ${want.length}`);
     want.forEach((w, i) => close(got[i], w, `${where}[${i}]`));
@@ -30,4 +32,12 @@ test("layout", () => {
 test("presets", () => {
   for (const c of vectors.presets) close(presetKeyframes(c.preset, c.clip), c.want, c.name);
   assert.throws(() => presetKeyframes("spin", { start: 0, len: 10 }), /Unknown motion preset/);
+});
+
+test("part_pose_at", () => {
+  for (const c of vectors.part_pose_at) close(partPoseAt(c.rig, c.clip, c.frame), c.want, c.name);
+});
+
+test("rig_layouts", () => {
+  for (const c of vectors.rig_layouts) close(rigLayouts(c.rig, c.clip, c.frame, c.W, c.H, c.sizes), c.want, c.name);
 });

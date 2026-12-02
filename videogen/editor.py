@@ -47,6 +47,11 @@ EDITOR_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 EDITOR_VIDEO_EXTS = {".mp4", ".mov", ".webm"}
 EDITOR_AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".ogg"}
 POSE = {"x": 50.0, "y": 50.0, "scale": 100.0, "rot": 0.0, "op": 100.0}   # a layer's pose when it has none
+# Character rigs (TASK-042): a character made of parts, each a picture of the edit, posed by turning and moving
+PART_POSE = {"rot": 0.0, "dx": 0.0, "dy": 0.0}   # a part's pose when a saved pose leaves it out
+REST_POSE = "rest"         # the pose with every part as placed; always there, never saved over
+MAX_PARTS = 32
+MAX_POSES = 32
 
 
 # ----------------------------------------------------------------------------
@@ -81,10 +86,40 @@ class Provenance(BaseModel):
     ai: dict | None = None
 
 
+class Part(BaseModel):
+    """One picture of a character rig: where its centre sits and how wide it is (percent of the rig's box), where
+    it turns (the pivot, percent of the picture) and which part it follows."""
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=32)
+    asset: str                  # an image asset of the document
+    name: str = Field("", max_length=40)
+    x: float = Field(50.0, ge=-100, le=200)
+    y: float = Field(50.0, ge=-100, le=200)
+    w: float = Field(100.0, gt=0, le=400)
+    px: float = Field(50.0, ge=-100, le=200)
+    py: float = Field(50.0, ge=-100, le=200)
+    parent: str | None = None
+
+
+class PartPose(BaseModel):
+    """How a saved pose turns (degrees) and moves (percent of the rig's box) one part."""
+    model_config = ConfigDict(extra="forbid")
+    rot: float = Field(0.0, ge=-360, le=360)
+    dx: float = Field(0.0, ge=-200, le=200)
+    dy: float = Field(0.0, ge=-200, le=200)
+
+
+class PoseKey(BaseModel):
+    """A clip of a rig holds a saved pose at a frame (from the clip's start); between keys the parts blend."""
+    model_config = ConfigDict(extra="forbid")
+    f: int = Field(ge=0)
+    pose: str = Field(min_length=1, max_length=40)
+
+
 class Asset(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["image", "video", "audio"]
-    file: str                 # a path inside the project folder
+    kind: Literal["image", "video", "audio", "rig"]
+    file: str                 # a path inside the project folder (empty for a rig, which is made of parts)
     name: str = ""
     width: int | None = None
     height: int | None = None
@@ -94,14 +129,52 @@ class Asset(BaseModel):
     align: str | None = None    # narration: the word timings file
     meta: str = ""              # the media bin's second line ("Transparent PNG · your drawing")
     prov: Provenance = Field(default_factory=Provenance)
+    parts: list[Part] = []      # a rig: its parts, drawn in this order (the first at the back)
+    poses: dict[str, dict[str, PartPose]] = {}   # a rig: its saved poses, each naming the parts it moves
 
     @model_validator(mode="after")
     def _check(self):
+        if self.kind == "rig":
+            return self._check_rig()
+        if self.parts or self.poses:
+            raise ValueError(f"{self.kind} {self.name or self.file!r}: only a character rig has parts and poses")
         path = Path(self.file)
         if path.is_absolute() or ".." in path.parts or not self.file:
             raise ValueError(f"asset file {self.file!r} must be a path inside the project")
         if self.kind != "image" and (self.frames is None or self.frames < 1):
             raise ValueError(f"{self.kind} {self.name or self.file!r} needs its length in frames")
+        return self
+
+    def _check_rig(self):
+        where = f"rig {self.name!r}"
+        if self.file:
+            raise ValueError(f"{where} is made of parts, not a file")
+        if not self.parts:
+            raise ValueError(f"{where} needs at least one part")
+        if len(self.parts) > MAX_PARTS:
+            raise ValueError(f"{where} has more than {MAX_PARTS} parts")
+        if not (self.width and self.height):
+            raise ValueError(f"{where} needs the size of its box (width and height)")
+        by_id = {p.id: p for p in self.parts}
+        if len(by_id) != len(self.parts):
+            raise ValueError(f"{where}: two parts have the same id")
+        for p in self.parts:
+            seen, cur = set(), p.parent
+            while cur:
+                if cur == p.id or cur in seen:
+                    raise ValueError(f"{where}: part {p.id} follows itself in a loop")
+                if cur not in by_id:
+                    raise ValueError(f"{where}: part {p.id} follows an unknown part {cur}")
+                seen.add(cur)
+                cur = by_id[cur].parent
+        if len(self.poses) > MAX_POSES:
+            raise ValueError(f"{where} has more than {MAX_POSES} poses")
+        for name, pose in self.poses.items():
+            if not name.strip() or len(name) > 40 or name == REST_POSE:
+                raise ValueError(f"{where}: {name!r} is not a usable pose name")
+            for pid in pose:
+                if pid not in by_id:
+                    raise ValueError(f"{where}: pose {name!r} moves an unknown part {pid}")
         return self
 
 
@@ -130,6 +203,7 @@ class Clip(BaseModel):
     fade_in: int = Field(0, ge=0, le=MAX_FADE)
     fade_out: int = Field(0, ge=0, le=MAX_FADE)
     saved: str | None = None    # a character saved to the library: its library id
+    poses: list[PoseKey] = []   # a rig's clip: which saved pose at which frame
 
     @model_validator(mode="after")
     def _check(self):
@@ -143,7 +217,13 @@ class Clip(BaseModel):
                 raise ValueError(f"{where}: keyframes must be in order, with no two at the same frame")
             if frames and frames[-1] > self.len:
                 raise ValueError(f"{where}: a keyframe is past the clip's end")
-        elif self.kfs or self.tint or self.shadow or self.preset or any(getattr(self, k) is not None for k in POSE):
+            keys = [k.f for k in self.poses]
+            if keys != sorted(set(keys)):
+                raise ValueError(f"{where}: pose keys must be in order, with no two at the same frame")
+            if keys and keys[-1] > self.len:
+                raise ValueError(f"{where}: a pose key is past the clip's end")
+        elif self.kfs or self.poses or self.tint or self.shadow or self.preset \
+                or any(getattr(self, k) is not None for k in POSE):
             raise ValueError(f"{where}: only picture clips (Titles, Characters, Background) have a pose")
         if self.transition and self.track != "bg":
             raise ValueError(f"{where}: only Background clips have a transition")
@@ -188,6 +268,11 @@ class Document(BaseModel):
         for track in self.muted:
             if track not in AUDIO_TRACKS:
                 raise ValueError(f"only sound tracks can be muted, not {track}")
+        for aid, a in self.assets.items():
+            for p in a.parts:   # a rig's parts are pictures of this edit
+                part = self.assets.get(p.asset)
+                if part is None or part.kind != "image":
+                    raise ValueError(f"rig {a.name or aid}: part {p.id} needs a picture of this edit, not {p.asset}")
         for c in self.clips:
             if c.asset is not None:
                 a = self.assets.get(c.asset)
@@ -196,7 +281,15 @@ class Document(BaseModel):
                 sound = a.kind == "audio" or (a.kind == "video" and a.audio)   # a clip with sound plays on a sound track too
                 if (a.kind == "audio" and c.track not in AUDIO_TRACKS) or (c.track in AUDIO_TRACKS and not sound):
                     raise ValueError(f"clip {c.id}: a {a.kind} cannot go on {TRACKS[c.track]}")
-                if a.kind == "image" and c.in_:
+                if a.kind == "rig":
+                    if c.track != "char":
+                        raise ValueError(f"clip {c.id}: a character rig goes on Characters only")
+                    for k in c.poses:
+                        if k.pose != REST_POSE and k.pose not in a.poses:
+                            raise ValueError(f"clip {c.id} sets a pose {a.name or c.asset} does not have: {k.pose}")
+                elif c.poses:
+                    raise ValueError(f"clip {c.id}: only a character rig has poses")
+                if a.kind in ("image", "rig") and c.in_:
                     raise ValueError(f"clip {c.id}: a picture has no offset into its source")
                 if a.frames is not None and c.in_ + c.len > a.frames:
                     raise ValueError(f"clip {c.id} runs past the end of {a.name or c.asset}")
@@ -484,6 +577,49 @@ def add_media(project: Path, src: Path, name: str | None = None, background: boo
         doc = save_document(project, doc, None)
     start_derived(project, aid, kind, background)
     return aid, doc
+
+
+def rig_meta(parts: int, origin: str = "") -> str:
+    return f"Character rig · {parts} part{'' if parts == 1 else 's'}" + (f" · {origin}" if origin else "")
+
+
+def make_rig(project: Path, name: str, part_aids: list[str]) -> tuple[str, dict]:
+    """Assemble a character rig from pictures of the edit (a new revision). Each picture becomes a part at the
+    centre of the rig's box, as wide as it is against the first picture (layers exported from one drawing keep
+    their size and line up), turning about its own centre and following nothing yet; the Inspector then sets
+    pivots, parents and poses. The rig is AI-made when any part is. Returns the asset id and the saved document."""
+    name = " ".join(str(name or "").split())[:80] or "Character"
+    ids = [str(a) for a in dict.fromkeys(part_aids) if a]
+    if not ids:
+        raise ValueError("Choose at least one picture for the character")
+    if len(ids) > MAX_PARTS:
+        raise ValueError(f"A character has at most {MAX_PARTS} parts")
+    with editor_lock(project):
+        doc = load_document(project)
+        if doc is None:
+            raise ValueError("This video has no edit yet; open the editor first")
+        pictures = []
+        for aid in ids:
+            a = doc["assets"].get(aid)
+            if not a or a["kind"] != "image":
+                raise ValueError("Only pictures of this edit can be parts of a character")
+            if not (a.get("width") and a.get("height")):
+                raise ValueError(f"{a.get('name') or aid} has no size")
+            pictures.append((aid, a))
+        base_w, base_h = pictures[0][1]["width"], pictures[0][1]["height"]
+        parts = []
+        for i, (aid, a) in enumerate(pictures):
+            label = re.sub(r"\.[a-z0-9]{2,4}$", "", str(a.get("name") or ""), flags=re.I).strip()[:40] or f"Part {i + 1}"
+            parts.append({"id": f"p{i + 1}", "asset": aid, "name": label, "x": 50.0, "y": 50.0,
+                          "w": round(100.0 * a["width"] / base_w, 3), "px": 50.0, "py": 50.0, "parent": None})
+        ai = next(((a.get("prov") or {}).get("ai") for _, a in pictures if (a.get("prov") or {}).get("ai")), None)
+        rid = new_id()
+        doc["assets"][rid] = {"kind": "rig", "file": "", "name": name, "width": base_w, "height": base_h, "alpha": True,
+                              "meta": rig_meta(len(parts)), "parts": parts, "poses": {},
+                              "prov": {"provider": "Your drawing", "chosen": "ai" if ai else "upload", "ai": ai,
+                                       "text": "Character rig · AI-generated parts" if ai else "Character rig · your drawing"}}
+        doc = save_document(project, doc, None)
+    return rid, doc
 
 
 def start_derived(project: Path, aid: str, kind: str, background: bool = True) -> None:
@@ -920,25 +1056,40 @@ def clips_between(doc: dict, first: int, last: int) -> list[dict]:
     return [c for c in doc["clips"] if c["start"] < last and c["start"] + c["len"] > first]
 
 
-def uses_ai_media(doc: dict, first: int, last: int) -> bool:
-    """Whether any clip of the range comes from an AI-generated asset (YouTube's disclosure is then locked on)."""
+def range_assets(doc: dict, first: int, last: int) -> list[tuple[str, dict]]:
+    """Every asset the range shows or plays, each once, a rig's parts right after the rig."""
+    seen: set[str] = set()
+    out: list[tuple[str, dict]] = []
+
+    def add(aid: str | None) -> None:
+        a = doc["assets"].get(aid or "")
+        if not a or aid in seen:
+            return
+        seen.add(aid)
+        out.append((aid, a))
+        for part in a.get("parts") or []:
+            add(part.get("asset"))
+
     for c in clips_between(doc, first, last):
-        a = doc["assets"].get(c.get("asset") or "")
-        prov = (a or {}).get("prov") or {}
-        if a and (prov.get("ai") or prov.get("chosen") == "ai" or "AI-generated" in (prov.get("text") or "")):
+        add(c.get("asset"))
+    return out
+
+
+def uses_ai_media(doc: dict, first: int, last: int) -> bool:
+    """Whether any clip of the range comes from an AI-generated asset, a rig's parts included (YouTube's
+    disclosure is then locked on)."""
+    for _, a in range_assets(doc, first, last):
+        prov = a.get("prov") or {}
+        if prov.get("ai") or prov.get("chosen") == "ai" or "AI-generated" in (prov.get("text") or ""):
             return True
     return False
 
 
 def export_credits(doc: dict, first: int, last: int) -> list[dict]:
-    """One line per asset the range uses: its name and its provenance, for the publish screen and the post."""
-    seen, out = set(), []
-    for c in clips_between(doc, first, last):
-        aid = c.get("asset")
-        if not aid or aid in seen:
-            continue
-        seen.add(aid)
-        a = doc["assets"].get(aid) or {}
+    """One line per asset the range uses (a rig, then its parts): its name and its provenance, for the publish
+    screen and the post."""
+    out = []
+    for aid, a in range_assets(doc, first, last):
         prov = a.get("prov") or {}
         out.append({"name": a.get("name") or aid, "provenance": prov.get("text") or "", "credit": prov.get("credit") or ""})
     return out

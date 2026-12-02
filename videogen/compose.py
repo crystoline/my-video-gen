@@ -113,6 +113,90 @@ def preset_keyframes(name: str, clip: dict) -> list[dict]:
 
 
 # ----------------------------------------------------------------------------
+# Character rigs: parts turned about their pivots, following their parents, blended between saved poses
+# ----------------------------------------------------------------------------
+def part_pose_at(rig: dict, clip: dict, frame: int) -> dict:
+    """Every part's (rot, dx, dy) at a timeline frame from the clip's pose keys: rest with none, the first key's
+    pose before it, the last's after it, a linear blend between neighbours. A part a pose leaves out is at rest."""
+    saved = rig.get("poses") or {}
+    parts = [p["id"] for p in rig.get("parts") or []]
+
+    def of(name: str) -> dict:
+        pose = saved.get(name) or {}
+        return {pid: {k: float((pose.get(pid) or {}).get(k, editor.PART_POSE[k])) for k in editor.PART_POSE}
+                for pid in parts}
+
+    keys = clip.get("poses") or []
+    if not keys:
+        return of(editor.REST_POSE)
+    lf = frame - clip["start"]
+    if lf <= keys[0]["f"]:
+        return of(keys[0]["pose"])
+    if lf >= keys[-1]["f"]:
+        return of(keys[-1]["pose"])
+    for a, b in zip(keys, keys[1:]):
+        if a["f"] <= lf <= b["f"]:
+            t = (lf - a["f"]) / (b["f"] - a["f"])
+            pa, pb = of(a["pose"]), of(b["pose"])
+            return {pid: {k: pa[pid][k] + (pb[pid][k] - pa[pid][k]) * t for k in editor.PART_POSE} for pid in parts}
+    return of(editor.REST_POSE)
+
+
+def rig_sizes(doc: dict, rig: dict) -> dict:
+    """Each part's picture size, by asset id, as the document records it."""
+    return {p["asset"]: (doc["assets"][p["asset"]]["width"], doc["assets"][p["asset"]]["height"]) for p in rig["parts"]}
+
+
+def rig_layouts(rig: dict, clip: dict, frame: int, W: int, H: int, sizes: dict) -> list[dict]:
+    """Where each part of a character rig goes on the canvas at a frame, in drawing order (the rig's parts list).
+    The rig's box is laid out as a character (its own width and height for the aspect); inside it a part's
+    picture sits at its centre (x, y in percent of the box) at w percent of the box's width, turns about its pivot
+    (px, py in percent of the picture) by its pose, and follows its parent's turn and move; then the whole box is
+    turned, scaled and placed by the clip's pose. `sizes` maps a part's asset to its (width, height). Each layout
+    carries the part's id with cx, cy, w, h, rot and op, like `layout`."""
+    L = layout("char", pose_at(clip, frame), W, H, rig["width"], rig["height"])
+    poses = part_pose_at(rig, clip, frame)
+    ux, uy = L["w"] / 100, L["h"] / 100   # pixels per percent of the box
+    by_id = {p["id"]: p for p in rig["parts"]}
+
+    def rest(p: dict) -> tuple:   # centre, size and pivot of a part as placed, in box pixels from the box's centre
+        sw, sh = sizes[p["asset"]]
+        pw = p["w"] / 100 * L["w"]
+        ph = pw * sh / sw
+        cx, cy = (p["x"] - 50) * ux, (p["y"] - 50) * uy
+        return cx, cy, pw, ph, cx + (p["px"] - 50) / 100 * pw, cy + (p["py"] - 50) / 100 * ph
+
+    world: dict = {}
+
+    def place(pid: str) -> tuple:   # the part's pivot and angle after its pose and its parents'
+        if pid in world:
+            return world[pid]
+        p = by_id[pid]
+        _, _, _, _, qx, qy = rest(p)
+        d = poses[pid]
+        if p.get("parent"):
+            px, py, pa, pqx, pqy = place(p["parent"])
+            ox, oy = qx + d["dx"] * ux - pqx, qy + d["dy"] * uy - pqy
+            ca, sa = math.cos(math.radians(pa)), math.sin(math.radians(pa))
+            world[pid] = (px + ca * ox - sa * oy, py + sa * ox + ca * oy, pa + d["rot"], qx, qy)
+        else:
+            world[pid] = (qx + d["dx"] * ux, qy + d["dy"] * uy, d["rot"], qx, qy)
+        return world[pid]
+
+    cr, sr = math.cos(math.radians(L["rot"])), math.sin(math.radians(L["rot"]))
+    out = []
+    for p in rig["parts"]:
+        cx, cy, pw, ph, qx, qy = rest(p)
+        pivx, pivy, ang, _, _ = place(p["id"])
+        ca, sa = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+        ox, oy = cx - qx, cy - qy
+        lx, ly = pivx + ca * ox - sa * oy, pivy + sa * ox + ca * oy
+        out.append({"part": p["id"], "cx": L["cx"] + cr * lx - sr * ly, "cy": L["cy"] + sr * lx + cr * ly,
+                    "w": pw, "h": ph, "rot": L["rot"] + ang, "op": L["op"]})
+    return out
+
+
+# ----------------------------------------------------------------------------
 # What a frame shows
 # ----------------------------------------------------------------------------
 def active_clips(doc: dict, n: int, track: str) -> list[dict]:
@@ -243,6 +327,10 @@ class Sources:
         if vs is None:
             vs = self.videos[clip["id"]] = FrameSource(path, index, asset["width"], asset["height"])
         return vs.get(index)
+
+    def image(self, aid: str):
+        """A picture asset (a rig's part) from the cache."""
+        return load_image(self.project / self.doc["assets"][aid]["file"])
 
     def close(self) -> None:
         for vs in self.videos.values():
@@ -485,14 +573,21 @@ def draw_layer(canvas, img, lay: dict, W: int, H: int, tint: bool = False, shado
 
 def draw_clip(canvas, doc: dict, clip: dict, n: int, sources: Sources, W: int, H: int) -> None:
     pose = pose_at(clip, n)
+    tint, shadow = bool(clip.get("tint")), bool(clip.get("shadow"))
     if clip["track"] == "title":
         lay = layout("title", pose, W, H)
         img = title_image(clip["text"], lay["font"])
         lay.update(w=img.width, h=img.height)
     else:
+        asset = doc["assets"][clip["asset"]]
+        if asset["kind"] == "rig":   # every part, back to front, each with the clip's effects
+            parts = {p["id"]: p for p in asset["parts"]}
+            for lay in rig_layouts(asset, clip, n, W, H, rig_sizes(doc, asset)):
+                draw_layer(canvas, sources.image(parts[lay["part"]]["asset"]), lay, W, H, tint, shadow)
+            return
         img = sources.frame(clip, n)
         lay = layout(clip["track"], pose, W, H, img.width, img.height)
-    draw_layer(canvas, img, lay, W, H, bool(clip.get("tint")), bool(clip.get("shadow")))
+    draw_layer(canvas, img, lay, W, H, tint, shadow)
 
 
 def mix(a, b, effect: str, t: float, W: int):
@@ -573,10 +668,19 @@ def chunk_key(project: Path, doc: dict, size: tuple[int, int], first: int, last:
     files = {}
     for c in clips:
         if c.get("asset") and c["asset"] not in files:
-            a = doc["assets"][c["asset"]]
-            files[c["asset"]] = [a["file"], *render._file_sig(project / a["file"])]
+            files[c["asset"]] = asset_signature(project, doc, c["asset"])
     raw = json.dumps([COMPOSE_VERSION, list(size), first, last, captions, clips, files], sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
+
+
+def asset_signature(project: Path, doc: dict, aid: str):
+    """What an asset's picture is made of: its file and that file's signature, or for a rig its parts, poses and
+    box with each part's file signature."""
+    a = doc["assets"][aid]
+    if a["kind"] == "rig":
+        return {"parts": a["parts"], "poses": a.get("poses") or {}, "width": a["width"], "height": a["height"],
+                "files": {p["asset"]: asset_signature(project, doc, p["asset"]) for p in a["parts"]}}
+    return [a["file"], *render._file_sig(project / a["file"])]
 
 
 def encoder(out: Path, size: tuple[int, int]) -> subprocess.Popen:

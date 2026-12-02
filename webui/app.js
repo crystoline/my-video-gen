@@ -1686,7 +1686,29 @@ function videoTab(p) {
     chaptersPanel(p),
     p.final_url ? null : thumbnailPanel(p),
     p.final_url ? null : upload,
-    languagesPanel(p));
+    languagesPanel(p),
+    exportsPanel(p));
+}
+
+// The Editor's exports (each a snapshot that later edits never change), with their downloads
+function exportsPanel(p) {
+  if (!p.editor || !p.editor.exists) return null;
+  const box = h("section", { class: "panel stack", "aria-labelledby": "exports-heading" },
+    h("h2", { id: "exports-heading" }, "Editor exports"), h("p", { class: "muted" }, "Loading…"));
+  api("GET", `/api/projects/${encodeURIComponent(p.slug)}/editor/exports`).then(list => {
+    box.replaceChildren(h("h2", { id: "exports-heading" }, "Editor exports"),
+      list.length ? h("div", { class: "stack" }, list.map(e => h("div", { class: "row between" },
+        h("div", {},
+          h("strong", {}, e.name), ` · ${e.layout} · ${e.seconds} s · ${e.captions ? "captions burned in" : "no captions"} · `,
+          e.status === "done" ? chip("ready", "ok") : e.status === "failed" ? chip("failed", "bad") : chip(e.status, "warn"),
+          e.error ? h("div", { class: "muted small" }, e.error) : null),
+        e.status === "done" ? h("div", { class: "row" },
+          h("a", { class: "btn small", href: e.video_url, download: `${p.slug}-${e.id}.mp4` }, "Download MP4"),
+          e.srt_url ? h("a", { class: "btn small", href: e.srt_url, download: `${p.slug}-${e.id}.srt` }, "Captions") : null) : null)))
+        : h("p", { class: "muted" }, "No exports yet. Export from the Editor tab."),
+      h("p", { class: "muted small" }, "An export is a snapshot of the edit as it was; later edits do not change it."));
+  }).catch(e => box.replaceChildren(h("h2", { id: "exports-heading" }, "Editor exports"), h("p", { class: "muted" }, e.message)));
+  return box;
 }
 
 function previewPanel(p) {

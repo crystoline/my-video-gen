@@ -142,6 +142,9 @@ const api = async (method, url, body, isForm) => {
   if (method === "POST" && path === "/restore") { server.rev += 1; server.doc = { ...server.doc, rev: server.rev }; return payloadFor(server.doc); }
   if (method === "GET" && path.startsWith("/waveform/")) return Array.from({ length: 300 }, (_, i) => (i % 10) / 10);
   if (method === "POST" && path === "/media") { server.rev += 1; server.doc = { ...server.doc, rev: server.rev, assets: { ...server.doc.assets, new1: { kind: "image", file: "editor/media/new1.png", name: "new.png", width: 10, height: 10, alpha: false } } }; return { ...payloadFor(server.doc), asset: "new1" }; }
+  if (method === "POST" && url === "/api/projects/x/jobs") { server.job = { id: "job1", action: body.action, status: "running", stage: { name: "Rendering the picture", step: 1, of: 2 }, request: body }; return server.job; }
+  if (method === "GET" && url.startsWith("/api/jobs/job1")) { server.job.polls = (server.job.polls || 0) + 1; if (server.job.polls >= 2) server.job.status = server.job.fail ? "failed" : "done"; return server.job; }
+  if (method === "GET" && path === "/exports") return [{ id: "r9-9x16-1", name: "Export r9", status: "done", layout: server.job.request.layout, frames: 600, seconds: 20, captions: server.job.request.captions, video_url: "/files/x/editor/exports/r9/video.mp4", srt_url: "/files/x/editor/exports/r9/captions.srt", post_text: "Why is Mars red?\n\n#mars" }];
   throw new Error(`unexpected ${method} ${url}`);
 };
 globalThis.fetch = async (url, opts) => {
@@ -314,6 +317,37 @@ test("edits, keyframes, presets, split, delete, undo and redo, keys, and autosav
   assert.equal(ed.clip("c1").x, 40, "10 % of the canvas width to the right");
   ed.undo(); ed.undo();
   assert.equal(ed.clip("b1").start, 0);
+  // The Export dialog: the whole timeline at the canvas's layout, the job polled to its end, the result shown
+  ed.sel = "t1";
+  ed.openExport();
+  const m = ed.modal;
+  assert.equal(m.kind, "export");
+  assert.equal(m.range, "clip", "a selected clip offers its range");
+  assert.ok(root.querySelector("#ed-modal").textContent.includes(`Render revision ${ed.rev}`));
+  assert.equal(ed.exportSummary(m), "1080×1920 MP4 · 30 fps · 00:02:15 · captions burned in", "the selected title's 75 frames");
+  m.range = "all"; m.captions = false;
+  assert.equal(ed.exportSummary(m), `1080×1920 MP4 · 30 fps · ${timecode(ed.length())} · captions off`);
+  await ed.runExport();
+  assert.equal(server.job.request.range, "all");
+  assert.equal(server.job.request.captions, false);
+  assert.equal(server.job.request.layout, "9:16");
+  assert.equal(m.phase, "done");
+  assert.equal(m.result.name, "Export r9");
+  assert.ok(root.querySelector("#ed-modal").textContent.includes("Export r9 is ready"));
+  assert.ok(root.querySelector("#ed-modal").textContent.includes("Later edits do not change this file"));
+  assert.equal(ed.exporting, false);
+  server.job = null;
+  ed.modal = null; ed.update(["modal"]);
+  ed.openExport();
+  server.jobFail = true;
+  const failing = ed.modal;
+  const origApi = ctx.api;
+  ctx.api = async (method, url, body, isForm) => { const r = await origApi(method, url, body, isForm); if (method === "POST" && url.endsWith("/jobs")) r.fail = true; return r; };
+  await ed.runExport();
+  ctx.api = origApi;
+  assert.equal(failing.phase, "form");
+  assert.ok(failing.error && failing.error.includes("failed"));
+  ed.modal = null; ed.update(["modal"]);
   await ed.unmount();
   assert.equal(server.doc.rev, ed.rev, "leaving flushed the last save");
 });

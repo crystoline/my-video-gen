@@ -356,10 +356,13 @@ def editor_state(project: Path) -> dict:
     except (OSError, ValueError):
         doc = None
     if not doc:
-        return {"exists": False, "rev": 0, "canvas": None, "clips": 0, "frames": 0, "seconds": 0, "step": "edit"}
+        return {"exists": False, "rev": 0, "canvas": None, "clips": 0, "frames": 0, "seconds": 0, "exports": 0, "step": "edit"}
     frames = timeline_length(doc)
+    done = [e for e in list_exports(project) if e.get("status") == "done"]
+    step = "published" if any((e.get("publish") or {}).get("status") == "uploaded" for e in done) else \
+        "exported" if done else "edit"
     return {"exists": True, "rev": doc["rev"], "canvas": doc["canvas"], "clips": len(doc["clips"]), "frames": frames,
-            "seconds": round(frames / config.FPS, 2), "saved": doc.get("saved", ""), "step": "edit"}
+            "seconds": round(frames / config.FPS, 2), "saved": doc.get("saved", ""), "exports": len(done), "step": step}
 
 
 def new_animation(project: Path, title: str, canvas: str, channel: str) -> dict:
@@ -842,3 +845,116 @@ def import_scenes(project: Path, canvas: str = "16:9") -> dict:
     saved = save_document(project, doc, None, keep="import")
     common.log(f"Imported {n} scenes into the editor: {len(clips)} clips on a {canvas} canvas (revision {saved['rev']})")
     return saved
+
+
+# ----------------------------------------------------------------------------
+# Exports: each one a folder under editor/exports/ with the document as it was rendered (snapshot.json), the
+# settings and status (export.json), video.mp4, captions.srt and thumbnail.jpg. Later edits never change it.
+# ----------------------------------------------------------------------------
+EXPORTS_DIR = "exports"
+
+
+def exports_dir(project: Path) -> Path:
+    return project / EDITOR_DIR / EXPORTS_DIR
+
+
+def export_dir(project: Path, export_id: str) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,80}", export_id or ""):
+        raise ValueError("Unknown export")
+    return exports_dir(project) / export_id
+
+
+def new_export(project: Path, doc: dict, layout: str, first: int, last: int, captions: bool) -> dict:
+    """Start an export record: its folder, the snapshot and export.json with status "rendering"."""
+    if layout not in CANVASES:
+        raise ValueError(f"Unknown layout {layout!r}")
+    if last <= first:
+        raise ValueError("There is nothing to export: the range is empty")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    export_id = f"r{doc.get('rev', 0)}-{layout.replace(':', 'x')}-{stamp}"
+    folder = export_dir(project, export_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    common.save_json(folder / "snapshot.json", doc)
+    record = {"id": export_id, "name": f"Export r{doc.get('rev', 0)}", "rev": doc.get("rev", 0), "layout": layout,
+              "first": first, "last": last, "frames": last - first, "seconds": round((last - first) / config.FPS, 2),
+              "captions": captions, "status": "rendering", "started": datetime.now().isoformat(timespec="seconds"),
+              "finished": None, "error": None, "uses_ai": uses_ai_media(doc, first, last)}
+    save_export(project, record)
+    return record
+
+
+def save_export(project: Path, record: dict) -> None:
+    common.save_json(export_dir(project, record["id"]) / "export.json", record)
+
+
+def load_export(project: Path, export_id: str) -> dict | None:
+    path = export_dir(project, export_id) / "export.json"
+    return common.load_json(path) if path.exists() else None
+
+
+def list_exports(project: Path) -> list[dict]:
+    """Every export record, newest first, each with its publish record (publish.json) when there is one."""
+    out = []
+    d = exports_dir(project)
+    for folder in sorted(d.iterdir(), reverse=True) if d.exists() else []:
+        try:
+            record = common.load_json(folder / "export.json")
+        except (OSError, ValueError):
+            continue
+        publish = folder / "publish.json"
+        record["publish"] = common.load_json(publish) if publish.exists() else None
+        out.append(record)
+    return sorted(out, key=lambda r: r.get("started") or "", reverse=True)
+
+
+def clips_between(doc: dict, first: int, last: int) -> list[dict]:
+    return [c for c in doc["clips"] if c["start"] < last and c["start"] + c["len"] > first]
+
+
+def uses_ai_media(doc: dict, first: int, last: int) -> bool:
+    """Whether any clip of the range comes from an AI-generated asset (YouTube's disclosure is then locked on)."""
+    for c in clips_between(doc, first, last):
+        a = doc["assets"].get(c.get("asset") or "")
+        prov = (a or {}).get("prov") or {}
+        if a and (prov.get("ai") or prov.get("chosen") == "ai" or "AI-generated" in (prov.get("text") or "")):
+            return True
+    return False
+
+
+def export_credits(doc: dict, first: int, last: int) -> list[dict]:
+    """One line per asset the range uses: its name and its provenance, for the publish screen and the post."""
+    seen, out = set(), []
+    for c in clips_between(doc, first, last):
+        aid = c.get("asset")
+        if not aid or aid in seen:
+            continue
+        seen.add(aid)
+        a = doc["assets"].get(aid) or {}
+        prov = a.get("prov") or {}
+        out.append({"name": a.get("name") or aid, "provenance": prov.get("text") or "", "credit": prov.get("credit") or ""})
+    return out
+
+
+def post_text(project: Path, doc: dict, first: int, last: int) -> str:
+    """The text to paste with a Reel or a TikTok: the title, the description's first paragraph (from the script
+    when there is one), the credits, the AI disclosure and the tags as hashtags."""
+    path = project / "script.json"
+    script = common.load_json(path) if path.exists() else {}
+    meta = common.load_meta(project)
+    title = (script.get("title") or meta.get("topic") or project.name).strip()
+    lines = [title]
+    first_paragraph = (script.get("description") or "").strip().split("\n\n")[0].strip()
+    if first_paragraph:
+        lines += ["", first_paragraph]
+    credits = [c for c in export_credits(doc, first, last) if c["credit"] or c["provenance"]]
+    if credits:
+        lines += ["", "Credits:"] + [f"- {c['credit'] or c['provenance']}" for c in credits]
+    if uses_ai_media(doc, first, last):
+        lines += ["", "Contains AI-generated media."]
+    if any(c["track"] == "nar" for c in clips_between(doc, first, last)):
+        lines += ["", "Narration uses an AI-generated voice."]
+    tags = [re.sub(r"[^A-Za-z0-9]", "", t) for t in script.get("tags") or []]
+    tags = [t for t in tags if t][:10]
+    if tags:
+        lines += ["", " ".join(f"#{t}" for t in tags)]
+    return "\n".join(lines)

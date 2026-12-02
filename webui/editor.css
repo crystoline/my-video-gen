@@ -119,3 +119,8 @@
 .ed-dialog { width: min(600px, 100%); max-height: 90vh; overflow: auto; display: flex; flex-direction: column; gap: .8rem; padding: 1.2rem; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; }
 .ed-revisions { display: flex; flex-direction: column; gap: .3rem; }
 .ed-revision { display: flex; justify-content: space-between; align-items: center; gap: .6rem; padding: .4rem 0; border-top: 1px solid var(--line); }
+.ed-bar-track { height: 8px; background: var(--code); border-radius: 999px; overflow: hidden; }
+.ed-bar-fill { height: 100%; background: var(--accent); border-radius: 999px; transition: width .12s linear; }
+.ed-export-video { width: 100%; max-height: 50vh; background: #000; border-radius: 8px; }
+.ed-export-actions { display: flex; flex-direction: column; gap: .5rem; }
+.ed-export-actions .btn, .ed-export-actions button { text-align: center; }

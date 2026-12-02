@@ -154,6 +154,7 @@ class Editor {
 
   async save(keep = "autosave", leaving = false) {
     if (!this.doc || this.saving || this.conflict) return false;
+    if (this.exporting) { clearTimeout(this.saveTimer); this.saveTimer = setTimeout(() => this.save(keep), AUTOSAVE_MS); return false; }
     clearTimeout(this.saveTimer);
     this.saving = true; this.saveError = null;
     this.update(["bar"]);
@@ -280,7 +281,8 @@ class Editor {
         h("button", { class: "small", onclick: () => this.resolveConflict(true) }, "Overwrite"));
     } else if (this.saveError) {
       state = h("span", { class: "ed-state bad" }, `Not saved: ${this.saveError} `, h("button", { class: "small", onclick: () => this.save("autosave") }, "Try again"));
-    } else if (this.saving) state = h("span", { class: "ed-state muted" }, "Saving…");
+    } else if (this.exporting) state = h("span", { class: "ed-state muted" }, "Exporting…");
+    else if (this.saving) state = h("span", { class: "ed-state muted" }, "Saving…");
     else if (this.dirty) state = h("span", { class: "ed-state muted" }, "Unsaved changes");
     else state = h("span", { class: "ed-state muted" }, `Autosaved · revision ${this.rev}`);
     return [
@@ -293,7 +295,7 @@ class Editor {
       h("button", { class: "small", disabled: !this.future.length, onclick: () => this.redo(), title: "Ctrl+Shift+Z" }, "Redo"),
       h("button", { class: "small", onclick: () => this.openRevisions() }, "Revisions…"),
       h("button", { class: "small", onclick: () => { this.showStart = true; this.render(); } }, "Start over…"),
-      h("button", { class: "small primary", disabled: true, title: "Exporting arrives with the next update (TASK-036)" }, "Export"),
+      h("button", { class: "small primary", disabled: this.exporting || !this.doc.clips.length, onclick: () => this.openExport() }, "Export"),
     ];
   }
 
@@ -309,6 +311,7 @@ class Editor {
     const h = this.h, m = this.modal;
     if (!m) return [];
     const close = () => { this.modal = null; this.update(["modal"]); };
+    if (m.kind === "export") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.exportDialog(m, close));
     let body;
     if (m.kind === "revisions") {
       const list = m.list;
@@ -333,6 +336,101 @@ class Editor {
       this.render();
       this.ctx.toast(`Revision ${rev} restored`);
     } catch (e) { this.ctx.toast(e.message, true); }
+  }
+
+  // ---------------------------------------------------------------- the Export dialog: a snapshot of this revision
+  // rendered by the export job (webui.py), its progress, then the finished file to play, download or publish
+  openExport() {
+    if (!this.doc || !this.doc.clips.length) { this.ctx.toast("Add something to the timeline first"); return; }
+    const sel = this.sel ? this.clip(this.sel) : null;
+    this.modal = { kind: "export", phase: "form", layout: this.doc.canvas, range: sel ? "clip" : "all", captions: true, pct: 0, job: null, result: null, error: null };
+    this.update(["modal"]);
+  }
+
+  exportSummary(m) {
+    const [W, H] = CANVASES[m.layout];
+    const sel = this.sel ? this.clip(this.sel) : null;
+    const frames = m.range === "clip" && sel ? sel.len : this.length();
+    return `${W}×${H} MP4 · ${FPS} fps · ${timecode(frames)} · captions ${m.captions ? "burned in" : "off"}`;
+  }
+
+  exportDialog(m, close) {
+    const h = this.h, sel = this.sel ? this.clip(this.sel) : null;
+    const seg = (key, options) => h("div", { class: "seg" }, options.map(([v, label, disabled]) =>
+      h("button", { type: "button", class: m[key] === v ? "active" : "", disabled: !!disabled, "aria-pressed": String(m[key] === v),
+        onclick: () => { m[key] = v; this.update(["modal"]); } }, label)));
+    const heading = m.phase === "done" && m.result ? `${m.result.name} is ready` : "Export";
+    let body;
+    if (m.phase === "form") {
+      body = [
+        h("div", {}, h("div", { class: "muted small" }, "Layout"), seg("layout", [["9:16", "9:16 vertical"], ["16:9", "16:9 landscape"]])),
+        h("div", {}, h("div", { class: "muted small" }, "Range"), seg("range", [["all", "Whole timeline"], ["clip", "Selected clip range", !sel]])),
+        h("label", { class: "row" }, h("input", { type: "checkbox", checked: m.captions, onchange: e => { m.captions = e.target.checked; this.update(["modal"]); } }), "Burn in captions"),
+        h("div", { class: "muted" }, this.exportSummary(m)),
+        m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
+        h("button", { class: "primary", onclick: () => this.runExport() }, `Render revision ${this.rev}`),
+      ];
+    } else if (m.phase === "busy") {
+      body = [
+        h("div", { class: "ed-bar-track" }, h("div", { class: "ed-bar-fill", style: `width:${m.pct}%` })),
+        h("div", { class: "muted ed-mono" }, `Rendering a snapshot of revision ${m.rev} · ${m.pct}%`),
+        h("p", { class: "muted small" }, "The editor waits while the export runs; your edit is saved."),
+      ];
+    } else {
+      const r = m.result;
+      body = [
+        h("div", { class: "muted" }, `${this.exportSummary(m)}. Later edits do not change this file.`),
+        r.video_url ? h("video", { class: "ed-export-video", controls: true, src: r.video_url, preload: "metadata" }) : null,
+        h("div", { class: "ed-export-actions" },
+          h("button", { class: "primary", disabled: true, title: "Publishing arrives with a later update (TASK-040)" }, "Publish to YouTube"),
+          h("a", { class: "btn", href: r.video_url, download: `${this.slug}-${r.id}.mp4` }, "Download MP4"),
+          r.srt_url ? h("a", { class: "btn", href: r.srt_url, download: `${this.slug}-${r.id}.srt` }, "Download captions") : null,
+          h("button", { disabled: true, title: "The library arrives with a later update (TASK-039)" }, "Save as reusable clip"),
+          r.post_text ? h("button", { onclick: async () => {
+            try { await navigator.clipboard.writeText(r.post_text); this.ctx.toast("Post text copied for Reels or TikTok"); }
+            catch (e) { this.ctx.toast("Could not copy; the text is shown below", true); m.showPost = true; this.update(["modal"]); }
+          } }, "Copy post text") : null),
+        m.showPost && r.post_text ? h("pre", {}, r.post_text) : null,
+      ];
+    }
+    return h("div", { class: "ed-dialog", role: "dialog", "aria-label": "Export" },
+      h("div", { class: "row between" }, h("h2", {}, heading), h("button", { class: "small", onclick: close }, "Close")),
+      ...body);
+  }
+
+  async runExport() {
+    const m = this.modal;
+    if (!m || m.kind !== "export") return;
+    const sel = this.sel ? this.clip(this.sel) : null;
+    if (this.dirty && !(await this.save("leave"))) { m.error = "The edit could not be saved, so nothing was exported."; this.update(["modal"]); return; }
+    m.phase = "busy"; m.pct = 0; m.rev = this.rev; m.error = null;
+    this.exporting = true;
+    this.update(["modal", "bar"]);
+    try {
+      const job = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`,
+        { action: "editor_export", layout: m.layout, range: m.range === "clip" && sel ? `clip:${sel.id}` : "all", captions: m.captions });
+      m.job = job;
+      for (;;) {
+        await new Promise(r => setTimeout(r, 1000));
+        if (this.modal !== m) break;   // closed meanwhile: the job goes on; the Video tab lists it
+        const j = await this.ctx.api("GET", `/api/jobs/${job.id}?since=0`);
+        if (j.stage && j.stage.of) m.pct = Math.min(99, Math.round(100 * j.stage.step / j.stage.of));
+        if (j.status === "done") {
+          const list = await this.ctx.api("GET", `/api/projects/${encodeURIComponent(this.slug)}/editor/exports`);
+          m.result = list.find(e => e.status === "done") || null;
+          m.pct = 100; m.phase = m.result ? "done" : "form";
+          if (!m.result) m.error = "The export finished but its record was not found.";
+          break;
+        }
+        if (j.status === "failed") { m.phase = "form"; m.error = `The export failed: ${j.error || "see the Log tab"}`; break; }
+        this.update(["modal"]);
+      }
+    } catch (e) {
+      m.phase = "form"; m.error = e.message;
+    } finally {
+      this.exporting = false;
+      this.update(["modal", "bar"]);
+    }
   }
 
   // ---------------------------------------------------------------- the media bin

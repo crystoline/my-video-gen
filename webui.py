@@ -174,8 +174,9 @@ STAGES = {
     "render": ("Render", "video"), "thumbnail": ("Thumbnail", "video"), "preview": ("Sound preview", "video"),
     "chapters": ("Chapters", "video"), "translate": ("Translations", "video"), "dub": ("Dubbed version", "video"),
     "upload": ("Upload", "video"), "short": ("Short", "short"), "upload_short": ("Short upload", "short"),
-    "build": ("Build", "video"),
+    "build": ("Build", "video"), "editor_export": ("Export", "editor"),
 }
+EDITOR_ACTIONS = {"editor_export"}   # jobs of the Editor: they need its document, not a script
 SCENE_VISUAL_ACTIONS = {"find_visual", "pick_visual", "generate_visual", "use_chart", "write_prompt", "animate_visual"}
 # A job that succeeds also settles earlier failures of these actions (a render fetches missing visuals and needs
 # the voiceover done, so it also completes a build; a build does all three)
@@ -1280,7 +1281,7 @@ NEEDS = {
     "create": ("claude",), "factcheck": ("claude",), "rewrite": ("claude",), "extras": ("claude",),
     "direction": ("claude",), "prepare": ("claude",),
     "chapters": ("claude",), "translate": ("claude",), "dub": ("claude",), "write_prompt": ("claude",),
-    "upload": ("youtube",), "upload_short": ("youtube",),
+    "upload": ("youtube",), "upload_short": ("youtube",), "editor_export": ("ffmpeg",),
 }
 
 
@@ -1505,7 +1506,7 @@ def estimate_summary(items: list[dict]) -> dict:
 
 # Request fields kept with a job, so "Try again" can repeat the request exactly
 RETRY_FIELDS = ("action", "scene", "minutes", "language", "kind", "prompt", "count", "candidate", "query", "shot",
-                "seconds", "privacy", "publish_at", "synthetic", "source")
+                "seconds", "privacy", "publish_at", "synthetic", "source", "layout", "range", "captions")
 
 
 def publish_time(value) -> str | None:
@@ -1525,6 +1526,8 @@ def api_start_job(slug):
     p = project_dir(slug)
     data = body()
     action = data.get("action")
+    if action in EDITOR_ACTIONS:
+        return jsonify(start_editor_job(p, slug, action, data).to_dict())
     script = need_script(p)
     n = len(script["scenes"])
 
@@ -1640,8 +1643,10 @@ def api_estimate(slug):
     """What starting this action would spend (asked by the browser before it starts the job)."""
     p = project_dir(slug)
     data = body()
-    script = need_script(p)
     action = str(data.get("action") or "")
+    if action in EDITOR_ACTIONS:   # exporting spends nothing
+        return jsonify(estimate_summary([]))
+    script = need_script(p)
     if action in ("revoice", "find_visual", "generate_visual", "animate_visual"):
         i = data.get("scene")
         if not isinstance(i, int) or not 0 <= i < len(script["scenes"]):
@@ -2022,6 +2027,87 @@ def api_editor_media(slug):
     finally:
         tmp.unlink(missing_ok=True)
     return jsonify(dict(editor_payload(slug, p, doc), asset=aid))
+
+
+def export_range(doc: dict, data: dict) -> tuple[int, int]:
+    """The frames an export covers: the whole timeline ("all") or one clip's range ("clip:<id>")."""
+    rng = data.get("range") or "all"
+    if rng == "all":
+        return 0, pl.timeline_length(doc)
+    if isinstance(rng, str) and rng.startswith("clip:"):
+        clip = next((c for c in doc["clips"] if c["id"] == rng[5:]), None)
+        if not clip:
+            raise ValueError("That clip is no longer on the timeline")
+        return clip["start"], clip["start"] + clip["len"]
+    raise ValueError("Unknown range: use all or clip:<id>")
+
+
+def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
+    """Queue an Editor job (an export; generation and publishing come later) after the same checks as the others."""
+    doc = pl.load_document(p)
+    if not doc:
+        abort(409, "This video has no edit yet. Open the Editor tab first.")
+    retry = {k: data[k] for k in RETRY_FIELDS if k in data and data[k] is not None}
+    problems = setup_problems(p, action)
+    if problems:
+        abort(409, " ".join(problems))
+    layout = str(data.get("layout") or doc["canvas"])
+    if layout not in pl.CANVASES:
+        raise ValueError("Choose the 9:16 or the 16:9 layout")
+    first, last = export_range(doc, data)
+    if last <= first:
+        raise ValueError("There is nothing to export: the timeline is empty")
+    captions = bool(data.get("captions", True))
+    return enqueue(slug, action, f"Export revision {doc['rev']} ({layout})", job_editor_export, retry=retry,
+                   slug=slug, layout=layout, first=first, last=last, captions=captions)
+
+
+def job_editor_export(slug: str, layout: str, first: int, last: int, captions: bool) -> None:
+    """Render an export of the document as it is now: the picture in chunks, the sound, the captions file and a
+    thumbnail, in its own folder. The document is kept as a revision; the export never changes afterwards."""
+    p = pl.PROJECTS_DIR / slug
+    doc = pl.load_document(p)
+    if not doc:
+        raise RuntimeError("This video has no edit yet")
+    pl.keep_revision(p, doc, "export")
+    record = pl.new_export(p, doc, layout, first, last, captions)
+    folder = pl.export_dir(p, record["id"])
+    pl.log(f"Export {record['id']}: frames {first} to {last} at {layout}" + (", captions burned in" if captions else ""))
+    try:
+        video = pl.export_video(p, doc, layout, first, last, captions, folder,
+                                progress=lambda done, total: set_stage("Rendering the picture", done, total))
+        pl.write_export_srt(doc, first, last, folder / "captions.srt")
+        record.update(status="done", finished=datetime.now().isoformat(timespec="seconds"),
+                      duration=round(pl.media_duration(video), 2))
+        pl.save_export(p, record)
+        pl.log(f"Export ready: {video}")
+    except BaseException as e:
+        record.update(status="failed", finished=datetime.now().isoformat(timespec="seconds"),
+                      error=(str(e) or type(e).__name__)[:300])
+        pl.save_export(p, record)
+        raise
+
+
+def export_payload(slug: str, p: Path, record: dict) -> dict:
+    """An export record with the browser's URLs, its credits and the post text for Reels and TikTok."""
+    folder = pl.export_dir(p, record["id"])
+    out = dict(record, video_url=file_url(slug, folder / "video.mp4"), srt_url=file_url(slug, folder / "captions.srt"),
+               thumbnail_url=file_url(slug, folder / "thumbnail.jpg"))
+    snapshot = folder / "snapshot.json"
+    if snapshot.exists() and record.get("status") == "done":
+        try:
+            doc = pl.load_json(snapshot)
+            out["credits"] = pl.export_credits(doc, record["first"], record["last"])
+            out["post_text"] = pl.post_text(p, doc, record["first"], record["last"])
+        except (OSError, ValueError, KeyError):
+            pass
+    return out
+
+
+@app.get("/api/projects/<slug>/editor/exports")
+def api_editor_exports(slug):
+    p = project_dir(slug)
+    return jsonify([export_payload(slug, p, r) for r in pl.list_exports(p)])
 
 
 @app.get("/api/projects/<slug>/editor/waveform/<aid>")

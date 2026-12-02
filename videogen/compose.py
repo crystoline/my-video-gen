@@ -720,6 +720,30 @@ def mix_audio(project: Path, doc: dict, picture: Path, out: Path, first: int, la
     return out
 
 
+def caption_cues(doc: dict, first: int, last: int) -> list[tuple[float, float, str]]:
+    """The captions shown between frames first and last-1 as (start, end, text) in seconds from the export's
+    start: a linked caption ends with its narration clip, as the picture shows it."""
+    by_id = {c["id"]: c for c in doc["clips"]}
+    out = []
+    for c in sorted((c for c in doc["clips"] if c["track"] == "cap"), key=lambda c: c["start"]):
+        end = c["start"] + c["len"]
+        link = by_id.get(c.get("link") or "")
+        if link:
+            end = min(end, link["start"] + link["len"])
+        s, e = max(c["start"], first), min(end, last)
+        if e > s:
+            out.append(((s - first) / config.FPS, (e - first) / config.FPS, c["text"]))
+    return out
+
+
+def write_export_srt(doc: dict, first: int, last: int, path: Path) -> Path:
+    """captions.srt for an export of frames first..last-1."""
+    entries = [f"{n}\n{render.srt_time(s)} --> {render.srt_time(e)}\n{text}\n"
+               for n, (s, e, text) in enumerate(caption_cues(doc, first, last), start=1)]
+    Path(path).write_text("\n".join(entries), encoding="utf-8")
+    return Path(path)
+
+
 def thumbnail_frame(video: Path, out: Path, seconds: float) -> Path:
     """One frame of a finished export as a JPEG (the publish screen's picture)."""
     common.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{max(seconds, 0):.3f}", "-i", video, "-frames:v", "1", "-q:v", "3", out])

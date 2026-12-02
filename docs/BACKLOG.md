@@ -38,8 +38,8 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-032 | The Editor interface | Editor: edit on a timeline | P0 | 8 | DONE |
 | TASK-033 | The browser preview | Editor: export matches preview | P0 | 5 | DONE |
 | TASK-034 | Transform, keyframes, presets and effects | Editor: animate layers | P0 | 3 | DONE |
-| TASK-035 | Captions | Editor: captions follow their narration | P0 | 3 | TODO |
-| TASK-036 | The export job and dialog | Editor: export a 1080p MP4 in either layout | P0 | 3 | TODO |
+| TASK-035 | Captions | Editor: captions follow their narration | P0 | 3 | DONE |
+| TASK-036 | The export job and dialog | Editor: export a 1080p MP4 in either layout | P0 | 3 | DONE |
 | TASK-037 | The shared library | Editor: a shared asset library | P1 | 5 | TODO |
 | TASK-038 | Styles and generation from the editor | Editor: generate in a style | P1 | 5 | TODO |
 | TASK-039 | Save a render as a reusable clip | Editor: a shared asset library | P1 | 2 | TODO |
@@ -438,3 +438,19 @@ Verification: the preset maths by `webui/tests/pose.test.mjs` against the shared
 - [x] Playback: every audible clip is scheduled through Web Audio from the playhead at its volume with its fades (muted tracks left out), and the audio clock drives the frame; the picture repaints each frame and the transport, playhead and overlays follow. Without Web Audio the frames still advance. An edit, a scrub or a frame step stops playback; leaving the tab closes the audio context.
 
 Verification: VERIFIED in Node by `webui/tests/editor.test.mjs`: what is painted at frame 0, at frame 40 (the title and the linked caption as text, the overlays) and inside a transition (the offscreen mix), the hidden video element, playback advancing the frame on the fallback clock. NOT VERIFIED in a browser: the painted picture next to an export of the same timeline (the agreement check the plan asks the creator for), Web Audio timing, video seeking and play-along, the drop-shadow and tint filters; Safari has no canvas `filter`, so there the tint and shadow are not previewed.
+
+## TASK-035: Captions
+
+Most of it arrived with earlier tasks: a caption linked to its narration clip follows it when it moves, is hidden past the narration's trimmed end (the compositor's `caption_at`, the preview's `captionAt`), loses its link after a split past the cut and goes with a deleted narration clip (TASK-032); SRT files become captions (TASK-028); the burned-in caption box (TASK-029).
+
+- [x] `compose.caption_cues` (the captions of a range as cues from its start, a linked one ending with its narration) and `compose.write_export_srt`; every export writes `captions.srt` beside its video, burned in or not.
+
+Verification: VERIFIED by `tests/test_editor_export.py` (cues over the whole timeline and over a range, the SRT of an export with its times, a clip's range cutting a cue).
+
+## TASK-036: The export job and dialog
+
+- [x] `editor.new_export`, `save_export`, `load_export`, `list_exports`: each export a folder under `editor/exports/<id>/` ("r12-9x16-<time>") with `snapshot.json`, `export.json` (layout, range, captions, status, times, whether AI media is used, an error), `video.mp4`, `captions.srt` and `thumbnail.jpg`; `export_credits` and `post_text` (the title, the description's first paragraph, credits, the AI disclosures, hashtags) for the publish screen and for Reels and TikTok; the editor's state counts finished exports and reports `exported` or `published`, which the Videos page shows.
+- [x] `webui.py`: `job_editor_export` (the document kept as a revision "export", the picture in chunks with the stage as progress, the sound, the SRT, a thumbnail; a failure recorded on the export and shown like any job's), `start_editor_job` for the layout, the range (`all` or `clip:<id>`) and captions, refused without an edit or on an empty timeline; exporting spends nothing (the estimate is empty); `GET …/editor/exports` with URLs, credits and the post text; `STAGES`, `NEEDS` (FFmpeg) and the retry fields.
+- [x] The Export dialog in `webui/editor.js`: Layout, Range (the selected clip's when there is one), Burn in captions, the summary, **Render revision N** (the edit saved first), the progress bar from the job's stage, then **Export rN is ready** with the file playing, **Download MP4**, **Download captions**, **Copy post text**; **Publish to YouTube** and **Save as reusable clip** held for TASK-040 and TASK-039. Saves wait while an export runs; the bar says "Exporting…". The Video tab lists the exports with their downloads.
+
+Verification: VERIFIED by `tests/test_editor_export.py` (an animation project exported twice: the folder and its files, the SRT, the frame count, the thumbnail size, credits and post text, the download URL, the kept revision, the project's step, a clip's range in the other layout; refusals for a missing clip, a bad layout, an empty timeline and a project without an edit) and the Node smoke test (the dialog's states, the request sent, a job polled to done and to failed). NOT VERIFIED in a browser: the dialog, the video playing in it, the clipboard.

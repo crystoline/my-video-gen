@@ -127,7 +127,7 @@ def test_a_project_can_be_only_an_edit(client):
     card = next(c for c in client.get("/api/projects").get_json() if c["slug"] == slug)
     assert card["kind"] == "animation" and card["step"] == "edit" and card["title"] == "Rover short"
     assert card["editor"] == {"exists": True, "rev": 1, "canvas": "9:16", "clips": 0, "frames": 0, "seconds": 0,
-                              "saved": card["editor"]["saved"], "step": "edit"}
+                              "saved": card["editor"]["saved"], "exports": 0, "step": "edit"}
     detail = client.get(f"/api/projects/{slug}").get_json()
     assert detail["script"] is None and detail["scenes"] == 0 and detail["editor"]["canvas"] == "9:16"
     # The document round trip: read, change, save with the revision it was based on

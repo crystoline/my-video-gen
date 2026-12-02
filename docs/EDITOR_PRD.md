@@ -241,7 +241,7 @@ Measure the first few real projects before setting targets, as the main PRD does
 | Compositing in Python is too slow for long timelines | Explainers of several minutes export slowly | The first release targets 30–60 s shorts; chunk cache and parallel chunks; a direct FFmpeg path for plain full-frame chunks; a measured spike before the interface is built |
 | Browser video decoding limits | Several clips at once stutter | Proxies, a single decoded frame per video per paint |
 | `webui.py` and `app.js` grow further | Slower iteration | The Editor lives in its own files; shared pieces move to modules only when both sides need them |
-| YouTube policy and API changes | Uploads fail or stay private | The existing preflight and private default; check the API revision history (the proposal says the private-only restriction for unverified projects was lifted on 2026-11-02) and revise the README and PRD notes when TASK-040 starts |
+| YouTube policy and API changes | Uploads fail or stay private | The existing preflight and private default. Checked on 2026-12-02 with TASK-040: the API revision history's entry of 2026-11-02 lifts the private-only restriction on uploads from unverified API projects (reversing the rule of 2020-07-28) and makes public the default when no privacy is set, so every upload sets one; the README's "API audit" note says so |
 | Instagram or TikTok eligibility | A promised integration cannot ship | Download and post text at launch; direct posting only after a real eligible account is verified |
 
 **Open questions and decisions needed**

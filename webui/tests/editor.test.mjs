@@ -132,6 +132,7 @@ const library = { dir: "library", items: [{ id: "lib-1", kind: "character", name
   thumb_url: "/library/thumbs/lib-1.png?v=1", file_url: "/library/lib-1.png?v=1", prov: { text: "Your drawing · original" } }] };
 const api = async (method, url, body, isForm) => {
   if (method === "GET" && url === "/api/library") return library;
+  if (method === "GET" && url === "/api/youtube/channel") return { status: "ok", id: "UC1", title: "Red Planet Shorts", url: "https://www.youtube.com/channel/UC1" };
   if (method === "POST" && url === "/api/library" && body.export) {   // save a render: the item, the library and the export record, now marked
     const item = { id: "lib-3", kind: "render", name: "Why is Mars red? · Export r9", project: body.project, project_title: "Why is Mars red?", frames: 600, seconds: 20, layout: "9:16", audio: true, alpha: false, note: "",
       thumb_url: "/library/thumbs/lib-3.png?v=1", file_url: "/library/lib-3.mp4?v=1", prov: { text: "Rendered from Why is Mars red? · r9", chosen: "render" } };
@@ -158,6 +159,16 @@ const api = async (method, url, body, isForm) => {
   if (method === "GET" && path === "/revisions") return [{ rev: server.rev, reason: "import", at: 0, saved: "2026-12-02T12:00:00", clips: 8, frames: 600, canvas: "9:16" }];
   if (method === "POST" && path === "/restore") { server.rev += 1; server.doc = { ...server.doc, rev: server.rev }; return payloadFor(server.doc); }
   if (method === "GET" && path.startsWith("/waveform/")) return Array.from({ length: 300 }, (_, i) => (i % 10) / 10);
+  const oneExport = () => ({ id: "r9-9x16-1", name: "Export r9", rev: 9, status: "done", layout: "9:16", frames: 600, seconds: 20, captions: false, uses_ai: false,
+    video_url: "/files/x/editor/exports/r9/video.mp4", thumbnail_url: "/files/x/editor/exports/r9/thumbnail.jpg", in_library: !!server.renderSaved,
+    credits: [{ name: "Rover drawing.png", provenance: "Your drawing · original", credit: "" }], publish: server.publish || null,
+    defaults: { title: "Why is Mars red?", description: "First paragraph.\n\nCredits:\n- Your drawing · original", tags: ["mars", "Shorts"], format: "YouTube Short", synthetic_locked: false } });
+  if (method === "GET" && path === "/exports/r9-9x16-1") return oneExport();   // the Publish screen's export
+  if (method === "POST" && path === "/exports/r9-9x16-1/resolve") {   // an unsettled upload settled against YouTube Studio
+    server.publish = body.url ? { status: "uploaded", video_id: "ZZ", url: body.url, privacy: "private", channel: "Red Planet Shorts", resolved: true }
+      : { status: "failed", error: "The answer never came (marked as not on YouTube)" };
+    return oneExport();
+  }
   if (method === "POST" && path === "/library") {   // a library item copied into the video as an asset (a character, or a render with its sound)
     server.rev += 1;
     const render = body.item === "lib-3";
@@ -175,6 +186,12 @@ const api = async (method, url, body, isForm) => {
   if (method === "POST" && url === "/api/projects/x/jobs") {
     server.jobN = (server.jobN || 0) + 1;
     server.job = { id: `job${server.jobN}`, action: body.action, status: "running", stage: { name: "Rendering the picture", step: 1, of: 2 }, request: body };
+    if (body.action === "editor_publish") {   // the record beside the export: uploaded, or unknown when the answer never comes
+      const unknown = server.publishOutcome === "unknown";
+      server.job.fail = unknown;
+      server.publish = unknown ? { status: "unknown", error: "YouTube's answer did not come back (ConnectionError: reset)", format: "YouTube Short" }
+        : { status: "uploaded", privacy: body.privacy, publish_at: body.publish_at || null, video_id: "V1", url: "https://youtube.com/shorts/V1", channel: body.channel, format: "YouTube Short" };
+    }
     if (body.action === "editor_generate") {   // the takes join the document as assets named by the job
       server.rev += 1;
       const assets = { ...server.doc.assets };
@@ -389,6 +406,54 @@ test("edits, keyframes, presets, split, delete, undo and redo, keys, and autosav
   assert.ok(root.querySelector("#ed-modal").textContent.includes("Saved to library"));
   assert.ok(!root.querySelector("#ed-modal").textContent.includes("Save as reusable clip"));
   assert.ok(ed.library.some(it => it.id === "lib-3" && it.kind === "render"), "the library in the reply is adopted");
+  // Publish to YouTube: the screen with the export's facts and credits, the channel and the defaults; Public waits
+  // for the confirmation; the job runs and the done state names the channel; an unsettled upload is reconciled
+  await ed.openPublish(m.result);
+  assert.equal(ed.screen, "publish");
+  let text = root.textContent;
+  for (const s of ["Why is Mars red? · Publish", "Publish to YouTube", "Export r9 · 1080×1920 MP4", "YouTube Short", "Red Planet Shorts", "Connected",
+    "Credits and provenance for media in this export", "Rover drawing.png", "export r9"]) assert.ok(text.includes(s), `the Publish screen says ${s}`);
+  assert.equal(ed.pub.title, "Why is Mars red?");
+  assert.ok(ed.pub.description.includes("Credits:"));
+  const primary = () => root.querySelectorAll(".primary").find(b => b.textContent.startsWith("Upload as") || b.textContent.startsWith("Schedule"));
+  const off = () => primary().hasAttribute("disabled");
+  assert.equal(primary().textContent, "Upload as private");
+  assert.ok(!off(), "private needs no confirmation");
+  ed.pub.vis = "public"; ed.render();
+  assert.ok(root.textContent.includes("I confirm this video will be visible to everyone as soon as it uploads."));
+  assert.equal(primary().textContent, "Upload as public");
+  assert.ok(off(), "Public waits for the confirmation");
+  ed.pub.confirmed = true; ed.render();
+  assert.ok(!off());
+  ed.pub.vis = "scheduled"; ed.render();
+  assert.ok(root.textContent.includes("I confirm this video will go public at the scheduled time."));
+  assert.equal(primary().textContent, "Schedule the upload");
+  assert.ok(off(), "Scheduled waits for the confirmation and the time");
+  ed.pub.vis = "public"; ed.pub.confirmed = true; ed.pub.title = "Mars, explained"; ed.render();
+  await ed.runPublish();
+  const sent = server.job.request;
+  assert.deepEqual([sent.action, sent.export, sent.title, sent.privacy, sent.confirm, sent.synthetic, sent.channel, sent.publish_at],
+    ["editor_publish", "r9-9x16-1", "Mars, explained", "public", true, false, "Red Planet Shorts", undefined]);
+  assert.equal(ed.pub.phase, "done");
+  text = root.textContent;
+  assert.ok(text.includes("Uploaded as public") && text.includes("Export r9 is on Red Planet Shorts") && text.includes("https://youtube.com/shorts/V1"), "the done state");
+  assert.equal(ed.busy, null, "the bar's job label is cleared");
+  // The answer never came: the screen asks for a look at YouTube Studio, and the link settles it
+  server.publish = null; server.publishOutcome = "unknown";
+  ed.closePublish();
+  assert.equal(ed.screen, "editor");
+  assert.ok(root.querySelector("#ed-bar"), "the editor is back");
+  await ed.openPublish(m.result);
+  assert.equal(ed.pub.phase, "form");
+  await ed.runPublish();
+  assert.equal(ed.pub.phase, "unknown");
+  assert.ok(root.textContent.includes("The upload's answer never came"));
+  ed.pub.link = "https://youtu.be/ZZ";
+  await ed.resolvePublish(ed.pub.link);
+  assert.equal(ed.pub.phase, "done");
+  assert.equal(ed.pub.export.publish.video_id, "ZZ");
+  server.publishOutcome = null;
+  ed.closePublish();
   server.job = null;
   ed.modal = null; ed.update(["modal"]);
   ed.openExport();

@@ -162,7 +162,7 @@ The code: `pipeline.py` is the command line and `webui.py` (with `webui/`) the w
 
 ## Things to know
 
-- **API audit.** Google locks videos uploaded through an *unverified* API project to private. To publish from the API, apply for the YouTube API compliance audit. Until then, upload as private and switch videos to public manually in Studio, if your project allows it.
+- **API audit.** Until 2 November 2026, Google locked videos uploaded through an *unverified* API project (one created after 28 July 2020 that had not passed the YouTube API compliance audit) to private. YouTube's API revision history records that this restriction was lifted on that date, and that an upload without a privacy setting now defaults to public; MyVideoGen always sets one, private unless you choose otherwise. The compliance audit still matters for a higher quota. Watch each upload in YouTube Studio before making it public.
 - **Login expiry.** If your OAuth app stays in "Testing" mode, the login expires about every 7 days. Set the consent screen's publishing status to "In production" to avoid this. For personal use you can click through the "unverified app" warning. When the saved login has expired, run `python pipeline.py --login` to sign in again. Unattended runs and the web interface stop with that instruction instead of spending money on narration.
 - **Upload quota.** The default daily quota is enough for a few uploads per day. Each upload, caption and thumbnail uses some of it.
 - **Custom thumbnails** require a verified channel (youtube.com/verify).

@@ -212,7 +212,7 @@ Setup takes three keys at minimum (Anthropic, ElevenLabs key and voice ID) plus 
 **Operations to know**
 
 - An OAuth app left in Testing mode loses its login about every 7 days; set it to In production, or re-run `--login`.
-- Videos uploaded from an unverified API project are locked to private until the YouTube API compliance audit passes.
+- Until 2 November 2026, videos uploaded from an unverified API project were locked to private until the YouTube API compliance audit passed; the API's revision history records that this restriction was lifted on that date and that an upload without a privacy setting now defaults to public. MyVideoGen always sets one, private unless chosen otherwise; the audit still matters for a higher quota.
 - Custom thumbnails need a verified channel; the default daily API quota allows a few uploads a day.
 - Inside WSL, cron fires only while the distro and the cron service are running.
 

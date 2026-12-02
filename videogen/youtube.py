@@ -105,16 +105,45 @@ def upload_status(args, assets: list | None = None) -> dict:
     return status
 
 
+class UploadUncertain(RuntimeError):
+    """The upload request was sent but YouTube's answer never came back: the video may or may not be there."""
+
+
 def upload_file(youtube, path: Path, body: dict) -> str:
+    from googleapiclient.errors import HttpError
     from googleapiclient.http import MediaFileUpload
     request = youtube.videos().insert(part="snippet,status", body=body,
                                       media_body=MediaFileUpload(str(path), chunksize=-1, resumable=True))
     response = None
     while response is None:
-        progress, response = request.next_chunk()
+        try:
+            progress, response = request.next_chunk()
+        except HttpError as e:
+            if 400 <= int(getattr(getattr(e, "resp", None), "status", 0) or 0) < 500:
+                raise   # the request was refused (quota, sign-in, a bad field): nothing was stored
+            raise UploadUncertain(f"YouTube's answer did not come back ({e})") from e
+        except Exception as e:   # the connection broke while the file was on its way
+            raise UploadUncertain(f"YouTube's answer did not come back ({type(e).__name__}: {e})") from e
         if progress:
             common.log(f"  {int(progress.progress() * 100)}%")
     return response["id"]
+
+
+def upload_media(youtube, path: Path, snippet: dict, status: dict) -> str:
+    """Upload a video file with its snippet and status; shared by the video, the Short and the Editor's exports."""
+    return upload_file(youtube, path, {"snippet": snippet, "status": status})
+
+
+_VIDEO_ID = r"([A-Za-z0-9_-]{11})"
+
+
+def video_id_from(text: str) -> str | None:
+    """The video id in a YouTube link (youtu.be/ID, watch?v=ID, shorts/ID, live/ID, embed/ID) or a bare id."""
+    text = (text or "").strip()
+    m = re.search(rf"(?:youtu\.be/|[?&]v=|/shorts/|/live/|/embed/){_VIDEO_ID}(?![A-Za-z0-9_-])", text)
+    if m:
+        return m.group(1)
+    return text if re.fullmatch(_VIDEO_ID, text) else None
 
 
 def upload(project: Path, script: dict, assets: list[dict], args) -> str:
@@ -134,7 +163,7 @@ def upload(project: Path, script: dict, assets: list[dict], args) -> str:
         "status": upload_status(args, assets),
     }
     common.log("Uploading to YouTube...")
-    video_id = upload_file(youtube, project / "final.mp4", body)
+    video_id = upload_media(youtube, project / "final.mp4", body["snippet"], body["status"])
     common.log(f"Uploaded: https://youtu.be/{video_id}")
 
     try:
@@ -178,7 +207,7 @@ def upload_short(project: Path, script: dict, assets: list[dict], args) -> str:
                         "defaultLanguage": language, "defaultAudioLanguage": language},
             "status": upload_status(args, assets[s["first"]:s["last"] + 1])}
     common.log("Uploading the Short to YouTube...")
-    video_id = upload_file(youtube, project / "short" / "short.mp4", body)
+    video_id = upload_media(youtube, project / "short" / "short.mp4", body["snippet"], body["status"])
     common.log(f"Uploaded: https://youtube.com/shorts/{video_id}")
     return video_id
 

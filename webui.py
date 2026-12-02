@@ -175,8 +175,9 @@ STAGES = {
     "chapters": ("Chapters", "video"), "translate": ("Translations", "video"), "dub": ("Dubbed version", "video"),
     "upload": ("Upload", "video"), "short": ("Short", "short"), "upload_short": ("Short upload", "short"),
     "build": ("Build", "video"), "editor_export": ("Export", "editor"), "editor_generate": ("Generate", "editor"),
+    "editor_publish": ("Publish", "editor"),
 }
-EDITOR_ACTIONS = {"editor_export", "editor_generate"}   # jobs of the Editor: they need its document, not a script
+EDITOR_ACTIONS = {"editor_export", "editor_generate", "editor_publish"}   # jobs of the Editor: they need its document, not a script
 SCENE_VISUAL_ACTIONS = {"find_visual", "pick_visual", "generate_visual", "use_chart", "write_prompt", "animate_visual"}
 # A job that succeeds also settles earlier failures of these actions (a render fetches missing visuals and needs
 # the voiceover done, so it also completes a build; a build does all three)
@@ -236,6 +237,8 @@ def failure_hint(action: str, error: str, status: str) -> str:
     e = error.lower()
     if status == "interrupted":
         return "The web interface stopped while this job was running. Finished work was kept; try again to continue."
+    if action == "editor_publish" and ("did not come back" in e or "never came" in e):   # before the network hint
+        return "YouTube's answer never came, so the export may or may not be there. " + pl.RECONCILE
     if "authentication_error" in e or "x-api-key" in e or ("anthropic" in e and ("api_key" in e or "api key" in e)):
         return "Claude did not accept the API key. Check ANTHROPIC_API_KEY in .env, then try again."
     if "credit balance" in e:
@@ -255,7 +258,7 @@ def failure_hint(action: str, error: str, status: str) -> str:
     if any(w in e for w in ("connectionerror", "connection aborted", "max retries", "timed out", "timeout",
                             "name resolution", "temporarily unavailable")):
         return "A network request failed. Check your internet connection, then try again."
-    if action in ("upload", "upload_short"):
+    if action in ("upload", "upload_short", "editor_publish"):
         return "See the Log tab for YouTube's message, fix it and try again."
     return "See the Log tab for details. Finished work is kept, so trying again continues from where it stopped."
 
@@ -1282,6 +1285,7 @@ NEEDS = {
     "direction": ("claude",), "prepare": ("claude",),
     "chapters": ("claude",), "translate": ("claude",), "dub": ("claude",), "write_prompt": ("claude",),
     "upload": ("youtube",), "upload_short": ("youtube",), "editor_export": ("ffmpeg",), "editor_generate": ("fal",),
+    "editor_publish": ("youtube",),
 }
 
 
@@ -1508,7 +1512,8 @@ def estimate_summary(items: list[dict]) -> dict:
 
 # Request fields kept with a job, so "Try again" can repeat the request exactly
 RETRY_FIELDS = ("action", "scene", "minutes", "language", "kind", "prompt", "count", "candidate", "query", "shot",
-                "seconds", "privacy", "publish_at", "synthetic", "source", "layout", "range", "captions", "style", "takes")
+                "seconds", "privacy", "publish_at", "synthetic", "source", "layout", "range", "captions", "style", "takes",
+                "export", "title", "description", "confirm", "channel")
 
 
 def publish_time(value) -> str | None:
@@ -2068,6 +2073,8 @@ def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
         abort(409, " ".join(problems))
     if action == "editor_generate":
         return start_editor_generate(p, slug, doc, data, retry)
+    if action == "editor_publish":
+        return start_editor_publish(p, slug, data, retry)
     layout = str(data.get("layout") or doc["canvas"])
     if layout not in pl.CANVASES:
         raise ValueError("Choose the 9:16 or the 16:9 layout")
@@ -2143,6 +2150,43 @@ def job_editor_generate(slug: str, kind: str, style: str, prompt: str, takes: in
     pl.log(f"Generated {_count(len(added), 'take')}; tick the ones to insert in the Generate dialog")
 
 
+def start_editor_publish(p: Path, slug: str, data: dict, retry: dict) -> Job:
+    """Queue the upload of a finished export to YouTube: the title and description as edited (the defaults
+    otherwise), visibility (private unless the confirmation for Public or Scheduled is ticked), the disclosure
+    (locked on when the export uses AI media). Refused while the export is on YouTube already or its last
+    attempt is unsettled."""
+    export_id = str(data.get("export") or "")
+    record = pl.load_export(p, export_id) if export_id else None
+    if not record:
+        raise ValueError("Unknown export")
+    if record.get("status") != "done":
+        raise ValueError("Only a finished export can be published")
+    blocked = pl.publish_blocked(pl.load_publish(p, export_id))
+    if blocked:
+        abort(409, blocked)
+    privacy = str(data.get("privacy") or "private")
+    if privacy not in ("private", "unlisted", "public"):
+        raise ValueError("Unknown privacy setting")
+    publish_at = publish_time(data.get("publish_at"))
+    if (privacy == "public" or publish_at) and not data.get("confirm"):
+        raise ValueError("Tick the confirmation to schedule the video" if publish_at
+                         else "Tick the confirmation to make the video public")
+    defaults = pl.publish_defaults(p, record)
+    title = " ".join(str(data.get("title") or "").split()) or defaults["title"]
+    description = str(data["description"]) if data.get("description") is not None else defaults["description"]
+    meta = {"title": title[:100], "description": description[:4900], "tags": defaults["tags"], "privacy": privacy,
+            "publish_at": publish_at, "synthetic": bool(data.get("synthetic")) or defaults["synthetic_locked"],
+            "channel": " ".join(str(data.get("channel") or "").split())[:100] or None}
+    return enqueue(slug, "editor_publish", f"Publish {record['name']} to YouTube", job_editor_publish, retry=retry,
+                   slug=slug, export=export_id, meta=meta)
+
+
+def job_editor_publish(slug: str, export: str, meta: dict) -> None:
+    pub = pl.publish(pl.PROJECTS_DIR / slug, export, meta)
+    how = "private until the scheduled time" if pub.get("publish_at") else pub["privacy"]
+    pl.log(f"{pub.get('format') or 'Video'} on YouTube ({how}): {pub['url']}")
+
+
 def export_payload(slug: str, p: Path, record: dict) -> dict:
     """An export record with the browser's URLs, its credits and the post text for Reels and TikTok."""
     folder = pl.export_dir(p, record["id"])
@@ -2170,6 +2214,29 @@ def export_payload(slug: str, p: Path, record: dict) -> dict:
 def api_editor_exports(slug):
     p = project_dir(slug)
     return jsonify([export_payload(slug, p, r) for r in pl.list_exports(p)])
+
+
+@app.get("/api/projects/<slug>/editor/exports/<export_id>")
+def api_editor_export(slug, export_id):
+    """One export with what the Publish screen needs: the form's defaults and the publish record."""
+    p = project_dir(slug)
+    record = pl.load_export(p, export_id)
+    if not record:
+        abort(404, "Unknown export")
+    out = export_payload(slug, p, record)
+    out["defaults"] = pl.publish_defaults(p, record) if record.get("status") == "done" else None
+    return jsonify(out)
+
+
+@app.post("/api/projects/<slug>/editor/exports/<export_id>/resolve")
+def api_editor_resolve_publish(slug, export_id):
+    """Settle an upload whose answer never came: with the video's link it is on YouTube; without one it is not."""
+    p = project_dir(slug)
+    record = pl.load_export(p, export_id)
+    if not record:
+        abort(404, "Unknown export")
+    pl.resolve_publish(p, export_id, str(body().get("url") or ""))
+    return jsonify(export_payload(slug, p, record))
 
 
 @app.get("/api/projects/<slug>/editor/waveform/<aid>")

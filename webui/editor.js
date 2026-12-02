@@ -82,6 +82,7 @@ class Editor {
     this.dirty = false; this.saving = false; this.saveTimer = null; this.conflict = null; this.saveError = null;
     this.waves = {}; this.media = {}; this.buffers = {}; this.loads = {}; this.sources = []; this.audio = null; this.modal = null; this.startMode = "scenes"; this.startCanvas = "9:16"; this.showStart = false;
     this.library = null; this.libraryError = null;   // the shared library's items, once loaded
+    this.screen = "editor"; this.pub = null;           // "publish": the Publish screen for one export
     this.onKey = e => this.keydown(e);
     this.onUnload = e => { if (this.dirty) { e.preventDefault(); e.returnValue = ""; } };
   }
@@ -211,6 +212,7 @@ class Editor {
   render() {
     const h = this.h;
     if (!this.doc || this.showStart) { this.root.replaceChildren(this.startScreen()); return; }
+    if (this.screen === "publish" && this.pub) { this.root.replaceChildren(this.publishScreen()); return; }
     this.root.replaceChildren(h("div", { class: "ed" },
       h("div", { id: "ed-bar", class: "ed-bar" }),
       h("div", { class: "ed-middle" },
@@ -388,7 +390,8 @@ class Editor {
         h("div", { class: "muted" }, `${this.exportSummary(m)}. Later edits do not change this file.`),
         r.video_url ? h("video", { class: "ed-export-video", controls: true, src: r.video_url, preload: "metadata" }) : null,
         h("div", { class: "ed-export-actions" },
-          h("button", { class: "primary", disabled: true, title: "Publishing arrives with a later update (TASK-040)" }, "Publish to YouTube"),
+          r.publish && r.publish.status === "uploaded" ? h("a", { class: "btn", href: r.publish.url, target: "_blank", rel: "noopener" }, "On YouTube")
+            : h("button", { class: "primary", onclick: () => this.openPublish(r) }, "Publish to YouTube"),
           h("a", { class: "btn", href: r.video_url, download: `${this.slug}-${r.id}.mp4` }, "Download MP4"),
           r.srt_url ? h("a", { class: "btn", href: r.srt_url, download: `${this.slug}-${r.id}.srt` }, "Download captions") : null,
           r.in_library ? h("button", { disabled: true, title: "This render is in the library (the bin's Library tab)" }, "Saved to library")
@@ -438,6 +441,146 @@ class Editor {
       this.busy = null;
       this.update(["modal", "bar"]);
     }
+  }
+
+  // ---------------------------------------------------------------- the Publish screen (the design's third screen):
+  // one finished export to YouTube through the saved sign-in. The record beside the export (publish.json) goes
+  // through uploading, uploaded, failed or unknown; an unknown answer is settled here against YouTube Studio.
+  async openPublish(r) {
+    this.modal = null;
+    if (this.playing) this.togglePlay();
+    this.screen = "publish";
+    const pub = this.pub = { export: r, defaults: null, channel: null, phase: "loading", title: "", description: "", vis: "private", when: "",
+      confirmed: false, synthetic: !!r.uses_ai, error: null, link: "", busy: false, stage: null };
+    this.render();
+    try {
+      const [e, channel] = await Promise.all([
+        this.ctx.api("GET", `${this.base}/exports/${encodeURIComponent(r.id)}`),
+        this.ctx.api("GET", "/api/youtube/channel").catch(err => ({ status: "error", message: err.message })),
+      ]);
+      if (this.pub !== pub) return;
+      pub.export = e;
+      pub.defaults = e.defaults || { title: "", description: "", format: e.layout === "9:16" ? "YouTube Short" : "YouTube video", synthetic_locked: false };
+      pub.title = pub.defaults.title; pub.description = pub.defaults.description;
+      pub.synthetic = pub.synthetic || pub.defaults.synthetic_locked;
+      pub.channel = channel;
+      pub.phase = this.publishPhase(e.publish);
+      if (e.publish && e.publish.status === "failed") pub.error = `The last upload failed: ${e.publish.error || "see the Log tab"}`;
+    } catch (err) { pub.phase = "form"; pub.error = err.message; }
+    if (this.pub === pub) this.render();
+  }
+  publishPhase(p) { return !p ? "form" : p.status === "uploaded" ? "done" : p.status === "unknown" || p.status === "uploading" ? "unknown" : "form"; }
+  closePublish() { this.screen = "editor"; this.pub = null; this.render(); }
+
+  publishScreen() {
+    const h = this.h, pub = this.pub, e = pub.export, [W, H] = CANVASES[e.layout] || [0, 0];
+    const format = pub.defaults ? pub.defaults.format : e.layout === "9:16" ? "YouTube Short" : "YouTube video";
+    const facts = [["Render", `${e.name} · ${W}×${H} MP4`], ["Duration", timecode(e.frames || 0)], ["Captions", e.captions ? "Burned in" : "Off"], ["Format", format]];
+    const credits = e.credits || [];
+    return h("div", { class: "ed-publish" },
+      h("div", { class: "ed-publish-head" }, h("strong", {}, "MyVideoGen"), h("span", { class: "muted" }, `${this.ctx.project.title} · Publish`),
+        h("span", { class: "grow" }), h("button", { class: "small", disabled: pub.phase === "busy", onclick: () => this.closePublish() }, "Back to editor")),
+      h("div", { class: "ed-publish-grid" },
+        h("div", { class: "ed-publish-left" },
+          h("h2", { class: "ed-start-title" }, "Publish to YouTube"),
+          h("div", { class: "ed-pub-card ed-pub-render" },
+            h("div", { class: "ed-pub-thumb" + (e.layout === "9:16" ? " tall" : "") }, e.thumbnail_url ? h("img", { src: e.thumbnail_url, alt: "" }) : null, h("span", { class: "ed-tag" }, `export r${e.rev}`)),
+            h("div", { class: "ed-facts" }, facts.map(([a, b]) => h("div", { class: "ed-fact" }, h("span", { class: "muted" }, a), h("span", {}, b))))),
+          h("div", { class: "ed-pub-card" }, h("div", { class: "ed-pub-heading" }, "Credits and provenance for media in this export"),
+            credits.length ? credits.map(c => h("div", { class: "ed-credit" }, h("span", {}, c.name), h("span", { class: "muted" }, c.credit || c.provenance || "—")))
+              : h("p", { class: "muted small" }, "This export uses no media files (titles and captions only)."))),
+        h("div", { class: "ed-pub-card ed-pub-form" }, ...this.publishForm(pub))));
+  }
+
+  publishForm(pub) {
+    const h = this.h, e = pub.export, p = e.publish;
+    if (pub.phase === "loading") return [h("p", { class: "muted" }, "Loading…")];
+    if (pub.phase === "busy") return [
+      h("div", { class: "ed-pub-big" }, `Uploading ${e.name.toLowerCase()}`),
+      h("p", { class: "muted" }, "The provider response is recorded so a retry can be reconciled before another post is attempted."),
+      h("p", { class: "muted small" }, "The editor waits while the upload runs; your edit is saved.")];
+    if (pub.phase === "done" && p) return [
+      h("div", { class: "ed-pub-big" }, p.publish_at ? "Scheduled" : `Uploaded as ${p.privacy}`),
+      h("p", { class: "muted" }, `${e.name} is on ${p.channel || "your channel"}. The editable project stays available for revisions.`),
+      p.publish_at ? h("p", { class: "muted small" }, `Private until ${new Date(p.publish_at).toLocaleString()}, then public.`) : null,
+      h("a", { href: p.url, target: "_blank", rel: "noopener" }, p.url),
+      h("button", { onclick: () => this.closePublish() }, "Back to editor")];
+    if (pub.phase === "unknown" && p) return [
+      h("div", { class: "ed-pub-big" }, "The upload's answer never came"),
+      h("p", { class: "muted" }, `${e.name} may or may not be on YouTube${p.error ? ` (${p.error})` : ""}. Check YouTube Studio before another attempt.`),
+      h("label", {}, h("div", { class: "muted small" }, "Its link in YouTube Studio, if it is there"),
+        h("input", { value: pub.link, placeholder: "https://youtu.be/…", oninput: ev => { pub.link = ev.target.value; this.render(); } })),
+      pub.error ? h("p", { class: "ed-state bad" }, pub.error) : null,
+      h("div", { class: "ed-actions-end" },
+        h("button", { disabled: !!pub.busy, onclick: () => this.resolvePublish("") }, "Not on YouTube"),
+        h("button", { class: "primary", disabled: !!pub.busy || !pub.link.trim(), onclick: () => this.resolvePublish(pub.link) }, "Mark as uploaded"))];
+    const ch = pub.channel, ok = !!(ch && ch.status === "ok");
+    const locked = !!(pub.defaults && pub.defaults.synthetic_locked);
+    const needsConfirm = pub.vis === "public" || pub.vis === "scheduled";
+    const seg = h("div", { class: "seg ed-seg-fill" }, [["private", "Private"], ["unlisted", "Unlisted"], ["public", "Public"], ["scheduled", "Scheduled"]].map(([v, label]) =>
+      h("button", { type: "button", class: pub.vis === v ? "active" : "", "aria-pressed": String(pub.vis === v), onclick: () => { pub.vis = v; pub.confirmed = false; this.render(); } }, label)));
+    const disabled = !ok || (needsConfirm && !pub.confirmed) || (pub.vis === "scheduled" && !pub.when) || !pub.title.trim();
+    return [
+      h("div", {}, h("div", { class: "muted small" }, "Channel"),
+        h("div", { class: "ed-channel" }, ok ? [h("strong", {}, ch.title), h("span", { class: "muted" }, "Connected")]
+          : h("span", { class: "ed-state bad" }, ch ? ch.message : "Checking the YouTube sign-in…"))),
+      h("label", {}, h("div", { class: "muted small" }, "Title"), h("input", { value: pub.title, maxlength: 100, oninput: ev => { pub.title = ev.target.value; } })),
+      h("label", {}, h("div", { class: "muted small" }, "Description"), h("textarea", { rows: 6, oninput: ev => { pub.description = ev.target.value; } }, pub.description)),
+      h("div", {}, h("div", { class: "muted small" }, "Visibility"), seg),
+      pub.vis === "scheduled" ? h("label", {}, h("div", { class: "muted small" }, "Goes public at (your local time)"),
+        h("input", { type: "datetime-local", value: pub.when, onchange: ev => { pub.when = ev.target.value; this.render(); } })) : null,
+      needsConfirm ? h("label", { class: "ed-confirm" }, h("input", { type: "checkbox", checked: pub.confirmed, onchange: ev => { pub.confirmed = ev.target.checked; this.render(); } }),
+        h("span", {}, pub.vis === "public" ? "I confirm this video will be visible to everyone as soon as it uploads." : "I confirm this video will go public at the scheduled time.")) : null,
+      h("label", { class: "row" }, h("input", { type: "checkbox", checked: pub.synthetic, disabled: locked, onchange: ev => { pub.synthetic = ev.target.checked; } }),
+        h("span", {}, locked ? "Disclose altered or synthetic content. This export uses AI-generated media." : "Disclose altered or synthetic content.")),
+      pub.error ? h("p", { class: "ed-state bad" }, pub.error) : null,
+      h("button", { class: "primary", disabled, onclick: () => this.runPublish() }, pub.vis === "scheduled" ? "Schedule the upload" : `Upload as ${pub.vis}`),
+    ];
+  }
+
+  async runPublish() {
+    const pub = this.pub;
+    if (!pub || pub.phase !== "form") return;
+    const body = { action: "editor_publish", export: pub.export.id, title: pub.title, description: pub.description,
+      privacy: pub.vis === "scheduled" ? "public" : pub.vis, confirm: pub.confirmed, synthetic: pub.synthetic,
+      channel: pub.channel && pub.channel.status === "ok" ? pub.channel.title : null };
+    if (pub.vis === "scheduled") {
+      const when = pub.when ? new Date(pub.when) : null;
+      if (!when || isNaN(when)) { pub.error = "Choose when the video goes public"; this.render(); return; }
+      body.publish_at = when.toISOString();
+    }
+    pub.phase = "busy"; pub.error = null;
+    this.busy = "Publishing…";
+    this.render();
+    try {
+      const job = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`, body);
+      for (;;) {
+        await new Promise(r => setTimeout(r, 1000));
+        if (this.pub !== pub) break;
+        const j = await this.ctx.api("GET", `/api/jobs/${job.id}?since=0`);
+        if (j.status === "done" || j.status === "failed") {
+          const e = await this.ctx.api("GET", `${this.base}/exports/${encodeURIComponent(pub.export.id)}`);
+          pub.export = e;
+          pub.phase = this.publishPhase(e.publish);
+          if (j.status === "failed" && pub.phase === "form") pub.error = `The upload failed: ${j.error || "see the Log tab"}`;
+          break;
+        }
+      }
+    } catch (err) { pub.phase = "form"; pub.error = err.message; }
+    finally { this.busy = null; if (this.pub === pub) this.render(); else this.update(["bar"]); }
+  }
+
+  async resolvePublish(link) {
+    const pub = this.pub;
+    if (!pub || pub.busy) return;
+    if (!link.trim() && !confirm("Mark this upload as not on YouTube? Check YouTube Studio first: if the export is there, uploading again makes a second copy.")) return;
+    pub.busy = true; pub.error = null; this.render();
+    try {
+      const e = await this.ctx.api("POST", `${this.base}/exports/${encodeURIComponent(pub.export.id)}/resolve`, { url: link.trim() });
+      pub.export = e; pub.phase = this.publishPhase(e.publish);
+      if (pub.phase === "form") this.ctx.toast("Marked as not on YouTube; you can upload again");
+    } catch (err) { pub.error = err.message; }
+    finally { pub.busy = false; if (this.pub === pub) this.render(); }
   }
 
   // Save as reusable clip: the finished export (picture and sound) goes into the shared library with the credits
@@ -1414,7 +1557,7 @@ class Editor {
   keydown(e) {
     const tag = (e.target.tagName || "").toLowerCase();
     if (tag === "input" || tag === "textarea" || tag === "select" || e.target.isContentEditable) return;
-    if (!this.doc || this.showStart) return;
+    if (!this.doc || this.showStart || this.screen === "publish") return;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); if (e.shiftKey) this.redo(); else this.undo(); }
     else if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); this.redo(); }

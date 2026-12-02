@@ -1,16 +1,23 @@
-"""The Editor's paid jobs through the web UI with fal.ai faked (TASK-038): stills, clips and animated pictures
-generated from the editor in a style, estimated first and kept as takes of the edit."""
+"""The Editor's outside-world jobs through the web UI with the services faked: stills, clips and animated pictures
+generated from the editor in a style, estimated first and kept as takes of the edit (TASK-038, fal.ai); a finished
+export published to YouTube from the Publish screen, its record settled when the answer never came (TASK-040)."""
 from __future__ import annotations
 
 import io
 import subprocess
+from types import SimpleNamespace
 
 import pytest
+from googleapiclient.errors import HttpError
 from PIL import Image
 
 import pipeline as pl
 from helpers import H, needs_ffmpeg, png_bytes, run_job
 from test_ai import fal  # noqa: F401  (the fake fal.ai: its queue, its storage and its files)
+from test_editor import rgba_png, upload
+from test_publish import CHANNEL, youtube_files  # noqa: F401  (no YouTube set-up to begin with)
+
+SMALL = {"16:9": (640, 360), "9:16": (360, 640)}
 
 
 def animation(client, title: str):
@@ -152,3 +159,176 @@ def test_pictures_of_the_edit_are_animated_and_clips_come_one_request_per_take(c
     animated = takes_of(p)[-1]
     assert animated["kind"] == "video" and animated["prov"]["ai"]["from"] == still_aid and animated["name"] == "A lava river · animated"
     pl.wait_derived()   # (the clips' proxies finish before the test's files go)
+
+
+# ---------------------------------------------------------------------------- publishing an export (TASK-040)
+class FakeYouTube:
+    """videos().insert, captions().insert and thumbnails().set as the Editor's publish uses them. `fail` is an
+    exception next_chunk raises (the connection breaking, or YouTube refusing the request)."""
+
+    def __init__(self):
+        self.videos_sent, self.extras, self.fail = [], [], None
+
+    def videos(self):
+        fake = self
+
+        class Request:
+            def next_chunk(self):
+                if fake.fail:
+                    raise fake.fail
+                return None, {"id": f"V{len(fake.videos_sent)}"}
+
+        class Videos:
+            def insert(self, part, body, media_body):
+                fake.videos_sent.append(body)
+                return Request()
+
+        return Videos()
+
+    def captions(self):
+        return SimpleNamespace(insert=lambda part, body, media_body: SimpleNamespace(
+            execute=lambda: self.extras.append(("captions", body["snippet"]["videoId"]))))
+
+    def thumbnails(self):
+        return SimpleNamespace(set=lambda videoId, media_body: SimpleNamespace(
+            execute=lambda: self.extras.append(("thumbnail", videoId))))
+
+
+@pytest.fixture()
+def youtube(youtube_files, monkeypatch):
+    """A signed-in YouTube that accepts uploads (FakeYouTube), with the channel from test_publish."""
+    pl.YT_CLIENT_SECRETS.write_text("{}", encoding="utf-8")
+    pl.YT_TOKEN.write_text("{}", encoding="utf-8")
+    fake = FakeYouTube()
+    monkeypatch.setattr(pl, "get_youtube", lambda interactive: fake)
+    monkeypatch.setattr(pl, "youtube_channel", lambda: dict(CHANNEL))
+    return fake
+
+
+def exported(client, slug: str, layout: str, captions: bool) -> dict:
+    """A new export of the whole timeline (found by its id: exports made within one second list in name order)."""
+    exports = f"/api/projects/{slug}/editor/exports"
+    before = {x["id"] for x in client.get(exports).get_json()}
+    run_job(client, slug, action="editor_export", layout=layout, range="all", captions=captions)
+    return next(x for x in client.get(exports).get_json() if x["id"] not in before)
+
+
+@needs_ffmpeg
+def test_an_export_is_published_private_by_default_and_its_record_says_where(client, youtube, monkeypatch):
+    monkeypatch.setattr(pl, "CANVASES", SMALL)
+    monkeypatch.setattr(pl, "EDITOR_CHUNK_SECONDS", 2.0)
+    slug, p = animation(client, "Publish Mars")
+    doc = client.get(f"/api/projects/{slug}/editor").get_json()["doc"]
+    doc["clips"] = [{"id": "t1", "track": "title", "text": "Hello", "start": 0, "len": 60},
+                    {"id": "k1", "track": "cap", "text": "A caption", "start": 0, "len": 30}]
+    assert client.put(f"/api/projects/{slug}/editor", json={"rev": doc["rev"], "doc": doc}, headers=H).status_code == 200
+    e = exported(client, slug, "9:16", True)
+    url, jobs = f"/api/projects/{slug}/editor/exports/{e['id']}", f"/api/projects/{slug}/jobs"
+    one = client.get(url).get_json()
+    assert one["id"] == e["id"] and one["publish"] is None and one["credits"] == []
+    assert one["defaults"] == {"title": "Publish Mars", "description": "", "tags": ["Shorts"], "format": "YouTube Short", "synthetic_locked": False}
+    assert client.get(f"/api/projects/{slug}/editor/exports/nope").status_code == 404
+    # Public or Scheduled without the confirmation, an unknown export, a bad privacy or time: refused before anything is queued
+    post = lambda **b: client.post(jobs, headers=H, json={"action": "editor_publish", **b})   # noqa: E731
+    r = post(export=e["id"], privacy="public")
+    assert r.status_code == 400 and "confirmation" in r.get_json()["error"]
+    r = post(export=e["id"], publish_at="2030-01-01T10:00:00Z")
+    assert r.status_code == 400 and "schedule" in r.get_json()["error"]
+    assert post(export="nope").status_code == 400 and post(export=e["id"], privacy="secret").status_code == 400
+    assert post(export=e["id"], publish_at="yesterday").status_code == 400
+    # Private by default, the title and description as edited, the Short's tag, then the thumbnail and the captions
+    j = run_job(client, slug, action="editor_publish", export=e["id"], title="  Mars,  explained ", description="Why the planet is red.",
+                channel="My Science Channel")
+    assert j["label"] == f"Publish {e['name']} to YouTube"
+    body = youtube.videos_sent[0]
+    assert body["snippet"]["title"] == "Mars, explained" and body["snippet"]["description"] == "Why the planet is red."
+    assert body["snippet"]["tags"] == ["Shorts"] and body["snippet"]["categoryId"] == "28" and body["snippet"]["defaultLanguage"]
+    assert body["status"] == {"privacyStatus": "private", "selfDeclaredMadeForKids": False, "containsSyntheticMedia": False}
+    assert youtube.extras == [("thumbnail", "V1"), ("captions", "V1")]
+    pub = pl.load_publish(p, e["id"])
+    assert pub["status"] == "uploaded" and pub["video_id"] == "V1" and pub["url"] == "https://youtube.com/shorts/V1"
+    assert pub["privacy"] == "private" and pub["publish_at"] is None and pub["title"] == "Mars, explained"
+    assert pub["channel"] == "My Science Channel" and pub["format"] == "YouTube Short" and pub["uploaded_at"] and not pub["synthetic"]
+    assert client.get(url).get_json()["publish"]["url"] == "https://youtube.com/shorts/V1"
+    assert client.get(f"/api/projects/{slug}/editor/exports").get_json()[0]["publish"]["status"] == "uploaded"
+    r = post(export=e["id"])
+    assert r.status_code == 409 and "already" in r.get_json()["error"]
+    # A 16:9 export using an AI picture: a YouTube video, scheduled (private until then), the disclosure locked on
+    r = upload(client, slug, rgba_png((64, 32)), "ai.png", name="AI still")
+    aid = r.get_json()["asset"]
+    doc = r.get_json()["doc"]
+    doc["assets"][aid]["prov"] = {"text": "AI-generated · fal.ai", "chosen": "ai", "ai": {"model": "m"}}
+    doc["clips"].append({"id": "b1", "track": "bg", "asset": aid, "start": 0, "len": 60})
+    assert client.put(f"/api/projects/{slug}/editor", json={"rev": doc["rev"], "doc": doc}, headers=H).status_code == 200
+    e2 = exported(client, slug, "16:9", False)
+    assert e2["uses_ai"] and e2["layout"] == "16:9"
+    d = client.get(f"/api/projects/{slug}/editor/exports/{e2['id']}").get_json()["defaults"]
+    assert d == {"title": "Publish Mars", "description": "Credits:\n- AI-generated · fal.ai\n\nContains AI-generated media.",
+                 "tags": [], "format": "YouTube video", "synthetic_locked": True}
+    run_job(client, slug, action="editor_publish", export=e2["id"], privacy="public", publish_at="2030-01-01T10:00:00Z", confirm=True,
+            synthetic=False, description="")
+    body = youtube.videos_sent[1]
+    assert body["status"] == {"privacyStatus": "private", "publishAt": "2030-01-01T10:00:00Z", "selfDeclaredMadeForKids": False,
+                              "containsSyntheticMedia": True}
+    assert body["snippet"]["title"] == "Publish Mars" and body["snippet"]["description"] == "" and body["snippet"]["tags"] == []
+    pub2 = pl.load_publish(p, e2["id"])
+    assert pub2["status"] == "uploaded" and pub2["url"] == "https://youtu.be/V2" and pub2["publish_at"] == "2030-01-01T10:00:00Z"
+    assert pub2["privacy"] == "public" and pub2["synthetic"] and pub2["format"] == "YouTube video"
+    assert youtube.extras[2:] == [("thumbnail", "V2"), ("captions", "V2")]   # the caption clip is still in the edit
+
+
+@needs_ffmpeg
+def test_an_upload_whose_answer_never_came_is_settled_before_another_attempt(client, youtube, monkeypatch):
+    monkeypatch.setattr(pl, "CANVASES", SMALL)
+    monkeypatch.setattr(pl, "EDITOR_CHUNK_SECONDS", 2.0)
+    slug, p = animation(client, "Publish unknown")
+    doc = client.get(f"/api/projects/{slug}/editor").get_json()["doc"]
+    doc["clips"] = [{"id": "t1", "track": "title", "text": "Hello", "start": 0, "len": 30}]
+    assert client.put(f"/api/projects/{slug}/editor", json={"rev": doc["rev"], "doc": doc}, headers=H).status_code == 200
+    e = exported(client, slug, "9:16", False)
+    url, jobs = f"/api/projects/{slug}/editor/exports/{e['id']}", f"/api/projects/{slug}/jobs"
+    # The connection breaks after the request is sent: the result is unknown, and no new attempt starts
+    youtube.fail = ConnectionError("connection reset")
+    j = run_job(client, slug, "failed", action="editor_publish", export=e["id"])
+    assert "did not come back" in j["error"] and "YouTube Studio" in j["error"]
+    pub = pl.load_publish(p, e["id"])
+    assert pub["status"] == "unknown" and "connection reset" in pub["error"] and pub["video_id"] is None and pub["finished"]
+    failure = client.get(f"/api/projects/{slug}").get_json()["failure"]
+    assert failure["action"] == "editor_publish" and "YouTube Studio" in failure["hint"]
+    youtube.fail = None
+    r = client.post(jobs, headers=H, json={"action": "editor_publish", "export": e["id"]})
+    assert r.status_code == 409 and "never came" in r.get_json()["error"]
+    assert client.get(f"/api/projects/{slug}/editor/exports").get_json()[0]["publish"]["status"] == "unknown"
+    # Settled with the link from YouTube Studio: uploaded, the id taken from the link
+    assert client.post(f"{url}/resolve", headers=H, json={"url": "not a link"}).status_code == 400
+    r = client.post(f"{url}/resolve", headers=H, json={"url": "https://www.youtube.com/watch?v=abcDEF12345&t=3"})
+    assert r.status_code == 200, r.get_json()
+    pub = r.get_json()["publish"]
+    assert pub["status"] == "uploaded" and pub["video_id"] == "abcDEF12345" and pub["resolved"] and pub["error"] is None
+    assert pub["url"] == "https://youtube.com/shorts/abcDEF12345"
+    assert client.post(f"{url}/resolve", headers=H, json={"url": ""}).status_code == 400   # nothing left to settle
+    assert pl.video_id_from("https://youtu.be/abcDEF12345") == "abcDEF12345" == pl.video_id_from("abcDEF12345")
+    assert pl.video_id_from("https://youtube.com/shorts/abcDEF12345?feature=share") == "abcDEF12345"
+    assert pl.video_id_from("https://example.com") is None and pl.video_id_from("") is None
+    # Another export, the answer never comes again, and it is settled as not on YouTube: a new attempt uploads
+    e2 = exported(client, slug, "16:9", False)
+    youtube.fail = ConnectionError("connection reset")
+    run_job(client, slug, "failed", action="editor_publish", export=e2["id"])
+    youtube.fail = None
+    r = client.post(f"/api/projects/{slug}/editor/exports/{e2['id']}/resolve", headers=H, json={"url": " "})
+    assert r.get_json()["publish"]["status"] == "failed" and "not on YouTube" in r.get_json()["publish"]["error"]
+    run_job(client, slug, action="editor_publish", export=e2["id"])
+    pub2 = pl.load_publish(p, e2["id"])
+    assert pub2["status"] == "uploaded" and pub2["url"] == f"https://youtu.be/V{len(youtube.videos_sent)}"
+    # YouTube refusing the request (a 4xx) is a plain failure: nothing reached it, so trying again is allowed
+    doc = client.get(f"/api/projects/{slug}/editor").get_json()["doc"]
+    doc["clips"].append({"id": "t2", "track": "title", "text": "Again", "start": 30, "len": 30})
+    assert client.put(f"/api/projects/{slug}/editor", json={"rev": doc["rev"], "doc": doc}, headers=H).status_code == 200
+    e3 = exported(client, slug, "9:16", False)
+    youtube.fail = HttpError(SimpleNamespace(status=403, reason="Forbidden"), b'{"error": {"message": "quotaExceeded"}}')
+    j = run_job(client, slug, "failed", action="editor_publish", export=e3["id"])
+    assert "quotaExceeded" in j["error"] and pl.load_publish(p, e3["id"])["status"] == "failed"
+    assert "quota" in client.get(f"/api/projects/{slug}").get_json()["failure"]["hint"].lower()
+    youtube.fail = None
+    run_job(client, slug, action="editor_publish", export=e3["id"])
+    assert pl.load_publish(p, e3["id"])["status"] == "uploaded"

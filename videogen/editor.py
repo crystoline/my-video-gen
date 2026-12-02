@@ -944,29 +944,47 @@ def export_credits(doc: dict, first: int, last: int) -> list[dict]:
     return out
 
 
+def _script(project: Path) -> dict:
+    path = project / "script.json"
+    try:
+        return common.load_json(path) if path.exists() else {}
+    except ValueError:
+        return {}
+
+
+def _post_sections(doc: dict, first: int, last: int, script: dict) -> list[list[str]]:
+    """The paragraphs a post and a YouTube description share: the script's first paragraph, the credits of the
+    range's media, the AI disclosure and the narration note."""
+    sections = []
+    first_paragraph = (script.get("description") or "").strip().split("\n\n")[0].strip()
+    if first_paragraph:
+        sections.append([first_paragraph])
+    credits = [c for c in export_credits(doc, first, last) if c["credit"] or c["provenance"]]
+    if credits:
+        sections.append(["Credits:"] + [f"- {c['credit'] or c['provenance']}" for c in credits])
+    if uses_ai_media(doc, first, last):
+        sections.append(["Contains AI-generated media."])
+    if any(c["track"] == "nar" for c in clips_between(doc, first, last)):
+        sections.append(["Narration uses an AI-generated voice."])
+    return sections
+
+
+def _join_sections(sections: list[list[str]]) -> str:
+    return "\n\n".join("\n".join(s) for s in sections)
+
+
 def post_text(project: Path, doc: dict, first: int, last: int) -> str:
     """The text to paste with a Reel or a TikTok: the title, the description's first paragraph (from the script
     when there is one), the credits, the AI disclosure and the tags as hashtags."""
-    path = project / "script.json"
-    script = common.load_json(path) if path.exists() else {}
+    script = _script(project)
     meta = common.load_meta(project)
     title = (script.get("title") or meta.get("topic") or project.name).strip()
-    lines = [title]
-    first_paragraph = (script.get("description") or "").strip().split("\n\n")[0].strip()
-    if first_paragraph:
-        lines += ["", first_paragraph]
-    credits = [c for c in export_credits(doc, first, last) if c["credit"] or c["provenance"]]
-    if credits:
-        lines += ["", "Credits:"] + [f"- {c['credit'] or c['provenance']}" for c in credits]
-    if uses_ai_media(doc, first, last):
-        lines += ["", "Contains AI-generated media."]
-    if any(c["track"] == "nar" for c in clips_between(doc, first, last)):
-        lines += ["", "Narration uses an AI-generated voice."]
+    sections = [[title], *_post_sections(doc, first, last, script)]
     tags = [re.sub(r"[^A-Za-z0-9]", "", t) for t in script.get("tags") or []]
     tags = [t for t in tags if t][:10]
     if tags:
-        lines += ["", " ".join(f"#{t}" for t in tags)]
-    return "\n".join(lines)
+        sections.append([" ".join(f"#{t}" for t in tags)])
+    return _join_sections(sections)
 
 
 # ----------------------------------------------------------------------------
@@ -1080,3 +1098,159 @@ def editor_generate(project: Path, kind: str, style: str, prompt: str, takes: in
         start_derived(project, aid, k)
     common.log(f"{len(added)} AI take{'s' if len(added) != 1 else ''} added to the edit")
     return [aid for aid, _ in added]
+
+
+# ----------------------------------------------------------------------------
+# Publishing an export to YouTube (FR-E38): publish.json beside the export goes through "uploading", then
+# "uploaded" or "failed". When the request was sent but YouTube's answer never came it is "unknown", and no new
+# attempt starts until the creator settles it against YouTube Studio (resolve_publish).
+# ----------------------------------------------------------------------------
+PUBLISH_FILE = "publish.json"
+PUBLISH_BLOCKED = {"uploading": "An upload of this export is still running or was interrupted",
+                   "unknown": "The last upload's answer never came"}
+RECONCILE = ("Check YouTube Studio: if the export is there, enter its link on the Publish screen (Mark as uploaded); "
+             "if it is not, choose Not on YouTube and upload again.")
+
+
+def publish_path(project: Path, export_id: str) -> Path:
+    return export_dir(project, export_id) / PUBLISH_FILE
+
+
+def load_publish(project: Path, export_id: str) -> dict | None:
+    path = publish_path(project, export_id)
+    return common.load_json(path) if path.exists() else None
+
+
+def save_publish(project: Path, export_id: str, record: dict) -> dict:
+    common.save_json(publish_path(project, export_id), record)
+    return record
+
+
+def publish_blocked(publish: dict | None) -> str | None:
+    """Why no new upload of this export may start: it is on YouTube already, or the last attempt is unsettled."""
+    if not publish:
+        return None
+    if publish.get("status") == "uploaded":
+        return f"This export is on YouTube already: {publish.get('url') or publish.get('video_id')}"
+    if publish.get("status") in PUBLISH_BLOCKED:
+        return f"{PUBLISH_BLOCKED[publish['status']]}. {RECONCILE}"
+    return None
+
+
+def publish_defaults(project: Path, record: dict) -> dict:
+    """What the Publish screen starts with: the title (the script's, else the topic), the description (the script's
+    first paragraph with the export's credits and disclosures), the tags, the format and whether the disclosure
+    is locked on (the export uses AI media)."""
+    from . import youtube
+    script = _script(project)
+    meta = common.load_meta(project)
+    snapshot = export_dir(project, record["id"]) / "snapshot.json"
+    doc = common.load_json(snapshot) if snapshot.exists() else None
+    sections = _post_sections(doc, record["first"], record["last"], script) if doc else []
+    short = record.get("layout") == "9:16"
+    title = youtube.clean_text(str(script.get("title") or meta.get("topic") or project.name)).strip()
+    tags = youtube.trim_tags(list(script.get("tags") or []) + (["Shorts"] if short else []))
+    return {"title": title[:100], "description": _join_sections(sections)[:4900], "tags": tags,
+            "format": "YouTube Short" if short else "YouTube video", "synthetic_locked": bool(record.get("uses_ai"))}
+
+
+def publish(project: Path, export_id: str, meta: dict) -> dict:
+    """Upload a finished export to YouTube through the saved sign-in with `meta` (title, description, tags,
+    privacy, publish_at, synthetic, channel), writing publish.json at every step: "uploading", then "uploaded"
+    with the id and URL, "failed", or "unknown" when the answer never came. Then the export's thumbnail frame and
+    captions. Raises when the export is not finished, is on YouTube already or has an unsettled attempt."""
+    from . import channels, youtube
+    project = Path(project)
+    record = load_export(project, export_id)
+    if not record or record.get("status") != "done":
+        raise ValueError("Only a finished export can be published")
+    blocked = publish_blocked(load_publish(project, export_id))
+    if blocked:
+        raise ValueError(blocked)
+    folder = export_dir(project, export_id)
+    video = folder / "video.mp4"
+    if not video.is_file():
+        raise ValueError("The export's video file is missing")
+    synthetic = bool(meta.get("synthetic")) or bool(record.get("uses_ai"))   # AI media is always disclosed
+    privacy = str(meta.get("privacy") or "private")
+    publish_at = meta.get("publish_at") or None
+    language = channels.video_language(project)
+    snippet = {"title": youtube.clean_text(str(meta.get("title") or record["name"]))[:100],
+               "description": youtube.clean_text(str(meta.get("description") or ""))[:4900],
+               "tags": youtube.trim_tags(list(meta.get("tags") or [])),
+               "categoryId": str(meta.get("category") or channels.project_channel(project).get("category") or "28"),
+               "defaultLanguage": language, "defaultAudioLanguage": language}
+    status = {"privacyStatus": privacy, "selfDeclaredMadeForKids": False, "containsSyntheticMedia": synthetic}
+    if publish_at:
+        status.update(privacyStatus="private", publishAt=publish_at)   # YouTube schedules only private uploads
+    short = record.get("layout") == "9:16"
+    now = lambda: datetime.now().isoformat(timespec="seconds")   # noqa: E731
+    pub = {"status": "uploading", "export": export_id, "rev": record.get("rev"), "title": snippet["title"],
+           "privacy": privacy, "publish_at": publish_at, "synthetic": synthetic,
+           "format": "YouTube Short" if short else "YouTube video", "channel": meta.get("channel") or None,
+           "started": now(), "finished": None, "video_id": None, "url": None, "error": None}
+    save_publish(project, export_id, pub)
+    try:
+        yt = youtube.get_youtube(interactive=False)
+        common.log(f"Uploading {record['name']} to YouTube as {privacy}" + (f", public at {publish_at}" if publish_at else ""))
+        video_id = youtube.upload_media(yt, video, snippet, status)
+    except youtube.UploadUncertain as e:
+        pub.update(status="unknown", finished=now(), error=str(e)[:300])
+        save_publish(project, export_id, pub)
+        raise RuntimeError(f"{e}. {RECONCILE}") from e
+    except Exception as e:
+        pub.update(status="failed", finished=now(), error=(str(e) or type(e).__name__)[:300])
+        save_publish(project, export_id, pub)
+        raise
+    url = f"https://youtube.com/shorts/{video_id}" if short else f"https://youtu.be/{video_id}"
+    pub.update(status="uploaded", finished=now(), uploaded_at=now(), video_id=video_id, url=url)
+    save_publish(project, export_id, pub)
+    common.log(f"Uploaded: {url}")
+    _publish_extras(yt, video_id, folder, language)
+    return pub
+
+
+def _publish_extras(yt, video_id: str, folder: Path, language: str) -> None:
+    """The export's thumbnail frame and its captions, after the upload; neither failure undoes the upload."""
+    from googleapiclient.http import MediaFileUpload
+    from . import channels
+    thumb = folder / "thumbnail.jpg"
+    if thumb.exists():
+        try:
+            yt.thumbnails().set(videoId=video_id, media_body=MediaFileUpload(str(thumb), mimetype="image/jpeg")).execute()
+            common.log("Thumbnail set")
+        except Exception as e:   # custom thumbnails need a verified channel
+            common.log(f"Thumbnail not set ({e}). Verify your channel at youtube.com/verify")
+    srt = folder / "captions.srt"
+    if srt.exists() and srt.read_text(encoding="utf-8").strip():
+        try:
+            yt.captions().insert(part="snippet", body={"snippet": {"videoId": video_id, "language": language,
+                                 "name": channels.LANGUAGES.get(language, language), "isDraft": False}},
+                                 media_body=MediaFileUpload(str(srt), mimetype="application/octet-stream")).execute()
+            common.log("Captions uploaded")
+        except Exception as e:
+            common.log(f"Captions not uploaded ({e})")
+
+
+def resolve_publish(project: Path, export_id: str, url: str | None) -> dict:
+    """Settle an attempt whose answer never came, after a look at YouTube Studio: with the video's link it is
+    uploaded (the id taken from the link); without one it is marked failed, so a new attempt may start."""
+    from . import youtube
+    project = Path(project)
+    pub = load_publish(project, export_id)
+    if not pub or pub.get("status") not in PUBLISH_BLOCKED:
+        raise ValueError("This export has no upload waiting to be settled")
+    now = datetime.now().isoformat(timespec="seconds")
+    if url and url.strip():
+        video_id = youtube.video_id_from(url)
+        if not video_id:
+            raise ValueError("That does not look like a YouTube link (youtu.be/ID, youtube.com/watch?v=ID or youtube.com/shorts/ID)")
+        short = pub.get("format") == "YouTube Short"
+        pub.update(status="uploaded", video_id=video_id, finished=now, uploaded_at=now, resolved=True, error=None,
+                   url=f"https://youtube.com/shorts/{video_id}" if short else f"https://youtu.be/{video_id}")
+        common.log(f"Upload of {export_id} marked as on YouTube: {pub['url']}")
+    else:
+        pub.update(status="failed", finished=now, resolved=True,
+                   error=f"{pub.get('error') or 'The answer never came'} (marked as not on YouTube)")
+        common.log(f"Upload of {export_id} marked as not on YouTube; it can be tried again")
+    return save_publish(project, export_id, pub)

@@ -89,6 +89,7 @@ class Asset(BaseModel):
     width: int | None = None
     height: int | None = None
     alpha: bool = False       # a picture with transparency (a character)
+    audio: bool = False       # a clip with its own sound (a rendered clip): it may go on a sound track as well
     frames: int | None = None   # length at config.FPS; None for an image
     align: str | None = None    # narration: the word timings file
     meta: str = ""              # the media bin's second line ("Transparent PNG · your drawing")
@@ -192,7 +193,8 @@ class Document(BaseModel):
                 a = self.assets.get(c.asset)
                 if a is None:
                     raise ValueError(f"clip {c.id} uses an unknown asset {c.asset}")
-                if (a.kind == "audio") != (c.track in AUDIO_TRACKS):
+                sound = a.kind == "audio" or (a.kind == "video" and a.audio)   # a clip with sound plays on a sound track too
+                if (a.kind == "audio" and c.track not in AUDIO_TRACKS) or (c.track in AUDIO_TRACKS and not sound):
                     raise ValueError(f"clip {c.id}: a {a.kind} cannot go on {TRACKS[c.track]}")
                 if a.kind == "image" and c.in_:
                     raise ValueError(f"clip {c.id}: a picture has no offset into its source")
@@ -432,7 +434,7 @@ def describe_asset(path: Path, kind: str, name: str) -> dict:
         with Image.open(path) as img:
             width, height = img.size
             alpha = _has_alpha(img)
-        frames = None
+        frames, audio = None, False
         meta = f"{'Transparent PNG' if alpha else 'Image'} · {width}×{height}"
         text = "Your drawing · original" if alpha else "Your file"
     else:
@@ -443,10 +445,11 @@ def describe_asset(path: Path, kind: str, name: str) -> dict:
             raise ValueError("the file has no sound")
         frames = max(1, round(info["duration"] * config.FPS))
         width, height, alpha = info["width"], info["height"], False
+        audio = kind == "video" and info["audio"]   # a clip with its own sound may also go on a sound track
         meta = f"{'Imported clip' if kind == 'video' else 'Imported audio'} · {clock_text(frames)}"
         text = "Your file"
-    return {"kind": kind, "file": "", "name": name, "width": width, "height": height, "alpha": alpha, "frames": frames,
-            "meta": meta, "prov": {"provider": "Your file", "chosen": "upload", "text": text}}
+    return {"kind": kind, "file": "", "name": name, "width": width, "height": height, "alpha": alpha, "audio": audio,
+            "frames": frames, "meta": meta, "prov": {"provider": "Your file", "chosen": "upload", "text": text}}
 
 
 _derived: list[threading.Thread] = []

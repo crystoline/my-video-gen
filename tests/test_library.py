@@ -1,13 +1,17 @@
-"""The shared library (TASK-037): a character saved from one video's edit, listed with its thumbnail, added to
-another video as a project-local copy with provenance, and removed without touching the videos that use it."""
+"""The shared library (TASK-037 and TASK-039): a character saved from one video's edit, listed with its thumbnail,
+added to another video as a project-local copy with provenance, and removed without touching the videos that use
+it; a finished export saved as a rendered clip that another video adds with its picture and its sound."""
 from __future__ import annotations
 
 import io
 
+import pytest
 from PIL import Image
 
 import pipeline as pl
-from helpers import H, png_bytes
+from helpers import H, needs_ffmpeg, png_bytes, run_job
+
+SMALL = {"16:9": (640, 360), "9:16": (360, 640)}
 
 
 def rgba_png(size=(64, 32)) -> bytes:
@@ -145,3 +149,71 @@ def test_a_damaged_index_is_reported_and_never_overwritten(client, tmp_path, mon
     assert (tmp_path / "lib" / "index.json").read_text(encoding="utf-8") == "{not json"
     assert [f.name for f in (tmp_path / "lib").iterdir()] == ["index.json"]   # nothing was copied
     assert pl.load_document(p)["clips"][0].get("saved") is None
+
+
+@needs_ffmpeg
+def test_a_render_saved_to_the_library_adds_to_another_video_with_its_sound(client, monkeypatch):
+    monkeypatch.setattr(pl, "CANVASES", SMALL)
+    monkeypatch.setattr(pl, "EDITOR_CHUNK_SECONDS", 2.0)
+    slug_a, pa, aid = with_picture(client, "Render source", rgba_png(), "rover.png")
+    run_job(client, slug_a, action="editor_export", layout="9:16", range="all", captions=False)
+    export = client.get(f"/api/projects/{slug_a}/editor/exports").get_json()[0]
+    assert export["status"] == "done" and export["frames"] == 90 and export.get("library") is None and not export["in_library"]
+    r = client.post("/api/library", json={"project": slug_a, "export": export["id"]}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    item = r.get_json()["item"]
+    assert item["kind"] == "render" and item["name"] == f"Render source · Export r{export['rev']}"
+    assert item["frames"] == 90 and item["seconds"] == 3 and item["layout"] == "9:16" and item["audio"] and not item["alpha"]
+    assert (item["width"], item["height"]) == (360, 640) and item["export"] == export["id"] and item["rev"] == export["rev"]
+    assert item["project"] == slug_a and item["project_title"] == "Render source" and item["file"] == f"{item['id']}.mp4"
+    assert not item["captions"] and item["note"] == "" and item["created"]
+    assert item["prov"]["text"] == f"Rendered from Render source · r{export['rev']}" and item["prov"]["chosen"] == "render"
+    assert item["prov"]["credits"] == [{"name": "rover.png", "provenance": "Your drawing · original", "credit": ""}]
+    assert item["prov"]["credit"] == "Your drawing · original" and item["prov"].get("ai") is None
+    lib = pl.library_dir()
+    assert pl.video_frames(lib / item["file"]) == 90 and pl.probe_media(lib / item["file"])["audio"]
+    with Image.open(lib / item["thumb"]) as thumb:
+        assert thumb.mode == "RGBA" and thumb.size == (108, 192)   # the export's frame, 360×640, at THUMB_SIZE
+    assert item["file_url"].startswith(f"/library/{item['id']}.mp4?v=") and client.get(item["file_url"]).status_code == 200
+    # The export record says so (the dialog's Saved to library, the Video tab's chip); saving again returns the item
+    e = r.get_json()["export"]
+    assert e["id"] == export["id"] and e["library"] == item["id"] and e["in_library"] and e["credits"] and e["publish"] is None
+    assert pl.load_export(pa, export["id"])["library"] == item["id"]
+    assert client.get(f"/api/projects/{slug_a}/editor/exports").get_json()[0]["in_library"]
+    again = client.post("/api/library", json={"project": slug_a, "export": export["id"]}, headers=H).get_json()
+    assert again["item"]["id"] == item["id"] and len(pl.library_items("render")) == 1
+    # Added to another video: a clip with sound, exactly as long as the export, with a waveform and a proxy
+    slug_b, pb = animation(client, "Render target")
+    r = client.post(f"/api/projects/{slug_b}/editor/library", json={"item": item["id"]}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    bid = r.get_json()["asset"]
+    b = r.get_json()["doc"]["assets"][bid]
+    assert b["kind"] == "video" and b["audio"] and b["frames"] == 90 and (b["width"], b["height"]) == (360, 640)
+    assert b["name"] == item["name"] and b["meta"] == "Rendered clip · 0:03 · from Render source"
+    assert b["prov"]["library"] == item["id"] and b["prov"]["from_project"] == slug_a and b["prov"]["chosen"] == "render"
+    assert b["prov"]["text"] == item["prov"]["text"] and b["prov"]["credits"] == item["prov"]["credits"]
+    assert r.get_json()["urls"][bid]["waveform"] == f"/api/projects/{slug_b}/editor/waveform/{bid}"
+    assert len(client.get(f"/api/projects/{slug_b}/editor/waveform/{bid}").get_json()) == 90
+    pl.wait_derived()
+    assert pl.proxy_path(pb, bid).exists()
+    # One asset, two clips: the picture on Background and the sound on Sound effects; a silent clip cannot
+    doc = r.get_json()["doc"]
+    doc["clips"] = [{"id": "b1", "track": "bg", "asset": bid, "start": 0, "len": 90},
+                    {"id": "a1", "track": "sfx", "asset": bid, "start": 0, "len": 90}]
+    r = client.put(f"/api/projects/{slug_b}/editor", json={"rev": doc["rev"], "doc": doc}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    with pytest.raises(ValueError, match="a video cannot go on Sound effects"):
+        pl.validate_document(dict(doc, assets={bid: dict(b, audio=False)}))
+    # The second video exports with the render's picture and sound, crediting what the render contained
+    run_job(client, slug_b, action="editor_export", layout="9:16", range="all", captions=False)
+    out = client.get(f"/api/projects/{slug_b}/editor/exports").get_json()[0]
+    video = pb / "editor" / "exports" / out["id"] / "video.mp4"
+    assert out["frames"] == 90 and pl.video_frames(video) == 90 and pl.probe_media(video)["audio"]
+    assert out["credits"] == [{"name": item["name"], "provenance": item["prov"]["text"], "credit": "Your drawing · original"}]
+    # Refusals: an unknown export, one that is still rendering
+    assert client.post("/api/library", json={"project": slug_a, "export": "nope"}, headers=H).status_code == 400
+    unfinished = dict(pl.load_export(pa, export["id"]), id="r0-9x16-unfinished", status="rendering", library=None)
+    (pa / "editor" / "exports" / unfinished["id"]).mkdir()
+    pl.save_export(pa, unfinished)
+    r = client.post("/api/library", json={"project": slug_a, "export": unfinished["id"]}, headers=H)
+    assert r.status_code == 400 and "finished" in r.get_json()["error"]

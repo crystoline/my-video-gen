@@ -1,6 +1,7 @@
 """The shared library (docs/EDITOR_PRD.md FR-E12, FR-E13 and FR-E36): characters saved from one video's edit and
-added to another's, and rendered clips later (TASK-039). The library is a folder (config.LIBRARY_DIR, `library/`
-beside `projects/` unless .env says otherwise) holding index.json, one file per item and thumbs/.
+finished exports saved as rendered clips, each added to another video's edit. The library is a folder
+(config.LIBRARY_DIR, `library/` beside `projects/` unless .env says otherwise) holding index.json, one file per
+item and thumbs/.
 
 A project never references a library file: adding an item copies it into the project's editor/media/ with the
 item's provenance, so the edit reopens after the library entry or the source video is gone.
@@ -141,6 +142,66 @@ def save_character(project: Path, aid: str, name: str, clip_id: str | None = Non
     return item, saved
 
 
+def save_render(project: Path, export_id: str, name: str = "") -> tuple[dict, dict]:
+    """Save a finished export as a rendered clip: video.mp4 (picture and sound) copied into the library with a
+    thumbnail from the export's frame, its layout, length and size, the credits of the clips it contains (from the
+    snapshot) and which video it came from. An export that used AI media says so in the item's provenance, so a
+    video using the clip discloses it too. The export record notes the library id (`library`), so the dialog reads
+    Saved to library; saving the same export again returns its item. Returns the item and the export record."""
+    project = Path(project)
+    record = editor.load_export(project, export_id)
+    if not record:
+        raise ValueError("Unknown export")
+    if record.get("status") != "done":
+        raise ValueError("Only a finished export can be saved to the library")
+    folder = editor.export_dir(project, export_id)
+    src = folder / "video.mp4"
+    if not src.is_file():
+        raise ValueError("The export's video file is missing")
+    with _library_lock:
+        index = library_index()   # read first: a damaged index stops the save before any file is copied
+        existing = next((it for it in index if it.get("id") == record.get("library")), None)
+        if existing:
+            return dict(existing), record
+        title = _project_title(project)
+        name = " ".join(str(name or "").split())[:80] or f"{title} · {record.get('name') or export_id}"[:80]
+        snapshot = folder / "snapshot.json"
+        doc = common.load_json(snapshot) if snapshot.exists() else None
+        credits = editor.export_credits(doc, record["first"], record["last"]) if doc else []
+        item_id = f"lib-{editor.new_id()}"
+        lib = library_dir()
+        lib.mkdir(parents=True, exist_ok=True)
+        dest = lib / f"{item_id}.mp4"
+        shutil.copy2(src, dest)
+        try:
+            info = editor.probe_media(dest)
+        except Exception as e:
+            dest.unlink(missing_ok=True)
+            raise ValueError(f"Could not read the export's video ({type(e).__name__})") from None
+        thumb = lib / THUMBS_DIR / f"{item_id}.png"
+        try:
+            _thumbnail(folder / "thumbnail.jpg", thumb)
+        except Exception:   # no frame to show: the item lists without a picture
+            thumb = None
+        prov = {"text": f"Rendered from {title} · r{record.get('rev', 0)}", "provider": "MyVideoGen", "chosen": "render",
+                "credit": "; ".join(c["credit"] or c["provenance"] for c in credits if c["credit"] or c["provenance"]),
+                "credits": credits, "export": export_id, "rev": record.get("rev", 0)}
+        if record.get("uses_ai"):
+            prov["ai"] = {"render": True, "export": export_id}
+        item = {"id": item_id, "kind": "render", "name": name, "file": dest.name,
+                "thumb": f"{THUMBS_DIR}/{thumb.name}" if thumb else None, "width": info["width"], "height": info["height"],
+                "alpha": False, "audio": bool(info["audio"]), "frames": record.get("frames"), "seconds": record.get("seconds"),
+                "layout": record.get("layout"), "captions": bool(record.get("captions")), "note": "", "project": project.name,
+                "project_title": title, "export": export_id, "rev": record.get("rev", 0), "prov": prov,
+                "created": datetime.now().isoformat(timespec="seconds")}
+        index.append(item)
+        save_library_index(index)
+    record["library"] = item_id
+    editor.save_export(project, record)
+    common.log(f"Library: saved {item['name']} ({item_id}) from {project.name}")
+    return item, record
+
+
 def add_library_item(project: Path, item_id: str) -> tuple[str, dict]:
     """Copy a library item into the project's editor/media/ and add it to the document as an asset (a new
     revision) with the item's provenance, the library id and the video it came from. Returns the asset id and
@@ -171,10 +232,15 @@ def add_library_item(project: Path, item_id: str) -> tuple[str, dict]:
                 dest.unlink(missing_ok=True)
                 raise ValueError(f"Could not read {item['name']} ({type(e).__name__}: {str(e)[:120]})") from None
             asset["file"] = dest.relative_to(project).as_posix()
-            asset["meta"] = f"{LIBRARY_KINDS.get(item['kind'], 'Item')} · from {item.get('project_title') or item.get('project') or 'the library'}"
+            if item.get("frames") and asset.get("frames"):   # a render is exactly as long as its export
+                asset["frames"] = min(asset["frames"], int(item["frames"]))
+            length = f" · {editor.clock_text(asset['frames'])}" if asset.get("frames") else ""
+            asset["meta"] = (f"{LIBRARY_KINDS.get(item['kind'], 'Item')}{length} · from "
+                             f"{item.get('project_title') or item.get('project') or 'the library'}")
             asset["prov"] = dict(item.get("prov") or {}, library=item_id, from_project=item.get("project"))
             doc["assets"][aid] = asset
             doc = editor.save_document(project, doc, None)
+    editor.start_derived(project, aid, kind)   # a render's proxy for the preview
     return aid, doc
 
 

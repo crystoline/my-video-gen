@@ -132,6 +132,12 @@ const library = { dir: "library", items: [{ id: "lib-1", kind: "character", name
   thumb_url: "/library/thumbs/lib-1.png?v=1", file_url: "/library/lib-1.png?v=1", prov: { text: "Your drawing · original" } }] };
 const api = async (method, url, body, isForm) => {
   if (method === "GET" && url === "/api/library") return library;
+  if (method === "POST" && url === "/api/library" && body.export) {   // save a render: the item, the library and the export record, now marked
+    const item = { id: "lib-3", kind: "render", name: "Why is Mars red? · Export r9", project: body.project, project_title: "Why is Mars red?", frames: 600, seconds: 20, layout: "9:16", audio: true, alpha: false, note: "",
+      thumb_url: "/library/thumbs/lib-3.png?v=1", file_url: "/library/lib-3.mp4?v=1", prov: { text: "Rendered from Why is Mars red? · r9", chosen: "render" } };
+    library.items.unshift(item); server.saved = body;
+    return { item, library, export: { id: body.export, name: "Export r9", status: "done", library: "lib-3", in_library: true } };
+  }
   if (method === "POST" && url === "/api/library") {   // save a character: the item, the library and the video's new document
     const item = { id: "lib-2", kind: "character", name: body.name, project: body.project, project_title: "Why is Mars red?", alpha: true, note: "", thumb_url: "/library/thumbs/lib-2.png?v=1", prov: {} };
     library.items.unshift(item); server.saved = body;
@@ -152,10 +158,14 @@ const api = async (method, url, body, isForm) => {
   if (method === "GET" && path === "/revisions") return [{ rev: server.rev, reason: "import", at: 0, saved: "2026-12-02T12:00:00", clips: 8, frames: 600, canvas: "9:16" }];
   if (method === "POST" && path === "/restore") { server.rev += 1; server.doc = { ...server.doc, rev: server.rev }; return payloadFor(server.doc); }
   if (method === "GET" && path.startsWith("/waveform/")) return Array.from({ length: 300 }, (_, i) => (i % 10) / 10);
-  if (method === "POST" && path === "/library") {   // a library item copied into the video as an asset
+  if (method === "POST" && path === "/library") {   // a library item copied into the video as an asset (a character, or a render with its sound)
     server.rev += 1;
-    server.doc = { ...server.doc, rev: server.rev, assets: { ...server.doc.assets, lib1: { kind: "image", file: "editor/media/lib1.png", name: "Aurora", width: 10, height: 10, alpha: true, meta: "Character · from How do auroras form?", prov: { text: "Your drawing · original", library: body.item, from_project: "auroras" } } } };
-    return { ...payloadFor(server.doc), asset: "lib1" };
+    const render = body.item === "lib-3";
+    const copy = render
+      ? { kind: "video", file: "editor/media/lib3.mp4", name: "Why is Mars red? · Export r9", width: 1080, height: 1920, alpha: false, audio: true, frames: 600, meta: "Rendered clip · 0:20 · from Why is Mars red?", prov: { text: "Rendered from Why is Mars red? · r9", chosen: "render", library: body.item, from_project: "x" } }
+      : { kind: "image", file: "editor/media/lib1.png", name: "Aurora", width: 10, height: 10, alpha: true, meta: "Character · from How do auroras form?", prov: { text: "Your drawing · original", library: body.item, from_project: "auroras" } };
+    server.doc = { ...server.doc, rev: server.rev, assets: { ...server.doc.assets, [render ? "lib3" : "lib1"]: copy } };
+    return { ...payloadFor(server.doc), asset: render ? "lib3" : "lib1" };
   }
   if (method === "POST" && path === "/media") { server.rev += 1; server.doc = { ...server.doc, rev: server.rev, assets: { ...server.doc.assets, new1: { kind: "image", file: "editor/media/new1.png", name: "new.png", width: 10, height: 10, alpha: false } } }; return { ...payloadFor(server.doc), asset: "new1" }; }
   if (method === "POST" && url === "/api/projects/x/estimate") {
@@ -372,6 +382,13 @@ test("edits, keyframes, presets, split, delete, undo and redo, keys, and autosav
   assert.ok(root.querySelector("#ed-modal").textContent.includes("Export r9 is ready"));
   assert.ok(root.querySelector("#ed-modal").textContent.includes("Later edits do not change this file"));
   assert.equal(ed.busy, null, "the bar's job label is cleared");
+  // Save as reusable clip: the export goes to the library by id; the button then reads Saved to library
+  assert.ok(root.querySelector("#ed-modal").textContent.includes("Save as reusable clip"));
+  await ed.saveRender(m);
+  assert.deepEqual([server.saved.project, server.saved.export], ["x", "r9-9x16-1"], "the finished export is saved to the library by id");
+  assert.ok(root.querySelector("#ed-modal").textContent.includes("Saved to library"));
+  assert.ok(!root.querySelector("#ed-modal").textContent.includes("Save as reusable clip"));
+  assert.ok(ed.library.some(it => it.id === "lib-3" && it.kind === "render"), "the library in the reply is adopted");
   server.job = null;
   ed.modal = null; ed.update(["modal"]);
   ed.openExport();
@@ -403,14 +420,21 @@ test("edits, keyframes, presets, split, delete, undo and redo, keys, and autosav
   assert.equal(ed.rev, server.rev, "the reply's document (a new revision) is adopted");
   assert.ok(root.querySelector("#ed-inspector").textContent.includes("Saved in library"));
   ed.binTab = "library"; ed.update(["bin"]);
-  assert.equal(root.querySelector("#ed-bin").querySelectorAll(".ed-item").length, 2, "the saved character joins the Library tab");
+  assert.equal(root.querySelector("#ed-bin").querySelectorAll(".ed-item").length, 3, "the saved character joins the Library tab (with Aurora and the saved render)");
   ed.frame = 10;
   await ed.addLibraryItem(ed.library.find(it => it.id === "lib-1"));
   assert.equal(ed.doc.assets.lib1.meta, "Character · from How do auroras form?");
   assert.deepEqual([ed.clip(ed.sel).track, ed.clip(ed.sel).start, ed.clip(ed.sel).asset], ["char", 10, "lib1"]);
   assert.ok(ed.isSaved(ed.clip(ed.sel)), "a copy of a library item counts as saved");
+  // A rendered clip from the library: one asset, two clips (its picture on Background, its sound on Sound effects)
+  assert.ok(root.querySelector("#ed-bin").textContent.includes("Rendered clip · 0:20 · from Why is Mars red?"), "the Library tab lists the saved render with its length");
+  ed.frame = 20;
+  await ed.addLibraryItem(ed.library.find(it => it.id === "lib-3"));
+  const picture = ed.clip(ed.sel), sound = ed.doc.clips.find(c => c.track === "sfx" && c.asset === "lib3");
+  assert.deepEqual([picture.track, picture.start, picture.len, picture.asset], ["bg", 20, 600, "lib3"]);
+  assert.deepEqual([sound.start, sound.len, sound.vol], [20, 600, 80], "the render's sound goes on Sound effects alongside its picture");
   await ed.removeLibraryItem(ed.library.find(it => it.id === "lib-2"));
-  assert.equal(ed.library.length, 1);
+  assert.equal(ed.library.length, 2);
   ed.sel = "c1"; ed.update(["inspector"]);
   assert.ok(root.querySelector("#ed-inspector").textContent.includes("Save to library"), "its library entry is gone, so the clip can be saved again");
   ed.binTab = "media"; ed.update(["bin"]);

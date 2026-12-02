@@ -32,6 +32,7 @@ export function mountEditor(root, ctx) {
 }
 
 const pad2 = n => String(n).padStart(2, "0");
+const clockText = frames => { const s = Math.round(frames / FPS); return `${Math.floor(s / 60)}:${pad2(s % 60)}`; };   // the server's clock_text
 export function timecode(f) {
   const s = Math.floor(f / FPS);
   return `${pad2(Math.floor(s / 60))}:${pad2(s % 60)}:${pad2(f % FPS)}`;
@@ -390,7 +391,8 @@ class Editor {
           h("button", { class: "primary", disabled: true, title: "Publishing arrives with a later update (TASK-040)" }, "Publish to YouTube"),
           h("a", { class: "btn", href: r.video_url, download: `${this.slug}-${r.id}.mp4` }, "Download MP4"),
           r.srt_url ? h("a", { class: "btn", href: r.srt_url, download: `${this.slug}-${r.id}.srt` }, "Download captions") : null,
-          h("button", { disabled: true, title: "The library arrives with a later update (TASK-039)" }, "Save as reusable clip"),
+          r.in_library ? h("button", { disabled: true, title: "This render is in the library (the bin's Library tab)" }, "Saved to library")
+            : h("button", { disabled: !!m.saving, onclick: () => this.saveRender(m) }, m.saving ? "Saving…" : "Save as reusable clip"),
           r.post_text ? h("button", { onclick: async () => {
             try { await navigator.clipboard.writeText(r.post_text); this.ctx.toast("Post text copied for Reels or TikTok"); }
             catch (e) { this.ctx.toast("Could not copy; the text is shown below", true); m.showPost = true; this.update(["modal"]); }
@@ -436,6 +438,21 @@ class Editor {
       this.busy = null;
       this.update(["modal", "bar"]);
     }
+  }
+
+  // Save as reusable clip: the finished export (picture and sound) goes into the shared library with the credits
+  // of the clips it contains; the button then reads Saved to library
+  async saveRender(m) {
+    const r = m.result;
+    if (!r || m.saving) return;
+    m.saving = true; this.update(["modal"]);
+    try {
+      const reply = await this.ctx.api("POST", "/api/library", { project: this.slug, export: r.id });
+      m.result = { ...r, ...reply.export };
+      this.library = reply.library.items;
+      this.ctx.toast(`${reply.item.name} saved to the library`);
+    } catch (e) { this.ctx.toast(e.message, true); }
+    finally { m.saving = false; this.update(["modal", "bin"]); }
   }
 
   // ---------------------------------------------------------------- the Generate dialog: stills or clips from a
@@ -654,6 +671,10 @@ class Editor {
     if (this.doc && !this.showStart) this.update(["bin", "inspector"]);
   }
   libraryItem(id) { return (this.library || []).find(it => it.id === id) || null; }
+  libraryMeta(it) {   // an item's second line, as the server writes a copy's meta
+    const kind = it.kind === "render" ? `Rendered clip · ${clockText(it.frames || 0)}` : "Character";
+    return `${kind} · from ${it.project_title || it.project || "a video"}`;
+  }
   isSaved(c) {   // a character that is in the library: saved from here, or a copy of an item that is still there
     if (!this.library) return !!c.saved;
     const a = this.asset(c), from = a && a.prov ? a.prov.library : null;
@@ -663,11 +684,11 @@ class Editor {
   libraryList() {
     const h = this.h, lib = this.library;
     if (!lib) return [h("p", { class: "muted small ed-bin-note" }, this.libraryError ? `The library could not load (${this.libraryError}).` : "Loading the library…")];
-    if (!lib.length) return [h("p", { class: "muted small ed-bin-note" }, "Nothing saved yet. Select a character on the timeline and press Save to library in the Inspector; it is then here for every video.")];
+    if (!lib.length) return [h("p", { class: "muted small ed-bin-note" }, "Nothing saved yet. Select a character on the timeline and press Save to library in the Inspector, or press Save as reusable clip on a finished export; it is then here for every video.")];
     return lib.map(it => h("div", { class: "ed-item" },
-      h("div", { class: "ed-item-thumb" }, it.thumb_url ? h("img", { src: it.thumb_url, alt: "" }) : null),
+      h("div", { class: "ed-item-thumb" + (it.kind === "render" ? " video" : "") }, it.thumb_url ? h("img", { src: it.thumb_url, alt: "" }) : null),
       h("div", { class: "ed-item-text" }, h("div", { class: "ed-item-name" }, it.name),
-        h("div", { class: "muted small", title: it.note || "" }, `${it.kind === "render" ? "Rendered clip" : "Character"} · from ${it.project_title || it.project || "a video"}`)),
+        h("div", { class: "muted small", title: it.note || "" }, this.libraryMeta(it))),
       h("button", { class: "ed-remove", title: "Remove from the library", onclick: () => this.removeLibraryItem(it) }, "×"),
       h("button", { class: "ed-add", title: "Add at playhead", onclick: () => this.addLibraryItem(it) }, "+")));
   }
@@ -756,7 +777,10 @@ class Editor {
       : isAudio({ track: it.track })
         ? { id, track: it.track, asset: it.aid, name: a.name, start: at, len, in: 0, vol: it.track === "mus" ? 35 : 80, fade_in: 0, fade_out: 0 }
         : { id, track: it.track, asset: it.aid, name: a.name, start: at, len, in: 0, ...POSE, y: it.track === "char" ? 66 : 50, kfs: [] };
-    this.commit(d => { d.clips.push(clip); });
+    // A clip with its own sound (a rendered clip from the library) brings it along on Sound effects: one asset, two clips
+    const sound = !it.title && a.kind === "video" && a.audio && !isAudio(clip)
+      ? { id: this.newId("a"), track: "sfx", asset: it.aid, name: a.name, start: at, len, in: 0, vol: 80, fade_in: 0, fade_out: 0 } : null;
+    this.commit(d => { d.clips.push(clip); if (sound) d.clips.push(sound); });
     this.sel = id;
     this.update(["inspector", "timeline", "preview"]);
   }

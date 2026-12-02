@@ -1701,6 +1701,7 @@ function exportsPanel(p) {
         h("div", {},
           h("strong", {}, e.name), ` · ${e.layout} · ${e.seconds} s · ${e.captions ? "captions burned in" : "no captions"} · `,
           e.status === "done" ? chip("ready", "ok") : e.status === "failed" ? chip("failed", "bad") : chip(e.status, "warn"),
+          e.in_library ? chip("in library", "ok") : null,
           e.error ? h("div", { class: "muted small" }, e.error) : null),
         e.status === "done" ? h("div", { class: "row" },
           h("a", { class: "btn small", href: e.video_url, download: `${p.slug}-${e.id}.mp4` }, "Download MP4"),

@@ -1927,7 +1927,8 @@ def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
         proxy = pl.proxy_path(p, aid)
         urls[aid] = {"file": file_url(slug, p / a["file"]),
                      "proxy": file_url(slug, proxy) if a["kind"] == "video" and proxy.exists() else None,
-                     "waveform": f"/api/projects/{slug}/editor/waveform/{aid}" if a["kind"] == "audio" else None}
+                     "waveform": (f"/api/projects/{slug}/editor/waveform/{aid}"
+                                  if a["kind"] == "audio" or a.get("audio") else None)}
     return {"doc": doc, "urls": urls, "frames": pl.timeline_length(doc) if doc else 0,
             "size": list(pl.canvas_size(doc)) if doc else None, "tracks": pl.TRACKS, "state": pl.editor_state(p),
             "preview": pl.import_preview(p), "styles": pl.style_texts(doc)}
@@ -2155,6 +2156,13 @@ def export_payload(slug: str, p: Path, record: dict) -> dict:
             out["post_text"] = pl.post_text(p, doc, record["first"], record["last"])
         except (OSError, ValueError, KeyError):
             pass
+    if "publish" not in out:
+        publish = folder / "publish.json"
+        out["publish"] = pl.load_json(publish) if publish.exists() else None
+    try:   # saved to the library (and still there): the dialog reads Saved to library, the Video tab shows a chip
+        out["in_library"] = bool(record.get("library") and pl.library_item(record["library"]))
+    except ValueError:   # a damaged library index: the export lists all the same
+        out["in_library"] = False
     return out
 
 
@@ -2168,7 +2176,8 @@ def api_editor_exports(slug):
 def api_editor_waveform(slug, aid):
     p = project_dir(slug)
     doc = pl.load_document(p)
-    if not doc or aid not in doc["assets"] or doc["assets"][aid]["kind"] != "audio":
+    a = (doc or {}).get("assets", {}).get(aid)
+    if not a or not (a["kind"] == "audio" or a.get("audio")):
         abort(404, "Unknown sound")
     try:
         return jsonify(pl.waveform(p, aid))
@@ -2177,8 +2186,8 @@ def api_editor_waveform(slug, aid):
 
 
 # ----------------------------------------------------------------------------
-# Routes: the shared library (videogen/library.py). Characters saved from an edit (rendered clips come with
-# TASK-039); adding one to a video copies it into that video's folder, so a video never depends on the library.
+# Routes: the shared library (videogen/library.py). Characters saved from an edit and finished exports saved as
+# rendered clips; adding one to a video copies it into that video's folder, so a video never depends on the library.
 # ----------------------------------------------------------------------------
 def library_item_payload(item: dict) -> dict:
     out = dict(item)
@@ -2200,10 +2209,15 @@ def api_library():
 @app.post("/api/library")
 def api_library_save():
     """Save a character: a picture of a video's edit under a name. The clip named (and every Characters clip
-    showing that picture) is marked as saved, so the reply carries the video's new document too."""
+    showing that picture) is marked as saved, so the reply carries the video's new document too. Or, with
+    `export`, save a finished export as a rendered clip; the reply carries the export record, now marked."""
     data = body()
     slug = str(data.get("project") or "")
     p = project_dir(slug)
+    if data.get("export"):   # the document is untouched, so this needs no idle video
+        item, record = pl.save_render(p, str(data["export"]), str(data.get("name") or ""))
+        return jsonify({"item": library_item_payload(item), "library": library_payload(),
+                        "export": export_payload(slug, p, record)})
     require_idle(slug)
     aid = str(data.get("asset") or "")
     if not aid:

@@ -128,7 +128,18 @@ function payloadFor(doc) {
     tracks: {}, state: { exists: true, rev: doc.rev }, preview: { scenes: 4, shots: 4, narration: 4, captions: "Linked to narration" } };
 }
 const server = { rev: 0, doc: null, calls: [], stale: false, puts: 0 };
+const library = { dir: "library", items: [{ id: "lib-1", kind: "character", name: "Aurora", project: "auroras", project_title: "How do auroras form?", alpha: true, note: "",
+  thumb_url: "/library/thumbs/lib-1.png?v=1", file_url: "/library/lib-1.png?v=1", prov: { text: "Your drawing · original" } }] };
 const api = async (method, url, body, isForm) => {
+  if (method === "GET" && url === "/api/library") return library;
+  if (method === "POST" && url === "/api/library") {   // save a character: the item, the library and the video's new document
+    const item = { id: "lib-2", kind: "character", name: body.name, project: body.project, project_title: "Why is Mars red?", alpha: true, note: "", thumb_url: "/library/thumbs/lib-2.png?v=1", prov: {} };
+    library.items.unshift(item); server.saved = body;
+    server.rev += 1;
+    server.doc = { ...server.doc, rev: server.rev, clips: server.doc.clips.map(c => c.track === "char" && c.asset === body.asset ? { ...c, saved: item.id } : c) };
+    return { item, library, editor: payloadFor(server.doc) };
+  }
+  if (method === "DELETE" && url.startsWith("/api/library/")) { library.items = library.items.filter(it => it.id !== decodeURIComponent(url.slice("/api/library/".length))); return library; }
   server.calls.push([method, url.replace(/^\/api\/projects\/x\/editor/, ""), isForm ? "form" : body]);
   const path = url.replace(/^\/api\/projects\/x\/editor/, "");
   if (method === "GET" && path === "") return server.doc ? payloadFor(server.doc) : { doc: null, urls: {}, frames: 0, size: null, tracks: {}, state: { exists: false }, preview: { scenes: 4, shots: 4, narration: 4, captions: "Linked to narration" } };
@@ -141,6 +152,11 @@ const api = async (method, url, body, isForm) => {
   if (method === "GET" && path === "/revisions") return [{ rev: server.rev, reason: "import", at: 0, saved: "2026-12-02T12:00:00", clips: 8, frames: 600, canvas: "9:16" }];
   if (method === "POST" && path === "/restore") { server.rev += 1; server.doc = { ...server.doc, rev: server.rev }; return payloadFor(server.doc); }
   if (method === "GET" && path.startsWith("/waveform/")) return Array.from({ length: 300 }, (_, i) => (i % 10) / 10);
+  if (method === "POST" && path === "/library") {   // a library item copied into the video as an asset
+    server.rev += 1;
+    server.doc = { ...server.doc, rev: server.rev, assets: { ...server.doc.assets, lib1: { kind: "image", file: "editor/media/lib1.png", name: "Aurora", width: 10, height: 10, alpha: true, meta: "Character · from How do auroras form?", prov: { text: "Your drawing · original", library: body.item, from_project: "auroras" } } } };
+    return { ...payloadFor(server.doc), asset: "lib1" };
+  }
   if (method === "POST" && path === "/media") { server.rev += 1; server.doc = { ...server.doc, rev: server.rev, assets: { ...server.doc.assets, new1: { kind: "image", file: "editor/media/new1.png", name: "new.png", width: 10, height: 10, alpha: false } } }; return { ...payloadFor(server.doc), asset: "new1" }; }
   if (method === "POST" && url === "/api/projects/x/jobs") { server.job = { id: "job1", action: body.action, status: "running", stage: { name: "Rendering the picture", step: 1, of: 2 }, request: body }; return server.job; }
   if (method === "GET" && url.startsWith("/api/jobs/job1")) { server.job.polls = (server.job.polls || 0) + 1; if (server.job.polls >= 2) server.job.status = server.job.fail ? "failed" : "done"; return server.job; }
@@ -195,7 +211,7 @@ test("the start screen imports the scenes, and every part of the editor renders 
   ed.sel = "b2"; ed.update(["inspector"]);
   assert.ok(root.querySelector("#ed-inspector").textContent.includes("Transition in"));
   ed.binTab = "library"; ed.update(["bin"]);
-  assert.ok(root.querySelector("#ed-bin").textContent.includes("library"));
+  assert.ok(root.querySelector("#ed-bin").textContent.includes("Aurora") && root.querySelector("#ed-bin").textContent.includes("Character · from How do auroras form?"), "the Library tab lists the shared library's items");
   ed.binTab = "media"; ed.update(["bin"]);
   await settle();
   assert.ok(Array.isArray(ed.waves.n1), "waveforms are fetched for sound clips");
@@ -348,6 +364,36 @@ test("edits, keyframes, presets, split, delete, undo and redo, keys, and autosav
   assert.equal(failing.phase, "form");
   assert.ok(failing.error && failing.error.includes("failed"));
   ed.modal = null; ed.update(["modal"]);
+  // The library: Save to library on a character opens the dialog; saving marks the clip; an item adds as this
+  // video's own copy at the playhead; removing an item makes the clip saveable again
+  ed.sel = "c1"; ed.update(["inspector"]);
+  assert.ok(root.querySelector("#ed-inspector").textContent.includes("Save to library"));
+  ed.openSaveCharacter(ed.clip("c1"));
+  assert.equal(ed.modal.kind, "save");
+  assert.equal(ed.modal.name, "Rover drawing", "the suggested name drops the file's extension");
+  assert.ok(root.querySelector("#ed-modal").textContent.includes("Save character to library"));
+  ed.modal.name = "  ";
+  await ed.saveCharacter();
+  assert.ok(ed.modal && ed.modal.error, "an empty name is refused");
+  ed.modal.name = "Rover";
+  await ed.saveCharacter();
+  assert.deepEqual([server.saved.project, server.saved.asset, server.saved.clip, server.saved.name], ["x", "rover", "c1", "Rover"]);
+  assert.equal(ed.modal, null);
+  assert.equal(ed.clip("c1").saved, "lib-2");
+  assert.equal(ed.rev, server.rev, "the reply's document (a new revision) is adopted");
+  assert.ok(root.querySelector("#ed-inspector").textContent.includes("Saved in library"));
+  ed.binTab = "library"; ed.update(["bin"]);
+  assert.equal(root.querySelector("#ed-bin").querySelectorAll(".ed-item").length, 2, "the saved character joins the Library tab");
+  ed.frame = 10;
+  await ed.addLibraryItem(ed.library.find(it => it.id === "lib-1"));
+  assert.equal(ed.doc.assets.lib1.meta, "Character · from How do auroras form?");
+  assert.deepEqual([ed.clip(ed.sel).track, ed.clip(ed.sel).start, ed.clip(ed.sel).asset], ["char", 10, "lib1"]);
+  assert.ok(ed.isSaved(ed.clip(ed.sel)), "a copy of a library item counts as saved");
+  await ed.removeLibraryItem(ed.library.find(it => it.id === "lib-2"));
+  assert.equal(ed.library.length, 1);
+  ed.sel = "c1"; ed.update(["inspector"]);
+  assert.ok(root.querySelector("#ed-inspector").textContent.includes("Save to library"), "its library entry is gone, so the clip can be saved again");
+  ed.binTab = "media"; ed.update(["bin"]);
   await ed.unmount();
   assert.equal(server.doc.rev, ed.rev, "leaving flushed the last save");
 });

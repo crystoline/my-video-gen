@@ -79,6 +79,7 @@ class Editor {
     this.past = []; this.future = []; this.lastCommit = 0;
     this.dirty = false; this.saving = false; this.saveTimer = null; this.conflict = null; this.saveError = null;
     this.waves = {}; this.media = {}; this.buffers = {}; this.loads = {}; this.sources = []; this.audio = null; this.modal = null; this.startMode = "scenes"; this.startCanvas = "9:16"; this.showStart = false;
+    this.library = null; this.libraryError = null;   // the shared library's items, once loaded
     this.onKey = e => this.keydown(e);
     this.onUnload = e => { if (this.dirty) { e.preventDefault(); e.returnValue = ""; } };
   }
@@ -94,6 +95,7 @@ class Editor {
       return;
     }
     this.render();
+    this.loadLibrary();
     if (document.fonts && document.fonts.load) document.fonts.load('700 32px "Geist"').then(() => this.paint()).catch(() => {});
   }
 
@@ -312,6 +314,7 @@ class Editor {
     if (!m) return [];
     const close = () => { this.modal = null; this.update(["modal"]); };
     if (m.kind === "export") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.exportDialog(m, close));
+    if (m.kind === "save") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.saveDialog(m, close));
     let body;
     if (m.kind === "revisions") {
       const list = m.list;
@@ -438,7 +441,7 @@ class Editor {
     const items = [];
     for (const [aid, a] of Object.entries(this.doc.assets)) {
       let track = "sfx";
-      if (a.kind === "image") track = a.alpha ? "char" : "bg";
+      if (a.kind === "image") track = a.alpha || /^Character/.test(a.meta || "") ? "char" : "bg";   // a library character keeps its track
       else if (a.kind === "video") track = "bg";
       else if (/^Narration/.test(a.name || "")) track = "nar";
       else if (/^Music/.test(a.meta || "")) track = "mus";
@@ -452,9 +455,7 @@ class Editor {
     const h = this.h;
     const seg = (k, label) => h("button", { type: "button", class: this.binTab === k ? "active" : "", "aria-pressed": String(this.binTab === k),
       onclick: () => { this.binTab = k; this.update(["bin"]); } }, label);
-    const list = this.binTab === "library"
-      ? [h("p", { class: "muted small ed-bin-note" }, "The shared library (characters and rendered clips) arrives with a later update.")]
-      : this.binItems().map(it => h("div", { class: "ed-item" },
+    const list = this.binTab === "library" ? this.libraryList() : this.binItems().map(it => h("div", { class: "ed-item" },
         h("div", { class: "ed-item-thumb" + (it.kind ? ` ${it.kind}` : " title") }, it.aid && this.urls[it.aid] && it.kind === "image"
           ? h("img", { src: this.urls[it.aid].file, alt: "" }) : null),
         h("div", { class: "ed-item-text" }, h("div", { class: "ed-item-name" }, it.name), h("div", { class: "muted small" }, it.meta)),
@@ -485,6 +486,97 @@ class Editor {
       } else this.update();
       this.ctx.toast(p.asset ? `${f.name} added` : "Captions added");
     } catch (e) { this.ctx.toast(e.message, true); }
+  }
+
+  // The shared library (videogen/library.py): characters saved from any video, each added as this video's own copy
+  async loadLibrary() {
+    try { this.library = (await this.ctx.api("GET", "/api/library")).items; this.libraryError = null; }
+    catch (e) { this.library = this.library || []; this.libraryError = e.message; }
+    if (this.doc && !this.showStart) this.update(["bin", "inspector"]);
+  }
+  libraryItem(id) { return (this.library || []).find(it => it.id === id) || null; }
+  isSaved(c) {   // a character that is in the library: saved from here, or a copy of an item that is still there
+    if (!this.library) return !!c.saved;
+    const a = this.asset(c), from = a && a.prov ? a.prov.library : null;
+    return !!((c.saved && this.libraryItem(c.saved)) || (from && this.libraryItem(from)));
+  }
+
+  libraryList() {
+    const h = this.h, lib = this.library;
+    if (!lib) return [h("p", { class: "muted small ed-bin-note" }, this.libraryError ? `The library could not load (${this.libraryError}).` : "Loading the library…")];
+    if (!lib.length) return [h("p", { class: "muted small ed-bin-note" }, "Nothing saved yet. Select a character on the timeline and press Save to library in the Inspector; it is then here for every video.")];
+    return lib.map(it => h("div", { class: "ed-item" },
+      h("div", { class: "ed-item-thumb" }, it.thumb_url ? h("img", { src: it.thumb_url, alt: "" }) : null),
+      h("div", { class: "ed-item-text" }, h("div", { class: "ed-item-name" }, it.name),
+        h("div", { class: "muted small", title: it.note || "" }, `${it.kind === "render" ? "Rendered clip" : "Character"} · from ${it.project_title || it.project || "a video"}`)),
+      h("button", { class: "ed-remove", title: "Remove from the library", onclick: () => this.removeLibraryItem(it) }, "×"),
+      h("button", { class: "ed-add", title: "Add at playhead", onclick: () => this.addLibraryItem(it) }, "+")));
+  }
+
+  async addLibraryItem(it) {
+    if (this.dirty && !(await this.save("leave"))) return;
+    try {
+      const p = await this.ctx.api("POST", `${this.base}/library`, { item: it.id });
+      this.setPayload(p, true);
+      const added = this.binItems().find(x => x.aid === p.asset);
+      if (added) this.addItem(added); else this.update();
+      this.ctx.toast(`${it.name} added from the library`);
+    } catch (e) { this.ctx.toast(e.message, true); }
+  }
+
+  async removeLibraryItem(it) {
+    if (!confirm(`Remove ${it.name} from the library? Videos that use it keep their own copies.`)) return;
+    try {
+      this.library = (await this.ctx.api("DELETE", `/api/library/${encodeURIComponent(it.id)}`)).items;
+      this.update(["bin", "inspector"]);
+      this.ctx.toast(`${it.name} removed from the library`);
+    } catch (e) { this.ctx.toast(e.message, true); }
+  }
+
+  // The Save character dialog (the design's "Save character to library")
+  openSaveCharacter(c) {
+    const a = this.asset(c);
+    if (!a) return;
+    this.modal = { kind: "save", clip: c.id, asset: c.asset, name: (c.name || a.name || "Character").replace(/\.[a-z0-9]{2,4}$/i, ""), busy: false, error: null };
+    this.update(["modal"]);
+  }
+
+  saveDialog(m, close) {
+    const h = this.h, a = this.doc.assets[m.asset], url = this.urls[m.asset] && this.urls[m.asset].file;
+    return h("div", { class: "ed-dialog ed-dialog-narrow", role: "dialog", "aria-label": "Save character to library" },
+      h("h2", {}, "Save character to library"),
+      h("div", { class: "ed-save-row" },
+        h("div", { class: "ed-save-thumb" }, url ? h("img", { src: url, alt: "" }) : null),
+        h("div", { class: "ed-save-fields" },
+          h("label", { class: "muted small", for: "ed-save-name" }, "Name"),
+          h("input", { id: "ed-save-name", value: m.name, oninput: e => { m.name = e.target.value; }, onkeydown: e => { if (e.key === "Enter") this.saveCharacter(); } }),
+          h("p", { class: "muted small" }, "Saved with its source, licence and credit. Each project keeps its own copy, so edits reopen even if the library entry is removed."),
+          a && !a.alpha ? h("p", { class: "small ed-note" }, "This picture has no transparency, so it keeps its background. Background removal is later work.") : null)),
+      m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
+      h("div", { class: "ed-actions-end" },
+        h("button", { onclick: close, disabled: m.busy }, "Cancel"),
+        h("button", { class: "primary", disabled: m.busy, onclick: () => this.saveCharacter() }, m.busy ? "Saving…" : "Save to library")));
+  }
+
+  async saveCharacter() {
+    const m = this.modal;
+    if (!m || m.kind !== "save" || m.busy) return;
+    const name = m.name.trim();
+    if (!name) { m.error = "Give the character a name"; this.update(["modal"]); return; }
+    if (this.dirty && !(await this.save("leave"))) { m.error = "The edit could not be saved, so nothing went to the library."; this.update(["modal"]); return; }
+    m.busy = true; m.error = null;
+    this.update(["modal"]);
+    try {
+      const r = await this.ctx.api("POST", "/api/library", { project: this.slug, asset: m.asset, clip: m.clip, name });
+      this.library = r.library.items;
+      if (r.editor) this.setPayload(r.editor, true);
+      this.modal = null;
+      this.update();
+      this.ctx.toast(`${name} saved to the library`);
+    } catch (e) {
+      m.busy = false; m.error = e.message;
+      this.update(["modal"]);
+    }
   }
 
   newId(prefix) {
@@ -911,7 +1003,9 @@ class Editor {
         slider("Fade out", 0, 60, c.fade_out || 0, `${c.fade_out || 0}f`, v => this.setField(c.id, "fade_out", v, true))));
     }
     out.push(section(null,
-      c.track === "char" ? h("button", { disabled: true, title: "The library arrives with a later update (TASK-037)" }, c.saved ? "Saved in library" : "Save to library") : null,
+      c.track === "char" ? (this.isSaved(c)
+        ? h("button", { disabled: true, title: "This character is in the library (the bin's Library tab)" }, "Saved in library")
+        : h("button", { onclick: () => this.openSaveCharacter(c) }, "Save to library")) : null,
       c.track === "char" || c.track === "bg" ? h("button", { class: "ed-ai", disabled: true, title: "Animating with AI arrives with a later update (TASK-038)" }, "Animate with AI") : null));
     return out;
   }

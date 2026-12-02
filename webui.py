@@ -2123,6 +2123,74 @@ def api_editor_waveform(slug, aid):
 
 
 # ----------------------------------------------------------------------------
+# Routes: the shared library (videogen/library.py). Characters saved from an edit (rendered clips come with
+# TASK-039); adding one to a video copies it into that video's folder, so a video never depends on the library.
+# ----------------------------------------------------------------------------
+def library_item_payload(item: dict) -> dict:
+    out = dict(item)
+    for key, name in (("file", "file_url"), ("thumb", "thumb_url")):
+        path = pl.library_item_path(item, key)
+        out[name] = f"/library/{item[key]}?v={file_version(path)}" if path and path.exists() else None
+    return out
+
+
+def library_payload() -> dict:
+    return {"dir": rel_to_app(pl.library_dir()), "items": [library_item_payload(it) for it in pl.library_items()]}
+
+
+@app.get("/api/library")
+def api_library():
+    return jsonify(library_payload())
+
+
+@app.post("/api/library")
+def api_library_save():
+    """Save a character: a picture of a video's edit under a name. The clip named (and every Characters clip
+    showing that picture) is marked as saved, so the reply carries the video's new document too."""
+    data = body()
+    slug = str(data.get("project") or "")
+    p = project_dir(slug)
+    require_idle(slug)
+    aid = str(data.get("asset") or "")
+    if not aid:
+        raise ValueError("Say which picture to save")
+    clip = str(data["clip"]) if data.get("clip") else None
+    item, doc = pl.save_character(p, aid, str(data.get("name") or ""), clip)
+    return jsonify({"item": library_item_payload(item), "library": library_payload(),
+                    "editor": editor_payload(slug, p, doc) if doc else None})
+
+
+@app.delete("/api/library/<item_id>")
+def api_library_remove(item_id):
+    pl.remove_library_item(item_id)
+    return jsonify(library_payload())
+
+
+@app.get("/library/<path:rel>")
+def library_file(rel):
+    path = pl.library_path(rel)
+    if not path:
+        abort(404)
+    if request.args.get("v") == file_version(path):
+        resp = send_file(path, max_age=365 * 24 * 3600, conditional=True)
+        resp.cache_control.immutable = True
+        return resp
+    return send_file(path, max_age=0, conditional=True)
+
+
+@app.post("/api/projects/<slug>/editor/library")
+def api_editor_add_library(slug):
+    """A library item copied into this video's edit as an asset; the browser then adds it at the playhead."""
+    p = project_dir(slug)
+    require_idle(slug)
+    item_id = str(body().get("item") or "")
+    if not item_id:
+        raise ValueError("Say which library item to add")
+    aid, doc = pl.add_library_item(p, item_id)
+    return jsonify(dict(editor_payload(slug, p, doc), asset=aid))
+
+
+# ----------------------------------------------------------------------------
 # Routes: jobs
 # ----------------------------------------------------------------------------
 @app.get("/api/jobs")

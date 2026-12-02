@@ -1,0 +1,147 @@
+"""The shared library (TASK-037): a character saved from one video's edit, listed with its thumbnail, added to
+another video as a project-local copy with provenance, and removed without touching the videos that use it."""
+from __future__ import annotations
+
+import io
+
+from PIL import Image
+
+import pipeline as pl
+from helpers import H, png_bytes
+
+
+def rgba_png(size=(64, 32)) -> bytes:
+    img = Image.new("RGBA", size, (255, 0, 0, 0))
+    img.putpixel((1, 1), (255, 0, 0, 255))
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def animation(client, title: str):
+    r = client.post("/api/projects", json={"kind": "animation", "title": title, "canvas": "9:16"}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    slug = r.get_json()["slug"]
+    return slug, pl.PROJECTS_DIR / slug
+
+
+def with_picture(client, title: str, data: bytes, filename: str):
+    """An animation project whose edit shows one uploaded picture on Characters (clip c1)."""
+    slug, p = animation(client, title)
+    r = client.post(f"/api/projects/{slug}/editor/media", headers=H, content_type="multipart/form-data",
+                    data={"file": (io.BytesIO(data), filename), "name": filename})
+    assert r.status_code == 200, r.get_json()
+    aid, doc = r.get_json()["asset"], r.get_json()["doc"]
+    doc["clips"].append({"id": "c1", "track": "char", "asset": aid, "name": filename, "start": 0, "len": 90})
+    r = client.put(f"/api/projects/{slug}/editor", json={"rev": doc["rev"], "doc": doc, "keep": "autosave"}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    return slug, p, aid
+
+
+def test_a_character_saved_from_one_video_is_added_to_another_and_outlives_the_entry(client):
+    slug_a, pa, aid = with_picture(client, "Rover episode one", rgba_png(), "rover.png")
+    rev = pl.load_document(pa)["rev"]
+    r = client.post("/api/library", json={"project": slug_a, "asset": aid, "clip": "c1", "name": "  Rover   the  robot "},
+                    headers=H)
+    assert r.status_code == 200, r.get_json()
+    item = r.get_json()["item"]
+    assert item["kind"] == "character" and item["name"] == "Rover the robot" and item["alpha"] and item["note"] == ""
+    assert item["project"] == slug_a and item["project_title"] == "Rover episode one"
+    assert (item["width"], item["height"]) == (64, 32) and item["frames"] is None and item["created"]
+    assert item["prov"]["text"] == "Your drawing · original" and item["prov"]["chosen"] == "upload"
+    assert item["id"].startswith("lib-") and item["file"] == f"{item['id']}.png" and item["thumb"] == f"thumbs/{item['id']}.png"
+    assert item["file_url"].startswith(f"/library/{item['id']}.png?v=") and item["thumb_url"].startswith("/library/thumbs/")
+    # The files and the thumbnail
+    lib = pl.library_dir()
+    assert lib == pl.LIBRARY_DIR and (lib / item["file"]).read_bytes() == rgba_png()
+    with Image.open(lib / item["thumb"]) as thumb:
+        assert thumb.mode == "RGBA" and thumb.size == (64, 32)   # smaller than THUMB_SIZE: kept as it is
+    assert any(it["id"] == item["id"] for it in pl.load_json(lib / "index.json"))
+    # The clip is marked as saved, in a new revision the reply carries
+    editor = r.get_json()["editor"]
+    assert editor["doc"]["rev"] == rev + 1 and editor["doc"]["clips"][0]["saved"] == item["id"]
+    assert pl.load_document(pa)["clips"][0]["saved"] == item["id"]
+    # Listed and served
+    listed = client.get("/api/library").get_json()
+    assert listed["dir"].endswith("library")
+    assert any(it["id"] == item["id"] and it["thumb_url"] for it in listed["items"])
+    served = client.get(item["thumb_url"])
+    assert served.status_code == 200 and served.mimetype == "image/png" and served.cache_control.immutable
+    assert client.get(f"/library/{item['id']}.png").status_code == 200
+    assert client.get("/library/nope.png").status_code == 404
+    assert pl.library_path("../projects") is None and pl.library_path("thumbs") is None
+    # Added to another video: a copy in its folder, with provenance from the library
+    slug_b, pb = animation(client, "Rover episode two")
+    r = client.post(f"/api/projects/{slug_b}/editor/library", json={"item": item["id"]}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    bid = r.get_json()["asset"]
+    b = r.get_json()["doc"]["assets"][bid]
+    assert b["file"].startswith("editor/media/") and (pb / b["file"]).read_bytes() == rgba_png()
+    assert b["kind"] == "image" and b["alpha"] and b["name"] == "Rover the robot" and (b["width"], b["height"]) == (64, 32)
+    assert b["meta"] == "Character · from Rover episode one"
+    assert b["prov"]["library"] == item["id"] and b["prov"]["from_project"] == slug_a
+    assert b["prov"]["text"] == "Your drawing · original" and b["prov"]["chosen"] == "upload"
+    assert r.get_json()["urls"][bid]["file"].startswith(f"/files/{slug_b}/editor/media/")
+    # Removing the entry deletes its files; both videos still open, and the second keeps its copy
+    r = client.delete(f"/api/library/{item['id']}", headers=H)
+    assert r.status_code == 200 and all(it["id"] != item["id"] for it in r.get_json()["items"])
+    assert not (lib / item["file"]).exists() and not (lib / item["thumb"]).exists()
+    assert client.get(f"/api/projects/{slug_b}/editor").get_json()["doc"]["assets"][bid] == b
+    assert (pb / b["file"]).exists()
+    assert client.get(f"/api/projects/{slug_a}/editor").get_json()["doc"]["clips"][0]["saved"] == item["id"]
+    assert client.delete(f"/api/library/{item['id']}", headers=H).status_code == 400
+    r = client.post(f"/api/projects/{slug_b}/editor/library", json={"item": item["id"]}, headers=H)
+    assert r.status_code == 400 and "no longer exists" in r.get_json()["error"]
+
+
+def test_a_picture_without_transparency_saves_with_the_note_and_every_character_clip_of_it_is_marked(client):
+    slug, p, aid = with_picture(client, "Opaque", png_bytes((10, 20, 30), (40, 40)), "photo.png")
+    doc = pl.load_document(p)
+    doc["clips"].append({"id": "c2", "track": "char", "asset": aid, "name": "photo.png", "start": 90, "len": 30})
+    doc["clips"].append({"id": "b1", "track": "bg", "asset": aid, "name": "photo.png", "start": 0, "len": 30})
+    pl.save_document(p, doc, None)
+    r = client.post("/api/library", json={"project": slug, "asset": aid, "name": ""}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    item = r.get_json()["item"]
+    assert not item["alpha"] and item["note"] == pl.NO_ALPHA_NOTE and item["name"] == "photo.png"
+    with Image.open(pl.library_dir() / item["thumb"]) as thumb:
+        assert thumb.size == (40, 40)
+    saved = {c["id"]: c.get("saved") for c in r.get_json()["editor"]["doc"]["clips"]}
+    assert saved == {"c1": item["id"], "c2": item["id"], "b1": None}
+    assert pl.library_item(item["id"])["note"] == pl.NO_ALPHA_NOTE
+    assert pl.library_items("character")[0]["id"] == item["id"]   # newest first
+    assert pl.library_items("render") == [] and pl.library_item("lib-nope") is None
+    # A big picture gets a thumbnail no larger than THUMB_SIZE on its longer side
+    slug2, p2, aid2 = with_picture(client, "Big", png_bytes((1, 2, 3), (800, 200)), "wide.png")
+    r = client.post("/api/library", json={"project": slug2, "asset": aid2, "name": "Wide"}, headers=H)
+    with Image.open(pl.library_dir() / r.get_json()["item"]["thumb"]) as thumb:
+        assert thumb.size == (pl.THUMB_SIZE, pl.THUMB_SIZE // 4)
+
+
+def test_refusals(client):
+    slug, p, aid = with_picture(client, "Refusals", rgba_png(), "rover.png")
+    assert client.post("/api/library", json={"project": slug, "asset": "nope", "name": "x"}, headers=H).status_code == 400
+    assert client.post("/api/library", json={"project": slug, "name": "x"}, headers=H).status_code == 400
+    assert client.post("/api/library", json={"project": "no-such-video", "asset": aid}, headers=H).status_code == 404
+    doc = pl.load_document(p)
+    doc["assets"]["s"] = {"kind": "audio", "file": "editor/media/s.wav", "name": "S", "frames": 10}
+    pl.save_document(p, doc, None)
+    r = client.post("/api/library", json={"project": slug, "asset": "s", "name": "x"}, headers=H)
+    assert r.status_code == 400 and "Only a picture" in r.get_json()["error"]
+    assert client.post(f"/api/projects/{slug}/editor/library", json={}, headers=H).status_code == 400
+    assert client.post(f"/api/projects/{slug}/editor/library", json={"item": "lib-nope"}, headers=H).status_code == 400
+    assert client.delete("/api/library/lib-nope", headers=H).status_code == 400
+
+
+def test_a_damaged_index_is_reported_and_never_overwritten(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(pl, "LIBRARY_DIR", tmp_path / "lib")
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "index.json").write_text("{not json", encoding="utf-8")
+    r = client.get("/api/library")
+    assert r.status_code == 400 and "not valid JSON" in r.get_json()["error"]
+    slug, p, aid = with_picture(client, "Damaged", rgba_png(), "rover.png")
+    r = client.post("/api/library", json={"project": slug, "asset": aid, "name": "Rover"}, headers=H)
+    assert r.status_code == 400
+    assert (tmp_path / "lib" / "index.json").read_text(encoding="utf-8") == "{not json"
+    assert [f.name for f in (tmp_path / "lib").iterdir()] == ["index.json"]   # nothing was copied
+    assert pl.load_document(p)["clips"][0].get("saved") is None

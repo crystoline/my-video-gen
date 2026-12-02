@@ -19,6 +19,7 @@ const RESUME = {
   review: ["script", "Review script"], voiceover: ["script", "Generate voiceover"],
   visuals: ["visuals", "Review visuals"], render: ["video", "Render video"],
   upload: ["video", "Review video"], uploaded: ["video", "Open video"],
+  edit: ["editor", "Open editor"], exported: ["editor", "Open editor"], published: ["editor", "Open editor"],
 };
 const STEPS = [["review", "Script"], ["voiceover", "Voiceover"], ["visuals", "Visuals"], ["render", "Render"], ["upload", "Export"]];
 const TONES = {
@@ -175,6 +176,7 @@ async function route() {
   currentHash = location.hash;
   if (changedPage) window.scrollTo(0, 0);
   if (leavingProject) { S.dirty = false; hideSaveBar(); }
+  if (!(parts[0] === "p" && parts[1])) unmountEditor();
   const page = parts[0] === "queue" || parts[0] === "settings" ? parts[0] : "projects";
   document.querySelectorAll("[data-nav]").forEach(a => {
     const selected = a.dataset.nav === page;
@@ -213,8 +215,8 @@ async function showProjects() {
       } }, label);
     box.replaceChildren(
       h("div", { class: "row between" }, h("h2", { id: "create-heading" }, "New video"),
-        h("div", { class: "seg" }, seg("claude", "Start with a topic"), seg("manual", "Paste a script"))),
-      forms[mode] ||= mode === "manual" ? manualForm() : claudeForm());
+        h("div", { class: "seg" }, seg("claude", "Start with a topic"), seg("manual", "Paste a script"), seg("animation", "New animation"))),
+      forms[mode] ||= mode === "manual" ? manualForm() : mode === "animation" ? animationForm() : claudeForm());
   };
   draw();
   $app.replaceChildren(h("h1", { class: "workspace-heading" }, "Videos"), box,
@@ -355,6 +357,32 @@ function manualForm() {
       "Fact-check it with web searches (a few cents). You review the findings before anything is narrated.")),
     autoOption(auto),
     note, h("div", { class: "row create-action" }, submit));
+}
+
+// "New animation": a project that is only an edit (the Editor's blank canvas), with no script or narration
+function animationForm() {
+  const title = h("input", { placeholder: "Title, e.g. Rover on Mars", required: true, maxlength: 100, style: "width:100%" });
+  let canvas = "9:16", channel = S.status.channels.default;
+  const pick = h("div", { class: "seg" });
+  const draw = () => pick.replaceChildren(...[["9:16", "9:16 vertical"], ["16:9", "16:9 landscape"]].map(([v, label]) =>
+    h("button", { type: "button", class: canvas === v ? "active" : "", "aria-pressed": String(canvas === v), onclick: () => { canvas = v; draw(); } }, label)));
+  draw();
+  const pickChannel = channelSelect(channel, id => { channel = id; });
+  const submit = h("button", { class: "primary", type: "submit" }, "Open the editor");
+  return h("form", { class: "stack", onsubmit: async e => {
+    e.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    try {
+      const r = await api("POST", "/api/projects", { kind: "animation", title: title.value, canvas, channel });
+      location.hash = `#/p/${r.slug}/editor`;
+    } catch (err) { toast(err.message, true); } finally { submit.disabled = false; }
+  } },
+    h("label", {}, h("span", {}, "Title"), title),
+    h("div", {}, h("div", { class: "muted small" }, "Canvas"), pick),
+    pickChannel ? h("label", {}, h("span", {}, "Channel"), pickChannel) : null,
+    h("p", { class: "muted small" }, "An animation made in the editor from your drawings, footage and sound, with no script, narration or fact-check. Nothing is spent unless you generate with AI."),
+    h("div", { class: "row create-action" }, submit));
 }
 
 function perfPanel(projects) {
@@ -607,7 +635,10 @@ function renderProject() {
   const p = S.project;
   if (!p) return;
   const title = (S.draft && S.draft.title) || p.title;
-  const tabs = [["script", "Script"], ["visuals", "Visuals"], ["video", "Video"], ["short", "Short"], ["log", "Log"]];
+  const tabs = p.kind === "animation" ? [["editor", "Editor"], ["log", "Log"]]
+    : [["script", "Script"], ["visuals", "Visuals"], ["video", "Video"], ["short", "Short"], ["editor", "Editor"], ["log", "Log"]];
+  if (p.kind === "animation" && !["editor", "log"].includes(S.tab)) S.tab = "editor";
+  if (S.tab !== "editor") unmountEditor();
   const failure = !p.job && !active(S.job) ? p.failure : null;
   withKeptMedia($app, () => $app.replaceChildren(...[
     h("a", { class: "back-link", href: "#/" }, "← All videos"),
@@ -629,7 +660,7 @@ function renderProject() {
     nextStep(p),
     h("nav", { class: "tabs", "aria-label": "Project sections" }, tabs.map(([k, label]) => h("a", { href: `#/p/${p.slug}/${k}`, class: S.tab === k ? "active" : "", "aria-current": S.tab === k ? "page" : null }, label))),
     h("div", { id: "tabbody" }, S.tab === "visuals" ? visualsTab(p) : S.tab === "video" ? videoTab(p)
-      : S.tab === "short" ? shortTab(p) : S.tab === "log" ? logTab(p) : scriptTab(p)),
+      : S.tab === "short" ? shortTab(p) : S.tab === "log" ? logTab(p) : S.tab === "editor" ? editorTab(p) : scriptTab(p)),
   ].filter(Boolean)));
   updateJobBanner();
   if (S.dirty) showSaveBar();
@@ -659,6 +690,7 @@ function failurePanel(p, f, tabs) {
 }
 
 function stepsBar(p) {
+  if (p.kind === "animation") return null;   // an edit has no script, voiceover or scene render
   const order = STEPS.map(s => s[0]);
   const cur = p.step === "uploaded" ? order.length : Math.max(0, order.indexOf(p.step));
   return h("ol", { class: "steps", "aria-label": "Video production progress" }, STEPS.map(([k, label], i) =>
@@ -1905,6 +1937,29 @@ function shortTab(p) {
       h("div", { class: "row", style: "margin-top:.5rem" },
         h("a", { class: "btn small", href: sh.url, download: `${p.slug}-short.mp4` }, "Download MP4"))) : null,
     uploadPanel(p, st, "short"));
+}
+
+// ---------------------------------------------------------------- editor tab
+// The Editor (docs/EDITOR_PRD.md) lives in webui/editor.js, loaded the first time the tab opens. Its root element
+// is kept across redraws of the project page, so the edit, the playhead and the loaded media stay as they are;
+// leaving the tab unmounts it, which flushes the last save.
+let editorModule = null;
+function editorTab(p) {
+  if (S.editor && S.editor.slug === p.slug) return S.editor.root;
+  unmountEditor();
+  const root = h("div", { id: "editor-root" }, h("p", { class: "muted" }, "Loading the editor…"));
+  const slug = p.slug;
+  (editorModule ||= import("/static/editor.js")).then(m => {
+    if (S.view !== "project" || S.slug !== slug || S.tab !== "editor" || S.editor) return;
+    S.editor = m.mountEditor(root, { slug, project: p, api, h, toast, status: S.status });
+  }).catch(e => { editorModule = null; root.replaceChildren(h("p", { class: "muted" }, `The editor could not load (${e.message}).`)); });
+  return root;
+}
+function unmountEditor() {
+  if (!S.editor) return;
+  const ed = S.editor;
+  S.editor = null;
+  ed.unmount();
 }
 
 // ---------------------------------------------------------------- log tab

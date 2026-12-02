@@ -1,0 +1,288 @@
+// A smoke test of webui/editor.js in Node on a small stand-in DOM: mounting, the Start screen, every part of the
+// editor with each kind of clip, the edits (add, pose, keyframes, presets, transitions, text, split, delete, undo
+// and redo, keys), autosave with a reply for an older edit, a stale save and the reload, revisions and unmount.
+// It catches a code path that throws; how it looks is checked in a browser.
+// Run with: node --test webui/tests/editor.test.mjs
+import test from "node:test";
+import assert from "node:assert/strict";
+
+// ---------------------------------------------------------------- a stand-in DOM
+class El {
+  constructor(tag) {
+    this.tagName = tag.toUpperCase(); this.attrs = {}; this.style = {}; this.dataset = {}; this.children = []; this.parent = null;
+    this.listeners = {}; this.value = ""; this.checked = false; this._text = ""; this.hidden = false; this.disabled = false;
+    this._cls = new Set();
+    const self = this;
+    this.classList = {
+      add: (...c) => c.forEach(x => self._cls.add(x)), remove: (...c) => c.forEach(x => self._cls.delete(x)),
+      toggle: (c, on) => { if (on === undefined) on = !self._cls.has(c); if (on) self._cls.add(c); else self._cls.delete(c); return on; },
+      contains: c => self._cls.has(c),
+    };
+  }
+  get className() { return [...this._cls].join(" "); }
+  set className(v) { this._cls = new Set(String(v).split(/\s+/).filter(Boolean)); }
+  setAttribute(k, v) { this.attrs[k] = String(v); if (k === "id") this.id = String(v); if (k === "class") this.className = v; }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  hasAttribute(k) { return k in this.attrs; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener(t, fn) { (this.listeners[t] ||= []).push(fn); }
+  removeEventListener() {}
+  append(...kids) { for (const k of kids) { const el = k instanceof El ? k : textNode(k); el.parent = this; this.children.push(el); } }
+  replaceChildren(...kids) { this.children = []; this.append(...kids); }
+  get textContent() { return this.tagName === "#TEXT" ? this._text : this.children.map(c => c.textContent).join(""); }
+  set textContent(v) { this.children = [textNode(v)]; }
+  set innerHTML(v) { this.children = [textNode(v)]; }
+  get isContentEditable() { return false; }
+  querySelectorAll(sel) { const out = []; walk(this, el => { if (matches(el, sel)) out.push(el); }); return out; }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  getBoundingClientRect() { return { left: 0, top: 0, width: 1000, height: 500 }; }
+  getContext() { return { fillStyle: "", fillRect() {} }; }
+  focus() {}
+  click() { (this.listeners.click || []).forEach(f => f({ target: this, preventDefault() {} })); }
+  fire(type, event = {}) {
+    const ev = { target: this, currentTarget: this, preventDefault() {}, stopPropagation() {}, button: 0, clientX: 0, clientY: 0, ...event };
+    (this.listeners[type] || []).forEach(f => f(ev));
+    if (typeof this["on" + type] === "function") this["on" + type](ev);   // handlers set as properties, like a browser
+  }
+}
+function textNode(v) { const t = new El("#text"); t._text = String(v); return t; }
+function walk(el, fn) { for (const c of el.children) { if (c.tagName !== "#TEXT") { fn(c); walk(c, fn); } } }
+function matches(el, sel) {
+  return sel.split(",").some(s => {
+    s = s.trim();
+    if (s.startsWith("#")) return el.attrs.id === s.slice(1);
+    if (s.startsWith(".")) return el._cls.has(s.slice(1));
+    if (s.startsWith("[")) { const m = /^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(s); if (!m) return false; const key = m[1].startsWith("data-") ? "dataset" : "attrs"; const name = key === "dataset" ? m[1].slice(5) : m[1]; const v = el[key][name]; return m[2] === undefined ? v !== undefined : v === m[2]; }
+    return el.tagName === s.toUpperCase();
+  });
+}
+function h(tag, attrs, ...kids) {   // the app's h(), as app.js defines it
+  const el = new El(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else if (k === "value") el.value = v;
+    else if (k === "checked") el.checked = v;
+    else if (k === "html") el.innerHTML = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid == null || kid === false) continue;
+    el.append(kid instanceof El ? kid : String(kid));
+  }
+  return el;
+}
+globalThis.Node = El;
+globalThis.window = globalThis;
+globalThis.document = { createElement: tag => new El(tag) };
+globalThis.addEventListener = () => {};
+globalThis.removeEventListener = () => {};
+globalThis.requestAnimationFrame = fn => setTimeout(() => fn(performance.now()), 0);
+globalThis.cancelAnimationFrame = id => clearTimeout(id);
+globalThis.confirm = () => true;
+globalThis.FormData = class { constructor() { this.parts = []; } append(...a) { this.parts.push(a); } };
+
+// ---------------------------------------------------------------- a stand-in server
+const assets = {
+  bg: { kind: "image", file: "assets/bg.png", name: "Mars landscape", width: 1920, height: 1080, alpha: false, meta: "AI still · Cartoon", prov: { text: "AI-generated · fal.ai" } },
+  rover: { kind: "image", file: "editor/media/rover.png", name: "Rover drawing.png", width: 800, height: 600, alpha: true, meta: "Transparent PNG · your drawing", prov: { text: "Your drawing · original" } },
+  clip: { kind: "video", file: "assets/scene_01.mp4", name: "Olympus Mons", width: 1920, height: 1080, frames: 300, meta: "Prepared shot · NASA", prov: { text: "NASA" } },
+  n1: { kind: "audio", file: "audio/scene_00.mp3", name: "Narration · scene 1", frames: 264, meta: "Narration · 0:09", prov: { text: "ElevenLabs narration · AI voice" } },
+  m1: { kind: "audio", file: "editor/media/music_calm.wav", name: "calm", frames: 900, meta: "Music · 0:30", prov: { text: "Your music library" } },
+};
+const clips = [
+  { id: "b1", track: "bg", asset: "bg", start: 0, len: 300, in: 0, x: 50, y: 50, scale: 100, rot: 0, op: 100, kfs: [{ f: 0, x: 50, y: 50, scale: 100, rot: 0, op: 100 }, { f: 300, x: 50, y: 50, scale: 120, rot: 0, op: 100 }] },
+  { id: "b2", track: "bg", asset: "clip", start: 300, len: 300, in: 0, x: 50, y: 50, scale: 100, rot: 0, op: 100, kfs: [], transition: { effect: "fade", frames: 15 } },
+  { id: "c1", track: "char", asset: "rover", start: 30, len: 240, in: 0, x: 50, y: 66, scale: 100, rot: 0, op: 100, kfs: [], shadow: true },
+  { id: "t1", track: "title", text: "Why is Mars red?", name: "Title", start: 0, len: 75, x: 50, y: 22, scale: 100, rot: 0, op: 100, kfs: [], tint: true },
+  { id: "n1", track: "nar", asset: "n1", name: "Narration · scene 1", start: 6, len: 264, in: 0, vol: 80, fade_in: 0, fade_out: 0 },
+  { id: "k1", track: "cap", link: "n1", text: "Mars looks red from Earth.", start: 6, len: 60 },
+  { id: "k2", track: "cap", text: "Unlinked", start: 400, len: 60 },
+  { id: "m1", track: "mus", asset: "m1", name: "calm", start: 0, len: 600, in: 0, vol: 35, fade_in: 0, fade_out: 30 },
+];
+function payloadFor(doc) {
+  const urls = {};
+  for (const [aid, a] of Object.entries(doc.assets)) urls[aid] = { file: `/files/x/${a.file}?v=1`, proxy: a.kind === "video" ? "/files/x/editor/proxies/clip.mp4" : null, waveform: a.kind === "audio" ? `/api/projects/x/editor/waveform/${aid}` : null };
+  return { doc, urls, frames: doc.clips.reduce((m, c) => Math.max(m, c.start + c.len), 0), size: doc.canvas === "9:16" ? [1080, 1920] : [1920, 1080],
+    tracks: {}, state: { exists: true, rev: doc.rev }, preview: { scenes: 4, shots: 4, narration: 4, captions: "Linked to narration" } };
+}
+const server = { rev: 0, doc: null, calls: [], stale: false, puts: 0 };
+const api = async (method, url, body, isForm) => {
+  server.calls.push([method, url.replace(/^\/api\/projects\/x\/editor/, ""), isForm ? "form" : body]);
+  const path = url.replace(/^\/api\/projects\/x\/editor/, "");
+  if (method === "GET" && path === "") return server.doc ? payloadFor(server.doc) : { doc: null, urls: {}, frames: 0, size: null, tracks: {}, state: { exists: false }, preview: { scenes: 4, shots: 4, narration: 4, captions: "Linked to narration" } };
+  if (method === "POST" && (path === "/import" || path === "/new")) {
+    server.rev += 1;
+    server.doc = path === "/import" ? { version: 1, rev: server.rev, saved: "", canvas: body.canvas, style: { preset: "cartoon", custom: "" }, muted: {}, assets: structuredClone(assets), clips: structuredClone(clips) }
+      : { version: 1, rev: server.rev, saved: "", canvas: body.canvas, style: { preset: "cartoon", custom: "" }, muted: {}, assets: {}, clips: [] };
+    return payloadFor(server.doc);
+  }
+  if (method === "GET" && path === "/revisions") return [{ rev: server.rev, reason: "import", at: 0, saved: "2026-12-02T12:00:00", clips: 8, frames: 600, canvas: "9:16" }];
+  if (method === "POST" && path === "/restore") { server.rev += 1; server.doc = { ...server.doc, rev: server.rev }; return payloadFor(server.doc); }
+  if (method === "GET" && path.startsWith("/waveform/")) return Array.from({ length: 300 }, (_, i) => (i % 10) / 10);
+  if (method === "POST" && path === "/media") { server.rev += 1; server.doc = { ...server.doc, rev: server.rev, assets: { ...server.doc.assets, new1: { kind: "image", file: "editor/media/new1.png", name: "new.png", width: 10, height: 10, alpha: false } } }; return { ...payloadFor(server.doc), asset: "new1" }; }
+  throw new Error(`unexpected ${method} ${url}`);
+};
+globalThis.fetch = async (url, opts) => {
+  server.puts += 1;
+  const sent = JSON.parse(opts.body);
+  if (server.stale) return { status: 409, ok: false, json: async () => ({ error: "changed elsewhere", stale: true, current: payloadFor({ ...server.doc, rev: server.rev }) }) };
+  assert.equal(sent.rev, server.rev, "a save carries the revision it started from");
+  server.rev += 1;
+  server.doc = { ...sent.doc, rev: server.rev, saved: "2026-12-02T12:00:00" };
+  return { status: 200, ok: true, json: async () => payloadFor(server.doc) };
+};
+
+const { mountEditor, timecode } = await import("../editor.js");
+const toasts = [];
+const ctx = { slug: "x", api, h, toast: m => toasts.push(m), status: {}, project: { title: "Why is Mars red?", topic: "Why is Mars red?", slug: "x" } };
+const settle = () => new Promise(r => setTimeout(r, 5));
+
+test("timecode", () => { assert.equal(timecode(0), "00:00:00"); assert.equal(timecode(61 * 30 + 7), "01:01:07"); });
+
+test("the start screen imports the scenes, and every part of the editor renders with each kind of clip", async () => {
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  assert.ok(root.querySelector(".ed-start"), "the Start screen shows when there is no edit");
+  assert.equal(ed.startMode, "scenes");
+  ed.startCanvas = "9:16";
+  await ed.openEditor();
+  assert.ok(server.calls.some(c => c[0] === "POST" && c[1] === "/import" && c[2].canvas === "9:16"));
+  for (const part of ["bar", "bin", "preview", "inspector", "timeline"]) assert.ok(root.querySelector(`#ed-${part}`).children.length, part);
+  assert.equal(root.querySelectorAll(".ed-clip").length, 8);
+  assert.equal(root.querySelectorAll(".ed-layer").length, 2, "the background and the title at frame 0 (the character starts at 30)");
+  ed.frame = 40; ed.update(["preview"]);
+  assert.equal(root.querySelectorAll(".ed-layer").length, 3, "the background, the character and the title at frame 40");
+  assert.ok(root.querySelector(".ed-caption"), "the linked caption at frame 40");
+  ed.frame = 0; ed.update(["preview"]);
+  assert.ok(root.querySelector("#ed-bar").textContent.includes("Autosaved · revision 1"));
+  // Each kind of clip in the Inspector
+  for (const id of ["b1", "b2", "c1", "t1", "n1", "k1", "k2", "m1"]) {
+    ed.sel = id; ed.update(["inspector"]);
+    assert.ok(root.querySelector("#ed-inspector").textContent.includes("Starts"), id);
+  }
+  ed.sel = "b2"; ed.update(["inspector"]);
+  assert.ok(root.querySelector("#ed-inspector").textContent.includes("Transition in"));
+  ed.binTab = "library"; ed.update(["bin"]);
+  assert.ok(root.querySelector("#ed-bin").textContent.includes("library"));
+  ed.binTab = "media"; ed.update(["bin"]);
+  await settle();
+  assert.ok(Array.isArray(ed.waves.n1), "waveforms are fetched for sound clips");
+  ed.update(["timeline"]);
+  ed.frame = 350; ed.update();
+  assert.equal(root.querySelectorAll(".ed-layer").length, 1, "only the clip background at frame 350");
+  assert.ok(!root.querySelector(".ed-caption"), "the unlinked caption starts at 400");
+  await ed.unmount();
+});
+
+test("edits, keyframes, presets, split, delete, undo and redo, keys, and autosave", async () => {
+  server.rev = 1; server.doc = { version: 1, rev: 1, saved: "", canvas: "9:16", style: { preset: "cartoon", custom: "" }, muted: {}, assets: structuredClone(assets), clips: structuredClone(clips) };
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  assert.ok(root.querySelector("#ed-bar"), "an existing edit opens straight into the editor");
+  // Pose and keyframes
+  ed.sel = "c1"; ed.frame = 60; ed.update();
+  ed.setPose("c1", "x", 30);
+  assert.equal(ed.clip("c1").x, 30, "no keyframes: the clip's own pose changes");
+  ed.addKeyframe("c1");
+  assert.deepEqual(ed.clip("c1").kfs.map(k => k.f), [30]);
+  ed.frame = 100; ed.setPose("c1", "scale", 150);
+  assert.deepEqual(ed.clip("c1").kfs.map(k => [k.f, k.scale]), [[30, 100], [70, 150]], "with keyframes a change writes one at the playhead");
+  ed.applyPreset("c1", "bounce");
+  assert.equal(ed.clip("c1").kfs.length, 6);
+  assert.equal(ed.clip("c1").preset, "bounce");
+  ed.clearKeyframes("c1");
+  assert.deepEqual(ed.clip("c1").kfs, []);
+  ed.setField("c1", "tint", true);
+  ed.setTransition("b2", "wipeleft", 10);
+  assert.deepEqual(ed.clip("b2").transition, { effect: "wipeleft", frames: 10 });
+  ed.setTransition("b2", "", 10);
+  assert.equal(ed.clip("b2").transition, undefined);
+  ed.setText("t1", "Hello");
+  assert.equal(ed.clip("t1").text, "Hello");
+  ed.setField("n1", "vol", 50, true);
+  assert.equal(ed.clip("n1").vol, 50);
+  // Split the narration at frame 100: the second half keeps its offset, the caption after the cut is unlinked
+  ed.sel = "n1"; ed.frame = 100; ed.split();
+  const halves = ed.doc.clips.filter(c => c.track === "nar");
+  assert.equal(halves.length, 2);
+  assert.deepEqual([halves[0].len, halves[1].start, halves[1].len, halves[1].in], [94, 100, 170, 94]);
+  assert.equal(ed.clip("k1").link, "n1", "a caption before the cut stays linked");
+  // Delete the first half: its caption goes too
+  ed.sel = "n1"; ed.del();
+  assert.ok(!ed.clip("n1") && !ed.clip("k1"));
+  const before = ed.doc.clips.length;
+  ed.undo();
+  assert.equal(ed.doc.clips.length, before + 2);
+  ed.redo();
+  assert.equal(ed.doc.clips.length, before);
+  // Add from the bin, at the playhead on the natural track
+  const item = ed.binItems().find(it => it.aid === "rover");
+  ed.frame = 500; ed.addItem(item);
+  const added = ed.clip(ed.sel);
+  assert.equal(added.track, "char");
+  assert.deepEqual([added.start, added.len, added.y], [500, 90, 66]);
+  ed.addItem(ed.binItems().find(it => it.title));
+  assert.equal(ed.clip(ed.sel).track, "title");
+  // Keys
+  const key = (k, extra = {}) => ed.keydown({ key: k, target: { tagName: "DIV" }, preventDefault() {}, ...extra });
+  key("ArrowRight", { shiftKey: true });
+  assert.equal(ed.frame, 530);
+  key("ArrowLeft");
+  assert.equal(ed.frame, 529);
+  key("z", { ctrlKey: true });
+  assert.ok(!ed.clip("t2") || ed.doc.clips.every(c => c.track !== "title" || c.id === "t1"), "Ctrl+Z undid the title");
+  key("z", { ctrlKey: true, shiftKey: true });
+  key(" ");
+  assert.equal(ed.playing, true);
+  key(" ");
+  assert.equal(ed.playing, false);
+  // Autosave: one save carries the latest edit, the reply adopts the server's copy
+  assert.equal(ed.dirty, true);
+  const puts = server.puts;
+  await ed.save("autosave");
+  assert.equal(server.puts, puts + 1);
+  assert.equal(ed.dirty, false);
+  assert.equal(ed.rev, server.rev);
+  assert.ok(root.querySelector("#ed-bar").textContent.includes(`revision ${server.rev}`));
+  // A reply for an older edit keeps the newer one dirty
+  const p = ed.save("leave");
+  ed.setField("t1", "shadow", true);
+  await p;
+  assert.equal(ed.dirty, true, "the edit made while saving still waits");
+  await ed.save("autosave");
+  assert.equal(ed.dirty, false);
+  // A stale save: the bar offers Reload and Overwrite; reloading adopts the live document
+  server.stale = true;
+  ed.setField("t1", "shadow", false);
+  await ed.save("autosave");
+  assert.ok(ed.conflict && root.querySelector("#ed-bar").textContent.includes("Changed elsewhere"));
+  server.stale = false;
+  await ed.resolveConflict(false);
+  assert.equal(ed.conflict, null);
+  assert.equal(ed.clip("t1").shadow, true, "the live document (with the shadow) is back");
+  // Revisions
+  await ed.openRevisions();
+  assert.ok(root.querySelector("#ed-modal").textContent.includes("Revision"));
+  ed.modal = null; ed.update(["modal"]);
+  // Dragging a clip on the timeline and a layer on the canvas (the mouse goes 100 px right)
+  let move, up;
+  globalThis.addEventListener = (t, fn) => { if (t === "mousemove") move = fn; if (t === "mouseup") up = fn; };
+  const clipEl = root.querySelectorAll(".ed-clip").find(el => el._cls.has("bg"));   // b1, the first background clip
+  clipEl.fire("mousedown");
+  move({ clientX: 100, clientY: 0 }); up();
+  assert.equal(ed.clip("b1").start, Math.round(100 / ed.ppf()));
+  assert.equal(ed.clip("b1").start, ed.doc.clips.find(c => c.id === "b1").start);
+  ed.frame = 40; ed.update();   // (the character starts at frame 30)
+  const layer = root.querySelectorAll(".ed-layer").find(el => el._cls.has("char"));
+  layer.fire("mousedown");
+  move({ clientX: 100, clientY: 0 }); up();
+  assert.equal(ed.clip("c1").x, 40, "10 % of the canvas width to the right");
+  ed.undo(); ed.undo();
+  assert.equal(ed.clip("b1").start, 0);
+  await ed.unmount();
+  assert.equal(server.doc.rev, ed.rev, "leaving flushed the last save");
+});

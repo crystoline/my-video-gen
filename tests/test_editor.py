@@ -3,6 +3,9 @@ media added in the editor and captions from an SRT file."""
 from __future__ import annotations
 
 import io
+import shutil
+import subprocess
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -265,3 +268,21 @@ def test_the_editor_settings_are_saved_and_checked(client):
     assert client.put("/api/settings", json={"EDITOR_REVISIONS": 2}, headers=H).status_code == 400
     assert client.put("/api/settings", json={"EDITOR_PROXY_HEIGHT": 4000}, headers=H).status_code == 400
     assert pl.EDITOR_REVISIONS == 20
+
+
+def test_the_editor_files_are_served(client):
+    for name, kind in (("editor.js", "javascript"), ("pose.js", "javascript"), ("editor.css", "css"),
+                       ("fonts/Geist-Bold.ttf", "font")):
+        r = client.get(f"/static/{name}")
+        assert r.status_code == 200 and (kind in r.content_type or name.endswith(".ttf")), (name, r.content_type)
+    page = client.get("/").get_data(as_text=True)
+    assert "editor.css" in page and "app.js" in page
+    assert client.get("/static/../webui.py").status_code == 404
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not installed")
+def test_the_editor_module_passes_its_node_smoke_test():
+    """webui/editor.js mounted on a stand-in DOM in Node: every part renders and every edit path runs."""
+    root = Path(pl.__file__).resolve().parent
+    r = subprocess.run(["node", "--test", str(root / "webui" / "tests" / "editor.test.mjs")], capture_output=True, text=True, cwd=root)
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]

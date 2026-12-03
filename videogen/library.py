@@ -227,7 +227,7 @@ def _add_rig(project: Path, item: dict) -> tuple[str, dict]:
             parts.append({k: part.get(k) for k in ("id", "name", "x", "y", "w", "px", "py", "parent")}
                          | {"asset": copy_in(part, label)} | ({"shapes": shapes} if shapes else {}))
         rid = editor.new_id()
-        doc["assets"][rid] = {"kind": "rig", "file": "", "name": item["name"], "width": item.get("width"),
+        doc["assets"][rid] = {"kind": "rig", "added": editor.now_stamp(), "file": "", "name": item["name"], "width": item.get("width"),
                               "height": item.get("height"), "alpha": True, "meta": editor.rig_meta(len(parts), f"from {origin}"),
                               "parts": parts, "poses": dict(item.get("poses") or {}),
                               "prov": dict(item.get("prov") or {}, library=item["id"], from_project=item.get("project"))}

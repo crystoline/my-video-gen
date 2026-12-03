@@ -381,14 +381,25 @@ class Editor {
   openExport() {
     if (!this.doc || !this.doc.clips.length) { this.ctx.toast("Add something to the timeline first"); return; }
     const sel = this.sel ? this.clip(this.sel) : null;
-    this.modal = { kind: "export", phase: "form", layout: this.doc.canvas, range: sel ? "clip" : "all", captions: true, pct: 0, job: null, result: null, error: null };
+    const m = { kind: "export", phase: "form", layout: this.doc.canvas, range: sel ? "clip" : "all", captions: true, pct: 0, job: null, result: null, error: null, exports: null };
+    this.modal = m;
+    this.update(["modal"]);
+    this.ctx.api("GET", `${this.base}/exports`).then(list => {   // the finished ones can be opened again (an animation has no Video tab)
+      if (this.modal !== m) return;
+      m.exports = (list || []).filter(e => e.status === "done");
+      if (m.phase === "form") this.update(["modal"]);
+    }).catch(() => {});
+  }
+
+  openFinishedExport(m, e) {
+    m.result = e; m.layout = e.layout || m.layout; m.captions = !!e.captions; m.phase = "done"; m.error = null;
     this.update(["modal"]);
   }
 
   exportSummary(m) {
     const [W, H] = CANVASES[m.layout];
     const sel = this.sel ? this.clip(this.sel) : null;
-    const frames = m.range === "clip" && sel ? sel.len : this.length();
+    const frames = m.phase === "done" && m.result && m.result.frames ? m.result.frames : m.range === "clip" && sel ? sel.len : this.length();
     return `${W}×${H} MP4 · ${FPS} fps · ${timecode(frames)} · captions ${m.captions ? "burned in" : "off"}`;
   }
 
@@ -408,6 +419,10 @@ class Editor {
         this.setupNote("export"),
         m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
         h("button", { class: "primary", disabled: this.setupProblems("export").length > 0, onclick: () => this.runExport() }, `Render revision ${this.rev}`),
+        m.exports && m.exports.length ? h("div", { class: "ed-exports" }, h("div", { class: "muted small" }, "Finished exports"),
+          ...m.exports.map(e => h("div", { class: "row between" },
+            h("span", { class: "small" }, `${e.name} · ${timecode(e.frames || 0)} · ${e.layout}${e.captions ? " · captions" : ""}`),
+            h("button", { class: "small", onclick: () => this.openFinishedExport(m, e) }, "Open")))) : null,
       ];
     } else if (m.phase === "busy") {
       body = [
@@ -1294,8 +1309,9 @@ class Editor {
       else if (a.kind === "video") track = "bg";
       else if (/^Narration/.test(a.name || "")) track = "nar";
       else if (/^Music/.test(a.meta || "")) track = "mus";
-      items.push({ aid, name: a.name || aid, meta: a.meta || a.kind, track, kind: a.kind, prov: a.prov });
+      items.push({ aid, name: a.name || aid, meta: a.meta || a.kind, track, kind: a.kind, prov: a.prov, added: a.added || "" });
     }
+    items.sort((p, q) => (q.added > p.added) - (q.added < p.added));   // the newest first; a tie keeps the document's order
     items.push({ title: true, name: "Title", meta: "Text layer", track: "title" });
     return items;
   }
@@ -1313,8 +1329,8 @@ class Editor {
         it.kind === "audio" && it.track !== "mus" ? h("button", { class: "ed-add ed-music", title: "Add as music at playhead", "aria-label": "Add as music",
           onclick: () => this.addItem({ ...it, track: "mus" }) }, "\u266a") : null,   // any sound can be music (TASK-047)
         h("button", { class: "ed-add", title: it.title ? "Add at playhead" : `Add to ${trackOf(it.track).name} at playhead`, onclick: () => this.addItem(it) }, "+")));
-    const file = h("input", { type: "file", hidden: true, accept: ".png,.jpg,.jpeg,.webp,.mp4,.mov,.webm,.mp3,.wav,.m4a,.ogg,.srt",
-      onchange: () => { if (file.files[0]) this.importMedia(file.files[0]); } });
+    const file = h("input", { type: "file", hidden: true, multiple: true, accept: ".png,.jpg,.jpeg,.webp,.mp4,.mov,.webm,.mp3,.wav,.m4a,.ogg,.srt",
+      onchange: () => { if (file.files.length) this.importFiles([...file.files]); } });
     return [
       h("div", { class: "seg ed-bin-tabs" }, seg("media", "Project media"), seg("library", "Library")),
       h("div", { class: "ed-bin-list" }, list),
@@ -1325,8 +1341,17 @@ class Editor {
     ];
   }
 
-  async importMedia(f) {
-    if (this.dirty && !(await this.save("leave"))) return;
+  // One file lands on the timeline at the playhead; several at once only join Project media (a pack of pictures
+  // is not a stack of clips)
+  async importFiles(files) {
+    if (files.length === 1) return this.importMedia(files[0]);
+    let n = 0;
+    for (const f of files) n += (await this.importMedia(f, false)) ? 1 : 0;
+    this.ctx.toast(`${n} of ${files.length} files added to Project media`);
+  }
+
+  async importMedia(f, place = true) {
+    if (this.dirty && !(await this.save("leave"))) return false;
     const form = new FormData();
     form.append("file", f, f.name);
     form.append("at", String(this.frame));
@@ -1334,12 +1359,13 @@ class Editor {
     try {
       const p = await this.ctx.api("POST", `${this.base}/media`, form, true);
       this.setPayload(p, true);
-      if (p.asset) {
+      if (p.asset && place) {
         const it = this.binItems().find(x => x.aid === p.asset);
         if (it) this.addItem(it);
       } else this.update();
       this.ctx.toast(p.asset ? `${f.name} added` : "Captions added");
-    } catch (e) { this.ctx.toast(e.message, true); }
+      return true;
+    } catch (e) { this.ctx.toast(e.message, true); return false; }
   }
 
   // The shared library (videogen/library.py): characters saved from any video, each added as this video's own copy
@@ -1504,9 +1530,18 @@ class Editor {
   openRig() {
     const pics = Object.entries(this.doc.assets).filter(([, a]) => a.kind === "image");
     if (!pics.length) { this.ctx.toast("Import or generate the character's pictures first: one transparent PNG per part", true); return; }
-    const picked = {};
-    for (const [aid, a] of pics) if (a.alpha) picked[aid] = true;
-    this.modal = { kind: "rig", name: "Character", picked, busy: false, error: null };
+    const picked = {}, sizes = {};
+    for (const [aid, a] of pics) if (a.alpha) (sizes[`${a.width}×${a.height}`] ||= []).push(aid);
+    const clear = Object.values(sizes).flat(), group = Object.entries(sizes).sort((p, q) => q[1].length - p[1].length)[0];
+    let why;
+    if (group && group[1].length >= 2) {   // the layers of one drawing, exported together, share a size
+      for (const aid of group[1]) picked[aid] = true;
+      why = `Ticked: the ${group[1].length} transparent pictures of ${group[0]}, the size the layers of one drawing share.`;
+    } else if (clear.length && clear.length <= 3) {
+      for (const aid of clear) picked[aid] = true;
+      why = null;
+    } else why = clear.length ? "Nothing is ticked: no two transparent pictures share a size, as the layers of one drawing would." : null;
+    this.modal = { kind: "rig", name: "Character", picked, busy: false, error: null, why };
     this.update(["modal"]);
   }
   rigDialog(m, close) {
@@ -1515,6 +1550,7 @@ class Editor {
     return h("div", { class: "ed-dialog ed-dialog-narrow", role: "dialog", "aria-label": "Assemble a character" },
       h("h2", {}, "Assemble a character"),
       h("p", { class: "muted small" }, "Tick the pictures that are its parts: the layers of one drawing, exported at the same size, line up as they are. Each part then gets a pivot, a parent and poses in the Inspector."),
+      m.why ? h("p", { class: "muted small" }, m.why) : null,
       h("label", { class: "muted small", for: "ed-rig-name" }, "Name"),
       h("input", { id: "ed-rig-name", value: m.name, oninput: e => { m.name = e.target.value; } }),
       h("div", { class: "ed-rig-pick" }, pics.map(([aid, a]) => h("label", {},
@@ -1781,6 +1817,20 @@ class Editor {
     return s;
   }
 
+  // The pictures about to show are decoded ahead of the playhead, so the first Play does not stutter while
+  // the browser decodes each one as it appears
+  warm(from, span) {
+    for (const c of this.doc.clips) {
+      if (!c.asset || c.start >= from + span || endOf(c) <= from) continue;
+      const a = this.doc.assets[c.asset];
+      const ids = !a ? [] : a.kind === "rig" ? a.parts.flatMap(p => [p.asset, ...Object.values(p.shapes || {})]) : a.kind === "image" ? [c.asset] : [];
+      for (const id of ids) {
+        const s = this.source(id);
+        if (s && s.kind === "image" && !s.warmed) { s.warmed = true; if (s.img.decode) s.img.decode().catch(() => {}); }
+      }
+    }
+  }
+
   seek(video, sourceFrame) {
     const t = Math.max(0, sourceFrame) / FPS;
     if (Math.abs((video.currentTime || 0) - t) > 1 / FPS) {
@@ -1992,6 +2042,7 @@ class Editor {
     const f0 = this.frame >= total - 1 ? 0 : this.frame;
     this.frame = f0;
     this.playing = true;
+    this.warm(f0, 10 * FPS);
     this.update(["preview"]);
     let clock = null;
     try { clock = await this.startAudio(f0); } catch (e) { clock = null; }
@@ -2005,6 +2056,7 @@ class Editor {
       if (f >= total) { this.stop(total); return; }
       if (f !== this.frame) {
         this.frame = f;
+        if (f % FPS === 0) this.warm(f, 5 * FPS);
         const sig = this.doc.clips.filter(c => isPicture(c) && c.start <= f && f < endOf(c)).map(c => c.id).join(",");
         if (sig !== shown) { shown = sig; this.update(["preview"]); } else this.paint();
         this.updateTransport();

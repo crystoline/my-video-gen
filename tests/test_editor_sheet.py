@@ -182,6 +182,8 @@ def test_each_box_is_cut_out_of_a_busy_background_by_fal(client, fal, monkeypatc
     assert a["alpha"] is True and a["meta"] == "Transparent PNG · cut from Pack · background removed" and (p / a["file"]).is_file()
     assert a["prov"]["cut"] == {"from": aid, "box": [0, 0, 100, 60]}
     assert a["prov"]["cutout"] == {"model": "fal-ai/birefnet", "from": aid, "job": j["id"]}
+    assert len(a["added"]) == 19 and a["added"][4] == "-" and a["added"][10] == "T", "stamped when it joined (the bin lists the newest first)"
+    assert pl.validate_document(doc)["assets"][cut[0]]["added"] == a["added"]
     assert a["prov"]["text"].endswith(" · cut from Pack · background removed (fal.ai)") and "ai" not in a["prov"]
     spent = [c for c in pl.load_costs(p) if c.get("job") == j["id"]]
     assert len(spent) == 3 and sum(c["usd"] for c in spent) == pytest.approx(0.06)

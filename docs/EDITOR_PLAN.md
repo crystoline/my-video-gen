@@ -338,6 +338,12 @@ Depends on: TASK-031, TASK-046. Verification: `tests/test_editor_sheet.py`, `web
 
 Depends on: TASK-046, TASK-052. Verification: `tests/test_editor_sheet.py`, `webui/tests/editor.test.mjs`.
 
+### TASK-054: First browser walkthrough of the Editor, and its fixes (2)
+
+- [x] The Editor driven in headless Edge against copies of three projects, every screen and dialog of the plan seen; the fixes: a batch import into the bin, the bin newest first (`added`), Assemble ticking one size, the first Play decoding ahead, finished exports reopened from the Export dialog, a favicon.
+
+Depends on: TASK-028 to TASK-053. Verification: the browser run, `webui/tests/editor.test.mjs`, `tests/test_editor_sheet.py`.
+
 ## Milestone acceptance checks
 
 | Check (from the proposal) | Done by |

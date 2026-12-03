@@ -57,6 +57,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-051 | A pause of its own after any scene, and Claude's longer pauses after striking lines | Pacing | P2 | 2 | DONE |
 | TASK-052 | Cut out characters from a sheet | Editor: characters | P2 | 3 | DONE |
 | TASK-053 | Remove the background of each character cut from a busy sheet with AI | Editor: characters | P2 | 2 | DONE |
+| TASK-054 | First browser walkthrough of the Editor, and its fixes | Editor | P1 | 2 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -622,3 +623,18 @@ Character packs found online often sit on a scene, a gradient or a pattern rathe
 - [x] Settings: the model's label now names Cut out characters too.
 
 Verification: VERIFIED by `tests/test_editor_sheet.py` (three boxes of a busy sheet: the estimate and its refusals, the job's refusals, three JPEG uploads and three matting requests, the stage, the names, metadata, provenance and three costs, the crops removed; the same boxes again sending nothing; a download failing on the second box keeping the first and naming it; the retry sending only the other two, numbered on; a first box failing adding nothing; AI switched off refused with `FAL_KEY`; a transparent AI sheet's cut-outs staying AI) and `webui/tests/editor.test.mjs` (the choice on a busy sheet with and without fal.ai, the estimate asked once per count, the price on the button, the job's request with the boxes, the dialog following it and closing, the pictures in Project media, a failure part-way kept in the dialog with the box already cut out taken off and the estimate following; Keep it and the plain colour in the TASK-052 test). fal.ai was faked; nothing was called for real. The browser has still not been opened.
+
+## TASK-054: First browser walkthrough of the Editor, and its fixes
+
+No session had opened the Editor in a browser: every task since TASK-028 was verified on a stand-in DOM. This one drove the web UI in headless Edge (Playwright) against a second server on copies of three projects (a prepared video and two animations made in the Editor), through: the Videos, Settings, Topic queue, Script, Visuals, Video, Short and Log pages; the Start screen and **Use prepared scenes** (30 shots, 30 narrations, 162 captions, music); the Inspector's keyframes and **Easing**; **Track** moves with Undo; ♪ onto Music; **Duck under narration**; Play; **Revisions…**; Import media; ✂ on a plain sheet (four figures found, the background cleared) and on a busy one (the grid, **Remove with AI** with its price, not confirmed); **Remove background…** (its estimate, not confirmed); **Touch up…** with a stroke saved; **Generate with AI** (its estimate); **Assemble character**; **Export** rendered and played; the Publish and Instagram screens (nothing posted); **Save as reusable clip**; the Library tab; **Save as template…** and **New animation** from it. Everything worked; what the walk found was fixed:
+
+- [x] **Import media** takes several files at once. One file still lands on the timeline at the playhead; a batch only joins Project media (a pack of pictures is not a stack of clips), with one toast for the batch.
+- [x] The bin lists the newest first. A new asset is stamped with `added` when it is made (`editor.now_stamp` in `describe_asset` and the rig records, kept by the `Asset` model), and `binItems` sorts by it; an older edit's assets have no stamp and keep their order after the stamped ones. Before, the bin followed the asset ids, so a fresh import landed anywhere in the list.
+- [x] **Assemble character** ticks the largest group of transparent pictures that share one size (the layers of one drawing, exported together), and says so; with no such pair it ticks up to three transparent pictures, otherwise none. Before, every transparent picture was ticked: eighteen different characters cut from sheets.
+- [x] The first **Play** stuttered (14 fps for its first seconds, then 30) while the browser decoded each picture as it appeared: the preview now decodes the pictures of the next ten seconds when Play starts and of the next five every second (`warm`, `img.decode()`).
+- [x] An animation has no Video tab, so a finished export (Publish, Download, Save as reusable clip) could not be reached again once its dialog was closed: the **Export** dialog now lists the finished exports with **Open**, and the opened one shows its own length.
+- [x] A favicon (an inline SVG), so every page no longer logs a 404.
+
+Seen and left for later: an imported narration at −36 LUFS puts the imported music at **Volume 1 %** (right for the mix, which normalises the whole to −14 LUFS, but a slider whose next step is +6 dB); each single import lands on the timeline at the playhead, so several imports in a row stack there; the preview plays the raw levels, so a quiet narration is quiet in the browser.
+
+Verification: VERIFIED in headless Edge (the scenarios above, screenshots read by the session), by `webui/tests/editor.test.mjs` (the bin's order, a batch import against a single one, the Assemble ticks and their note, the decoding ahead, the Export dialog's list and the opened export's summary) and `tests/test_editor_sheet.py` (the stamp on a cut picture, kept by the validator). No paid service was called.

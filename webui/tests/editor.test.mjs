@@ -1231,3 +1231,59 @@ test("cut out characters with AI: the choice on a busy sheet, the estimate per b
     assert.equal(ed.modal, null);
   } finally { ctx.api = origApi; delete ctx.status.settings; }
 });
+
+test("walkthrough fixes: the bin lists the newest first, several files import at once into the bin only, Assemble ticks the pictures of one size, Play decodes ahead, and finished exports open from the Export dialog", async () => {
+  server.rev = 1; server.doc = { version: 1, rev: 1, saved: "", canvas: "9:16", style: { preset: "cartoon", custom: "" }, muted: {}, assets: structuredClone(assets), clips: structuredClone(clips) };
+  server.doc.assets.bg.added = "2026-12-03T10:00:00"; server.doc.assets.rover.added = "2026-12-03T12:00:00"; server.doc.assets.clip.added = "2026-12-03T12:00:00";
+  server.doc.assets.p2 = { kind: "image", file: "editor/media/p2.png", name: "Arm.png", width: 800, height: 600, alpha: true, meta: "Transparent PNG", added: "2026-12-03T09:00:00" };
+  server.doc.assets.lone = { kind: "image", file: "editor/media/lone.png", name: "Hat.png", width: 300, height: 300, alpha: true, meta: "Transparent PNG" };
+  server.job = { request: { layout: "9:16", captions: true } };
+  toasts.length = 0;
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  // The bin: the newest first, a tie in the document's order, the unstamped last, then Title
+  assert.deepEqual(ed.binItems().map(x => x.name), ["Rover drawing.png", "Olympus Mons", "Mars landscape", "Arm.png", "Narration · scene 1", "calm", "Hat.png", "Title"]);
+  // Import: the input takes several files; two at once only join the bin
+  const input = root.querySelector("#ed-bin").querySelectorAll("input").find(i => i.attrs.type === "file");
+  assert.ok(input.hasAttribute("multiple"));
+  const origApi = ctx.api;
+  let posts = 0;
+  ctx.api = async (method, url, body, isForm) => { if (method === "POST" && url.endsWith("/media")) posts++; return origApi(method, url, body, isForm); };
+  try {
+    const before = ed.doc.clips.length;
+    await ed.importFiles([{ name: "a.png" }, { name: "b.png" }]);
+    assert.equal(posts, 2);
+    assert.equal(ed.doc.clips.length, before, "a batch does not stack clips at the playhead");
+    assert.ok(toasts.at(-1).includes("2 of 2 files added to Project media"));
+    await ed.importFiles([{ name: "c.png" }]);
+    assert.equal(ed.doc.clips.length, before + 1, "one file still lands on the timeline");
+  } finally { ctx.api = origApi; }
+  // Assemble: the two 800×600 transparent pictures are ticked, the lone 300×300 one is not
+  ed.openRig();
+  assert.deepEqual(Object.keys(ed.modal.picked).filter(k => ed.modal.picked[k]).sort(), ["p2", "rover"]);
+  assert.ok(ed.modal.why.includes("the 2 transparent pictures of 800×600"));
+  assert.ok(root.querySelector("#ed-modal").textContent.includes("Assemble from 2 parts"));
+  ed.modal = null; ed.update(["modal"]);
+  // Play warms the pictures ahead: the images of the clips in the next ten seconds are created and decoded
+  let decoded = 0;
+  Image.prototype.decode = function () { decoded++; return Promise.resolve(); };
+  try {
+    ed.frame = 0;
+    ed.warm(0, 300);
+    assert.ok(decoded >= 1, "the background's picture was decoded ahead");
+    const again = decoded;
+    ed.warm(0, 300);
+    assert.equal(decoded, again, "each picture is decoded once");
+  } finally { delete Image.prototype.decode; }
+  // The Export dialog lists the finished exports and opens one
+  ed.openExport();
+  await settle();
+  const modal = root.querySelector("#ed-modal");
+  assert.ok(modal.textContent.includes("Finished exports") && modal.textContent.includes("Export r9 · 00:20:00 · 9:16 · captions"));
+  modal.querySelectorAll("button").find(b => b.textContent === "Open").click();
+  assert.equal(ed.modal.phase, "done");
+  assert.ok(root.querySelector("#ed-modal").textContent.includes("Export r9 is ready"));
+  assert.ok(root.querySelector("#ed-modal").textContent.includes("00:20:00"), "the summary is the export's own length");
+  assert.ok(root.querySelector("#ed-modal").querySelectorAll("button").some(b => b.textContent === "Publish to YouTube"));
+});

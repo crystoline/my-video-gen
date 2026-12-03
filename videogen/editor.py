@@ -147,6 +147,7 @@ class Asset(BaseModel):
     prov: Provenance = Field(default_factory=Provenance)
     parts: list[Part] = []      # a rig: its parts, drawn in this order (the first at the back)
     poses: dict[str, dict[str, PartPose]] = {}   # a rig: its saved poses, each naming the parts it moves
+    added: str | None = None    # when it joined the edit (ISO time); the bin lists the newest first
 
     @model_validator(mode="after")
     def _check(self):
@@ -515,6 +516,12 @@ def new_id() -> str:
     return uuid.uuid4().hex[:8]
 
 
+def now_stamp() -> str:
+    """When an asset joined the edit (`added`): the bin lists the newest first. An older edit's assets have no
+    stamp and come after, in their own order."""
+    return datetime.now().isoformat(timespec="seconds")
+
+
 def clock_text(frames: int) -> str:
     seconds = round(frames / config.FPS)
     return f"{seconds // 60}:{seconds % 60:02d}"
@@ -572,7 +579,7 @@ def describe_asset(path: Path, kind: str, name: str) -> dict:
         audio = kind == "video" and info["audio"]   # a clip with its own sound may also go on a sound track
         meta = f"{'Imported clip' if kind == 'video' else 'Imported audio'} · {clock_text(frames)}"
         text = "Your file"
-    return {"kind": kind, "file": "", "name": name, "width": width, "height": height, "alpha": alpha, "audio": audio,
+    return {"kind": kind, "added": now_stamp(), "file": "", "name": name, "width": width, "height": height, "alpha": alpha, "audio": audio,
             "frames": frames, "meta": meta, "prov": {"provider": "Your file", "chosen": "upload", "text": text}}
 
 
@@ -645,7 +652,7 @@ def make_rig(project: Path, name: str, part_aids: list[str]) -> tuple[str, dict]
                           "w": round(100.0 * a["width"] / base_w, 3), "px": 50.0, "py": 50.0, "parent": None})
         ai = next(((a.get("prov") or {}).get("ai") for _, a in pictures if (a.get("prov") or {}).get("ai")), None)
         rid = new_id()
-        doc["assets"][rid] = {"kind": "rig", "file": "", "name": name, "width": base_w, "height": base_h, "alpha": True,
+        doc["assets"][rid] = {"kind": "rig", "added": now_stamp(), "file": "", "name": name, "width": base_w, "height": base_h, "alpha": True,
                               "meta": rig_meta(len(parts)), "parts": parts, "poses": {},
                               "prov": {"provider": "Your drawing", "chosen": "ai" if ai else "upload", "ai": ai,
                                        "text": "Character rig · AI-generated parts" if ai else "Character rig · your drawing"}}

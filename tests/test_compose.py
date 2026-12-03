@@ -454,6 +454,40 @@ def test_mouth_shapes_match_the_vectors():
         assert pl.mouth_shape_at(c["clips"], c["clip"], c["frame"], c["tracks"], c["muted"]) == c["want"], c["name"]
 
 
+def test_a_flipped_clip_mirrors_the_picture_and_a_rig_s_parts(tmp_path):
+    """Flip horizontal (TASK-060): a picture is mirrored about its centre, a rig's parts are mirrored across its box,
+    the chunk re-renders, and only pictures (Characters, Background) can be flipped."""
+    p, doc = project_with(tmp_path, {"red": ((255, 0, 0), (100, 100)), "blue": ((0, 0, 255), (50, 50))})
+    two = Image.new("RGBA", (100, 50), (255, 0, 0, 255))   # the left half red, the right half green
+    two.paste((0, 255, 0, 255), (50, 0, 100, 50))
+    two.save(p / "assets" / "two.png")
+    doc["assets"]["two"] = {"kind": "image", "file": "assets/two.png", "name": "two", "width": 100, "height": 50, "alpha": True}
+    doc["clips"] = [{"id": "c", "track": "char", "asset": "two", "start": 0, "len": 10}]
+    # a character is 691 px wide, centred on 960: the halves meet there
+    assert px(frame(p, doc, 5), 800, 540) == (255, 0, 0) and px(frame(p, doc, 5), 1120, 540) == (0, 255, 0)
+    flipped = dict(doc, clips=[dict(doc["clips"][0], flip=True)])
+    f = frame(p, flipped, 5)
+    assert px(f, 800, 540) == (0, 255, 0) and px(f, 1120, 540) == (255, 0, 0), "flipped: the halves swap"
+    assert px(f, 960, 300) == (0, 0, 0) and px(f, 600, 540) == (0, 0, 0), "and it stays where it was"
+    tilted = dict(doc, clips=[dict(doc["clips"][0], flip=True, rot=90)])
+    f = frame(p, tilted, 5)
+    assert px(f, 960, 400) != (0, 0, 0) and px(f, 1200, 540) == (0, 0, 0), "the clip's rotation still applies to the mirrored picture"
+    doc["assets"]["rig"] = {"kind": "rig", "file": "", "name": "R", "width": 100, "height": 100, "parts": [
+        {"id": "body", "asset": "red"}, {"id": "mark", "asset": "blue", "x": 25, "w": 30}]}
+    doc["clips"] = [{"id": "r", "track": "char", "asset": "rig", "start": 0, "len": 10}]
+    # the mark sits a quarter of the way in from the left of the box: centred on 787, 207 px wide; the body is behind it
+    assert px(frame(p, doc, 5), 787, 540) == (0, 0, 255) and px(frame(p, doc, 5), 1133, 540) == (255, 0, 0)
+    flipped = dict(doc, clips=[dict(doc["clips"][0], flip=True)])
+    f = frame(p, flipped, 5)
+    assert px(f, 1133, 540) == (0, 0, 255) and px(f, 787, 540) == (255, 0, 0), "flipped: the part is mirrored across the box"
+    key = lambda d: pl.chunk_key(p, d, (640, 360), 0, 10, False)   # noqa: E731
+    assert key(doc) != key(flipped), "flipping re-renders the chunk"
+    with pytest.raises(ValueError, match="can be flipped"):
+        pl.validate_document(dict(doc, clips=[{"id": "t", "track": "title", "text": "x", "start": 0, "len": 10, "flip": True}]))
+    with pytest.raises(ValueError, match="can be flipped"):
+        pl.validate_document(dict(doc, clips=[{"id": "k", "track": "cap", "text": "x", "start": 0, "len": 10, "flip": True}]))
+
+
 def test_a_speaking_rig_shows_the_mouth_the_narration_calls_for(tmp_path):
     p, doc = project_with(tmp_path, {"red": ((255, 0, 0), (100, 100)), "blue": ((0, 0, 255), (50, 20)),
                                      "green": ((0, 255, 0), (50, 20))})

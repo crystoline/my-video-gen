@@ -63,6 +63,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-057 | Narration made in the Editor with ElevenLabs | Editor: sound | P2 | 2 | DONE |
 | TASK-058 | Word timings for an imported sound (speech-to-text) | Editor: sound | P2 | 2 | DONE |
 | TASK-059 | Live check of the services from a terminal (`--smoke`) | Setup | P2 | 1 | DONE |
+| TASK-060 | Solo on the sound tracks, and Flip horizontal for pictures and characters | Editor | P2 | 1 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -695,3 +696,12 @@ The tests fake every paid service, so nothing proved that a real key, voice, tok
 - [x] Never in the tests or the web interface's checks: `tests/test_smoke.py` runs the command with every service faked through `pipeline.<name>`.
 
 Verification: VERIFIED by `tests/test_smoke.py` (the plan with and without the ElevenLabs prices and without a voice; the command without `--yes` calling nothing; every service called once with `--yes` and the spend recorded; a failing service not stopping the others, and the exit code; the transcription skipped without a sound; `--only` and an unknown check; nothing runnable before setup, and checks that are not ready counted), and by running `python pipeline.py --smoke` (the plan only, no call) against this checkout's `.env`.
+
+## TASK-060: Solo on the sound tracks, and Flip horizontal for pictures and characters
+
+Two small things the walkthroughs kept wanting: hearing one sound track alone while placing sounds, and a character drawn facing one way walking the other.
+
+- [x] **Solo:** each sound track's head has **S** beside **M**. Pressed, that track is heard alone (the other sound tracks muted, one undo step); pressed on the track already alone, every track is heard again. It sets the document's `muted`, which the preview and the export already read, so what plays alone exports alone.
+- [x] **Flip horizontal:** a checkbox in the Effects of a Character or Background clip (`Clip.flip`; refused on titles and sounds). The compositor mirrors the picture about its centre before the clip's rotation (`warp(flip=True)`), and a rig's parts across its box (`rig_layouts`: each part's centre and pivot mirrored, its pose's turn and move the other way, its picture mirrored when drawn); `pose.js` does the same, so the preview and the export agree, and the chunk key covers it. A flip-book flips like a picture.
+
+Verification: VERIFIED by `tests/test_compose.py` (a two-tone picture's halves swap and it stays put, the clip's rotation still applies, a rig's part lands across the box, the chunk re-renders, titles and captions refused), the shared vector `tests/vectors/pose.json` (`rig_layouts` with `flip`, answered by Python and JavaScript alike) and `webui/tests/editor.test.mjs` (the S buttons, the muted set, the lit S, undo; the Flip horizontal checkbox, the preview's mirror, undo, no checkbox on a title).

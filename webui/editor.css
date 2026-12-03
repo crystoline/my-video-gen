@@ -83,11 +83,13 @@
 .ed-tools { display: flex; align-items: center; gap: .5rem; padding: .35rem .8rem; border-bottom: 1px solid var(--line); }
 .ed-hint { margin-left: .5rem; }
 .ed-tracks { display: flex; align-items: flex-start; min-width: 0; min-height: 0; overflow-y: auto; }
-.ed-heads { width: 136px; flex: none; border-right: 1px solid var(--line); }
+.ed-heads { width: 160px; flex: none; border-right: 1px solid var(--line); }
 .ed-ruler-head { height: 24px; border-bottom: 1px solid var(--line); }
 .ed-head { height: var(--ed-track-h); display: flex; align-items: center; gap: .5rem; padding: 0 .6rem; border-bottom: 1px solid var(--line); font-size: 12px; font-weight: 500; }
 .ed-mute { width: 22px; height: 20px; padding: 0; font-size: 10px; font-weight: 700; border: none; border-radius: 5px; background: var(--chip); color: var(--muted); }
 .ed-mute.on { background: var(--accent); color: var(--accent-ink); }
+.ed-head .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed-head .ed-mute + .ed-mute { margin-left: -.3rem; }
 .ed-scroll { flex: 1; min-width: 0; overflow-x: auto; background: var(--bg); }
 .ed-inner { position: relative; }
 .ed-ruler { height: 24px; position: relative; border-bottom: 1px solid var(--line); cursor: ew-resize; user-select: none; }

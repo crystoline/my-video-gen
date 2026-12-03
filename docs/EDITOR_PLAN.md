@@ -371,6 +371,13 @@ Depends on: TASK-038, TASK-043. Verification: `tests/test_editor_narrate.py`, `w
 
 Depends on: TASK-043, TASK-057. Verification: `tests/test_editor_align.py`, `webui/tests/editor.test.mjs`.
 
+### TASK-060: Solo on the sound tracks, and Flip horizontal (1)
+
+- [x] **S** on each sound track's head: that track alone, or every track again; one undo step; the export reads the same `muted`.
+- [x] **Flip horizontal** in a picture clip's Effects: `Clip.flip`, mirrored by the compositor (`warp`, `rig_layouts`) and the preview (`pose.js`, `drawClip`) alike.
+
+Depends on: TASK-033, TASK-042. Verification: `tests/test_compose.py`, `tests/vectors/pose.json`, `webui/tests/editor.test.mjs`.
+
 ## Milestone acceptance checks
 
 | Check (from the proposal) | Done by |

@@ -184,18 +184,21 @@ def rig_layouts(rig: dict, clip: dict, frame: int, W: int, H: int, sizes: dict) 
     picture sits at its centre (x, y in percent of the box) at w percent of the box's width, turns about its pivot
     (px, py in percent of the picture) by its pose, and follows its parent's turn and move; then the whole box is
     turned, scaled and placed by the clip's pose. `sizes` maps a part's asset to its (width, height). Each layout
-    carries the part's id with cx, cy, w, h, rot and op, like `layout`."""
+    carries the part's id with cx, cy, w, h, rot and op, like `layout`. A flipped clip mirrors the parts across the
+    box's centre (each part's centre and pivot, and its pose's turn and move the other way); their pictures are
+    mirrored when drawn."""
     L = layout("char", pose_at(clip, frame), W, H, rig["width"], rig["height"])
     poses = part_pose_at(rig, clip, frame)
     ux, uy = L["w"] / 100, L["h"] / 100   # pixels per percent of the box
+    m = -1.0 if clip.get("flip") else 1.0
     by_id = {p["id"]: p for p in rig["parts"]}
 
     def rest(p: dict) -> tuple:   # centre, size and pivot of a part as placed, in box pixels from the box's centre
         sw, sh = sizes[p["asset"]]
         pw = p["w"] / 100 * L["w"]
         ph = pw * sh / sw
-        cx, cy = (p["x"] - 50) * ux, (p["y"] - 50) * uy
-        return cx, cy, pw, ph, cx + (p["px"] - 50) / 100 * pw, cy + (p["py"] - 50) / 100 * ph
+        cx, cy = m * (p["x"] - 50) * ux, (p["y"] - 50) * uy
+        return cx, cy, pw, ph, cx + m * (p["px"] - 50) / 100 * pw, cy + (p["py"] - 50) / 100 * ph
 
     world: dict = {}
 
@@ -207,11 +210,11 @@ def rig_layouts(rig: dict, clip: dict, frame: int, W: int, H: int, sizes: dict) 
         d = poses[pid]
         if p.get("parent"):
             px, py, pa, pqx, pqy = place(p["parent"])
-            ox, oy = qx + d["dx"] * ux - pqx, qy + d["dy"] * uy - pqy
+            ox, oy = qx + m * d["dx"] * ux - pqx, qy + d["dy"] * uy - pqy
             ca, sa = math.cos(math.radians(pa)), math.sin(math.radians(pa))
-            world[pid] = (px + ca * ox - sa * oy, py + sa * ox + ca * oy, pa + d["rot"], qx, qy)
+            world[pid] = (px + ca * ox - sa * oy, py + sa * ox + ca * oy, pa + m * d["rot"], qx, qy)
         else:
-            world[pid] = (qx + d["dx"] * ux, qy + d["dy"] * uy, d["rot"], qx, qy)
+            world[pid] = (qx + m * d["dx"] * ux, qy + d["dy"] * uy, m * d["rot"], qx, qy)
         return world[pid]
 
     cr, sr = math.cos(math.radians(L["rot"])), math.sin(math.radians(L["rot"]))
@@ -608,17 +611,19 @@ def _reduced(img, sx: float, sy: float):
     return img, 1
 
 
-def warp(img, lay: dict, W: int, H: int, pad: int = 0):
-    """The layer as canvas pixels: the source picture scaled to lay['w'] × lay['h'], rotated by lay['rot']
-    about its centre and centred on (lay['cx'], lay['cy']), produced only for the part on the canvas (plus
-    `pad` transparent pixels around it, for a shadow). Returns (RGBA image, left, top) or None when it is off
-    the canvas. An unrotated layer is a scaled copy of the part that shows (Pillow's quick resize); a rotated
-    one is an affine warp."""
+def warp(img, lay: dict, W: int, H: int, pad: int = 0, flip: bool = False):
+    """The layer as canvas pixels: the source picture (mirrored left to right when `flip`) scaled to lay['w'] ×
+    lay['h'], rotated by lay['rot'] about its centre and centred on (lay['cx'], lay['cy']), produced only for the
+    part on the canvas (plus `pad` transparent pixels around it, for a shadow). Returns (RGBA image, left, top)
+    or None when it is off the canvas. An unrotated layer is a scaled copy of the part that shows (Pillow's
+    quick resize); a rotated one is an affine warp."""
     from PIL import Image
     if lay["w"] <= 0 or lay["h"] <= 0 or lay["op"] <= 0:
         return None
     w0, h0 = img.size
     img, factor = _reduced(img, lay["w"] / w0, lay["h"] / h0)
+    if flip:
+        img = img.transpose(Image.FLIP_LEFT_RIGHT)
     w0, h0 = img.size
     sx, sy = lay["w"] / w0, lay["h"] / h0
     rot = lay["rot"] % 360
@@ -688,14 +693,15 @@ def blend(canvas, rgba, left: int, top: int, opacity: float) -> None:
     canvas.alpha_composite(rgba, dest=(x0, y0))
 
 
-def draw_layer(canvas, img, lay: dict, W: int, H: int, tint: bool = False, shadow: bool = False) -> None:
+def draw_layer(canvas, img, lay: dict, W: int, H: int, tint: bool = False, shadow: bool = False,
+               flip: bool = False) -> None:
     """One picture layer onto the canvas: its drop shadow first (the layer's alpha, blurred and offset down),
-    then the warped picture, tinted if asked, at the layer's opacity."""
+    then the warped picture (mirrored when `flip`), tinted if asked, at the layer's opacity."""
     import numpy as np
     from PIL import Image, ImageFilter
     blur = SHADOW * min(W, H) if shadow else 0
     pad = int(math.ceil(4 * blur)) if shadow else 0
-    placed = warp(img, lay, W, H, pad)
+    placed = warp(img, lay, W, H, pad, flip)
     if placed is None:
         return
     region, x0, y0 = placed
@@ -714,7 +720,7 @@ def draw_layer(canvas, img, lay: dict, W: int, H: int, tint: bool = False, shado
 
 def draw_clip(canvas, doc: dict, clip: dict, n: int, sources: Sources, W: int, H: int) -> None:
     pose = pose_at(clip, n)
-    tint, shadow = bool(clip.get("tint")), bool(clip.get("shadow"))
+    tint, shadow, flip = bool(clip.get("tint")), bool(clip.get("shadow")), bool(clip.get("flip"))
     if clip["track"] == "title":
         lay = layout("title", pose, W, H)
         img = title_image(clip["text"], lay["font"])
@@ -729,11 +735,11 @@ def draw_clip(canvas, doc: dict, clip: dict, n: int, sources: Sources, W: int, H
             for lay in rig_layouts(asset, clip, n, W, H, rig_sizes(doc, asset)):
                 part = parts[lay["part"]]
                 pic = (part.get("shapes") or {}).get(shape) if part["id"] == mouth.get("part") else None
-                draw_layer(canvas, sources.image(pic or part["asset"]), lay, W, H, tint, shadow)
+                draw_layer(canvas, sources.image(pic or part["asset"]), lay, W, H, tint, shadow, flip)
             return
         img = sources.frame(clip, n)
         lay = layout(clip["track"], pose, W, H, img.width, img.height)
-    draw_layer(canvas, img, lay, W, H, tint, shadow)
+    draw_layer(canvas, img, lay, W, H, tint, shadow, flip)
 
 
 def mix(a, b, effect: str, t: float, W: int):

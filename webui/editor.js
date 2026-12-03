@@ -2214,6 +2214,7 @@ class Editor {
         ctx.save();
         ctx.translate(lay.cx, lay.cy);
         ctx.rotate(lay.rot * Math.PI / 180);
+        if (c.flip) ctx.scale(-1, 1);   // the part's picture mirrored (its place and turn were mirrored by rigLayouts)
         ctx.drawImage(el, -lay.w / 2, -lay.h / 2, lay.w, lay.h);
         ctx.restore();
       }
@@ -2229,6 +2230,7 @@ class Editor {
           const lay = layout(c.track, pose, W, H, w0, h0);
           ctx.translate(lay.cx, lay.cy);
           ctx.rotate(lay.rot * Math.PI / 180);
+          if (c.flip) ctx.scale(-1, 1);   // mirrored about its centre, as compose.warp
           ctx.drawImage(el, -lay.w / 2, -lay.h / 2, lay.w, lay.h);
         }
       }
@@ -2528,7 +2530,9 @@ class Editor {
         h("button", { class: "small" + (c.preset === k ? " primary" : ""), onclick: () => this.applyPreset(c.id, k) }, label)))));
       out.push(section("Effects",
         h("label", { class: "row" }, h("input", { type: "checkbox", checked: !!c.tint, onchange: e => this.setField(c.id, "tint", e.target.checked) }), "Tint"),
-        h("label", { class: "row" }, h("input", { type: "checkbox", checked: !!c.shadow, onchange: e => this.setField(c.id, "shadow", e.target.checked) }), "Drop shadow")));
+        h("label", { class: "row" }, h("input", { type: "checkbox", checked: !!c.shadow, onchange: e => this.setField(c.id, "shadow", e.target.checked) }), "Drop shadow"),
+        c.track !== "title" ? h("label", { class: "row", title: "Mirrored left to right: a character faces the other way, its parts and poses with it" },
+          h("input", { type: "checkbox", checked: !!c.flip, onchange: e => this.setField(c.id, "flip", e.target.checked) }), "Flip horizontal") : null));
       if (a && a.kind === "rig") out.push(...this.rigSections(c, a, section, slider));
       if (a && (a.pictures || []).length) out.push(this.flipSection(c, a, section, slider));
       if (c.track === "bg") {
@@ -2590,6 +2594,18 @@ class Editor {
   setField(id, key, value, coalesce = false) {
     this.commit(d => { d.clips.find(x => x.id === id)[key] = value; }, coalesce, ["preview", "timeline"]);
   }
+  // Solo: a sound track heard alone, every other sound track muted (one undo step). Pressed on the track already alone,
+  // every track is heard again. The export reads the same `muted`, so what plays alone exports alone.
+  isSolo(id, muted = this.doc.muted || {}) {
+    return !muted[id] && TRACKS.every(t => !t.audio || t.id === id || muted[t.id]);
+  }
+  solo(id) {
+    this.commit(d => {
+      d.muted = d.muted || {};
+      const alone = this.isSolo(id, d.muted);
+      for (const t of TRACKS) if (t.audio) d.muted[t.id] = alone ? false : t.id !== id;
+    }, false, ["timeline"]);
+  }
   // How far the music dips while the narration speaks, for the whole edit (a slider: drags coalesce into one step)
   setDuck(db) {
     this.commit(d => { d.duck = clamp(Math.round(db), 0, DUCK.max); }, true, []);
@@ -2649,9 +2665,12 @@ class Editor {
     const canSplit = sel && this.frame > sel.start && this.frame < endOf(sel);
     const rows = TRACKS.map(t => h("div", { class: "ed-row" + (this.doc.muted && this.doc.muted[t.id] ? " muted" : "") },
       this.doc.clips.filter(c => c.track === t.id).map(c => this.clipEl(c, ppf))));
+    const muted = this.doc.muted || {};
     const heads = TRACKS.map(t => h("div", { class: "ed-head" }, h("span", { class: `ed-dot ${t.id}` }), h("span", { class: "grow" }, t.name),
-      t.audio ? h("button", { class: "ed-mute" + (this.doc.muted && this.doc.muted[t.id] ? " on" : ""), title: "Mute",
-        onclick: () => this.commit(d => { d.muted = d.muted || {}; d.muted[t.id] = !d.muted[t.id]; }, false, ["timeline"]) }, "M") : null));
+      t.audio ? h("button", { class: "ed-mute" + (muted[t.id] ? " on" : ""), title: "Mute",
+        onclick: () => this.commit(d => { d.muted = d.muted || {}; d.muted[t.id] = !d.muted[t.id]; }, false, ["timeline"]) }, "M") : null,
+      t.audio ? h("button", { class: "ed-mute ed-solo" + (this.isSolo(t.id) ? " on" : ""), title: "Solo: hear only this track (press again to hear every track)",
+        onclick: () => this.solo(t.id) }, "S") : null));
     return [
       h("div", { class: "ed-tools" },
         h("button", { class: "small", disabled: !canSplit, onclick: () => this.split(), title: "S" }, "Split at playhead"),

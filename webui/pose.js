@@ -137,12 +137,13 @@ export function rigLayouts(rig, clip, frame, W, H, sizes) {
   const L = layout("char", poseAt(clip, frame), W, H, rig.width, rig.height);
   const poses = partPoseAt(rig, clip, frame);
   const ux = L.w / 100, uy = L.h / 100;
+  const m = clip.flip ? -1 : 1;   // a flipped clip mirrors the parts across the box's centre (as compose.rig_layouts)
   const byId = Object.fromEntries(rig.parts.map(p => [p.id, p]));
   const rad = d => d * Math.PI / 180;
   const rest = p => {
     const [sw, sh] = sizes[p.asset], pw = p.w / 100 * L.w, ph = pw * sh / sw;
-    const cx = (p.x - 50) * ux, cy = (p.y - 50) * uy;
-    return { cx, cy, pw, ph, qx: cx + (p.px - 50) / 100 * pw, qy: cy + (p.py - 50) / 100 * ph };
+    const cx = m * (p.x - 50) * ux, cy = (p.y - 50) * uy;
+    return { cx, cy, pw, ph, qx: cx + m * (p.px - 50) / 100 * pw, qy: cy + (p.py - 50) / 100 * ph };
   };
   const world = {};
   const place = pid => {
@@ -150,9 +151,9 @@ export function rigLayouts(rig, clip, frame, W, H, sizes) {
     const p = byId[pid], { qx, qy } = rest(p), d = poses[pid];
     if (p.parent) {
       const [px, py, pa, pqx, pqy] = place(p.parent);
-      const ox = qx + d.dx * ux - pqx, oy = qy + d.dy * uy - pqy, ca = Math.cos(rad(pa)), sa = Math.sin(rad(pa));
-      world[pid] = [px + ca * ox - sa * oy, py + sa * ox + ca * oy, pa + d.rot, qx, qy];
-    } else world[pid] = [qx + d.dx * ux, qy + d.dy * uy, d.rot, qx, qy];
+      const ox = qx + m * d.dx * ux - pqx, oy = qy + d.dy * uy - pqy, ca = Math.cos(rad(pa)), sa = Math.sin(rad(pa));
+      world[pid] = [px + ca * ox - sa * oy, py + sa * ox + ca * oy, pa + m * d.rot, qx, qy];
+    } else world[pid] = [qx + m * d.dx * ux, qy + d.dy * uy, m * d.rot, qx, qy];
     return world[pid];
   };
   const cr = Math.cos(rad(L.rot)), sr = Math.sin(rad(L.rot));

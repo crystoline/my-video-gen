@@ -236,6 +236,7 @@ class Clip(BaseModel):
     preset: Literal[EDITOR_PRESETS] | None = None
     tint: bool = False
     shadow: bool = False
+    flip: bool = False          # mirrored left to right (a character facing the other way)
     transition: Transition | None = None
     link: str | None = None     # a caption's narration clip
     vol: float = Field(80.0, ge=0, le=100)
@@ -265,6 +266,8 @@ class Clip(BaseModel):
         elif self.kfs or self.poses or self.mouth or self.tint or self.shadow or self.preset \
                 or any(getattr(self, k) is not None for k in POSE):
             raise ValueError(f"{where}: only picture clips (Titles, Characters, Background) have a pose")
+        if self.flip and self.track not in ("bg", "char"):
+            raise ValueError(f"{where}: only a picture (Characters, Background) can be flipped")
         if self.transition and self.track != "bg":
             raise ValueError(f"{where}: only Background clips have a transition")
         if self.link and self.track != "cap":

@@ -109,7 +109,7 @@ The copy below is the design's. Measurements and colours come from the design fi
 
 ## Functional requirements
 
-FR-E1 to FR-E57 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 captions, FR-23 upload), the Editor reuses the implementation behind it.
+FR-E1 to FR-E59 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 captions, FR-23 upload), the Editor reuses the implementation behind it.
 
 ### Timeline document
 
@@ -209,6 +209,8 @@ FR-E1 to FR-E57 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 c
 - **FR-E55** A **flip-book** is a picture made of pictures of the edit shown in turn at a rate (pictures a second, up to the frame rate) from the clip's start: **Make a flip-book** in the bin ticks them in the order they play and names it; the Inspector sets the rate; the preview and the export show the same picture at every frame.
 - **FR-E56** **Narrate with AI** in the bin has ElevenLabs read typed text in the channel's voice (or the default), estimated first in characters (priced when `ELEVENLABS_COST_PER_1K` is set) and started only when ElevenLabs is set up; the sound and its word timings join Project media as a narration and land on Narration at the playhead, so a speaking character and linked captions follow it like the pipeline's narration.
 - **FR-E57** A sound on Narration without word timings offers **Find the word timings…**: ElevenLabs speech-to-text (`ELEVENLABS_STT_MODEL`) times every character, estimated first in minutes of sound (priced when `ELEVENLABS_STT_COST_PER_HOUR` is set) and only when ElevenLabs is set up; the timings move a speaking character's mouth, and the words can become captions linked to the clip.
+- **FR-E58** Each sound track has **Solo** beside Mute: pressed, that track is heard alone and the other sound tracks are muted; pressed on the track already alone, every track is heard again. It is one undo step and part of the document, so the export plays what the preview played.
+- **FR-E59** A Character or Background clip has **Flip horizontal**: the picture is mirrored about its centre before the clip's rotation; a character rig's parts are mirrored across its box, their poses turning and moving the other way; the preview and the export agree.
 
 ## Non-functional requirements
 

@@ -1501,3 +1501,40 @@ test("word timings for an imported sound: a narration clip without them offers F
   assert.ok(!button() && insp().includes("Heard: Calm music has no words."), "the Inspector shows what was heard and offers no second transcription");
   await ed.unmount();
 });
+
+test("solo and flip horizontal: the S on a sound track hears only that track and, pressed again, every track; Flip horizontal in Effects mirrors a picture in the preview", async () => {
+  server.rev = 1; server.doc = { version: 1, rev: 1, saved: "", canvas: "9:16", style: { preset: "cartoon", custom: "" }, muted: {}, assets: structuredClone(assets), clips: structuredClone(clips) };
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  const solos = () => [...root.querySelectorAll("button.ed-solo")];
+  assert.equal(solos().length, 3, "one S per sound track, beside its M");
+  solos()[0].click();
+  assert.deepEqual(ed.doc.muted, { nar: false, sfx: true, mus: true }, "Narration alone");
+  assert.ok(solos()[0].className.includes("on") && !solos()[2].className.includes("on"), "the S of the track alone is lit");
+  solos()[2].click();
+  assert.deepEqual(ed.doc.muted, { nar: true, sfx: true, mus: false }, "Music alone instead");
+  solos()[2].click();
+  assert.deepEqual(ed.doc.muted, { nar: false, sfx: false, mus: false }, "pressed on the track alone: every track is heard again");
+  ed.undo();
+  assert.deepEqual(ed.doc.muted, { nar: true, sfx: true, mus: false }, "one undo step each");
+  // Flip horizontal: in the Effects of a picture clip, not of a title; the preview mirrors the picture about its centre
+  ed.sel = "c1"; ed.frame = 60; ed.update(["inspector", "preview"]);
+  const flipBox = () => { const lab = [...root.querySelector("#ed-inspector").querySelectorAll("label")].find(l => l.textContent.includes("Flip horizontal")); return lab && lab.querySelector("input"); };
+  assert.ok(flipBox() && !flipBox().checked, "the checkbox, off");
+  const drawn = () => root.querySelector("canvas.ed-paint").drawn || [];
+  const rover = ed.source("rover");
+  rover.img.complete = true; rover.img.naturalWidth = 800; rover.img.naturalHeight = 600;
+  ed.update(["preview"]);
+  assert.ok(drawn().some(c => c[0] === "drawImage"), "the character is painted once its picture is ready");
+  assert.ok(!drawn().some(c => c[0] === "scale" && c[1] === -1), "unflipped: drawn as it is");
+  flipBox().checked = true; flipBox().fire("change");
+  assert.equal(ed.clip("c1").flip, true);
+  ed.update(["preview"]);
+  assert.ok(drawn().some(c => c[0] === "scale" && c[1] === -1 && c[2] === 1), "flipped: the picture is mirrored");
+  ed.undo();
+  assert.ok(!ed.clip("c1").flip, "one undo step");
+  ed.sel = "t1"; ed.update(["inspector"]);
+  assert.ok(!flipBox(), "a title has no Flip horizontal");
+  await ed.unmount();
+});

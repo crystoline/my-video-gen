@@ -320,6 +320,12 @@ The first release's non-goal, done: the music dips under the narration in the pr
 
 Depends on: TASK-030, TASK-033. Verification: `tests/test_compose.py` (vectors; a measured 9 dB dip and recovery in an export; off and muted; a range), `webui/tests/pose.test.mjs`, `tests/test_editor.py`, `tests/test_editor_import.py`, `webui/tests/editor.test.mjs`.
 
+### TASK-049: Keyframe easing curves (2)
+
+- [x] `ease` on a keyframe and on a pose key (`linear`, `ease_in`, `ease_out`, `ease_in_out`, `overshoot`, `hold`): the curve to the next key, in `compose.ease` and `pose.js ease` (shared vectors) through `pose_at` and `part_pose_at`. Slide in and Bounce write curves. The Inspector's **Easing** and **Pose easing** pick the curve between the two keys around the playhead; eased keyframes are marked on the timeline.
+
+Depends on: TASK-034, TASK-042. Verification: `tests/test_compose.py`, `webui/tests/pose.test.mjs`, `tests/test_editor.py`, `webui/tests/editor.test.mjs`.
+
 ## Milestone acceptance checks
 
 | Check (from the proposal) | Done by |

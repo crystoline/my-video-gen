@@ -15,8 +15,23 @@ export function poseOf(src) {
   return out;
 }
 
+// How far along (0 to 1) a blend is at time t (0 to 1) on a key's curve (as compose.ease): linear (none), ease_in,
+// ease_out, ease_in_out, overshoot (past the next key and back) or hold (the key's own value until the next key).
+export const EASES = [["linear", "Linear"], ["ease_in", "Ease in"], ["ease_out", "Ease out"], ["ease_in_out", "Ease in and out"],
+  ["overshoot", "Overshoot"], ["hold", "Hold"]];
+export const OVERSHOOT = 1.70158;
+export function ease(t, kind) {
+  if (kind === "ease_in") return t * t * t;
+  if (kind === "ease_out") { const u = 1 - t; return 1 - u * u * u; }
+  if (kind === "ease_in_out") { if (t < 0.5) return 4 * t * t * t; const u = 1 - t; return 1 - 4 * u * u * u; }
+  if (kind === "overshoot") { const u = t - 1; return 1 + (OVERSHOOT + 1) * u * u * u + OVERSHOOT * u * u; }
+  if (kind === "hold") return t >= 1 ? 1 : 0;
+  return t;
+}
+
 // x, y, scale, rot and op at a timeline frame: the clip's own pose when it has no keyframes; with them, the
-// first keyframe's pose before it, the last's after it, and a linear blend between neighbours.
+// first keyframe's pose before it, the last's after it, and a blend between neighbours along the earlier one's
+// curve. An overshoot keeps the opacity within 0 to 100 and the scale above 0.
 export function poseAt(clip, frame) {
   const kfs = clip.kfs || [];
   if (!kfs.length) return poseOf(clip);
@@ -26,8 +41,9 @@ export function poseAt(clip, frame) {
   for (let i = 0; i < kfs.length - 1; i++) {
     const a = kfs[i], b = kfs[i + 1];
     if (a.f <= lf && lf <= b.f) {
-      const t = (lf - a.f) / (b.f - a.f), pa = poseOf(a), pb = poseOf(b), out = {};
+      const t = ease((lf - a.f) / (b.f - a.f), a.ease), pa = poseOf(a), pb = poseOf(b), out = {};
       for (const k of Object.keys(POSE)) out[k] = pa[k] + (pb[k] - pa[k]) * t;
+      if (a.ease === "overshoot") { out.op = Math.min(100, Math.max(0, out.op)); out.scale = Math.max(out.scale, 0.01); }
       return out;
     }
   }
@@ -62,11 +78,12 @@ export function presetKeyframes(name, clip) {
   const end = Math.trunc(clip.len);
   const k = (f, changes = {}) => ({ f, ...base, ...changes });
   let frames;
-  if (name === "slide_in") {
-    frames = [k(0, { x: -30 }), k(Math.min(20, end))];
-  } else if (name === "bounce") {
+  if (name === "slide_in") {   // slows into place
+    frames = [k(0, { x: -30, ease: "ease_out" }), k(Math.min(20, end))];
+  } else if (name === "bounce") {   // falls faster and faster, rises slower and slower
     const s = Math.min(1, end / 28);
-    frames = [[0, -40], [8, 0], [14, -14], [20, 0], [24, -4], [28, 0]].map(([f, dy]) => k(Math.round(f * s), { y: base.y + dy }));
+    frames = [[0, -40, "ease_in"], [8, 0, "ease_out"], [14, -14, "ease_in"], [20, 0, "ease_out"], [24, -4, "ease_in"], [28, 0, null]]
+      .map(([f, dy, curve]) => k(Math.round(f * s), curve ? { y: base.y + dy, ease: curve } : { y: base.y + dy }));
   } else if (name === "fade") {
     const fadeIn = Math.min(15, Math.trunc(end / 2));
     const fadeOut = Math.max(end - 15, fadeIn);
@@ -86,7 +103,8 @@ export const PART_POSE = { rot: 0, dx: 0, dy: 0 };   // a part's pose when a sav
 export const REST_POSE = "rest";                       // every part as placed; always there, never saved over
 
 // Every part's (rot, dx, dy) at a timeline frame from the clip's pose keys: rest with none, the first key's pose
-// before it, the last's after it, a linear blend between neighbours. A part a pose leaves out is at rest.
+// before it, the last's after it, a blend between neighbours along the earlier key's curve. A part a pose leaves
+// out is at rest.
 export function partPoseAt(rig, clip, frame) {
   const saved = rig.poses || {}, parts = (rig.parts || []).map(p => p.id);
   const of = name => {
@@ -102,7 +120,7 @@ export function partPoseAt(rig, clip, frame) {
   for (let i = 0; i < keys.length - 1; i++) {
     const a = keys[i], b = keys[i + 1];
     if (a.f <= lf && lf <= b.f) {
-      const t = (lf - a.f) / (b.f - a.f), pa = of(a.pose), pb = of(b.pose), out = {};
+      const t = ease((lf - a.f) / (b.f - a.f), a.ease), pa = of(a.pose), pb = of(b.pose), out = {};
       for (const pid of parts) { out[pid] = {}; for (const k of Object.keys(PART_POSE)) out[pid][k] = pa[pid][k] + (pb[pid][k] - pa[pid][k]) * t; }
       return out;
     }

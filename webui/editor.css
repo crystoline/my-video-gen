@@ -197,3 +197,4 @@
 .ed-brush-size { min-width: 3.5rem; }
 .ed-brush-wrap { display: grid; place-items: center; border-radius: 8px; overflow: hidden; background: repeating-conic-gradient(#cbd5e1 0 25%, #f8fafc 0 50%) 0 0 / 16px 16px; }
 .ed-brush-canvas { display: block; max-width: 100%; max-height: 55vh; touch-action: none; cursor: crosshair; }
+.ed-kf.eased { background: var(--accent); }   /* a keyframe with a curve to the next */

@@ -34,7 +34,7 @@ The Editor optimises for a finished, publishable cut from prepared scenes or a d
 - Several people editing at once, or a hosted editor. The Editor runs on the creator's machine like the rest of the app.
 - Direct posting to TikTok (its Direct Post guidelines exclude tools for the developer's own accounts). Direct Instagram Reels posting, once "evaluated in milestone 3, not promised", shipped in TASK-045 with the account's eligibility checked in the app (FR-E51).
 - Recording audio in the app, AI-generated sound effects. (Automatic ducking in the editor's mix, once a non-goal, shipped in TASK-048.)
-- Free-form tracks ("Add track"), nested sequences, speed changes, masks, chroma key, transparent video sources, 4K, frame rates other than 30, keyframe easing curves.
+- Free-form tracks ("Add track"), nested sequences, speed changes, masks, chroma key, transparent video sources, 4K, frame rates other than 30. (Keyframe easing curves, once listed here, shipped in TASK-049.)
 - Multi-shot AI consistency (the same generated character in several takes).
 
 ## Target users and use cases

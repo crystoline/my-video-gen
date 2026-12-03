@@ -5,7 +5,7 @@
 // Run with: node --test webui/tests/editor.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { REST_POSE } from "../pose.js";
+import { REST_POSE, poseAt } from "../pose.js";
 
 // ---------------------------------------------------------------- a stand-in DOM
 class El {
@@ -995,4 +995,49 @@ test("music ducking: the Inspector's slider for the whole edit, and the preview'
     globalThis.fetch = saveFetch;
     ed.playing = false;
   }
+});
+
+test("easing: the Inspector's curve for the keys around the playhead, kept when a key is set again, one undo step, and pose keys", async () => {
+  server.rev = 1; server.doc = { version: 1, rev: 1, saved: "", canvas: "9:16", style: { preset: "cartoon", custom: "" }, muted: {}, assets: structuredClone(assets), clips: structuredClone(clips) };
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  const easing = () => root.querySelectorAll("select").find(s => s.attrs["aria-label"] === "Easing");
+  ed.sel = "c1"; ed.update(["inspector"]);
+  assert.equal(easing(), undefined, "no keyframes, no curve to choose");
+  ed.frame = 40; ed.addKeyframe("c1");
+  ed.lastCommit = 0; ed.frame = 100; ed.setPose("c1", "x", 90);
+  assert.deepEqual(ed.clip("c1").kfs.map(k => k.f), [10, 70]);
+  ed.frame = 60; ed.update(["inspector"]);
+  assert.ok(easing(), "between two keys the curve can be chosen");
+  assert.deepEqual(easing().children.map(o => o.textContent), ["Linear", "Ease in", "Ease out", "Ease in and out", "Overshoot", "Hold"]);
+  assert.equal(easing().children.find(o => o.hasAttribute("selected")).value, "linear");
+  const linearX = poseAt(ed.clip("c1"), 60).x;
+  easing().value = "ease_out"; easing().fire("change");
+  assert.equal(ed.clip("c1").kfs[0].ease, "ease_out");
+  assert.ok(poseAt(ed.clip("c1"), 60).x > linearX + 10, "ease out covers more of the way early on");
+  assert.equal(root.querySelector("#ed-timeline").querySelectorAll(".ed-kf.eased").length, 1, "the eased key shows on the timeline");
+  ed.lastCommit = 0; ed.frame = 40; ed.setPose("c1", "y", 40);
+  assert.equal(ed.clip("c1").kfs[0].ease, "ease_out", "a key set again keeps its curve");
+  ed.undo();
+  assert.equal(ed.clip("c1").kfs[0].ease, "ease_out");
+  ed.undo();
+  assert.equal(ed.clip("c1").kfs[0].ease, undefined, "the curve was one undo step");
+  ed.redo();
+  ed.frame = 60; ed.update(["inspector"]);
+  easing().value = "linear"; easing().fire("change");
+  assert.equal("ease" in ed.clip("c1").kfs[0], false, "linear is stored as no curve");
+  ed.frame = 110; ed.update(["inspector"]);
+  assert.equal(easing(), undefined, "past the last key nothing moves on");
+  assert.ok(root.textContent.includes("Easing: put the playhead between two keys"));
+  // A preset writes its curves
+  ed.applyPreset("c1", "slide_in");
+  assert.equal(ed.clip("c1").kfs[0].ease, "ease_out");
+  // Pose keys: the same, through setEase on the clip's poses; the same curve again is no new step
+  ed.commit(d => { const c = d.clips.find(x => x.id === "c1"); c.poses = [{ f: 0, pose: "rest" }, { f: 20, pose: "rest" }]; });
+  ed.setEase("c1", "poses", 0, "hold");
+  assert.equal(ed.clip("c1").poses[0].ease, "hold");
+  const steps = ed.past.length;
+  ed.setEase("c1", "poses", 0, "hold");
+  assert.equal(ed.past.length, steps);
 });

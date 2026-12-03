@@ -40,6 +40,7 @@ TRACKS = {"title": "Titles", "char": "Characters", "bg": "Background", "cap": "C
 PICTURE_TRACKS = ("bg", "char", "title")
 AUDIO_TRACKS = ("nar", "sfx", "mus")
 EDITOR_PRESETS = ("slide_in", "bounce", "fade")
+EASES = ("linear", "ease_in", "ease_out", "ease_in_out", "overshoot", "hold")   # how a key moves on to the next
 EDITOR_TRANSITIONS = ("fade", "fadeblack", "fadewhite", "wipeleft", "wiperight", "slideleft", "slideright")
 STYLES = ("cartoon", "anime", "realistic", "custom")
 MAX_FADE = 60              # frames an audio clip may fade in or out over
@@ -70,6 +71,7 @@ class Keyframe(BaseModel):
     scale: float = Field(100.0, gt=0, le=1000)
     rot: float = Field(0.0, ge=-360, le=360)
     op: float = Field(100.0, ge=0, le=100)
+    ease: Literal[EASES] | None = None   # the curve from this keyframe to the next (none: linear)
 
 
 class Transition(BaseModel):
@@ -119,6 +121,7 @@ class PoseKey(BaseModel):
     model_config = ConfigDict(extra="forbid")
     f: int = Field(ge=0)
     pose: str = Field(min_length=1, max_length=40)
+    ease: Literal[EASES] | None = None   # the curve from this pose to the next (none: linear)
 
 
 class Mouth(BaseModel):

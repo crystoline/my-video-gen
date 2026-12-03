@@ -42,9 +42,35 @@ def pose_of(src: dict) -> dict:
     return {k: float(src.get(k, v)) for k, v in editor.POSE.items()}
 
 
+OVERSHOOT = 1.70158   # how far "overshoot" swings past the next key before settling (about 10 %)
+
+
+def ease(t: float, kind: str | None) -> float:
+    """How far along (0 to 1) a blend is at time t (0 to 1) on a key's curve: linear (none), ease_in (starts
+    slow), ease_out (ends slow), ease_in_out, overshoot (past the next key and back) or hold (the key's own value
+    until the next key). Cubic curves, written as products so pose.js gives the same numbers."""
+    if kind == "ease_in":
+        return t * t * t
+    if kind == "ease_out":
+        u = 1 - t
+        return 1 - u * u * u
+    if kind == "ease_in_out":
+        if t < 0.5:
+            return 4 * t * t * t
+        u = 1 - t
+        return 1 - 4 * u * u * u
+    if kind == "overshoot":
+        u = t - 1
+        return 1 + (OVERSHOOT + 1) * u * u * u + OVERSHOOT * u * u
+    if kind == "hold":
+        return 1.0 if t >= 1 else 0.0
+    return t
+
+
 def pose_at(clip: dict, frame: int) -> dict:
     """x, y, scale, rot and op at a timeline frame: the clip's own pose when it has no keyframes; with them,
-    the first keyframe's pose before it, the last's after it, and a linear blend between neighbours."""
+    the first keyframe's pose before it, the last's after it, and a blend between neighbours along the earlier
+    one's curve (ease). An overshoot keeps the opacity within 0 to 100 and the scale above 0."""
     kfs = clip.get("kfs") or []
     if not kfs:
         return pose_of(clip)
@@ -55,9 +81,13 @@ def pose_at(clip: dict, frame: int) -> dict:
         return pose_of(kfs[-1])
     for a, b in zip(kfs, kfs[1:]):
         if a["f"] <= lf <= b["f"]:
-            t = (lf - a["f"]) / (b["f"] - a["f"])
+            t = ease((lf - a["f"]) / (b["f"] - a["f"]), a.get("ease"))
             pa, pb = pose_of(a), pose_of(b)
-            return {k: pa[k] + (pb[k] - pa[k]) * t for k in editor.POSE}
+            out = {k: pa[k] + (pb[k] - pa[k]) * t for k in editor.POSE}
+            if a.get("ease") == "overshoot":
+                out["op"] = min(100.0, max(0.0, out["op"]))
+                out["scale"] = max(out["scale"], 0.01)
+            return out
     return pose_of(clip)
 
 
@@ -93,12 +123,12 @@ def preset_keyframes(name: str, clip: dict) -> list[dict]:
     def k(f, **changes):
         return {"f": f, **base, **changes}
 
-    if name == "slide_in":
-        frames = [k(0, x=-30.0), k(min(20, end))]
-    elif name == "bounce":
+    if name == "slide_in":   # slows into place
+        frames = [k(0, x=-30.0, ease="ease_out"), k(min(20, end))]
+    elif name == "bounce":   # falls faster and faster, rises slower and slower
         s = min(1.0, end / 28)
-        frames = [k(_round_half_up(f * s), y=base["y"] + dy) for f, dy in
-                  ((0, -40), (8, 0), (14, -14), (20, 0), (24, -4), (28, 0))]
+        frames = [k(_round_half_up(f * s), y=base["y"] + dy, **({"ease": curve} if curve else {})) for f, dy, curve in
+                  ((0, -40, "ease_in"), (8, 0, "ease_out"), (14, -14, "ease_in"), (20, 0, "ease_out"), (24, -4, "ease_in"), (28, 0, None))]
     elif name == "fade":
         fade_in = min(15, end // 2)
         fade_out = max(end - 15, fade_in)
@@ -117,7 +147,8 @@ def preset_keyframes(name: str, clip: dict) -> list[dict]:
 # ----------------------------------------------------------------------------
 def part_pose_at(rig: dict, clip: dict, frame: int) -> dict:
     """Every part's (rot, dx, dy) at a timeline frame from the clip's pose keys: rest with none, the first key's
-    pose before it, the last's after it, a linear blend between neighbours. A part a pose leaves out is at rest."""
+    pose before it, the last's after it, a blend between neighbours along the earlier key's curve (ease). A part
+    a pose leaves out is at rest."""
     saved = rig.get("poses") or {}
     parts = [p["id"] for p in rig.get("parts") or []]
 
@@ -136,7 +167,7 @@ def part_pose_at(rig: dict, clip: dict, frame: int) -> dict:
         return of(keys[-1]["pose"])
     for a, b in zip(keys, keys[1:]):
         if a["f"] <= lf <= b["f"]:
-            t = (lf - a["f"]) / (b["f"] - a["f"])
+            t = ease((lf - a["f"]) / (b["f"] - a["f"]), a.get("ease"))
             pa, pb = of(a["pose"]), of(b["pose"])
             return {pid: {k: pa[pid][k] + (pb[pid][k] - pa[pid][k]) * t for k in editor.PART_POSE} for pid in parts}
     return of(editor.REST_POSE)

@@ -66,6 +66,7 @@ def test_a_document_validates_and_fills_in_the_defaults():
     ({"id": "b", "track": "bg", "asset": "v", "start": 0, "len": 10}, "twice"),
     ({"id": "z", "track": "mus", "asset": "s", "start": 0, "len": 10, "fade_in": 90}, "fade_in"),
     ({"id": "z", "track": "bg", "asset": "a", "start": 0, "len": 10, "in": 3}, "no offset"),
+    ({"id": "z", "track": "bg", "asset": "v", "start": 0, "len": 40, "kfs": [{"f": 0, "ease": "wobble"}, {"f": 9}]}, "ease"),
 ])
 def test_what_the_document_refuses(clip, reason):
     base = [{"id": "b", "track": "bg", "asset": "v", "start": 0, "len": 60}]
@@ -75,6 +76,16 @@ def test_what_the_document_refuses(clip, reason):
         pl.validate_document(doc_with({"v": CLIP}, base, muted={"bg": True}))
     with pytest.raises(ValueError, match="canvas"):
         pl.new_document("4:3")
+
+
+def test_keys_carry_their_curve_to_the_next():
+    """TASK-049: a keyframe and a pose key may name the curve to the next key; none is linear and is left out."""
+    d = doc_with({"v": CLIP}, [{"id": "b", "track": "bg", "asset": "v", "start": 0, "len": 60,
+                               "kfs": [{"f": 0, "x": 0, "ease": "ease_out"}, {"f": 30, "x": 100, "ease": "linear"}, {"f": 40}]}])
+    kfs = pl.validate_document(d)["clips"][0]["kfs"]
+    assert [k.get("ease") for k in kfs] == ["ease_out", "linear", None]
+    assert pl.pose_at(d["clips"][0], 15)["x"] == pytest.approx(100 * (1 - 0.5 ** 3))   # half the time, seven eighths of the way
+    assert set(pl.EASES) == {"linear", "ease_in", "ease_out", "ease_in_out", "overshoot", "hold"}
 
 
 def test_the_music_ducking_is_part_of_the_document(monkeypatch):

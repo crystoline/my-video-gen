@@ -2,7 +2,7 @@
 // the Inspector and the timeline, over the document webui.py keeps per video (GET/PUT /api/projects/<slug>/editor).
 // app.js loads this module when the tab opens and calls mountEditor(root, ctx); the instance's unmount() flushes
 // the last save. The pose maths comes from pose.js, the same functions the export uses.
-import { poseAt, layout, presetKeyframes, rigLayouts, mouthShapeAt, duckEnvelope, POSE, PART_POSE, REST_POSE, MOUTH_SHAPES, CANVASES, DUCK } from "./pose.js";
+import { poseAt, layout, presetKeyframes, rigLayouts, mouthShapeAt, duckEnvelope, POSE, PART_POSE, REST_POSE, MOUTH_SHAPES, CANVASES, DUCK, EASES } from "./pose.js";
 
 const FPS = 30;
 const TRACKS = [
@@ -1380,7 +1380,8 @@ class Editor {
           h("button", { class: "small", disabled: !inClip, onclick: () => this.setPoseKey(c.id, current) },
             inClip ? `◆ Set ${current === REST_POSE ? "rest" : current} at ${timecode(this.frame)}` : "Move playhead onto clip"),
           current !== REST_POSE ? h("button", { class: "small ed-link", onclick: () => this.deletePose(c.asset, current) }, "Delete pose") : null),
-        keys.length ? h("div", { class: "ed-pose-keys" }, keys.map(k => h("span", { class: "chip" }, `${timecode(c.start + k.f)} ${k.pose}`,
+        this.easeRow(c, keys, "Pose easing", (f, v) => this.setEase(c.id, "poses", f, v)),
+        keys.length ? h("div", { class: "ed-pose-keys" }, keys.map(k => h("span", { class: "chip" }, `${timecode(c.start + k.f)} ${k.pose}${k.ease && k.ease !== "linear" ? ` · ${EASES.find(e => e[0] === k.ease)[1]}` : ""}`,
           h("button", { class: "ed-remove", title: "Remove this pose key", onclick: () => this.removePoseKey(c.id, k.f) }, "×")))) : null),
       section("Speech",
         h("p", { class: "muted small" }, "A mouth part switches its pictures with the narration's word timings."),
@@ -1456,8 +1457,32 @@ class Editor {
   setPoseKey(id, name) {
     this.commit(d => {
       const c = d.clips.find(x => x.id === id), lf = clamp(this.frame - c.start, 0, c.len);
-      c.poses = [...(c.poses || []).filter(k => k.f !== lf), { f: lf, pose: name }].sort((p, q) => p.f - q.f);
+      const old = (c.poses || []).find(k => k.f === lf), key = { f: lf, pose: name };
+      if (old && old.ease) key.ease = old.ease;   // a key set again keeps its curve
+      c.poses = [...(c.poses || []).filter(k => k.f !== lf), key].sort((p, q) => p.f - q.f);
     }, false, ["preview", "timeline", "inspector"]);
+  }
+  // The curve from a key to the next (`list` is "kfs" or "poses"); linear is stored as no curve. One undo step
+  setEase(id, list, f, kind) {
+    this.commit(d => {
+      const c = d.clips.find(x => x.id === id), k = c && (c[list] || []).find(x => x.f === f);
+      if (!k || (k.ease || "linear") === kind) return false;
+      if (kind === "linear") delete k.ease; else k.ease = kind;
+      if (list === "kfs") delete c.preset;
+    }, false, ["preview", "timeline", "inspector"]);
+  }
+  // The Inspector's curve for the stretch of keys under the playhead: the key at or before it and the next one
+  easeRow(c, keys, label, set) {
+    const h = this.h, lf = this.frame - c.start;
+    let i = -1;
+    keys.forEach((k, n) => { if (k.f <= lf) i = n; });
+    if (keys.length < 2) return null;
+    if (i < 0 || i >= keys.length - 1) return h("p", { class: "muted small" }, `${label}: put the playhead between two keys to choose how it moves from one to the next.`);
+    const a = keys[i], b = keys[i + 1];
+    return h("label", { class: "ed-slider" }, h("span", { class: "muted small" }, label),
+      h("select", { "aria-label": label, title: `From ${timecode(c.start + a.f)} to ${timecode(c.start + b.f)}`, onchange: e => set(a.f, e.target.value) },
+        ...EASES.map(([v, name]) => h("option", { value: v, selected: (a.ease || "linear") === v ? true : null }, name))),
+      h("span", { class: "ed-mono small" }, `${timecode(c.start + a.f)}→${timecode(c.start + b.f)}`));
   }
   removePoseKey(id, f) {
     this.commit(d => { const c = d.clips.find(x => x.id === id); c.poses = (c.poses || []).filter(k => k.f !== f); if (!c.poses.length) delete c.poses; },
@@ -1895,6 +1920,7 @@ class Editor {
         ...props.map(([label, p, min, max, unit]) => slider(label, min, max, Math.round(pose[p]), `${Math.round(pose[p])}${unit}`, v => this.setPose(c.id, p, v))),
         h("button", { class: "small", disabled: !inClip, onclick: () => this.addKeyframe(c.id) },
           inClip ? `◆ Add keyframe at ${timecode(this.frame)}` : "Move playhead onto clip"),
+        this.easeRow(c, c.kfs || [], "Easing", (f, v) => this.setEase(c.id, "kfs", f, v)),
         (c.kfs || []).length ? h("button", { class: "small ed-link", onclick: () => this.clearKeyframes(c.id) }, "Clear keyframes") : null));
       out.push(section("Motion presets", h("div", { class: "ed-presets" }, PRESETS.map(([k, label]) =>
         h("button", { class: "small" + (c.preset === k ? " primary" : ""), onclick: () => this.applyPreset(c.id, k) }, label)))));
@@ -1979,6 +2005,8 @@ class Editor {
     const lf = clamp(frame - c.start, 0, c.len);
     const pose = poseAt(c, frame);
     const kf = { f: lf, x: Math.round(pose.x), y: Math.round(pose.y), scale: Math.round(pose.scale), rot: Math.round(pose.rot), op: Math.round(pose.op), ...changes };
+    const old = (c.kfs || []).find(k => k.f === lf);
+    if (old && old.ease && !("ease" in changes)) kf.ease = old.ease;   // a key set again keeps its curve
     c.kfs = [...(c.kfs || []).filter(k => k.f !== lf), kf].sort((a, b) => a.f - b.f);
     delete c.preset;
   }
@@ -2037,7 +2065,8 @@ class Editor {
       onmousedown: e => this.clipDrag(e, c.id, false), title: c.name || c.text || "" },
       isAudio(c) ? this.waveEl(c, ppf) : null,
       h("div", { class: "ed-clip-name" }, c.track === "cap" ? c.text : c.name || c.text || c.id),
-      ...(c.kfs || []).map(k => h("div", { class: "ed-kf", style: `left:${k.f * ppf - 3}px` })),
+      ...(c.kfs || []).map(k => h("div", { class: "ed-kf" + (k.ease && k.ease !== "linear" ? " eased" : ""), style: `left:${k.f * ppf - 3}px`,
+        title: k.ease && k.ease !== "linear" ? EASES.find(e => e[0] === k.ease)[1] : null })),
       ...(c.poses || []).map(k => h("div", { class: "ed-kf pose", style: `left:${k.f * ppf - 3}px`, title: `Pose: ${k.pose}` })),
       c.transition ? h("div", { class: "ed-transition", style: `width:${c.transition.frames * ppf}px`, title: `Transition in: ${c.transition.effect}` }) : null,
       h("div", { class: "ed-trim", onmousedown: e => this.clipDrag(e, c.id, true) }));

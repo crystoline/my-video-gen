@@ -52,6 +52,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-046 | Background removal and simple drawing | Editor: character tools | P2 | 5 | DONE |
 | TASK-047 | Sounds on any audio track | Editor: edit on a timeline | P2 | 1 | DONE |
 | TASK-048 | Music ducking in the Editor's mix | Editor: export matches preview | P2 | 3 | DONE |
+| TASK-049 | Keyframe easing curves | Editor: animate layers | P2 | 2 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -565,3 +566,13 @@ The Editor's first release left ducking out (a PRD non-goal; the import logged t
 - [x] Preview: `startAudio` fetches the narration's peaks with the sounds and routes the Music clips through one gain node whose `setValueCurveAtTime` is the envelope from the playhead to the end; the other tracks go straight out. The Inspector of a music clip adds **Duck under narration** (0 to 24 dB, the whole edit; a drag is one undo step).
 
 Verification: VERIFIED by `tests/test_compose.py` (the vectors; an FFmpeg export where a 220 Hz bed measures 9 dB down while a 1 kHz narration plays and back up after it, the narration at its own level, no dip with depth 0 or the narration muted, and a range export with the same balance at its first frame as the whole export), `webui/tests/pose.test.mjs` (the same vectors in JavaScript), `tests/test_editor.py` (a new edit's depth from the setting, an older document's 0, the depth refused outside 0 to 24, the setting saved and refused at 30), `tests/test_editor_import.py` (an import ducks with `MUSIC_DUCKING` on) and `webui/tests/editor.test.mjs` (the slider on a music clip only, its value, one undo step; the preview's one music bus with the envelope's curve from the playhead, the narration straight out, no bus at 0 dB). Nothing was called for real. The browser has still not been opened.
+
+## TASK-049: Keyframe easing curves
+
+Layers and characters moved between keys in straight lines at constant speed, which looks mechanical (the PRD listed easing curves as later work).
+
+- [x] Document: a keyframe and a rig clip's pose key may carry `ease`, the curve from that key to the next: `linear` (the same as none), `ease_in`, `ease_out`, `ease_in_out`, `overshoot` or `hold` (`editor.EASES`). Keys without one blend as before, so existing edits look the same.
+- [x] Maths: `ease` in `videogen/compose.py` and its twin in `webui/pose.js` (cubic curves written as products so both give the same numbers; overshoot swings about 10 % past the next key and settles; hold keeps the key's value until the next key's frame). `pose_at`/`poseAt` and `part_pose_at`/`partPoseAt` blend along the earlier key's curve; an overshoot keeps the opacity within 0 to 100 and the scale above 0. The presets now use curves: Slide in eases out into place, Bounce falls with ease in and rises with ease out (clips already on a timeline keep their keys). Fifteen new cases in `tests/vectors/pose.json` and the presets' expected keys updated in place.
+- [x] Interface: the Inspector's Transform section shows **Easing** for the two keyframes around the playhead (with their times), and the Poses section **Pose easing** for the pose keys; a key set again keeps its curve; linear is stored as no curve; one undo step. A keyframe with a curve shows in the accent colour on the timeline (its name as the tooltip), and a pose key's chip names its curve. A change re-renders only the chunks it touches (the chunk key holds the clip).
+
+Verification: VERIFIED by `tests/test_compose.py` and `webui/tests/pose.test.mjs` (every curve at a quarter and three quarters of the way, the overshoot's limits, hold at the next key's frame, a pose key's curve, the presets' curves), `tests/test_editor.py` (a curve kept, none left out, an unknown one refused) and `webui/tests/editor.test.mjs` (the select between two keys and its options, the move it makes, the timeline's mark, a key set again keeping its curve, one undo step, linear stored as none, the hint past the last key, a preset's curve, pose keys). Nothing was called for real. The browser has still not been opened.

@@ -632,6 +632,11 @@ def clean_script(new: dict, old: dict, origin: list | None = None) -> dict:
             scene["callout"] = callout
         if chart:
             scene["chart"] = chart
+        pause = s.get("pause")
+        if pause is not None and narration:   # quiet after the narration; absent = SCENE_PAUSE (a silent scene has none)
+            if isinstance(pause, bool) or not isinstance(pause, (int, float)) or not 0 <= pause <= pl.MAX_PAUSE:
+                raise ValueError(f"Scene {k}: the pause after the narration is 0 to {pl.MAX_PAUSE:g} seconds")
+            scene["pause"] = round(float(pause), 2)
         shots = s.get("shots")
         if shots is not None:   # the number of visuals the scene shows; absent = automatic
             if isinstance(shots, bool) or not isinstance(shots, int) or not 1 <= shots <= pl.MAX_SHOTS:
@@ -949,7 +954,8 @@ def job_direction(slug: str) -> None:
     check_path = p / "factcheck.json"
     pl.write_review(p, script, pl.load_json(check_path) if check_path.exists() else {})
     pl.log(f"Claude suggested {added['transitions']} transition(s), how {added['motions']} picture(s) could move "
-           f"when animated, and {added.get('pauses', 0)} silent scene(s); what scenes already had was left alone")
+           f"when animated, {added.get('pauses', 0)} silent scene(s) and {added.get('beats', 0)} longer pause(s) after "
+           "a line; what scenes already had was left alone")
 
 
 def job_write_prompt(slug: str, scene: int) -> None:

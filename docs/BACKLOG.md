@@ -54,6 +54,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-048 | Music ducking in the Editor's mix | Editor: export matches preview | P2 | 3 | DONE |
 | TASK-049 | Keyframe easing curves | Editor: animate layers | P2 | 2 | DONE |
 | TASK-050 | Claude keeps the best of several AI takes | AI visuals | P2 | 2 | DONE |
+| TASK-051 | A pause of its own after any scene, and Claude's longer pauses after striking lines | Pacing | P2 | 2 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -587,3 +588,14 @@ An AI image can come out with garbled lettering, an extra finger or a warped fac
 - [x] Estimates: finding visuals counts the images times the takes plus one Claude pick per AI scene; preparing the whole video counts its AI budget (`AUTO_AI_IMAGES`, now scenes) times the takes, plus the picks; the New video form's spend line says so.
 
 Verification: VERIFIED by `tests/test_ai.py` (the takes asked for, Claude's choice used, what Claude is shown, a ranking that names no take, Claude unavailable, an unreadable take left out, none readable, no Claude key, the limit and the setting through Settings) and `tests/test_estimates.py` (finding a visual and preparing the video with 3 takes, and with 1). Claude and fal.ai were faked; nothing was called for real. The browser has still not been opened.
+
+## TASK-051: A pause of its own after any scene, and Claude's longer pauses after striking lines
+
+Every narrated scene paused for the same `SCENE_PAUSE`. A striking line could only land with a whole silent scene (TASK-020, or Claude's after big moments from TASK-025), which is too much for a single sentence.
+
+- [x] Script: a narrated scene may set `"pause"` (0 to 3 s, `voice.MAX_PAUSE`), the quiet after its narration in place of `SCENE_PAUSE`. The last scene still holds for the video's ending when `END_PAUSE` is set; a Short's last scene pauses as it would without the ending (the timeline entry keeps that as `plain`; timelines saved before fall back to the other scenes' pause). A silent scene keeps only its length.
+- [x] Interface: on the Script tab each narrated scene shows **Pause after** next to its word count (empty = the setting, shown as the placeholder; hidden on the last scene while the ending is set). Saving checks it (0 to 3 s; anything else is refused with the scene's number) and drops it from silent scenes.
+- [x] Renders: the scene's own pause is part of the video's inputs (left out when unset, so earlier renders stay ready); a change is named "Pause after the narration changed (scene n)", and the narration file is padded again at the next render.
+- [x] Claude: the scene direction (written with the script, **Suggest scene direction**, and Prepare the whole video) gains `beat`: 1 to 2.5 s of quiet after a striking fact, a question to the viewer or a turn, stored as the scene's own pause. At most one in five narrated scenes, never after the last scene, never on a scene that has its own pause, gets a silent scene after it or is followed by one. The logs count them. Claude's silent scenes after big moments already existed (TASK-025) and are unchanged.
+
+Verification: VERIFIED by `tests/test_pauses.py` (the timing with own pauses, out-of-range and wrong values, the ending, the Short, an older timeline; saving, refusing and dropping it; the render inputs and the change named) and `tests/test_direction.py` (the beats kept, clamped, capped and refused where they do not belong, the scenes asked for; the other direction tests' fakes answer `beat`). Claude was faked. The browser has still not been opened.

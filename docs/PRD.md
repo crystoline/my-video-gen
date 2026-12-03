@@ -93,6 +93,7 @@ FR-1 through FR-32 describe existing pipeline capabilities.
 - **FR-14** Let Claude rank up to 12 previews against the narration (`AUTO_PICK`: off, rank in the picker, or auto for every fetch).
 - **FR-15** Generate AI images or clips through fal.ai (`AI_VISUALS`), show the price first, keep results in the project's `ai` folder, and mark the upload as synthetic media. Each model family gets the input it understands (16:9, at least 1080p, clips without sound), and an AI image can be animated into a clip (`AI_ANIMATE_MODEL`). Claude writes each AI scene's image prompt from the narration, with one style for the whole video (`CLAUDE_IMAGE_PROMPTS`), and with `AI_TAKES` above 1 looks at that many takes of a scene's image and keeps the best.
 - **FR-16** Give long scenes extra shots, one about every `SHOT_SECONDS`, at most 3 per scene. A scene can instead set its own number of visuals, 1 to 6, shown one after another and split evenly.
+- **FR-16a** Pause after each scene's narration for `SCENE_PAUSE`, or for the scene's own `pause` (0 to 3 s); Claude's scene direction gives a few striking lines a longer one (1 to 2.5 s) and adds a few silent scenes after big moments.
 - **FR-17** Show a per-scene callout timed to a chosen word, and suggest bar charts where narration compares amounts; a chart can become the scene's visual (`CALLOUTS`).
 
 ### Render and outputs

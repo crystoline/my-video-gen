@@ -242,7 +242,7 @@ def prepare(project: Path, script: dict | None, stage: Callable[[str, int, int],
         if direction.get("origin"):
             remap(direction["origin"], old_n)
         common.log(f"{direction['transitions']} transition(s), motion for {direction['motions']} picture(s), "
-                   f"{direction.get('pauses', 0)} silent scene(s)")
+                   f"{direction.get('pauses', 0)} silent scene(s), {direction.get('beats', 0)} longer pause(s) after a line")
         done["direction"] = direction
     except Exception as e:
         common.log(f"Claude could not suggest transitions and motion ({str(e)[:160]}); going on without")

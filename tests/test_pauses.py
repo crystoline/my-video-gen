@@ -27,6 +27,56 @@ def test_each_scene_pauses_after_its_narration_and_the_last_one_holds(monkeypatc
     assert pl.ending_fade() == 0
 
 
+def test_a_scene_can_set_its_own_pause(monkeypatch):
+    """TASK-051: a scene's own "pause" (0 to 3 s) replaces SCENE_PAUSE after its narration; the ending still holds
+    on the last scene, and the Short's last scene pauses as it would without the ending."""
+    monkeypatch.setattr(pl, "SCENE_PAUSE", 0.5)
+    monkeypatch.setattr(pl, "END_PAUSE", 2.5)
+    words = "one two three four five"   # 2 s of speech at 150 words a minute
+    script = {"scenes": [{"narration": words, "pause": 1.5}, {"narration": words, "pause": 0},
+                         {"narration": words, "pause": 9}, {"narration": words, "pause": "x"}, {"narration": words, "pause": 1}]}
+    tl = pl.estimated_timeline(script)
+    assert [t["pause"] for t in tl] == [1.5, 0, 3.0, 0.5, 2.5]
+    assert tl[0]["frames"] == round(3.5 * pl.FPS) and tl[1]["frames"] == round(2 * pl.FPS)
+    short = pl.without_ending(tl)
+    assert short[:4] == tl[:4] and short[-1]["pause"] == 1 and short[-1]["frames"] == round(3 * pl.FPS)
+    monkeypatch.setattr(pl, "END_PAUSE", 0)
+    assert pl.estimated_timeline(script)[-1]["pause"] == 1 and "plain" not in pl.estimated_timeline(script)[-1]
+    # A timeline saved before the pause without the ending was kept: the other scenes' pause, as before
+    old = [dict(t) for t in tl]
+    del old[-1]["plain"]
+    assert pl.without_ending(old)[-1]["pause"] == 0.5
+    assert [pl.own_pause(x) for x in ({}, {"pause": True}, {"pause": None}, {"pause": -1}, {"pause": 2})] == [None, None, None, 0.0, 2.0]
+
+
+def test_a_scenes_own_pause_is_saved_checked_and_part_of_the_video(client, fakes):
+    slug, P = new_project(client)
+    script = project(client, slug)["script"]
+    url = f"/api/projects/{slug}/script"
+    for bad in (3.5, -1, "1", True):
+        script["scenes"][1]["pause"] = bad
+        r = client.put(url, json={"script": script}, headers=H)
+        assert r.status_code == 400 and "Scene 2: the pause after the narration is 0 to 3 seconds" in r.get_json()["error"], bad
+    script["scenes"][1]["pause"] = 1.25
+    script["scenes"][2]["pause"] = None
+    assert client.put(url, json={"script": script}, headers=H).status_code == 200
+    saved = project(client, slug)["script"]["scenes"]
+    assert saved[1]["pause"] == 1.25 and "pause" not in saved[2] and "pause" not in saved[0]
+    inputs = pl.video_inputs(P, pl.load_json(P / "script.json"))
+    assert inputs["scenes"][1]["pause"] == 1.25 and "pause" not in inputs["scenes"][0], "left out when unset, as in older renders"
+    new = dict(inputs, scenes=[dict(s) for s in inputs["scenes"]])
+    new["scenes"][1]["pause"] = 2.0
+    assert pl.video_changes(inputs, new) == ["Pause after the narration changed (scene 2)"]
+    del new["scenes"][1]["pause"]
+    assert pl.video_changes(inputs, new) == ["Pause after the narration changed (scene 2)"]
+    assert pl.video_changes(inputs, inputs) == []
+    # A silent scene keeps only its length
+    script = project(client, slug)["script"]
+    script["scenes"][3] = {"narration": "", "seconds": 4, "pause": 2, "visual": script["scenes"][3]["visual"]}
+    assert client.put(url, json={"script": script}, headers=H).status_code == 200
+    assert "pause" not in project(client, slug)["script"]["scenes"][3]
+
+
 def mean_color(video, t):
     raw = pl.subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{t:.3f}", "-i", str(video), "-frames:v", "1",
                              "-vf", "scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True).stdout

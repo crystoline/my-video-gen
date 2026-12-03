@@ -121,9 +121,25 @@ def make_voiceover(project: Path, script: dict) -> list[dict]:
     return timeline
 
 
-def scene_pause(i: int, n: int) -> float:
-    """Seconds after scene i's narration (of n scenes): SCENE_PAUSE, or for the last scene the ending (END_PAUSE)."""
-    return config.END_PAUSE if i == n - 1 and config.END_PAUSE > 0 else config.SCENE_PAUSE
+MAX_PAUSE = 3.0   # the longest pause a scene may set for itself (as SCENE_PAUSE)
+
+
+def own_pause(scene: dict | None) -> float | None:
+    """The pause a scene sets for itself after its narration ("pause", 0 to MAX_PAUSE seconds), or None: it
+    follows SCENE_PAUSE."""
+    value = (scene or {}).get("pause")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return min(max(float(value), 0.0), MAX_PAUSE)
+
+
+def scene_pause(i: int, n: int, scene: dict | None = None) -> float:
+    """Seconds after scene i's narration (of n scenes): the scene's own pause, else SCENE_PAUSE; for the last scene
+    the ending (END_PAUSE) when one is set."""
+    if i == n - 1 and config.END_PAUSE > 0:
+        return config.END_PAUSE
+    own = own_pause(scene)
+    return config.SCENE_PAUSE if own is None else own
 
 
 def scene_timing(speech: float, pause: float) -> dict:
@@ -138,7 +154,11 @@ def scene_entry(scene: dict, speech: float, i: int, n: int) -> dict:
     seconds = silent_seconds(scene)
     if seconds is not None:
         return dict(scene_timing(0.0, seconds), silent=True)
-    return scene_timing(speech, scene_pause(i, n))
+    entry = scene_timing(speech, scene_pause(i, n, scene))
+    if i == n - 1 and config.END_PAUSE > 0:   # (the pause it has without the ending, for the Short)
+        own = own_pause(scene)
+        entry["plain"] = config.SCENE_PAUSE if own is None else own
+    return entry
 
 
 def without_ending(timeline: list[dict]) -> list[dict]:
@@ -146,9 +166,10 @@ def without_ending(timeline: list[dict]) -> list[dict]:
     which can end on the video's last scene). A silent last scene keeps its own length."""
     if not timeline or "pause" not in timeline[-1] or timeline[-1].get("silent"):
         return timeline
-    # (the pause the other scenes were timed with; never longer than the narration file is padded to)
-    usual = next((t["pause"] for t in reversed(timeline[:-1]) if "pause" in t and not t.get("silent")),
-                 config.SCENE_PAUSE)
+    # (the pause it has without the ending, else, in a timeline saved before that was kept, the one the other
+    # scenes were timed with; never longer than the narration file is padded to)
+    usual = timeline[-1]["plain"] if "plain" in timeline[-1] else \
+        next((t["pause"] for t in reversed(timeline[:-1]) if "pause" in t and not t.get("silent")), config.SCENE_PAUSE)
     if usual >= timeline[-1]["pause"]:
         return timeline
     return timeline[:-1] + [scene_timing(timeline[-1]["speech"], usual)]
@@ -156,7 +177,7 @@ def without_ending(timeline: list[dict]) -> list[dict]:
 
 def current_timeline(project: Path, script: dict) -> list[dict]:
     """Real scene lengths when the voiceover is complete, otherwise estimates from word counts. Either way with the
-    pauses now set (SCENE_PAUSE, END_PAUSE), as the next render will time them."""
+    pauses now set (SCENE_PAUSE, END_PAUSE and each scene's own), as the next render will time them."""
     tl_path = project / "timeline.json"
     if tl_path.exists() and not voiceover_todo(project, script):
         tl = common.load_json(tl_path)

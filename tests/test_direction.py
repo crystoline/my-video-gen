@@ -15,7 +15,7 @@ def test_claude_fills_only_what_a_scene_does_not_have(monkeypatch):
 
     def fake(model, system, prompt, schema, max_tokens=16000, task=""):
         seen.update(system=system, prompt=prompt, task=task)
-        return schema(scenes=[dict(d, pause_after=d.get("pause_after", 0), pause_visual="") for d in [
+        return schema(scenes=[dict(d, pause_after=d.get("pause_after", 0), pause_visual="", beat=0) for d in [
             {"scene": 0, "transition": "fadeblack", "motion": "Slow push-in on the island."},   # nothing comes before it
             {"scene": 1, "transition": "zoomin", "motion": "  Bold push-in   on the eruption as ash billows. "},
             {"scene": 2, "transition": "cut", "motion": "Pan across the lava."},                 # has its own of both
@@ -30,7 +30,7 @@ def test_claude_fills_only_what_a_scene_does_not_have(monkeypatch):
         scene("Lava flows.", transition="hblur", visual={"source": "nasa", "query": "lava", "motion": "Mine."}),
         {"narration": "", "seconds": 3, "visual": {"source": "ai", "query": "steam", "prompt": "Steam over black rock"}},
         scene("It cools.")]}
-    assert pl.suggest_direction(script) == {"transitions": 1, "motions": 4, "pauses": 0, "origin": None}
+    assert pl.suggest_direction(script) == {"transitions": 1, "motions": 4, "pauses": 0, "beats": 0, "origin": None}
     s = script["scenes"]
     assert "transition" not in s[0] and s[0]["visual"]["motion"] == "Slow push-in on the island."
     assert s[1]["transition"] == "zoomin" and s[1]["visual"]["motion"] == "Bold push-in on the eruption as ash billows."
@@ -87,9 +87,44 @@ def answer(*pauses):
     """A fake Claude that suggests these pauses: (scene, seconds, search words)."""
     def fake(model, system, prompt, schema, max_tokens=16000, task=""):
         answer.prompt = prompt
-        return schema(scenes=[{"scene": i, "transition": "default", "motion": "", "pause_after": sec, "pause_visual": words}
-                              for i, sec, words in pauses])
+        return schema(scenes=[{"scene": i, "transition": "default", "motion": "", "pause_after": sec, "pause_visual": words,
+                               "beat": 0} for i, sec, words in pauses])
     return fake
+
+
+def beats(*entries):
+    """A fake Claude that gives these scenes a longer pause after their narration: (scene, beat[, pause_after])."""
+    def fake(model, system, prompt, schema, max_tokens=16000, task=""):
+        beats.prompt = prompt
+        return schema(scenes=[{"scene": e[0], "transition": "default", "motion": "", "beat": e[1],
+                               "pause_after": e[2] if len(e) > 2 else 0, "pause_visual": ""} for e in entries])
+    return fake
+
+
+def test_claude_lets_a_few_lines_land_with_a_longer_pause(monkeypatch):
+    """TASK-051: a striking line gets a longer quiet after it (the scene's own "pause", 1 to 2.5 s): at most one in
+    five narrated scenes, never after the last scene, never on a scene that has its own pause, gets a silent scene
+    after it or is followed by one."""
+    script = {"title": "T", "scenes": [scene(f"Scene {k} says something.", f"query {k}") for k in range(10)]}
+    script["scenes"][4]["pause"] = 0.2   # the creator's own
+    s = list(script["scenes"])
+    monkeypatch.setattr(pl, "claude_json", beats((1, 2), (4, 2), (9, 2), (6, 2, 3), (5, 0.3), (3, 9), (7, 1.5)))
+    added = pl.suggest_direction(script)
+    assert "4. beat:" in beats.prompt and "At most 2 in the whole video" in beats.prompt
+    assert (added["beats"], added["pauses"]) == (2, 1)
+    assert [x.get("pause") for x in s] == [None, 2.0, None, 2.5, 0.2, None, None, None, None, None]
+    assert script["scenes"][7] == {"narration": "", "seconds": 3.0, "visual": {"source": "stock_video", "query": "query 6"}}
+    # A script with silent scenes: none is added, and the scene before one gets no longer pause
+    script = {"title": "T", "scenes": [scene("One."), scene("Two."), {"narration": "", "seconds": 3, "visual": {"source": "nasa", "query": "x"}},
+                                       scene("Three."), scene("Four."), scene("Five.")]}
+    monkeypatch.setattr(pl, "claude_json", beats((1, 2), (3, 1.2), (4, 2)))
+    added = pl.suggest_direction(script)
+    assert (added["beats"], added["pauses"]) == (1, 0)
+    assert [x.get("pause") for x in script["scenes"]] == [None, None, None, 1.2, None, None]
+    # Only the scenes asked for
+    script = {"title": "T", "scenes": [scene(f"Scene {k}.") for k in range(6)]}
+    monkeypatch.setattr(pl, "claude_json", beats((1, 2), (2, 2)))
+    assert pl.suggest_direction(script, [2])["beats"] == 1 and "pause" not in script["scenes"][1]
 
 
 def test_claude_adds_a_few_silent_scenes_after_big_moments(monkeypatch):

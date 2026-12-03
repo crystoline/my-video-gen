@@ -715,6 +715,9 @@ class SceneDirection(BaseModel):
     pause_after: float = Field(description="Seconds of silent pause after this scene (2 to 5), or 0 for none")
     pause_visual: str = Field(description="For a pause: 2-5 concrete search words for what to show during it; "
                                           "otherwise empty")
+    beat: float = Field(description="Seconds of quiet after this scene's narration before the next scene starts, "
+                                    "when a line should land without a whole silent scene (1 to 2.5), or 0 for the "
+                                    "usual short pause")
 
 
 class Direction(BaseModel):
@@ -722,6 +725,7 @@ class Direction(BaseModel):
     scenes: List[SceneDirection]
 
 
+MAX_BEAT = 2.5   # the longest quiet Claude gives a line to land (a scene's own "pause"; at most voice.MAX_PAUSE)
 DIRECTION_SYSTEM = """You are the film editor of a faceless documentary YouTube channel. The narration is final: never change or comment on it. You decide how each scene comes in after the one before it, how each scene's picture should move if it is turned into a short clip, and where a moment of silence lets the story land. You favour restraint: an effect or a pause is noticed only when it is rare and earned."""
 
 
@@ -730,12 +734,14 @@ def suggest_direction(script: dict, scenes: list[int] | None = None) -> dict:
     could move when animated (the visual's "motion"), and a few silent scenes after big moments. Fills only what
     is missing, for these scenes (all by default): a scene keeps its own transition and motion, the first scene has
     no transition, and a script that already has silent scenes gets no more. Changes `script` in place (silent
-    scenes are inserted); returns {"transitions": n, "motions": n, "pauses": n, "origin": None or, when scenes
-    were inserted, where each scene came from (see insert_pauses)}."""
+    scenes are inserted). Claude also gives a few lines that should land a longer quiet after them (the scene's own
+    "pause", 1 to MAX_BEAT seconds), on scenes without a pause of their own, not followed by a silent scene.
+    Returns {"transitions": n, "motions": n, "pauses": n, "beats": n, "origin": None or, when scenes were
+    inserted, where each scene came from (see insert_pauses)}."""
     n = len(script["scenes"])
     wanted = set(range(n)) if scenes is None else {i for i in scenes if 0 <= i < n}
     if not wanted:
-        return {"transitions": 0, "motions": 0, "pauses": 0, "origin": None}
+        return {"transitions": 0, "motions": 0, "pauses": 0, "beats": 0, "origin": None}
     lines = []
     for i, s in enumerate(script["scenes"]):
         v = s.get("visual") or {}
@@ -745,6 +751,7 @@ def suggest_direction(script: dict, scenes: list[int] | None = None) -> dict:
     numbered = "\n".join(lines)
     silent = [i for i, sc in enumerate(script["scenes"]) if not (sc.get("narration") or "").strip()]
     cap = max(1, (n - len(silent)) // 8)   # (the most pauses Claude may add)
+    beat_cap = max(1, (n - len(silent)) // 5)   # (the most longer pauses after a line)
     pause_rule = ("The video already has its silent scenes: give pause_after 0 and an empty pause_visual for every scene."
                   if silent else
                   "whether a short silent pause should follow this scene, so a big reveal, a twist, an emotional line or "
@@ -763,10 +770,11 @@ For every scene give:
 {effects}
 Use "default" for most scenes. Choose another effect only where the story's tempo, drama or a twist calls for it: at most about one scene in five, never two eye-catching effects in a row, and the same effect for the same kind of moment. Scene 0 has nothing before it: give it "default". A silent scene is a pause to let the scene before it sink in: a slow way in suits it.
 2. motion: how its picture should move if it is animated into a 5-second clip: one camera move (a push-in, pull-back, pan, tilt, orbit, sideways glide, or a still camera) and what moves within the picture (water, smoke, clouds, light, leaves, people), in at most 25 words, e.g. "Slow push-in on the glowing lava as steam drifts upward". Calm moments get slow, gentle moves, dramatic ones bolder ones. Describe only what the visual is said to show.
-3. pause_after and pause_visual: {pause_rule}"""
+3. pause_after and pause_visual: {pause_rule}
+4. beat: seconds of quiet after this scene's narration before the next scene starts, when a line should land without a whole silent scene: 1 to 2.5 after a striking fact, a question to the viewer or a turn in the story. 0 for the usual short pause, which is right for almost every scene. At most {beat_cap} in the whole video, never after the last scene, never on a scene that gets a silent pause or is followed by one, and 0 for a silent scene."""
     plan = claude.claude_json(config.ANTHROPIC_MODEL, DIRECTION_SYSTEM, prompt, Direction, max_tokens=8000,
                               task="direction")
-    added = {"transitions": 0, "motions": 0, "pauses": 0, "origin": None}
+    added = {"transitions": 0, "motions": 0, "pauses": 0, "beats": 0, "origin": None}
     pauses = []
     for d in plan.scenes:
         if d.scene in wanted and not silent and 0 <= d.scene < n - 1 and d.pause_after >= 1 and len(pauses) < cap:
@@ -784,6 +792,18 @@ Use "default" for most scenes. Choose another effect only where the story's temp
         if motion and not (visual.get("motion") or "").strip():
             visual["motion"] = motion
             added["motions"] += 1
+    paused = {i for i, _, _ in pauses}
+    for d in plan.scenes:   # (before the silent scenes are inserted: d.scene is still the scene's index)
+        if added["beats"] >= beat_cap:
+            break
+        if d.scene not in wanted or not 0 <= d.scene < n - 1 or d.scene in paused or d.beat < 0.5:
+            continue
+        scene, following = script["scenes"][d.scene], script["scenes"][d.scene + 1]
+        if not (scene.get("narration") or "").strip() or not (following.get("narration") or "").strip() \
+                or scene.get("pause") is not None:   # a silent scene, one before a silent scene, or the creator's own
+            continue
+        scene["pause"] = round(min(max(d.beat, 1.0), MAX_BEAT), 1)
+        added["beats"] += 1
     if pauses:
         added["origin"] = insert_pauses(script, pauses)
         added["pauses"] = len(pauses)
@@ -826,4 +846,5 @@ def add_direction(script: dict) -> None:
                    "use “Suggest transitions and motion” on the Script tab to try again")
         return
     common.log(f"Claude suggested {added.get('transitions', 0)} transition(s) for dramatic moments, how "
-               f"{added.get('motions', 0)} picture(s) could move when animated, and {added.get('pauses', 0)} silent scene(s)")
+               f"{added.get('motions', 0)} picture(s) could move when animated, {added.get('pauses', 0)} silent scene(s) "
+               f"and {added.get('beats', 0)} longer pause(s) after a line")

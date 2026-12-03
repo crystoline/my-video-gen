@@ -565,7 +565,7 @@ async function saveDraft() {
     scenes: d.scenes.map(s => ({ narration: s.narration, seconds: isSilent(s) ? Number(s.seconds) : null,
       visual: { source: s.visual.source, query: s.visual.query, prompt: s.visual.prompt, motion: s.visual.motion },
       callout: s.callout && s.callout.text ? s.callout : null, chart: s.chart || null, shots: s.shots || null,
-      transition: s.transition || null, music: s.music || null })),
+      transition: s.transition || null, music: s.music || null, pause: isSilent(s) || s.pause == null ? null : Number(s.pause) })),
   };
   const ti = d._thumbScene ? d.scenes.indexOf(d._thumbScene) : -1;
   if (ti >= 0) script.thumbnail_scene = ti;
@@ -804,7 +804,7 @@ function scriptTools(p) {
   return editorActions("Script tools",
       h("button", { disabled: busy, onclick: () => startJob("factcheck", null, "Run the fact-check again on the saved script?") }, "Run fact-check"),
       h("button", { disabled: busy, onclick: () => startJob("extras", null, "Let Claude suggest on-screen text and charts? Scenes that already have them keep yours.") }, "Suggest text and charts"),
-      h("button", { disabled: busy, onclick: () => startJob("direction", null, "Let Claude suggest transitions, motion and silent scenes? Scenes that already have a transition or motion keep yours.") }, "Suggest scene direction"),
+      h("button", { disabled: busy, onclick: () => startJob("direction", null, "Let Claude suggest transitions, motion, silent scenes and a longer pause after a few lines? Scenes that already have a transition, motion or pause keep yours.") }, "Suggest scene direction"),
       h("button", { class: "danger", disabled: busy, onclick: () => {
         const minutes = prompt("Rewrite the whole script from scratch? Current narration clips and visuals move to the project's .trash folder.\n\nTarget length in minutes:", String(p.target_minutes || 6));
         if (minutes) startJob("rewrite", { minutes: Number(minutes) });
@@ -1055,6 +1055,16 @@ function sceneEditor(s, i) {
       h("button", { class: "danger", disabled: n === 1, onclick: remove }, "Delete scene"));
   const player = state !== "silent" && info?.audio?.url;
   const playerLabel = player ? h("span", { class: "muted small" }, state === "voiced" ? "Recorded narration" : "Previous recording") : null;
+  // The quiet after a narrated scene: its own, or (empty) the setting; the last scene's is the video's ending
+  const settled = S.status.settings || {};
+  const ending = i === n - 1 && Number(settled.END_PAUSE) > 0;
+  const pauseAfter = state !== "silent" && !ending ? h("label", { class: "row scene-pause-after",
+      title: "Seconds of quiet after this scene's narration before the next scene starts (0 to 3). Empty: the pause set in Settings. A longer one lets a line land without a whole silent scene." },
+    h("span", { class: "muted small", style: "margin:0" }, "Pause after"),
+    h("input", { type: "number", min: 0, max: 3, step: 0.25, value: s.pause ?? "", style: "width:5rem",
+      placeholder: settled.SCENE_PAUSE != null ? `${settled.SCENE_PAUSE}` : "", "aria-label": `Pause after scene ${i + 1}, in seconds`,
+      oninput: e => { s.pause = e.target.value === "" ? null : Math.min(3, Math.max(0, Number(e.target.value) || 0)); markDirty(); } }),
+    h("span", { class: "muted small", style: "margin:0" }, "s")) : null;
   const pause = state === "silent" ? h("div", { class: "row scene-pause" },
     h("label", {}, h("span", {}, "Pause length (seconds)"),
       h("input", { type: "number", min: 1, max: 15, step: 0.5, value: s.seconds,
@@ -1066,7 +1076,7 @@ function sceneEditor(s, i) {
       h("div", { class: "row scene-title" },
         h("h3", { id: `script-scene-title-${i + 1}` }, `Scene ${i + 1}`), badge, retentionMeter(s)), actions),
     pause || h("label", { class: "scene-narration" }, h("span", {}, "Narration"), narration),
-    state !== "silent" ? h("div", { class: "row scene-recording" }, stats,
+    state !== "silent" ? h("div", { class: "row scene-recording" }, stats, pauseAfter,
       player ? h("div", { class: "row scene-audio" }, playerLabel,
         media("audio", { src: player, controls: true, preload: "none", "aria-label": `Scene ${i + 1} narration` })) : null) : null,
     sceneScriptDetails(s));
@@ -2182,7 +2192,7 @@ function renderSettings(voiced) {
       h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.AUTO_APPLY_FIXES, onchange: e => { vals.AUTO_APPLY_FIXES = e.target.checked; } }),
         h("span", { style: "margin:0" }, "Put the fact-checker's corrections into the narration (the Script tab shows each change, with Undo)")),
       h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.CLAUDE_DIRECTION, onchange: e => { vals.CLAUDE_DIRECTION = e.target.checked; } }),
-        h("span", { style: "margin:0" }, "When Claude writes a script, it also picks transitions for the dramatic moments, writes how each picture could move when animated, and adds a few short silent scenes after big moments (about a cent)")),
+        h("span", { style: "margin:0" }, "When Claude writes a script, it also picks transitions for the dramatic moments, writes how each picture could move when animated, adds a few short silent scenes after big moments, and gives a few striking lines a longer pause to land (about a cent)")),
       h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.CALLOUTS, onchange: e => { vals.CALLOUTS = e.target.checked; } }),
         h("span", { style: "margin:0" }, "Show each scene's on-screen text (set on the Script tab) in the video")),
       h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.AUTO_CHAPTERS, onchange: e => { vals.AUTO_CHAPTERS = e.target.checked; } }),

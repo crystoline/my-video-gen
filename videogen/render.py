@@ -792,6 +792,8 @@ def video_inputs(project: Path, script: dict) -> dict:
                     if any(v and (v.get("start") or v.get("end")) for v in [a, *(a.get("shots") or [])]) else None,
             "transition": transition_setting(scene) if i > 0 else None,   # (nothing comes before the first scene)
             "music": cue if (cue := music_cue(scene)) in (None, "none", "music") else [cue, _version(music_library() / cue)],
+            # (a pause of its own after the narration; left out when it has none, as in renders from before)
+            **({"pause": own} if (own := voice.own_pause(scene)) is not None and voice.silent_seconds(scene) is None else {}),
         })
     music = project_music(project, save=False)
     return {"scenes": scenes, "settings": {
@@ -860,7 +862,8 @@ def video_changes(old: dict, new: dict) -> list[str]:
     else:
         for part, label in (("narration", "Narration changed"), ("visual", "Visuals changed"),
                             ("callout", "On-screen text changed"), ("transition", "Transition changed"),
-                            ("music", "Music cue changed"), ("silent", "Silent scene changed")):
+                            ("music", "Music cue changed"), ("silent", "Silent scene changed"),
+                            ("pause", "Pause after the narration changed")):
             keys = {"narration": ("narration", "audio"), "visual": ("visual", "shots", "trim")}.get(part, (part,))
             changed = [i + 1 for i, (a, b) in enumerate(zip(o, n)) if any(a.get(k) != b.get(k) for k in keys)]
             if changed:

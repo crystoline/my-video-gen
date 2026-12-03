@@ -27,7 +27,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from . import common, config, costs, render, visuals, voice
+from . import channels, common, config, costs, render, visuals, voice
 
 SCHEMA_VERSION = 1
 EDITOR_DIR = "editor"
@@ -58,6 +58,7 @@ MAX_POSES = 32
 MOUTH_SHAPES = ("small", "open", "round")   # a mouth part's other pictures; its own picture is the closed mouth
 MOUTH_LETTERS = {"c": "closed", "s": "small", "o": "open", "r": "round"}   # a mouth track: one letter per frame
 MAX_FLIP_PICTURES = 64     # the most pictures a flip-book shows in turn
+NARRATION_MAX_CHARS = 2500   # the longest text one narration made in the Editor reads (ElevenLabs bills per character)
 FLIP_RATE = 8.0            # pictures a second a new flip-book plays at
 
 
@@ -745,6 +746,67 @@ def make_flip(project: Path, name: str, picture_aids: list[str], rate: float = F
         doc["assets"][fid] = asset
         doc = save_document(project, doc, None)
     return fid, doc
+
+
+def narration_name(text: str, name: str = "") -> str:
+    """The asset's name: the creator's, or the first words; always "Narration · …", which puts it on Narration."""
+    name = " ".join(str(name or "").split())[:80]
+    if not name:
+        short = text[:40]
+        if len(text) > 40:
+            short = (short.rsplit(" ", 1)[0] if " " in short else short).rstrip() + "…"
+        name = short
+    return name if name.startswith("Narration") else f"Narration · {name}"
+
+
+def editor_narrate(project: Path, text: str, name: str = "", job_id: str | None = None, progress=None) -> tuple[str, dict]:
+    """Narration made in the Editor (TASK-057): ElevenLabs reads `text` in the channel's voice (or the default),
+    the MP3 and its word timings join editor/media/ as a narration asset (its waveform made behind), and the
+    spend is recorded in characters. The timings move a speaking character's mouth and let captions follow, as
+    the pipeline's narration does. Returns the asset id and the saved document."""
+    text = " ".join(str(text or "").split())
+    if not text:
+        raise ValueError("Type what the voice should say")
+    if len(text) > NARRATION_MAX_CHARS:
+        raise ValueError(f"Keep one narration under {NARRATION_MAX_CHARS:,} characters (this one has {len(text):,})")
+    name = narration_name(text, name)
+    if load_document(project) is None:
+        raise ValueError("This video has no edit yet; open the editor first")
+    voice_id = channels.project_channel(project).get("voice_id") or None
+    aid = new_id()
+    dest_dir = project / EDITOR_DIR / "media"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    mp3, align = dest_dir / f"{aid}.mp3", dest_dir / f"{aid}.align.json"
+    if progress:
+        progress("Asking ElevenLabs for the narration", 1, 2)
+    try:
+        voice.tts(text, mp3, align, voice_id=voice_id)
+    except Exception:
+        mp3.unlink(missing_ok=True)
+        align.unlink(missing_ok=True)
+        raise
+    costs.record_cost("ElevenLabs", "narrate", f"Narration in the Editor: {name}", project=project,
+                      characters=len(text), model=config.ELEVENLABS_MODEL)
+    if progress:
+        progress("Adding the narration to the edit", 2, 2)
+    with editor_lock(project):
+        doc = load_document(project)
+        if doc is None:
+            raise ValueError("This video has no edit yet; open the editor first")
+        try:
+            asset = describe_asset(mp3, "audio", name)
+        except Exception as e:
+            raise ValueError(f"The narration could not be read ({type(e).__name__}: {str(e)[:120]})") from None
+        asset["file"] = mp3.relative_to(project).as_posix()
+        asset["align"] = align.relative_to(project).as_posix() if align.is_file() else None
+        asset["meta"] = f"Narration · {clock_text(asset['frames'])} · ElevenLabs"
+        asset["prov"] = {"provider": "ElevenLabs", "chosen": "ai", "text": "ElevenLabs narration · AI voice",
+                         "ai": {"job": job_id, "model": config.ELEVENLABS_MODEL,
+                                "voice": voice_id or config.ELEVENLABS_VOICE_ID, "text": text}}
+        doc["assets"][aid] = asset
+        doc = save_document(project, doc, None)
+    start_derived(project, aid, "audio")
+    return aid, doc
 
 
 def start_derived(project: Path, aid: str, kind: str, background: bool = True) -> None:

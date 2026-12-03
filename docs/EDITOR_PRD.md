@@ -109,7 +109,7 @@ The copy below is the design's. Measurements and colours come from the design fi
 
 ## Functional requirements
 
-FR-E1 to FR-E55 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 captions, FR-23 upload), the Editor reuses the implementation behind it.
+FR-E1 to FR-E56 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 captions, FR-23 upload), the Editor reuses the implementation behind it.
 
 ### Timeline document
 
@@ -207,6 +207,7 @@ FR-E1 to FR-E55 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 c
 - **FR-E53** In **Cut out characters…**, **Remove with AI** cuts each box out of its background with fal.ai's matting model (`AI_REMOVE_BG_MODEL`), for characters on a busy background. The dialog shows the model and the estimate (one `AI_REMOVE_BG_COST` per box) before anything is sent, and the job's stage while it runs. The cut-outs join Project media as transparent pictures numbered after the sheet, credited like it, recording the model and the job; each request is recorded as spent. A failure part-way keeps the pictures already paid for and says which box failed; trying again sends only the boxes not yet cut out.
 - **FR-E54** On a busy sheet, **Find with AI** has fal.ai cut the whole sheet out of its background once (one `AI_REMOVE_BG_COST`, shown on the button); the transparent sheet joins Project media and the dialog moves to it with the figures found, so each becomes a picture for free.
 - **FR-E55** A **flip-book** is a picture made of pictures of the edit shown in turn at a rate (pictures a second, up to the frame rate) from the clip's start: **Make a flip-book** in the bin ticks them in the order they play and names it; the Inspector sets the rate; the preview and the export show the same picture at every frame.
+- **FR-E56** **Narrate with AI** in the bin has ElevenLabs read typed text in the channel's voice (or the default), estimated first in characters (priced when `ELEVENLABS_COST_PER_1K` is set) and started only when ElevenLabs is set up; the sound and its word timings join Project media as a narration and land on Narration at the playhead, so a speaking character and linked captions follow it like the pipeline's narration.
 
 ## Non-functional requirements
 

@@ -358,6 +358,7 @@ class Editor {
     if (m.kind === "save") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.saveDialog(m, close));
     if (m.kind === "rig") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.rigDialog(m, close));
     if (m.kind === "flip") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.flipDialog(m, close));
+    if (m.kind === "nar") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.narDialog(m, close));
     if (m.kind === "template") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.templateDialog(m, close));
     if (m.kind === "gen") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.genDialog(m, close));
     if (m.kind === "rembg") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.rembgDialog(m, close));
@@ -866,6 +867,107 @@ class Editor {
     } finally {
       this.busy = null;
       this.update(["modal", "bar", "bin", "inspector"]);
+    }
+  }
+
+  // Narrate with AI (TASK-057): ElevenLabs reads typed text; the sound and its word timings join Project media
+  // and land on Narration at the playhead. The estimate (its characters, priced when the price is set) comes first.
+  openNarrate() {
+    if (!this.doc) return;
+    this.modal = { kind: "nar", phase: "form", text: "", name: "", estimate: null, error: null, stage: null, job: null, timer: null };
+    this.update(["modal"]);
+  }
+  narText(m) { return m.text.trim().replace(/\s+/g, " "); }
+  async estimateNar() {
+    const m = this.modal;
+    if (!m || m.kind !== "nar") return;
+    const text = this.narText(m);
+    m.estimate = null;
+    if (!text) { this.update(["modal"]); return; }
+    try {
+      const est = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/estimate`, { action: "editor_narrate", text });
+      if (this.modal === m && this.narText(m) === text) m.estimate = est;
+    } catch (e) { if (this.modal === m) m.estimate = { error: e.message }; }
+    if (this.modal === m) this.update(["modal"]);
+  }
+  narDialog(m, close) {
+    const h = this.h, settings = (this.ctx.status && this.ctx.status.settings) || {};
+    const fact = (a, b) => h("div", { class: "ed-fact" }, h("span", { class: "muted" }, a), h("span", {}, b));
+    const chars = this.narText(m).length, est = m.estimate;
+    const cost = est && !est.error ? (est.usd ? `$${est.usd.toFixed(2)}` : `${chars.toLocaleString()} characters`) : "…";
+    let body;
+    if (m.phase === "form") {
+      body = [
+        h("div", {}, h("div", { class: "muted small" }, "What the voice should say"),
+          h("textarea", { id: "ed-nar-text", rows: 5, value: m.text, placeholder: "Mars looks red from Earth because its dust is rusty.",
+            oninput: e => { m.text = e.target.value; clearTimeout(m.timer); m.timer = setTimeout(() => this.estimateNar(), 400); this.update(["modal"]); } })),
+        h("div", {}, h("div", { class: "muted small" }, "Name (optional)"),
+          h("input", { id: "ed-nar-name", value: m.name, placeholder: "Narration · its first words", oninput: e => { m.name = e.target.value; } })),
+        h("div", { class: "ed-facts ed-gen-facts" },
+          fact("Provider", `ElevenLabs · ${settings.ELEVENLABS_MODEL || "the model set in Settings"}`),
+          fact("Voice", "The channel's voice, or the default in Settings"),
+          fact("Length", chars ? `${chars.toLocaleString()} characters · about ${Math.max(1, Math.round(chars / 15))} s` : "Nothing typed yet"),
+          h("div", { class: "ed-fact" }, h("span", { class: "muted" }, "Estimated cost"), h("strong", { class: "ed-cost" }, chars ? cost : "—"),
+            h("span", { class: "muted small" }, est && !est.error && chars && !est.usd ? "No price set: ELEVENLABS_COST_PER_1K in Settings prices the characters"
+              : est && !est.error && est.spent != null ? `Spent in this project: $${est.spent.toFixed(2)}` : ""))),
+        h("p", { class: "muted small" }, "The word timings come with the sound: a speaking character's mouth follows them, and captions can be linked to the clip."),
+        est && est.error ? h("p", { class: "ed-state bad" }, `The estimate could not load (${est.error}).`) : null,
+        this.setupNote("narrate"),
+        m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
+        h("button", { class: "primary", disabled: !chars || !est || !!est.error || this.setupProblems("narrate").length > 0, onclick: () => this.runNarrate() },
+          chars && est && !est.error ? `Confirm ${cost} and narrate` : "Type the narration first"),
+      ];
+    } else {
+      body = [
+        h("p", { class: "muted" }, m.stage ? `${m.stage}…` : "Narration job running."),
+        h("p", { class: "muted small" }, "Closing this keeps the job running; the narration still joins Project media."),
+      ];
+    }
+    return h("div", { class: "ed-dialog", role: "dialog", "aria-label": "Narrate with AI" },
+      h("div", { class: "row between" }, h("h2", {}, "Narrate with AI"), h("button", { class: "small", onclick: close }, "Close")),
+      ...body);
+  }
+  async runNarrate() {
+    const m = this.modal;
+    if (!m || m.kind !== "nar" || m.phase !== "form") return;
+    const text = this.narText(m), name = m.name.trim();
+    if (!text) { m.error = "Type what the voice should say"; this.update(["modal"]); return; }
+    if (this.dirty && !(await this.save("leave"))) { m.error = "The edit could not be saved, so nothing was narrated."; this.update(["modal"]); return; }
+    m.phase = "busy"; m.error = null; m.stage = null;
+    const at = this.frame;
+    this.update(["modal"]);
+    try {
+      const job = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`, { action: "editor_narrate", text, name });
+      m.job = job;
+      for (;;) {
+        await new Promise(r => setTimeout(r, 1000));
+        const j = await this.ctx.api("GET", `/api/jobs/${job.id}?since=0`);
+        if (j.stage && j.stage.name) m.stage = j.stage.name;
+        if (j.status === "done" || j.status === "failed") {
+          const p = await this.ctx.api("GET", this.base);   // the narration joined the document as a new revision
+          if (this.dirty) {   // edits made meanwhile go out with the next save, from the new revision
+            this.doc.assets = { ...p.doc.assets, ...this.doc.assets };
+            this.doc.rev = p.doc.rev; this.rev = p.doc.rev; this.urls = p.urls || this.urls; this.payload = p; this.mouths = p.mouths || this.mouths;
+          } else this.setPayload(p, true);
+          const aid = Object.keys(this.doc.assets).find(id => { const ai = this.doc.assets[id].prov && this.doc.assets[id].prov.ai; return !!(ai && ai.job === job.id); });
+          if (j.status === "failed") { m.phase = "form"; m.error = `The narration failed: ${j.error || "see the Log tab"}`; }
+          else if (!aid) { m.phase = "form"; m.error = "The job finished, but no narration was found in the edit."; }
+          else {
+            if (this.modal === m) this.modal = null;
+            this.update();
+            const it = this.binItems().find(x => x.aid === aid);
+            if (it) this.addItem({ ...it, track: "nar" }, at);
+            this.ctx.toast("Narration added at the playhead; link captions to it, or let a character speak with it");
+          }
+          break;
+        }
+        if (this.modal === m) this.update(["modal"]);
+      }
+    } catch (e) {
+      m.phase = "form"; m.error = e.message;
+    } finally {
+      if (this.modal === m) this.update(["modal"]);
+      this.update(["bin", "inspector"]);
     }
   }
 
@@ -1394,6 +1496,7 @@ class Editor {
       h("div", { class: "ed-bin-list" }, list),
       h("div", { class: "ed-bin-actions" },
         h("button", { class: "ed-ai", onclick: () => this.openGenerate() }, "Generate with AI"),
+        h("button", { class: "ed-ai", onclick: () => this.openNarrate() }, "Narrate with AI"),
         h("button", { onclick: () => this.openRig() }, "Assemble character"),
         h("button", { onclick: () => this.openFlip() }, "Make a flip-book"),
         h("button", { onclick: () => file.click() }, "Import media"), file),
@@ -2359,6 +2462,7 @@ class Editor {
           h("select", { "aria-label": "Track", disabled: followers ? true : null, onchange: e => this.setTrack(c.id, e.target.value) },
             ...TRACKS.filter(t => t.audio).map(t => h("option", { value: t.id, selected: c.track === t.id ? true : null }, t.name)))),
         followers ? h("p", { class: "muted small" }, `${followers} follow${caps + mouths === 1 ? "s" : ""} this narration, so it stays on Narration.`) : null,
+        a && a.prov && a.prov.ai && a.prov.ai.text ? h("p", { class: "muted small ed-says" }, `Says: ${a.prov.ai.text}`) : null,
         c.track === "mus" ? [
           slider("Duck under narration", 0, DUCK.max, this.doc.duck || 0, `${Math.round(this.doc.duck || 0)} dB`, v => this.setDuck(v)),
           h("p", { class: "muted small" }, "The whole edit: every music clip dips this far while the narration speaks, in the preview and the export. 0 dB turns it off."),

@@ -60,6 +60,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-054 | First browser walkthrough of the Editor, and its fixes | Editor | P1 | 2 | DONE |
 | TASK-055 | Find the characters of a busy sheet with AI | Editor: characters | P2 | 1 | DONE |
 | TASK-056 | Flip-book clips: pictures shown in turn | Editor: characters | P2 | 2 | DONE |
+| TASK-057 | Narration made in the Editor with ElevenLabs | Editor: sound | P2 | 2 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -661,3 +662,13 @@ A character cut from a sheet often comes as the frames of a walk, a blink or a f
 Not yet: a flip-book saved to the library on its own (save its pictures, or save a template); a flip-book as a rig's part (a blinking eye on a rig).
 
 Verification: VERIFIED by `tests/test_editor_flip.py` (the asset made and its file a copy of the first picture, the picture per frame, the compositor's pixel at frames of each picture, the pictures in `range_assets`, the signature changing with the rate, every refusal of the endpoint, the document, the rig and the library) and `webui/tests/editor.test.mjs` (the dialog's order and button, the request, the clip added, the preview asking for the frame's picture, the Inspector's rate and its undo, the tools that are off, Assemble not listing it).
+
+## TASK-057: Narration made in the Editor with ElevenLabs
+
+A video started in the Editor (an animation, a template) had no way to get a narration but importing a sound made elsewhere, and an imported sound has no word timings for a speaking character or linked captions.
+
+- [x] **Narrate with AI** in the bin: a dialog with the text, an optional name, the provider and voice (the channel's voice, or `ELEVENLABS_VOICE_ID`), the length in characters with a rough duration, and the **estimate** (the characters, priced when `ELEVENLABS_COST_PER_1K` is set, else a note saying so), asked again as the text changes; **Confirm** starts the `editor_narrate` job, which needs ElevenLabs set up (the dialog says what to add). The dialog shows the job's stage and can be closed meanwhile.
+- [x] `editor_narrate(project, text, name)` (editor.py): `voice.tts` with timestamps into `editor/media/<id>.mp3` and `<id>.align.json`, the spend recorded in characters (`costs.record_cost`), the asset described like an imported sound but named "Narration · <name or first words>" (the bin's rule for the Narration track), with `align` for the mouth track and captions, `meta` "Narration · 0:05 · ElevenLabs" and AI provenance that keeps the text (the Inspector shows "Says: …"). The text is at most `NARRATION_MAX_CHARS` (2,500). Nothing is sent when the edit does not exist or the text is empty or too long.
+- [x] The browser polls the job, reloads the document, finds the asset by its job and adds it on Narration at the playhead where the dialog was opened (`addItem`), with a toast.
+
+Verification: VERIFIED by `tests/test_editor_narrate.py` (the estimate unpriced and priced, every refusal before anything is sent, the 409 without the key and the payload's setup note, the job's label and stage, the asset's name, files, meta, provenance and word timings in the payload, the cost entry with its characters and job, the creator's name kept with the prefix) with ElevenLabs faked, and `webui/tests/editor.test.mjs` (the estimate asked with the tidied text, the request, the clip on Narration at the playhead with its mouth track, the Inspector's text, Confirm off without ElevenLabs).

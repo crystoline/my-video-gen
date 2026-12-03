@@ -179,7 +179,7 @@ STAGES = {
     "editor_instagram": ("Instagram", "editor"), "editor_cut_sheet": ("Background removal", "editor"),
 }
 EDITOR_ACTIONS = {"editor_export", "editor_generate", "editor_publish", "editor_remove_bg", "editor_instagram",
-                  "editor_cut_sheet"}   # jobs of the Editor: they need its document, not a script
+                  "editor_cut_sheet", "editor_narrate"}   # jobs of the Editor: they need its document, not a script
 SCENE_VISUAL_ACTIONS = {"find_visual", "pick_visual", "generate_visual", "use_chart", "write_prompt", "animate_visual"}
 # A job that succeeds also settles earlier failures of these actions (a render fetches missing visuals and needs
 # the voiceover done, so it also completes a build; a build does all three)
@@ -1314,7 +1314,7 @@ NEEDS = {
     "chapters": ("claude",), "translate": ("claude",), "dub": ("claude",), "write_prompt": ("claude",),
     "upload": ("youtube",), "upload_short": ("youtube",), "editor_export": ("ffmpeg",), "editor_generate": ("fal",),
     "editor_publish": ("youtube",), "editor_remove_bg": ("fal",), "editor_instagram": ("instagram",),
-    "editor_cut_sheet": ("fal",),
+    "editor_cut_sheet": ("fal",), "editor_narrate": ("elevenlabs",),
 }
 
 
@@ -1563,7 +1563,7 @@ def estimate_summary(items: list[dict]) -> dict:
 # Request fields kept with a job, so "Try again" can repeat the request exactly
 RETRY_FIELDS = ("action", "scene", "minutes", "language", "kind", "prompt", "count", "candidate", "query", "shot",
                 "seconds", "privacy", "publish_at", "synthetic", "source", "layout", "range", "captions", "style", "takes",
-                "export", "title", "description", "confirm", "channel", "clip", "boxes")
+                "export", "title", "description", "confirm", "channel", "clip", "boxes", "text", "name")
 
 
 def publish_time(value) -> str | None:
@@ -1705,6 +1705,7 @@ def api_estimate(slug):
         items = (editor_generate_costs(data) if action == "editor_generate"
                  else [_cost("fal.ai", "remove the background of 1 picture", pl.AI_REMOVE_BG_COST)] if action == "editor_remove_bg"
                  else editor_cut_sheet_costs(data) if action == "editor_cut_sheet"
+                 else editor_narrate_costs(data) if action == "editor_narrate"
                  else [])
         return jsonify(dict(estimate_summary(items), spent=spend(pl.load_costs(p))["usd"]))
     script = need_script(p)
@@ -1996,7 +1997,8 @@ def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
             # What each of the editor's jobs still needs set up (the checks made before one is queued)
             "setup": {"export": setup_problems(p, "editor_export"), "generate": setup_problems(p, "editor_generate"),
                       "publish": setup_problems(p, "editor_publish"),
-                      "instagram": setup_problems(p, "editor_instagram")}}
+                      "instagram": setup_problems(p, "editor_instagram"),
+                      "narrate": setup_problems(p, "editor_narrate")}}
 
 
 @app.post("/api/projects/<slug>/editor/import")
@@ -2196,6 +2198,16 @@ def editor_cut_sheet_costs(data: dict) -> list[dict]:
     return [_cost("fal.ai", f"remove the background of {_count(n, 'picture')}", n * pl.AI_REMOVE_BG_COST)]
 
 
+def editor_narrate_costs(data: dict) -> list[dict]:
+    """What a narration made in the Editor spends: ElevenLabs' characters, priced when ELEVENLABS_COST_PER_1K is set."""
+    chars = len(" ".join(str(data.get("text") or "").split()))
+    if not chars:
+        raise ValueError("Type what the voice should say")
+    if chars > pl.NARRATION_MAX_CHARS:
+        raise ValueError(f"Keep one narration under {pl.NARRATION_MAX_CHARS:,} characters (this one has {chars:,})")
+    return [_cost("ElevenLabs", f"narrate {chars:,} characters", narration_usd(chars), chars)]
+
+
 def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
     """Queue an Editor job (an export or a generation; publishing comes later) after the same checks as the others."""
     doc = pl.load_document(p)
@@ -2213,6 +2225,8 @@ def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
         return start_editor_remove_bg(p, slug, doc, data, retry)
     if action == "editor_cut_sheet":
         return start_editor_cut_sheet(p, slug, doc, data, retry)
+    if action == "editor_narrate":
+        return start_editor_narrate(p, slug, doc, data, retry)
     if action == "editor_instagram":
         return start_editor_instagram(p, slug, data, retry)
     layout = str(data.get("layout") or doc["canvas"])
@@ -2328,6 +2342,26 @@ def job_editor_cut_sheet(slug: str, source: str, boxes: list) -> None:
     job = getattr(_current, "job", None)
     pl.cut_sheet_ai(pl.PROJECTS_DIR / slug, source, boxes, job_id=job.id if job else None,
                     progress=lambda name, n, of: set_stage(name, n, of))
+
+
+def start_editor_narrate(p: Path, slug: str, doc: dict, data: dict, retry: dict) -> Job:
+    """Queue a narration made in the Editor: ElevenLabs reads the text typed in the dialog. The estimate (its
+    characters, priced when the price is set) was shown first; the job records the spend."""
+    text = " ".join(str(data.get("text") or "").split())
+    if not text:
+        raise ValueError("Type what the voice should say")
+    if len(text) > pl.NARRATION_MAX_CHARS:
+        raise ValueError(f"Keep one narration under {pl.NARRATION_MAX_CHARS:,} characters (this one has {len(text):,})")
+    name = " ".join(str(data.get("name") or "").split())[:80]
+    return enqueue(slug, "editor_narrate", f"Narrate {len(text):,} characters with ElevenLabs", job_editor_narrate,
+                   retry=retry, slug=slug, text=text, name=name)
+
+
+def job_editor_narrate(slug: str, text: str, name: str) -> None:
+    job = getattr(_current, "job", None)
+    aid, _ = pl.editor_narrate(pl.PROJECTS_DIR / slug, text, name, job_id=job.id if job else None,
+                               progress=lambda stage, n, of: set_stage(stage, n, of))
+    pl.log(f"Narration {aid} added to the edit ({len(text):,} characters)")
 
 
 def start_editor_publish(p: Path, slug: str, data: dict, retry: dict) -> Job:

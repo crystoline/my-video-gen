@@ -357,6 +357,13 @@ Depends on: TASK-046, TASK-052. Verification: `webui/tests/editor.test.mjs`.
 
 Depends on: TASK-032, TASK-052. Verification: `tests/test_editor_flip.py`, `webui/tests/editor.test.mjs`.
 
+### TASK-057: Narration made in the Editor with ElevenLabs (2)
+
+- [x] **Narrate with AI** in the bin: the text, a name, the estimate in characters (priced when the price is set), Confirm starting the `editor_narrate` job.
+- [x] `editor_narrate`: the MP3 and word timings in `editor/media/`, a "Narration · …" asset with `align`, the spend recorded; the browser adds it on Narration at the playhead.
+
+Depends on: TASK-038, TASK-043. Verification: `tests/test_editor_narrate.py`, `webui/tests/editor.test.mjs`.
+
 ## Milestone acceptance checks
 
 | Check (from the proposal) | Done by |

@@ -221,6 +221,7 @@ const api = async (method, url, body, isForm) => {
   if (method === "POST" && url === "/api/projects/x/estimate") {
     (server.estimates ||= []).push(body);
     if (body.action === "editor_remove_bg") return { items: [{ service: "fal.ai", what: "remove the background of 1 picture", usd: 0.01 }], usd: 0.01, text: "x", spent: 0.42 };
+    if (body.action === "editor_narrate") return { items: [{ service: "ElevenLabs", what: `narrate ${body.text.length} characters`, usd: 0.02, chars: body.text.length }], usd: 0.02, elevenlabs_chars: body.text.length, text: "x", spent: 0.42 };
     return { items: [{ service: "fal.ai", what: `${body.takes} AI images`, usd: 0.05 * body.takes }], usd: 0.05 * body.takes, text: "x", spent: 0.42 };
   }
   if (method === "POST" && url === "/api/projects/x/jobs") {
@@ -250,6 +251,13 @@ const api = async (method, url, body, isForm) => {
             prov: { text: "AI-animated · fal.ai · from Rover drawing.png", ai: { job: server.job.id, from: body.source } } };
       }
       server.doc = { ...server.doc, rev: server.rev, assets };
+    }
+    if (body.action === "editor_narrate") {   // the narration joins the document with its word timings, marked with the job
+      server.rev += 1;
+      const id = `${server.job.id}-nar`;
+      server.doc = { ...server.doc, rev: server.rev, assets: { ...server.doc.assets, [id]: { kind: "audio", file: `editor/media/${id}.mp3`, name: `Narration · ${body.name || body.text.slice(0, 40)}`,
+        frames: 90, align: `editor/media/${id}.align.json`, meta: "Narration · 0:03 · ElevenLabs",
+        prov: { provider: "ElevenLabs", text: "ElevenLabs narration · AI voice", ai: { job: server.job.id, text: body.text } } } } };
     }
     if (body.action === "editor_remove_bg") {   // the cut-out joins the document and the clip shows it
       server.rev += 1;
@@ -1405,4 +1413,47 @@ test("a flip-book: pictures ticked in order become one picture that shows them i
   ed.openRig();
   assert.equal(boxes(), 2, "a flip-book cannot be a part");
   ed.modal = null; ed.update(["modal"]);
+  await ed.unmount();
+});
+
+test("narrate with AI: typed text is estimated in characters, read by ElevenLabs through a job, and lands on Narration at the playhead with its word timings", async () => {
+  server.rev = 0; server.doc = null; server.calls = []; server.setup = {};
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  ed.startCanvas = "9:16";
+  await ed.openEditor();
+  ed.openNarrate();
+  assert.equal(ed.modal.kind, "nar");
+  const dialog = () => root.querySelector("#ed-modal").textContent;
+  assert.ok(dialog().includes("Narrate with AI") && dialog().includes("Type the narration first") && dialog().includes("Nothing typed yet"), dialog());
+  ed.modal.text = "  Mars looks red from Earth   because its dust is rusty. ";
+  await ed.estimateNar();
+  const est = server.estimates.filter(e => e.action === "editor_narrate");
+  assert.deepEqual(est.at(-1), { action: "editor_narrate", text: "Mars looks red from Earth because its dust is rusty." }, "the text goes tidied");
+  assert.ok(dialog().includes("52 characters") && dialog().includes("Confirm $0.02 and narrate"), dialog());
+  ed.frame = 120;
+  ed.modal.name = "Rusty dust";
+  await ed.runNarrate();
+  const call = server.calls.find(([m, url, body]) => m === "POST" && url === "/api/projects/x/jobs" && body && body.action === "editor_narrate");
+  assert.deepEqual(call[2], { action: "editor_narrate", text: "Mars looks red from Earth because its dust is rusty.", name: "Rusty dust" });
+  assert.equal(ed.modal, null, "the dialog closes when the narration is in");
+  const c = ed.clip(ed.sel);
+  assert.ok(c && c.track === "nar" && c.start === 120 && c.len === 90 && c.asset.endsWith("-nar") && c.vol === 80, JSON.stringify(c));
+  assert.ok(ed.mouths[c.asset], "its word timings came with the payload, for a speaking character");
+  assert.ok(toasts.at(-1).includes("Narration added at the playhead"), toasts.at(-1));
+  ed.update(["inspector"]);
+  assert.ok(root.querySelector("#ed-inspector").textContent.includes("Says: Mars looks red"), "the Inspector shows what it says");
+  // Without ElevenLabs set up the dialog says what to add and will not start
+  server.setup = { narrate: ["Add your ElevenLabs API key (ELEVENLABS_API_KEY) to .env."] };
+  await ed.openEditor();
+  ed.openNarrate();
+  ed.modal.text = "Hello";
+  await ed.estimateNar();
+  assert.ok(dialog().includes("ELEVENLABS_API_KEY"), dialog());
+  const confirm = root.querySelector("#ed-modal").querySelectorAll("button").find(b => b.textContent.startsWith("Confirm"));
+  assert.ok(confirm && confirm.hasAttribute("disabled"), "Confirm is off until ElevenLabs is set up");
+  server.setup = {};
+  ed.modal = null; ed.update(["modal"]);
+  await ed.unmount();
 });

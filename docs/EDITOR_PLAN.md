@@ -304,6 +304,14 @@ The plan gated this on verifying an eligible professional account, its Facebook 
 
 Depends on: TASK-040. Verification: `tests/test_instagram.py` (the account check, its cache and a changed login; a bad token's message and the Editor's set-up note; a Reel through a link on fal.ai with the request, the statuses, the publish, the record and the AI label; the resumable upload with its headers and bytes; an answer that never came, settled either way; Meta failing to process, the daily limit, a refused resumable upload and an expired token with their hints; what is refused before anything is sent; one Graph call's token and error handling; the settings validated, saved and shown), `tests/test_setup_checks.py`, `webui/tests/editor.test.mjs` (the button, the screen's account, caption and options, the request, the done, unknown and settled states, a locked label, a refused export, the setup note).
 
+### TASK-047: Sounds on any audio track (1)
+
+Reported from use after TASK-045: a sound imported in the Editor always landed on Sound effects and could not be moved to Music.
+
+- [x] The Inspector's **Audio** section gains **Track** (Narration, Sound effects, Music): one undo step, the level and fades kept; held while captions or a character's mouth follow the clip. The bin's sounds gain **♪** (Add as music) beside **+**, whose tooltip names the track it adds to.
+
+Depends on: TASK-032. Verification: `webui/tests/editor.test.mjs` (the bin's buttons, the select, a move, undo, a held narration), `tests/test_editor.py` (a sound on each audio track; one saved on Music through the route).
+
 ## Milestone acceptance checks
 
 | Check (from the proposal) | Done by |

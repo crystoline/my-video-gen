@@ -131,7 +131,7 @@ FR-E1 to FR-E51 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 c
 
 - **FR-E11** **Import media** accepts PNG, JPEG and WebP images (a PNG with transparency becomes a character layer), MP4, MOV and WebM clips, MP3, WAV, M4A and OGG audio, and SRT captions. Files are checked (image opens, media has a duration) before they join the project, and a video gets a 540p proxy and an audio file a waveform in the background.
 - **FR-E12** **Save to library** on a character: name, generated thumbnail, the PNG and its provenance. A PNG without transparency saves with a note that background removal is later work. The clip then shows **Saved in library**.
-- **FR-E13** The media bin lists **Project media** (the project's visuals, narration clips, music, charts, imported files and AI takes, newest first) and **Library** (characters and rendered clips). Each item adds at the playhead on its track: pictures on Background, characters on Characters, titles on Titles, narration on Narration, imported audio on Sound effects, music on Music.
+- **FR-E13** The media bin lists **Project media** (the project's visuals, narration clips, music, charts, imported files and AI takes, newest first) and **Library** (characters and rendered clips). Each item adds at the playhead on its track: pictures on Background, characters on Characters, titles on Titles, narration on Narration, imported audio on Sound effects, music on Music. (Addition: a sound's **♪** adds it on Music instead, and the Inspector's **Track** moves any sound between Narration, Sound effects and Music.)
 
 ### Animation and effects
 

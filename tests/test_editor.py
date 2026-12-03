@@ -77,6 +77,12 @@ def test_what_the_document_refuses(clip, reason):
         pl.new_document("4:3")
 
 
+def test_a_sound_may_sit_on_any_audio_track():
+    """TASK-047: a sound is not bound to Sound effects; the same file validates as narration, an effect or music."""
+    d = doc_with({"s": WAV}, [{"id": f"a{i}", "track": t, "asset": "s", "start": i * 10, "len": 20} for i, t in enumerate(pl.AUDIO_TRACKS)])
+    assert [c["track"] for c in pl.validate_document(d)["clips"]] == ["nar", "sfx", "mus"]
+
+
 def test_saving_numbers_the_revisions_and_refuses_a_stale_one(tmp_path):
     p = tmp_path / "proj"
     p.mkdir()
@@ -259,6 +265,10 @@ def test_clips_sounds_and_srt_files_added_in_the_editor(client, tmp_path):
     doc["clips"].append({"id": "bg", "track": "bg", "asset": vid, "start": 0, "len": 100})
     r = client.put(f"/api/projects/{slug}/editor", json={"rev": doc["rev"], "doc": doc}, headers=H)
     assert r.status_code == 400 and "runs past" in r.get_json()["error"]
+    # The imported sound may sit on Music, or any audio track, not only Sound effects (TASK-047)
+    doc["clips"] = [c for c in doc["clips"] if c["id"] != "bg"] + [{"id": "hum", "track": "mus", "asset": sid, "start": 0, "len": 60, "vol": 35}]
+    r = client.put(f"/api/projects/{slug}/editor", json={"rev": doc["rev"], "doc": doc}, headers=H)
+    assert r.status_code == 200, r.get_json()
 
 
 def test_the_editor_settings_are_saved_and_checked(client):

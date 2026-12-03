@@ -1084,7 +1084,9 @@ class Editor {
         h("div", { class: "ed-item-thumb" + (it.kind ? ` ${it.kind}` : " title") }, it.aid && this.thumbUrl(it.aid)
           ? h("img", { src: this.thumbUrl(it.aid), alt: "" }) : null),
         h("div", { class: "ed-item-text" }, h("div", { class: "ed-item-name" }, it.name), h("div", { class: "muted small" }, it.meta)),
-        h("button", { class: "ed-add", title: "Add at playhead", onclick: () => this.addItem(it) }, "+")));
+        it.kind === "audio" && it.track !== "mus" ? h("button", { class: "ed-add ed-music", title: "Add as music at playhead", "aria-label": "Add as music",
+          onclick: () => this.addItem({ ...it, track: "mus" }) }, "\u266a") : null,   // any sound can be music (TASK-047)
+        h("button", { class: "ed-add", title: it.title ? "Add at playhead" : `Add to ${trackOf(it.track).name} at playhead`, onclick: () => this.addItem(it) }, "+")));
     const file = h("input", { type: "file", hidden: true, accept: ".png,.jpg,.jpeg,.webp,.mp4,.mov,.webm,.mp3,.wav,.m4a,.ogg,.srt",
       onchange: () => { if (file.files[0]) this.importMedia(file.files[0]); } });
     return [
@@ -1891,7 +1893,15 @@ class Editor {
       }
     }
     if (isAudio(c)) {
+      // Any sound may sit on Narration, Sound effects or Music; what captions and a character's mouth follow must stay on Narration
+      const caps = this.doc.clips.filter(k => k.link === c.id).length;
+      const mouths = this.doc.clips.filter(k => k.mouth && k.mouth.nar === c.id).length;
+      const followers = [caps ? `${caps} caption${caps === 1 ? "" : "s"}` : "", mouths ? `${mouths} character${mouths === 1 ? "'s mouth" : "s' mouths"}` : ""].filter(Boolean).join(" and ");
       out.push(section("Audio",
+        h("label", { class: "ed-slider" }, h("span", { class: "muted small" }, "Track"),
+          h("select", { "aria-label": "Track", disabled: followers ? true : null, onchange: e => this.setTrack(c.id, e.target.value) },
+            ...TRACKS.filter(t => t.audio).map(t => h("option", { value: t.id, selected: c.track === t.id ? true : null }, t.name)))),
+        followers ? h("p", { class: "muted small" }, `${followers} follow${caps + mouths === 1 ? "s" : ""} this narration, so it stays on Narration.`) : null,
         slider("Volume", 0, 100, c.vol, `${Math.round(c.vol)}%`, v => this.setField(c.id, "vol", v, true)),
         slider("Fade in", 0, 60, c.fade_in || 0, `${c.fade_in || 0}f`, v => this.setField(c.id, "fade_in", v, true)),
         slider("Fade out", 0, 60, c.fade_out || 0, `${c.fade_out || 0}f`, v => this.setField(c.id, "fade_out", v, true))));
@@ -1917,6 +1927,17 @@ class Editor {
   }
   setField(id, key, value, coalesce = false) {
     this.commit(d => { d.clips.find(x => x.id === id)[key] = value; }, coalesce, ["preview", "timeline"]);
+  }
+  // A sound moved to another audio track keeps its level and fades; one undo step. Refused off the audio tracks, and
+  // for a narration that captions or a character's mouth follow (the document wants those on Narration).
+  setTrack(id, track) {
+    if (!(trackOf(track) || {}).audio) return;
+    this.commit(d => {
+      const c = d.clips.find(x => x.id === id);
+      if (!c || !isAudio(c) || c.track === track) return false;
+      if (track !== "nar" && d.clips.some(k => k.link === id || (k.mouth && k.mouth.nar === id))) return false;
+      c.track = track;
+    }, false, ["preview", "timeline", "inspector"]);
   }
   setTransition(id, effect, frames) {
     this.commit(d => { const c = d.clips.find(x => x.id === id); if (effect) c.transition = { effect, frames: clamp(Math.round(frames) || 15, 1, 300) }; else delete c.transition; },

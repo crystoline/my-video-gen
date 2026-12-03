@@ -885,3 +885,56 @@ test("post to Instagram: the export dialog's button, the Reel screen's account, 
   ed.closePublish();
   server.job = null;
 });
+
+test("sounds on any audio track: the bin's \u266a adds as music, the Inspector's Track moves a clip, a narration that captions follow stays, undo", async () => {
+  server.rev = 1; server.doc = { version: 1, rev: 1, saved: "", canvas: "9:16", style: { preset: "cartoon", custom: "" }, muted: {}, assets: structuredClone(assets), clips: structuredClone(clips) };
+  server.doc.assets.s1 = { kind: "audio", file: "editor/media/hum.wav", name: "Motor hum", frames: 60, meta: "Imported audio \u00b7 0:02", prov: { text: "Your file" } };
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  // An imported sound still heads for Sound effects; the bin offers it as music too, and offers that to no music or picture
+  assert.equal(ed.binItems().find(it => it.aid === "s1").track, "sfx");
+  const rows = () => root.querySelector("#ed-bin").querySelectorAll(".ed-item");
+  const hum = rows().find(el => el.textContent.includes("Motor hum"));
+  assert.equal(hum.querySelectorAll(".ed-music").length, 1, "an imported sound offers Add as music");
+  assert.equal(rows().find(el => el.textContent.includes("calm")).querySelectorAll(".ed-music").length, 0, "music already heads for Music");
+  assert.equal(rows().find(el => el.textContent.includes("Rover")).querySelectorAll(".ed-music").length, 0, "a picture is no sound");
+  assert.equal(hum.querySelectorAll(".ed-add").find(b => !b.classList.contains("ed-music")).attrs.title, "Add to Sound effects at playhead");
+  ed.frame = 120;
+  hum.querySelector(".ed-music").click();
+  const asMusic = ed.clip(ed.sel);
+  assert.deepEqual([asMusic.track, asMusic.start, asMusic.len, asMusic.vol], ["mus", 120, 60, 35], "on Music at the music level");
+  hum.querySelectorAll(".ed-add").find(b => !b.classList.contains("ed-music")).click();
+  const asEffect = ed.clip(ed.sel);
+  assert.deepEqual([asEffect.track, asEffect.vol], ["sfx", 80], "+ still adds on Sound effects");
+  // The Inspector's Track select moves the clip and keeps its level; the Inspector follows; undo brings it back
+  const trackSel = () => root.querySelectorAll("select").find(s => s.attrs["aria-label"] === "Track");
+  ed.update(["inspector"]);
+  assert.ok(trackSel() && !trackSel().hasAttribute("disabled"), "a sound nothing follows may move");
+  assert.deepEqual(trackSel().children.map(o => o.textContent), ["Narration", "Sound effects", "Music"]);
+  assert.equal(trackSel().children.find(o => o.hasAttribute("selected")).value, "sfx");
+  trackSel().value = "nar"; trackSel().fire("change");
+  assert.deepEqual([ed.clip(asEffect.id).track, ed.clip(asEffect.id).vol], ["nar", 80]);
+  assert.equal(trackSel().children.find(o => o.hasAttribute("selected")).value, "nar", "the Inspector re-renders");
+  ed.undo();
+  assert.equal(ed.clip(asEffect.id).track, "sfx");
+  ed.setTrack(asEffect.id, "mus");
+  assert.equal(ed.clip(asEffect.id).track, "mus");
+  ed.setTrack(asEffect.id, "bg");
+  assert.equal(ed.clip(asEffect.id).track, "mus", "only an audio track takes a sound");
+  // The narration caption k1 follows stays on Narration: the select is held and the note says why; a mouth counts too
+  ed.sel = "n1"; ed.update(["inspector"]);
+  assert.ok(trackSel().hasAttribute("disabled"));
+  assert.ok(root.textContent.includes("1 caption follows this narration, so it stays on Narration."));
+  ed.setTrack("n1", "mus");
+  assert.equal(ed.clip("n1").track, "nar");
+  ed.commit(d => { d.clips.find(x => x.id === "c1").mouth = { part: "head", nar: "n1" }; });
+  ed.update(["inspector"]);
+  assert.ok(root.textContent.includes("1 caption and 1 character's mouth follow this narration"));
+  // Nothing following it, it moves
+  ed.commit(d => { delete d.clips.find(x => x.id === "c1").mouth; delete d.clips.find(x => x.id === "k1").link; });
+  ed.update(["inspector"]);
+  assert.ok(!trackSel().hasAttribute("disabled"));
+  ed.setTrack("n1", "sfx");
+  assert.equal(ed.clip("n1").track, "sfx");
+});

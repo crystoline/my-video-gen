@@ -2116,6 +2116,23 @@ def api_editor_touchup(slug):
     return jsonify(dict(editor_payload(slug, p, doc), asset=aid))
 
 
+@app.get("/api/projects/<slug>/editor/sheet/<aid>")
+def api_editor_sheet_boxes(slug, aid):
+    """Boxes around the figures on a sheet of characters, for the editor's Cut out characters dialog."""
+    return jsonify(pl.sheet_boxes(project_dir(slug), aid))
+
+
+@app.post("/api/projects/<slug>/editor/sheet")
+def api_editor_cut_sheet(slug):
+    """The boxes drawn on a sheet of characters ({source, boxes: [[x, y, width, height], ...], clear_bg}) become
+    pictures of their own (one revision)."""
+    p = project_dir(slug)
+    require_idle(slug)
+    data = request.get_json(silent=True) or {}
+    aids, doc = pl.cut_sheet(p, str(data.get("source") or ""), data.get("boxes"), data.get("clear_bg") is True)
+    return jsonify(dict(editor_payload(slug, p, doc), assets=aids))
+
+
 @app.post("/api/projects/<slug>/editor/rig")
 def api_editor_rig(slug):
     """A character rig assembled from pictures of the edit (the bin's Assemble character)."""

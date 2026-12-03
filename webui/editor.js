@@ -17,6 +17,7 @@ const STYLES = [["cartoon", "Cartoon"], ["anime", "Anime"], ["realistic", "Reali
 const TRANSITIONS = [["", "None"], ["fade", "Cross-fade"], ["fadeblack", "Dip to black"], ["fadewhite", "Dip to white"],
   ["wipeleft", "Wipe left"], ["wiperight", "Wipe right"], ["slideleft", "Slide left"], ["slideright", "Slide right"]];
 const MIN_LEN = 6;          // frames: the shortest a clip can be trimmed to
+const SHEET_MAX = 24;       // the most pictures a sheet of characters is cut into at a time (editor.SHEET_MAX)
 const SNAP_PX = 6;
 const AUTOSAVE_MS = 1500;
 const COALESCE_MS = 700;    // slider nudges this close together are one undo step
@@ -43,6 +44,9 @@ const isPicture = c => PICTURE.includes(c.track);
 const isAudio = c => !!trackOf(c.track).audio;
 const clone = doc => JSON.parse(JSON.stringify(doc));
 const endOf = c => c.start + c.len;
+// A box being drawn on a sheet of characters, from where the drag began to where it is: [x, y, width, height]
+const sheetBox = d => [Math.round(Math.min(d.x0, d.x1)), Math.round(Math.min(d.y0, d.y1)),
+  Math.round(Math.abs(d.x1 - d.x0)), Math.round(Math.abs(d.y1 - d.y0))];
 function wrapText(ctx, text, width) {
   const lines = [];
   let line = "";
@@ -345,6 +349,7 @@ class Editor {
     if (m.kind === "gen") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.genDialog(m, close));
     if (m.kind === "rembg") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.rembgDialog(m, close));
     if (m.kind === "brush") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.brushDialog(m, close));
+    if (m.kind === "sheet") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.sheetDialog(m, close));
     let body;
     if (m.kind === "revisions") {
       const list = m.list;
@@ -1043,6 +1048,146 @@ class Editor {
     }
   }
 
+  // Cut out characters (TASK-052): a sheet with several characters on it becomes a picture for each. The server
+  // suggests a box around each figure; the creator draws more, removes some or lays a grid, and each box is added
+  // to Project media. The stage (the picture and its boxes) lives in the modal's state, so a drag survives renders.
+  async openSheet(aid) {
+    const a = this.doc.assets[aid];
+    if (!a || a.kind !== "image") { this.ctx.toast("Only a picture can be cut into characters", true); return; }
+    const m = { kind: "sheet", source: aid, name: a.name || "picture", width: a.width || 1000, height: a.height || 1000, alpha: !!a.alpha,
+      boxes: [], background: null, detecting: true, clear: !a.alpha, rows: 2, cols: 3, drag: null, stage: null, layer: null, busy: false, error: null };
+    this.modal = m;
+    this.update(["modal"]);
+    await this.detectSheet(m);
+  }
+
+  async detectSheet(m) {
+    m.detecting = true; m.error = null;
+    if (this.modal === m) this.update(["modal"]);
+    try {
+      const r = await this.ctx.api("GET", `${this.base}/sheet/${encodeURIComponent(m.source)}`);
+      m.width = r.width; m.height = r.height; m.background = r.background;
+      m.boxes = r.boxes.map(b => [...b]);
+      if (r.background === "busy") m.clear = false;
+    } catch (e) { m.error = e.message; }
+    m.detecting = false;
+    if (this.modal === m) this.update(["modal"]);
+  }
+
+  // A grid of equal boxes over the whole sheet, for characters drawn in rows and columns on a busy background
+  sheetGrid(m) {
+    const rows = clamp(Math.round(m.rows) || 1, 1, 6), cols = clamp(Math.round(m.cols) || 1, 1, 6);
+    if (rows * cols > SHEET_MAX) { m.error = `At most ${SHEET_MAX} pictures at a time`; this.update(["modal"]); return; }
+    const edge = (n, parts, size) => Math.round(n * size / parts);
+    m.boxes = [];
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+      const x = edge(c, cols, m.width), y = edge(r, rows, m.height);
+      m.boxes.push([x, y, edge(c + 1, cols, m.width) - x, edge(r + 1, rows, m.height) - y]);
+    }
+    m.error = null;
+    this.update(["modal"]);
+  }
+
+  sheetStage(m) {
+    if (m.stage) { this.sheetBoxes(m); return m.stage; }
+    const h = this.h, url = (this.urls[m.source] || {}).file;
+    m.layer = h("div", { class: "ed-sheet-boxes" });
+    m.stage = h("div", { class: "ed-sheet-stage", style: `aspect-ratio:${m.width} / ${m.height};width:min(100%, ${(55 * m.width / m.height).toFixed(2)}vh)` },
+      h("img", { src: url || "", alt: `${m.name}`, draggable: "false" }), m.layer);
+    const at = e => {
+      const r = m.stage.getBoundingClientRect();
+      return [clamp((e.clientX - r.left) * m.width / (r.width || m.width), 0, m.width),
+        clamp((e.clientY - r.top) * m.height / (r.height || m.height), 0, m.height)];
+    };
+    m.stage.addEventListener("pointerdown", e => {
+      if (m.busy || m.detecting || (e.target && e.target.dataset && e.target.dataset.remove != null)) return;   // (× removes a box)
+      e.preventDefault();
+      if (m.stage.setPointerCapture) m.stage.setPointerCapture(e.pointerId);
+      const [x, y] = at(e);
+      m.drag = { x0: x, y0: y, x1: x, y1: y };
+      this.sheetBoxes(m);
+    });
+    m.stage.addEventListener("pointermove", e => {
+      if (!m.drag) return;
+      [m.drag.x1, m.drag.y1] = at(e);
+      this.sheetBoxes(m);
+    });
+    m.stage.addEventListener("pointerup", () => {
+      if (!m.drag) return;
+      const b = sheetBox(m.drag);
+      m.drag = null;
+      if (b[2] >= 8 && b[3] >= 8) {   // (a click is not a box)
+        if (m.boxes.length < SHEET_MAX) { m.boxes.push(b); m.error = null; } else m.error = `At most ${SHEET_MAX} pictures at a time`;
+      }
+      this.update(["modal"]);
+    });
+    m.stage.addEventListener("pointercancel", () => { m.drag = null; this.sheetBoxes(m); });
+    this.sheetBoxes(m);
+    return m.stage;
+  }
+
+  sheetBoxes(m) {
+    if (!m.layer) return;
+    const h = this.h, pct = (v, of) => `${(v / of * 100).toFixed(3)}%`;
+    const place = b => `left:${pct(b[0], m.width)};top:${pct(b[1], m.height)};width:${pct(b[2], m.width)};height:${pct(b[3], m.height)}`;
+    m.layer.replaceChildren(...m.boxes.map((b, k) => h("div", { class: "ed-sheet-box", style: place(b) },
+      h("span", { class: "ed-sheet-n" }, String(k + 1)),
+      h("button", { type: "button", class: "ed-sheet-x", "data-remove": String(k), title: `Remove box ${k + 1}`, "aria-label": `Remove box ${k + 1}`,
+        onclick: () => { if (m.busy) return; m.boxes.splice(k, 1); this.update(["modal"]); } }, "\u00d7"))),
+    ...(m.drag ? [h("div", { class: "ed-sheet-box drawing", style: place(sheetBox(m.drag)) })] : []));
+  }
+
+  sheetDialog(m, close) {
+    const h = this.h, stage = this.sheetStage(m), n = m.boxes.length;
+    const note = m.detecting ? "Looking for the characters…"
+      : m.background === "busy" ? "The background is not one plain colour, so the characters could not be found: drag a box around each one, or lay a grid."
+      : n ? `Found ${n} character${n === 1 ? "" : "s"} ${m.background === "transparent" ? "on the transparent sheet" : "on the plain background"}. Drag on the picture to add a box; × removes one.`
+      : "No characters were found: drag a box around each one, or lay a grid.";
+    const count = (key, label) => h("label", { class: "row" }, h("span", { class: "muted small" }, label),
+      h("input", { type: "number", min: 1, max: 6, step: 1, value: m[key], style: "width:4rem", "aria-label": `Grid ${label.toLowerCase()}`,
+        oninput: e => { m[key] = Number(e.target.value); } }));
+    return h("div", { class: "ed-dialog ed-dialog-wide", role: "dialog", "aria-label": `Cut out characters from ${m.name}` },
+      h("div", { class: "row between" }, h("h2", {}, `Cut out characters from ${m.name}`), h("button", { class: "small", onclick: close, disabled: m.busy }, "Close")),
+      h("p", { class: "muted small" }, "For a picture with several characters on it: each box becomes a picture of its own in Project media, with the sheet's credit. The sheet stays."),
+      h("div", { class: "ed-brush-tools" },
+        h("button", { class: "small", disabled: m.busy || m.detecting, onclick: () => this.detectSheet(m) }, "Detect again"),
+        count("rows", "Rows"), count("cols", "Columns"),
+        h("button", { class: "small", disabled: m.busy || m.detecting, onclick: () => this.sheetGrid(m) }, "Lay a grid"),
+        h("button", { class: "small", disabled: m.busy || !n, onclick: () => { m.boxes = []; this.update(["modal"]); } }, "Clear boxes")),
+      h("p", { class: "muted small", role: "status" }, note),
+      h("div", { class: "ed-sheet-wrap" }, stage),
+      m.alpha ? null : h("label", { class: "row" },
+        h("input", { type: "checkbox", checked: m.clear && m.background !== "busy", disabled: m.background === "busy" || m.busy,
+          onchange: e => { m.clear = e.target.checked; } }),
+        h("span", { style: "margin:0" }, "Make the plain background around each character transparent")),
+      m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
+      h("div", { class: "ed-actions-end" },
+        h("button", { onclick: close, disabled: m.busy }, "Cancel"),
+        h("button", { class: "primary", disabled: m.busy || m.detecting || !n, onclick: () => this.cutSheet() },
+          m.busy ? "Adding…" : `Add ${n} picture${n === 1 ? "" : "s"}`)));
+  }
+
+  async cutSheet() {
+    const m = this.modal;
+    if (!m || m.kind !== "sheet" || m.busy || !m.boxes.length) return;
+    if (this.dirty && !(await this.save("leave"))) { m.error = "The edit could not be saved, so nothing was cut."; this.update(["modal"]); return; }
+    m.busy = true; m.error = null;
+    this.update(["modal"]);
+    try {
+      const p = await this.ctx.api("POST", `${this.base}/sheet`,
+        { source: m.source, boxes: m.boxes, clear_bg: !m.alpha && m.clear && m.background !== "busy" });
+      this.setPayload(p, true);
+      this.modal = null;
+      this.binTab = "media";
+      const n = (p.assets || []).length;
+      this.ctx.toast(`${n} picture${n === 1 ? "" : "s"} added to Project media; press + on one to use it`);
+      this.update();
+    } catch (e) {
+      m.busy = false; m.error = e.message;
+      this.update(["modal"]);
+    }
+  }
+
   // The ticked takes become clips at the playhead, one after another
   insertTakes() {
     const m = this.modal;
@@ -1084,6 +1229,8 @@ class Editor {
         h("div", { class: "ed-item-thumb" + (it.kind ? ` ${it.kind}` : " title") }, it.aid && this.thumbUrl(it.aid)
           ? h("img", { src: this.thumbUrl(it.aid), alt: "" }) : null),
         h("div", { class: "ed-item-text" }, h("div", { class: "ed-item-name" }, it.name), h("div", { class: "muted small" }, it.meta)),
+        it.kind === "image" ? h("button", { class: "ed-add ed-cut", title: "Cut out characters: a picture with several on it becomes a picture for each",
+          "aria-label": `Cut out characters from ${it.name}`, onclick: () => this.openSheet(it.aid) }, "\u2702") : null,   // TASK-052
         it.kind === "audio" && it.track !== "mus" ? h("button", { class: "ed-add ed-music", title: "Add as music at playhead", "aria-label": "Add as music",
           onclick: () => this.addItem({ ...it, track: "mus" }) }, "\u266a") : null,   // any sound can be music (TASK-047)
         h("button", { class: "ed-add", title: it.title ? "Add at playhead" : `Add to ${trackOf(it.track).name} at playhead`, onclick: () => this.addItem(it) }, "+")));
@@ -1968,7 +2115,8 @@ class Editor {
       (c.track === "char" || c.track === "bg") && a && a.kind === "image" ? [
         a.alpha ? h("button", { disabled: true, title: "This picture is already transparent" }, "Remove background…")
           : h("button", { class: "ed-ai", onclick: () => this.openRemoveBg(c) }, "Remove background…"),
-        h("button", { onclick: () => this.openTouchUp(c) }, "Touch up…")] : null));
+        h("button", { onclick: () => this.openTouchUp(c) }, "Touch up…"),
+        h("button", { onclick: () => this.openSheet(c.asset) }, "Cut out characters…")] : null));
     return out;
   }
 

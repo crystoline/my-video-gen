@@ -1355,19 +1355,7 @@ def add_picture_from(project: Path, src: Path, source: str, name: str, meta: str
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest = dest_dir / f"{aid}.png"
         shutil.copy2(src, dest)
-        try:
-            asset = describe_asset(dest, "image", name)
-        except Exception as e:
-            dest.unlink(missing_ok=True)
-            raise ValueError(f"The picture could not be read ({type(e).__name__}: {str(e)[:120]})") from None
-        asset["file"] = dest.relative_to(project).as_posix()
-        asset["meta"] = meta
-        old = before.get("prov") or {}
-        ai = {k: v for k, v in (old.get("ai") or {}).items() if k != "job"}   # an AI still stays AI media; the job was another's
-        asset["prov"] = {"provider": old.get("provider") or "Your file", "chosen": old.get("chosen") or "upload",
-                         "credit": old.get("credit") or "", "license": old.get("license") or "", "text": text,
-                         **({"ai": ai} if ai else {}), **(prov_extra or {})}
-        doc["assets"][aid] = asset
+        doc["assets"][aid] = _picture_record(project, dest, before, name, meta, text, prov_extra)
         if clip:
             c = next((c for c in doc["clips"] if c["id"] == clip), None)
             if c and c.get("asset") == source and c["track"] in ("char", "bg"):
@@ -1375,6 +1363,250 @@ def add_picture_from(project: Path, src: Path, source: str, name: str, meta: str
                 c.pop("saved", None)
         doc = save_document(project, doc, None)
     return aid, doc
+
+
+def _picture_record(project: Path, dest: Path, before: dict, name: str, meta: str, text: str,
+                    prov_extra: dict | None = None) -> dict:
+    """The asset record of a picture made from another (`before`) and saved at `dest` in editor/media/: it keeps
+    the source's credit, licence and AI status, with `prov_extra` added to its provenance. An unreadable file is
+    removed and refused."""
+    try:
+        asset = describe_asset(dest, "image", name)
+    except Exception as e:
+        dest.unlink(missing_ok=True)
+        raise ValueError(f"The picture could not be read ({type(e).__name__}: {str(e)[:120]})") from None
+    asset["file"] = dest.relative_to(project).as_posix()
+    asset["meta"] = meta
+    old = before.get("prov") or {}
+    ai = {k: v for k, v in (old.get("ai") or {}).items() if k != "job"}   # an AI still stays AI media; the job was another's
+    asset["prov"] = {"provider": old.get("provider") or "Your file", "chosen": old.get("chosen") or "upload",
+                     "credit": old.get("credit") or "", "license": old.get("license") or "", "text": text,
+                     **({"ai": ai} if ai else {}), **(prov_extra or {})}
+    return asset
+
+
+# ----------------------------------------------------------------------------
+# A sheet of characters cut into pictures (TASK-052). Pictures found online often hold a whole cast on one sheet.
+# The figures are found on a reduced copy (what is not transparent, or not the plain colour around the edge), the
+# creator adjusts the boxes, and each box becomes a picture of its own, its plain background optionally cleared.
+# ----------------------------------------------------------------------------
+SHEET_MAX = 24          # the most pictures one sheet is cut into at a time
+SHEET_SIDE = 400        # the reduced copy the figures are found on
+SHEET_TOLERANCE = 40    # how far (per channel, 0 to 255) a colour may be from the background's and still be background
+SHEET_PLAIN = 0.6       # the share of the edge that must be the background's colour for it to count as plain
+SHEET_CLEAR_PIXELS = 2_000_000   # a box larger than this has its background found on a reduced copy
+
+
+def _edge_colour(rgb) -> tuple:
+    """The colour around the edge of a picture (the median of its border pixels) and the share of the border close
+    to it (1 = one plain colour all round)."""
+    import numpy as np
+    border = np.concatenate([rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]]).astype(np.int16)
+    colour = np.median(border, axis=0)
+    return colour, float((np.abs(border - colour).max(axis=1) <= SHEET_TOLERANCE).mean())
+
+
+def _grow_mask(mask, r: int):
+    """The mask grown by r pixels (a square around each pixel)."""
+    out = mask.copy()
+    h, w = mask.shape
+    for dy in range(-r, r + 1):
+        for dx in range(-r, r + 1):
+            if dy or dx:
+                out[max(dy, 0):h + min(dy, 0), max(dx, 0):w + min(dx, 0)] |= \
+                    mask[max(-dy, 0):h + min(-dy, 0), max(-dx, 0):w + min(-dx, 0)]
+    return out
+
+
+def _flood(todo: bytearray, w: int, n: int, start: list[int], seen: bytearray | None = None) -> tuple:
+    """Pixels reachable from `start` through `todo` (4 neighbours; a flat picture w wide, n pixels), marked off in
+    `todo` and set in `seen`. Returns (count, x0, y0, x1, y1) of what was reached (x1, y1 exclusive)."""
+    stack = [k for k in start if todo[k]]
+    for k in stack:
+        todo[k] = 0
+    count, x0, y0, x1, y1 = 0, w, n, -1, -1
+    while stack:
+        k = stack.pop()
+        count += 1
+        if seen is not None:
+            seen[k] = 1
+        x, y = k % w, k // w
+        if x < x0: x0 = x
+        if x > x1: x1 = x
+        if y < y0: y0 = y
+        if y > y1: y1 = y
+        if x > 0 and todo[k - 1]:
+            todo[k - 1] = 0; stack.append(k - 1)
+        if x < w - 1 and todo[k + 1]:
+            todo[k + 1] = 0; stack.append(k + 1)
+        if k >= w and todo[k - w]:
+            todo[k - w] = 0; stack.append(k - w)
+        if k + w < n and todo[k + w]:
+            todo[k + w] = 0; stack.append(k + w)
+    return count, x0, y0, x1 + 1, y1 + 1
+
+
+def _reading_order(boxes: list[list[int]]) -> list[list[int]]:
+    """Boxes in reading order: rows from the top (a box whose top is above the middle of a row's first box is in
+    that row), each from the left."""
+    rows: list[list[list[int]]] = []
+    for b in sorted(boxes, key=lambda b: (b[1], b[0])):
+        if rows and b[1] < rows[-1][0][1] + rows[-1][0][3] / 2:
+            rows[-1].append(b)
+        else:
+            rows.append([b])
+    return [b for row in rows for b in sorted(row, key=lambda b: b[0])]
+
+
+def _sheet(project: Path, doc: dict | None, source: str) -> tuple[dict, Path]:
+    if doc is None:
+        raise ValueError("This video has no edit yet; open the editor first")
+    a = doc["assets"].get(source or "")
+    if not a or a["kind"] != "image":
+        raise ValueError("Choose a picture of the edit")
+    return a, project / a["file"]
+
+
+def sheet_boxes(project: Path, source: str) -> dict:
+    """Boxes around the separate figures on a sheet of characters (a picture of the edit), for the creator to adjust:
+    the shapes that are not transparent or, on an opaque picture, not the plain colour around its edge, with a
+    hat or a raised hand a few pixels off kept with its figure and specks left out. Returns {"width", "height",
+    "background": "transparent", "plain" or "busy" (no plain colour around the edge: no boxes), "boxes":
+    [[x, y, width, height], ...] in the picture's pixels, in reading order}."""
+    import numpy as np
+    from PIL import Image
+    project = Path(project)
+    a, path = _sheet(project, load_document(project), source)
+    with Image.open(path) as img:
+        width, height = img.size
+        small = img.convert("RGBA")
+    small.thumbnail((SHEET_SIDE, SHEET_SIDE))
+    arr = np.asarray(small)
+    if (arr[..., 3] < 128).mean() > 0.01:
+        mask, background = arr[..., 3] >= 64, "transparent"
+    else:
+        colour, plain = _edge_colour(arr[..., :3])
+        if plain < SHEET_PLAIN:
+            return {"width": width, "height": height, "background": "busy", "boxes": []}
+        mask, background = np.abs(arr[..., :3].astype(np.int16) - colour).max(axis=2) > SHEET_TOLERANCE, "plain"
+    h, w = mask.shape
+    reach = max(1, round(min(h, w) / 100))
+    grown = _grow_mask(mask, reach)
+    todo, n = bytearray(grown.astype(np.uint8).tobytes()), h * w
+    regions = []
+    for k in np.flatnonzero(grown).tolist():
+        if todo[k]:
+            regions.append(_flood(todo, w, n, [k]))
+    regions = sorted((r for r in regions if r[0] >= max(16, 0.002 * n)), key=lambda r: -r[0])[:SHEET_MAX]
+    sx, sy = width / w, height / h
+    boxes = []
+    for _, x0, y0, x1, y1 in regions:
+        x0, y0, x1, y1 = max(0, x0 - reach), max(0, y0 - reach), min(w, x1 + reach), min(h, y1 + reach)
+        bx, by = int(x0 * sx), int(y0 * sy)
+        boxes.append([bx, by, min(width, math.ceil(x1 * sx)) - bx, min(height, math.ceil(y1 * sy)) - by])
+    # (a box inside another, such as a spot within a ring, belongs to it)
+    boxes = [b for b in boxes if not any(o is not b and o[0] <= b[0] and o[1] <= b[1] and o[0] + o[2] >= b[0] + b[2]
+                                         and o[1] + o[3] >= b[1] + b[3] for o in boxes)]
+    return {"width": width, "height": height, "background": background, "boxes": _reading_order(boxes)}
+
+
+def _clear_edge_colour(piece, colour):
+    """A cut-out figure with the plain background around it made transparent: the colour close to the sheet's edge
+    colour that reaches the box's edge, so enclosed spots of that colour (the whites of the eyes) stay. The edges
+    are soft: alpha rises with the distance from the background colour."""
+    import numpy as np
+    from PIL import Image
+    rgba = np.asarray(piece).copy()
+    h, w = rgba.shape[:2]
+    dist = np.abs(rgba[..., :3].astype(np.int16) - colour).max(axis=2)
+    near = dist <= SHEET_TOLERANCE
+    f = max(1, math.ceil(math.sqrt(h * w / SHEET_CLEAR_PIXELS)))
+    if f > 1:   # a block is background only if all of it is, so a thin outline still holds the flood back
+        ph, pw = -(-h // f) * f, -(-w // f) * f
+        padded = np.ones((ph, pw), bool)
+        padded[:h, :w] = near
+        near_small = padded.reshape(ph // f, f, pw // f, f).all(axis=(1, 3))
+    else:
+        near_small = near
+    sh, sw = near_small.shape
+    edge = list(range(sw)) + list(range((sh - 1) * sw, sh * sw)) + list(range(0, sh * sw, sw)) + list(range(sw - 1, sh * sw, sw))
+    seen = bytearray(sh * sw)
+    _flood(bytearray(near_small.astype(np.uint8).tobytes()), sw, sh * sw, edge, seen)
+    outside = np.frombuffer(bytes(seen), np.uint8).reshape(sh, sw).astype(bool)
+    if f > 1:
+        outside = _grow_mask(outside, 1)
+        outside = np.repeat(np.repeat(outside, f, axis=0), f, axis=1)[:h, :w]
+    soft = np.clip((dist - SHEET_TOLERANCE / 2) / SHEET_TOLERANCE, 0, 1)
+    rgba[..., 3] = np.where(outside, np.round(rgba[..., 3] * soft), rgba[..., 3]).astype(np.uint8)
+    return Image.fromarray(rgba, "RGBA")
+
+
+def cut_sheet(project: Path, source: str, boxes, clear_bg: bool = False) -> tuple[list[str], dict]:
+    """Each box ([x, y, width, height] in the picture's pixels) of a sheet of characters becomes a picture of its
+    own, named after the sheet and numbered in the boxes' order (on from those cut from it before), that keeps the sheet's credit, licence and AI
+    status. With `clear_bg` (an opaque sheet on one plain colour), the background around each figure becomes
+    transparent. One new revision; the sheet stays. Returns the new asset ids and the saved document."""
+    import numpy as np
+    from PIL import Image
+    project = Path(project)
+    if not isinstance(boxes, list) or not boxes:
+        raise ValueError("Draw at least one box around a character")
+    if len(boxes) > SHEET_MAX:
+        raise ValueError(f"At most {SHEET_MAX} boxes at a time")
+    with editor_lock(project):
+        doc = load_document(project)
+        before, path = _sheet(project, doc, source)
+        with Image.open(path) as img:
+            sheet = img.convert("RGBA")
+        width, height = sheet.size
+        cuts = []
+        for k, b in enumerate(boxes, start=1):
+            if not isinstance(b, (list, tuple)) or len(b) != 4 \
+                    or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in b):
+                raise ValueError(f"Box {k} is not [x, y, width, height]")
+            x0, y0 = max(0, round(b[0])), max(0, round(b[1]))
+            x1, y1 = min(width, round(b[0] + b[2])), min(height, round(b[1] + b[3]))
+            if x1 - x0 < 8 or y1 - y0 < 8:
+                raise ValueError(f"Box {k} is too small or outside the picture")
+            cuts.append((x0, y0, x1, y1))
+        colour = None
+        if clear_bg and not _has_alpha(sheet):
+            small = sheet.copy()
+            small.thumbnail((SHEET_SIDE, SHEET_SIDE))
+            colour, plain = _edge_colour(np.asarray(small)[..., :3])
+            if plain < SHEET_PLAIN:
+                raise ValueError("The picture's background is not one plain colour, so it cannot be cleared: untick "
+                                 "it, then use Remove background… on the pictures that need it")
+        name = before.get("name") or "picture"
+        stem = re.sub(r"\.(png|jpe?g|webp)$", "", name, flags=re.I) or "picture"
+        old_text = (before.get("prov") or {}).get("text") or "Your file"
+        dest_dir = project / EDITOR_DIR / "media"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        # (numbered on from the pictures already cut from this sheet)
+        first = 1 + sum(1 for x in doc["assets"].values() if ((x.get("prov") or {}).get("cut") or {}).get("from") == source)
+        added: list[str] = []
+        written: list[Path] = []
+        try:
+            for k, (x0, y0, x1, y1) in enumerate(cuts, start=first):
+                piece = sheet.crop((x0, y0, x1, y1))
+                if colour is not None:
+                    piece = _clear_edge_colour(piece, colour)
+                aid = new_id()
+                dest = dest_dir / f"{aid}.png"
+                written.append(dest)
+                piece.save(dest, "PNG")
+                asset = _picture_record(project, dest, before, f"{stem} · {k}", "", f"{old_text} · cut from {stem}",
+                                        {"cut": {"from": source, "box": [x0, y0, x1 - x0, y1 - y0]}})
+                asset["meta"] = f"{'Transparent PNG' if asset['alpha'] else 'Image'} · cut from {stem} · {x1 - x0}×{y1 - y0}"
+                doc["assets"][aid] = asset
+                added.append(aid)
+        except Exception:   # (nothing joins the edit, so nothing written is kept)
+            for path in written:
+                path.unlink(missing_ok=True)
+            raise
+        doc = save_document(project, doc, None)
+    common.log(f"{len(added)} picture{'s' if len(added) != 1 else ''} cut from {stem}")
+    return added, doc
 
 
 def editor_remove_bg(project: Path, source: str, clip: str | None = None, job_id: str | None = None,

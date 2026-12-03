@@ -1041,3 +1041,95 @@ test("easing: the Inspector's curve for the keys around the playhead, kept when 
   ed.setEase("c1", "poses", 0, "hold");
   assert.equal(ed.past.length, steps);
 });
+
+test("cut out characters: the bin's scissors and the Inspector's button, the boxes found, drawing, removing, a grid, and the pictures added", async () => {
+  server.rev = 1; server.doc = { version: 1, rev: 1, saved: "", canvas: "9:16", style: { preset: "cartoon", custom: "" }, muted: {}, assets: structuredClone(assets), clips: structuredClone(clips) };
+  toasts.length = 0;
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  const modal = () => root.querySelector("#ed-modal");
+  const button = (where, text) => where().querySelectorAll("button").find(b => b.textContent === text);
+  const origApi = ctx.api;
+  let sent = null;
+  ctx.api = async (method, url, body, isForm) => {
+    if (method === "GET" && url === "/api/projects/x/editor/sheet/bg") return { width: 1920, height: 1080, background: "plain", boxes: [[100, 100, 400, 800], [700, 120, 380, 760]] };
+    if (method === "GET" && url === "/api/projects/x/editor/sheet/rover") return { width: 800, height: 600, background: "transparent", boxes: [] };
+    if (method === "POST" && url === "/api/projects/x/editor/sheet") {
+      sent = structuredClone(body); server.rev += 1;
+      const added = Object.fromEntries(body.boxes.map((b, k) => [`cut${k + 1}`, { kind: "image", file: `editor/media/cut${k + 1}.png`, name: `Mars landscape · ${k + 1}`,
+        width: b[2], height: b[3], alpha: true, meta: "Transparent PNG · cut from Mars landscape", prov: { text: "AI-generated · fal.ai · cut from Mars landscape" } }]));
+      server.doc = { ...server.doc, rev: server.rev, assets: { ...server.doc.assets, ...added } };
+      return { ...payloadFor(server.doc), assets: Object.keys(added) };
+    }
+    return origApi(method, url, body, isForm);
+  };
+  try {
+    // The bin: scissors on pictures only
+    const cuts = root.querySelectorAll("button.ed-cut");
+    assert.equal(cuts.length, 2, "the two pictures (not the clip, the sounds or the title) can be cut");
+    assert.equal(cuts[0].attrs["aria-label"], "Cut out characters from Mars landscape");
+    cuts[0].click();
+    await settle();
+    const m = ed.modal;
+    assert.equal(m.kind, "sheet");
+    assert.ok(modal().textContent.includes("Cut out characters from Mars landscape"));
+    assert.ok(modal().textContent.includes("Found 2 characters on the plain background"));
+    assert.equal(modal().querySelectorAll(".ed-sheet-box").length, 2);
+    assert.equal(modal().querySelectorAll(".ed-sheet-box")[0].attrs.style, "left:5.208%;top:9.259%;width:20.833%;height:74.074%");
+    assert.ok(!button(modal, "Add 2 pictures").hasAttribute("disabled"));
+    // Drawing a box: the stage is 1000×500 on screen for a 1920×1080 picture
+    const stage = m.stage;
+    stage.fire("pointerdown", { clientX: 600, clientY: 100, pointerId: 1 });
+    stage.fire("pointermove", { clientX: 800, clientY: 400, pointerId: 1 });
+    assert.equal(modal().querySelectorAll(".ed-sheet-box.drawing").length, 1, "the box being drawn shows");
+    stage.fire("pointerup", { pointerId: 1 });
+    assert.deepEqual(m.boxes[2], [1152, 216, 384, 648]);
+    assert.strictEqual(modal().querySelector(".ed-sheet-stage"), stage, "re-rendering keeps the stage");
+    assert.equal(modal().querySelectorAll(".ed-sheet-box.drawing").length, 0);
+    assert.ok(button(modal, "Add 3 pictures"));
+    stage.fire("pointerdown", { clientX: 10, clientY: 10, pointerId: 1 });
+    stage.fire("pointerup", { pointerId: 1 });
+    assert.equal(m.boxes.length, 3, "a click is not a box");
+    // The remove button takes one away
+    modal().querySelectorAll(".ed-sheet-x")[0].click();
+    assert.deepEqual(m.boxes.map(b => b[0]), [700, 1152]);
+    // A grid replaces the boxes: 2 rows of 3; more than 24 is refused
+    button(modal, "Lay a grid").click();
+    assert.deepEqual(m.boxes, [[0, 0, 640, 540], [640, 0, 640, 540], [1280, 0, 640, 540], [0, 540, 640, 540], [640, 540, 640, 540], [1280, 540, 640, 540]]);
+    m.rows = 5; m.cols = 6; button(modal, "Lay a grid").click();
+    assert.ok(m.error.includes("At most 24") && m.boxes.length === 6);
+    m.rows = 1; m.cols = 2; button(modal, "Lay a grid").click();
+    assert.equal(m.boxes.length, 2);
+    assert.equal(m.error, null);
+    // Detect again brings the server's boxes back
+    button(modal, "Detect again").click();
+    await settle();
+    assert.deepEqual(m.boxes, [[100, 100, 400, 800], [700, 120, 380, 760]]);
+    // Add: the boxes and the background choice go to the server; the pictures join Project media and the sheet stays
+    const checkbox = modal().querySelectorAll("input").find(i => i.getAttribute("type") === "checkbox");
+    assert.ok(checkbox.checked, "an opaque sheet clears its plain background by default");
+    await ed.cutSheet();
+    assert.deepEqual(sent, { source: "bg", boxes: [[100, 100, 400, 800], [700, 120, 380, 760]], clear_bg: true });
+    assert.equal(ed.modal, null);
+    assert.ok(ed.doc.assets.cut1 && ed.doc.assets.cut2 && ed.doc.assets.bg);
+    assert.ok(toasts.at(-1).includes("2 pictures added to Project media"));
+    assert.ok(root.querySelector(".ed-bin-list").textContent.includes("Mars landscape · 2"));
+    // Unticked, nothing is cleared
+    cuts[0].click();
+    await settle();
+    ed.modal.clear = false;
+    await ed.cutSheet();
+    assert.equal(sent.clear_bg, false);
+    // The Inspector: a transparent sheet where nothing was found, with no background to clear
+    ed.sel = "c1"; ed.update(["inspector"]);
+    button(() => root.querySelector("#ed-inspector"), "Cut out characters…").click();
+    await settle();
+    assert.equal(ed.modal.source, "rover");
+    assert.ok(modal().textContent.includes("No characters were found"));
+    assert.ok(button(modal, "Add 0 pictures").hasAttribute("disabled"));
+    assert.equal(modal().querySelectorAll("input").filter(i => i.getAttribute("type") === "checkbox").length, 0, "a transparent sheet has no background to clear");
+    button(modal, "Close").click();
+    assert.equal(ed.modal, null);
+  } finally { ctx.api = origApi; }
+});

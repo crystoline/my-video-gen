@@ -326,6 +326,12 @@ Depends on: TASK-030, TASK-033. Verification: `tests/test_compose.py` (vectors; 
 
 Depends on: TASK-034, TASK-042. Verification: `tests/test_compose.py`, `webui/tests/pose.test.mjs`, `tests/test_editor.py`, `webui/tests/editor.test.mjs`.
 
+### TASK-052: Cut out characters from a sheet (3)
+
+- [x] ✂ in Project media and **Cut out characters…** in the Inspector: the figures on a transparent or plain sheet are boxed (`editor.sheet_boxes`), the creator draws, removes or lays a grid of boxes, and each box becomes a picture of its own with the sheet's credit (`editor.cut_sheet`, one revision), optionally with the plain background around each figure made transparent.
+
+Depends on: TASK-031, TASK-046. Verification: `tests/test_editor_sheet.py`, `webui/tests/editor.test.mjs`.
+
 ## Milestone acceptance checks
 
 | Check (from the proposal) | Done by |

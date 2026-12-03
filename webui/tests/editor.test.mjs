@@ -136,6 +136,7 @@ const library = { dir: "library", items: [{ id: "lib-1", kind: "character", name
 const api = async (method, url, body, isForm) => {
   if (method === "GET" && url === "/api/library") return library;
   if (method === "GET" && url === "/api/youtube/channel") return { status: "ok", id: "UC1", title: "Red Planet Shorts", url: "https://www.youtube.com/channel/UC1" };
+  if (method === "GET" && url === "/api/instagram/account") return { status: "ok", id: "1784", username: "redplanet", name: "Red Planet", quota_usage: 3, quota_total: 100, api: "instagram", upload: "link" };
   if (method === "POST" && url === "/api/library" && body.export) {   // save a render: the item, the library and the export record, now marked
     const item = { id: "lib-3", kind: "render", name: "Why is Mars red? · Export r9", project: body.project, project_title: "Why is Mars red?", frames: 600, seconds: 20, layout: "9:16", audio: true, alpha: false, note: "",
       thumb_url: "/library/thumbs/lib-3.png?v=1", file_url: "/library/lib-3.mp4?v=1", prov: { text: "Rendered from Why is Mars red? · r9", chosen: "render" } };
@@ -171,9 +172,15 @@ const api = async (method, url, body, isForm) => {
   if (method === "GET" && path.startsWith("/waveform/")) return Array.from({ length: 300 }, (_, i) => (i % 10) / 10);
   const oneExport = () => ({ id: "r9-9x16-1", name: "Export r9", rev: 9, status: "done", layout: "9:16", frames: 600, seconds: 20, captions: false, uses_ai: false,
     video_url: "/files/x/editor/exports/r9/video.mp4", thumbnail_url: "/files/x/editor/exports/r9/thumbnail.jpg", in_library: !!server.renderSaved,
-    credits: [{ name: "Rover drawing.png", provenance: "Your drawing · original", credit: "" }], publish: server.publish || null,
+    credits: [{ name: "Rover drawing.png", provenance: "Your drawing · original", credit: "" }], publish: server.publish || null, instagram: server.instagram || null,
+    reel: { caption: "Why is Mars red?\n\n#mars", ai_locked: !!server.reelAi, upload: server.reelUpload || "link", api: "instagram", format: "Reel · 9:16", problems: server.reelProblems || [] },
     defaults: { title: "Why is Mars red?", description: "First paragraph.\n\nCredits:\n- Your drawing · original", tags: ["mars", "Shorts"], format: "YouTube Short", synthetic_locked: false } });
   if (method === "GET" && path === "/exports/r9-9x16-1") return oneExport();   // the Publish screen's export
+  if (method === "POST" && path === "/exports/r9-9x16-1/instagram/resolve") {   // an unsettled post settled against the Instagram app
+    server.instagram = body.url ? { status: "posted", media_id: "M9", url: body.url, resolved: true, account: "redplanet" }
+      : { status: "failed", error: "The answer never came (marked as not on Instagram)" };
+    return oneExport();
+  }
   if (method === "POST" && path === "/exports/r9-9x16-1/resolve") {   // an unsettled upload settled against YouTube Studio
     server.publish = body.url ? { status: "uploaded", video_id: "ZZ", url: body.url, privacy: "private", channel: "Red Planet Shorts", resolved: true }
       : { status: "failed", error: "The answer never came (marked as not on YouTube)" };
@@ -216,6 +223,13 @@ const api = async (method, url, body, isForm) => {
       server.job.fail = unknown;
       server.publish = unknown ? { status: "unknown", error: "YouTube's answer did not come back (ConnectionError: reset)", format: "YouTube Short" }
         : { status: "uploaded", privacy: body.privacy, publish_at: body.publish_at || null, video_id: "V1", url: "https://youtube.com/shorts/V1", channel: body.channel, format: "YouTube Short" };
+    }
+    if (body.action === "editor_instagram") {   // the record beside the export: posted, or unknown when the answer never comes
+      const unknown = server.reelOutcome === "unknown";
+      server.job.fail = unknown;
+      server.job.stage = { name: "Uploading the video", step: 40, of: 100 };
+      server.instagram = unknown ? { status: "unknown", error: "Instagram's answer did not come back (ConnectionError: reset)", container: "C1" }
+        : { status: "posted", media_id: "M1", url: "https://www.instagram.com/reel/ABC/", caption: body.caption, share_to_feed: body.share_to_feed, ai: body.ai, account: body.account };
     }
     if (body.action === "editor_generate") {   // the takes join the document as assets named by the job
       server.rev += 1;
@@ -785,4 +799,89 @@ test("remove background and touch up: the Inspector's buttons, the estimate, the
   assert.equal(ed.doc.clips.find(c => c.id === "c1").asset, "touch1");
   assert.ok(toasts.at(-1).includes("touched up added"));
   await ed.unmount();
+});
+
+test("post to Instagram: the export dialog's button, the Reel screen's account, caption and options, the request and the done state, an unsettled post, a refused export and the setup note", async () => {
+  server.rev = 0; server.doc = null; server.calls = []; server.instagram = null; server.reelOutcome = null; server.reelProblems = null; server.job = null;
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  ed.startCanvas = "9:16";
+  await ed.openEditor();
+  ed.openExport();
+  const m = ed.modal;
+  await ed.runExport();
+  assert.equal(m.phase, "done");
+  assert.ok(root.querySelector("#ed-modal").textContent.includes("Post to Instagram"), "a finished export offers Instagram beside YouTube");
+  // The screen: the account and its quota, the export's facts, the caption from the post text with its count, the options
+  await ed.openPublish(m.result, "instagram");
+  assert.equal(ed.screen, "publish");
+  let text = root.textContent;
+  for (const s of ["Post to Instagram as a Reel", "@redplanet", "Connected · 3 of 100 API posts used today", "Export r9 · 1080×1920 MP4", "Reel · 9:16",
+    "Rover drawing.png", "Also show it in the Feed", "Label it as AI-generated.", "put on fal.ai's storage first"]) assert.ok(text.includes(s), `the Reel screen says ${s}`);
+  assert.equal(ed.pub.caption, "Why is Mars red?\n\n#mars");
+  assert.ok(text.includes(`${ed.pub.caption.length}/2200`), "the caption's length is counted");
+  assert.ok(!text.includes("Visibility") && !text.includes("Upload as"), "nothing of the YouTube form");
+  const primary = () => root.querySelectorAll(".primary").find(b => b.textContent === "Post the Reel");
+  assert.ok(primary() && !primary().hasAttribute("disabled"), "the account is connected and the export fits, so the button is live");
+  const area = root.querySelectorAll("textarea")[0];
+  area.value = "Mars, up close #mars";
+  area.fire("input", { target: area });
+  assert.equal(ed.pub.caption, "Mars, up close #mars");
+  assert.ok(root.textContent.includes("20/2200"), "the count follows the typing without a re-render");
+  ed.pub.feed = false; ed.pub.ai = true;
+  await ed.runPublish();
+  assert.deepEqual(server.job.request, { action: "editor_instagram", export: "r9-9x16-1", caption: "Mars, up close #mars", share_to_feed: false, ai: true, account: "redplanet" });
+  assert.equal(ed.pub.phase, "done");
+  text = root.textContent;
+  assert.ok(text.includes("Posted as a Reel") && text.includes("Export r9 is on Instagram as @redplanet") && text.includes("https://www.instagram.com/reel/ABC/"), "the done state");
+  assert.equal(ed.busy, null, "the bar's job label is cleared");
+  ed.closePublish();
+  assert.equal(ed.screen, "editor");
+  // The answer never came: the screen asks for a look at Instagram; the link settles it as posted
+  server.instagram = null; server.reelOutcome = "unknown";
+  await ed.openPublish(m.result, "instagram");
+  assert.equal(ed.pub.phase, "form");
+  await ed.runPublish();
+  assert.equal(ed.pub.phase, "unknown");
+  assert.ok(root.textContent.includes("The post's answer never came") && root.textContent.includes("Open Instagram before another attempt"));
+  ed.pub.link = "https://www.instagram.com/reel/ZZ/";
+  await ed.resolvePublish(ed.pub.link);
+  assert.equal(ed.pub.phase, "done");
+  assert.equal(ed.pub.export.instagram.url, "https://www.instagram.com/reel/ZZ/");
+  assert.ok(root.textContent.includes("https://www.instagram.com/reel/ZZ/"));
+  ed.closePublish();
+  // Not on Instagram: the form comes back for another attempt
+  server.instagram = null;
+  await ed.openPublish(m.result, "instagram");
+  await ed.runPublish();
+  assert.equal(ed.pub.phase, "unknown");
+  await ed.resolvePublish("");
+  assert.equal(ed.pub.phase, "form");
+  assert.ok(toasts.some(t => t.includes("Marked as not on Instagram")));
+  ed.closePublish();
+  server.reelOutcome = null; server.instagram = null;
+  // The AI label locks on for an export with AI media; an export Meta would refuse holds the button and says why
+  server.reelAi = true;
+  await ed.openPublish(m.result, "instagram");
+  assert.equal(ed.pub.ai, true);
+  assert.ok(root.textContent.includes("This export uses AI-generated media."));
+  assert.ok(root.querySelectorAll("input").some(i => i.attrs.type === "checkbox" && i.hasAttribute("disabled")), "the label's box is locked");
+  server.reelAi = false;
+  ed.closePublish();
+  server.reelProblems = ["A Reel is at least 3 seconds long; this export is 2 s."];
+  await ed.openPublish(m.result, "instagram");
+  assert.ok(root.textContent.includes("at least 3 seconds"));
+  assert.ok(primary().hasAttribute("disabled"), "Meta would refuse it, so the button is held");
+  server.reelProblems = null;
+  ed.closePublish();
+  // Not set up: the setup note holds the button, like the other dialogs
+  server.setup = { export: [], generate: [], publish: [], instagram: ["Posting to Instagram is not set up: add INSTAGRAM_ACCESS_TOKEN and INSTAGRAM_USER_ID to .env (see the README) and restart the web interface."] };
+  ed.setPayload(await ctx.api("GET", "/api/projects/x/editor"));
+  await ed.openPublish(m.result, "instagram");
+  assert.ok(root.textContent.includes("INSTAGRAM_ACCESS_TOKEN"));
+  assert.ok(primary().hasAttribute("disabled"));
+  server.setup = null;
+  ed.closePublish();
+  server.job = null;
 });

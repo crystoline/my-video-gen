@@ -63,6 +63,7 @@ def configure() -> None:
     global UNSPLASH_ACCESS_KEY, SMITHSONIAN_API_KEY, VISUAL_PROVIDERS, ALLOW_SHARE_ALIKE, AUTO_PICK, VISION_MODEL
     global FAL_KEY, AI_VISUALS, AI_IMAGE_MODEL, AI_VIDEO_MODEL, AI_IMAGE_COST, AI_VIDEO_COST, AI_ANIMATE_MODEL, AI_ANIMATE_COST
     global AI_REMOVE_BG_MODEL, AI_REMOVE_BG_COST
+    global INSTAGRAM_ACCESS_TOKEN, INSTAGRAM_USER_ID, INSTAGRAM_API, INSTAGRAM_UPLOAD, INSTAGRAM_API_VERSION
     global CLAUDE_IMAGE_PROMPTS, CLAUDE_DIRECTION, AUTO_AI_IMAGES, AUTO_AI_CLIPS, AUTO_APPLY_FIXES
     global SCENE_PAUSE, END_PAUSE, EDITOR_REVISIONS, EDITOR_PROXY_HEIGHT, EDITOR_CHUNK_SECONDS, LIBRARY_DIR
     global AI_STYLE_CARTOON, AI_STYLE_ANIME, AI_STYLE_REALISTIC
@@ -154,6 +155,16 @@ def configure() -> None:
     CAPTION_LANGUAGES = [c.strip() for c in os.getenv("CAPTION_LANGUAGES", "").split(",") if c.strip()]
     YT_CLIENT_SECRETS = _path("YT_CLIENT_SECRETS", "client_secret.json")
     YT_TOKEN = _path("YT_TOKEN", "youtube_token.json")
+    # Posting Reels from the Editor (Meta's Instagram Platform; see the README). The long-lived access token and the
+    # professional account's id come from the Meta app dashboard. INSTAGRAM_API is the login the token was made with:
+    # "instagram" (Instagram Login on graph.instagram.com, no Facebook Page needed) or "facebook" (Facebook Login
+    # for Business on graph.facebook.com, the account linked to a Page). INSTAGRAM_UPLOAD is how the video reaches
+    # Meta: "resumable" from this computer, "link" through fal.ai's storage, or "auto" (resumable with facebook)
+    INSTAGRAM_ACCESS_TOKEN = os.getenv("INSTAGRAM_ACCESS_TOKEN", "").strip()
+    INSTAGRAM_USER_ID = os.getenv("INSTAGRAM_USER_ID", "").strip()
+    INSTAGRAM_API = (os.getenv("INSTAGRAM_API") or "instagram").strip().lower()
+    INSTAGRAM_UPLOAD = (os.getenv("INSTAGRAM_UPLOAD") or "auto").strip().lower()
+    INSTAGRAM_API_VERSION = (os.getenv("INSTAGRAM_API_VERSION") or "v27.0").strip()
     THUMB_FONT = str(_path("THUMB_FONT", "")) if os.getenv("THUMB_FONT") else ""
     PROJECTS_DIR = _path("PROJECTS_DIR", "projects")
     MAX_ATTEMPTS = int(os.getenv("MAX_ATTEMPTS", "3"))

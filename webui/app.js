@@ -1718,6 +1718,9 @@ function exportsPanel(p) {
           e.publish && e.publish.status === "uploaded" ? h("a", { class: "chip ok", href: e.publish.url, target: "_blank", rel: "noopener" }, "on YouTube")
             : e.publish && (e.publish.status === "unknown" || e.publish.status === "uploading") ? chip("upload unsettled", "warn")
             : e.publish && e.publish.status === "failed" ? chip("upload failed", "bad") : null,
+          e.instagram && e.instagram.status === "posted" ? (e.instagram.url ? h("a", { class: "chip ok", href: e.instagram.url, target: "_blank", rel: "noopener" }, "on Instagram") : chip("on Instagram", "ok"))
+            : e.instagram && ["unknown", "uploading", "processing"].includes(e.instagram.status) ? chip("post unsettled", "warn")
+            : e.instagram && e.instagram.status === "failed" ? chip("post failed", "bad") : null,
           e.error ? h("div", { class: "muted small" }, e.error) : null),
         e.status === "done" ? h("div", { class: "row" },
           h("a", { class: "btn small", href: e.video_url, download: `${p.slug}-${e.id}.mp4` }, "Download MP4"),
@@ -2190,6 +2193,7 @@ function renderSettings(voiced) {
     providersPanel(vals),
     aiPanel(vals),
     editorPanel(vals),
+    instagramPanel(vals, save),
     h("div", { class: "panel stack" }, h("h2", {}, "Caption languages"),
       h("p", { class: "muted small" }, "When a video is uploaded, Claude translates its captions, title and description into these languages and adds them to the video (about a cent per language), so viewers can watch with subtitles and find it in their language."),
       h("div", { class: "row" }, Object.entries(st.languages || {}).map(([k, name]) => h("label", { class: "row", style: "gap:.3rem" },
@@ -2343,6 +2347,36 @@ function editorPanel(vals) {
     h("p", { class: "muted small" }, "Generating from the editor uses the fal.ai models and prices above; the Generate dialog shows the estimate first. Publishing an export uses the YouTube sign-in."));
 }
 
+// Posting Reels from the Editor: the login the token was made with, how the video reaches Meta, the API version, and
+// a check of the account the token belongs to (the token and the account id themselves stay in .env)
+function instagramPanel(vals, save) {
+  const keyed = S.status.keys.instagram;
+  const result = h("span", { class: "muted small" });
+  const check = async () => {
+    if (!(await save())) return;
+    result.textContent = "Asking Instagram…";
+    try {
+      const a = await api("GET", "/api/instagram/account?refresh=1");
+      result.replaceChildren(a.status === "ok"
+        ? h("span", {}, chip("connected", "ok"), ` @${a.username}${a.name ? ` (${a.name})` : ""} · account id ${a.id}`,
+          a.quota_total != null ? ` · ${a.quota_usage || 0} of ${a.quota_total} API posts used in the last 24 hours` : "", " · the token works and may publish")
+        : h("span", {}, chip(a.status === "missing" ? "not set up" : "problem", "bad"), " ", a.message));
+    } catch (e) { result.replaceChildren(chip("problem", "bad"), " ", e.message); }
+  };
+  const select = (key, options) => h("select", { onchange: e => { vals[key] = e.target.value; } },
+    options.map(([k, label]) => h("option", { value: k, selected: vals[key] === k ? true : null }, label)));
+  return h("div", { class: "panel stack" }, h("h2", {}, "Instagram Reels (Editor)"),
+    keyed ? null : h("div", { class: "callout warn panel" }, "Add INSTAGRAM_ACCESS_TOKEN and INSTAGRAM_USER_ID to .env (see the README: a Meta app, an Instagram professional account and a long-lived token) and restart the web UI to post Reels from the Editor's Publish screen."),
+    h("div", { class: "field-grid" },
+      h("label", {}, h("span", {}, "Login the token was made with"), select("INSTAGRAM_API", [["instagram", "Instagram Login (a professional account; no Facebook Page needed)"], ["facebook", "Facebook Login for Business (the account linked to a Facebook Page)"]])),
+      h("label", {}, h("span", {}, "How the video reaches Meta"), select("INSTAGRAM_UPLOAD", [["auto", "Automatic: from this computer with Facebook Login, through a link otherwise"], ["resumable", "From this computer (resumable upload; Meta documents it for Facebook Login for Business)"], ["link", "Through a public link: the export is put on fal.ai's storage first (needs FAL_KEY)"]])),
+      h("label", {}, h("span", {}, "Graph API version"), h("input", { value: vals.INSTAGRAM_API_VERSION || "", maxlength: 12, style: "width:7rem", oninput: e => { vals.INSTAGRAM_API_VERSION = e.target.value; } }))),
+    h("div", { class: "row" }, h("button", { disabled: !keyed, onclick: check }, "Check the account"), result),
+    h("p", { class: "muted small" }, "The check saves the settings, then asks Meta which account the token belongs to and whether it may publish: that is the eligibility test for direct posting. ",
+      "A long-lived token lasts 60 days; generate a new one in the Meta app dashboard when the check fails. Posting is free; Meta allows 100 API posts per account in 24 hours. ",
+      "A Reel is 3 seconds to 15 minutes long and at most 300 MB; a 9:16 export fills the screen, a 16:9 one is shown with bars."));
+}
+
 function musicLibraryPanel(voiced) {
   const lib = S.music || { tracks: [], library: "music" };
   const file = h("input", { type: "file", accept: "audio/*", hidden: true, onchange: async e => {
@@ -2388,6 +2422,7 @@ function statusPanel(st) {
       h("tr", {}, h("td", {}, "ElevenLabs characters"), h("td", {}, usageCell())),
       h("tr", {}, h("td", {}, "Stock footage"), h("td", {}, st.stock_providers.length ? st.stock_providers.join(", ") : chip("none: NASA images only", "warn"))),
       h("tr", {}, h("td", {}, "YouTube"), h("td", {}, st.keys.youtube_client ? (st.keys.youtube_login ? chip("signed in", "ok") : chip("not signed in: run pipeline.py --login", "warn")) : chip("client_secret.json missing", "bad"))),
+      h("tr", {}, h("td", {}, "Instagram"), h("td", {}, st.keys.instagram ? chip("token set", "ok") : chip("not set up (optional: Reels from the Editor)", "warn"))),
       h("tr", {}, h("td", {}, "Models"), h("td", {}, `writer ${st.models.writer}, fact-check ${st.models.factcheck}, voice ${st.models.voice}`)),
       h("tr", {}, h("td", {}, "FFmpeg"), h("td", {}, st.ffmpeg || chip("not found", "bad"), " ", st.xfade ? chip("cross-fades", "ok") : chip("hard cuts only", "warn"))),
       h("tr", {}, h("td", {}, "Projects folder"), h("td", {}, st.projects_dir))),

@@ -39,6 +39,7 @@ TEST_ENV = {
     "ELEVENLABS_VOICE_ID": "test-voice", "ELEVENLABS_COST_PER_1K": "", "ANTHROPIC_MODEL": "claude-sonnet-5-5",
     "ANTHROPIC_FACTCHECK_MODEL": "claude-opus-5-5",
     "YT_CLIENT_SECRETS": str(TMP / "client_secret.json"), "YT_TOKEN": str(TMP / "youtube_token.json"),
+    "INSTAGRAM_ACCESS_TOKEN": "", "INSTAGRAM_USER_ID": "", "INSTAGRAM_API": "", "INSTAGRAM_UPLOAD": "", "INSTAGRAM_API_VERSION": "",
     "CHANNELS_FILE": str(TMP / "channels.json"),
 }
 os.environ.update(TEST_ENV)

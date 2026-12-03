@@ -31,7 +31,7 @@ import types
 from datetime import datetime
 from pathlib import Path
 
-from videogen import config, common, costs, claude, channels, writer, voice, visuals, render, youtube, auto, editor, compose, library
+from videogen import config, common, costs, claude, channels, writer, voice, visuals, render, youtube, auto, editor, compose, library, instagram
 
 
 # ----------------------------------------------------------------------------
@@ -78,6 +78,12 @@ def settings_problems() -> list[str]:
         problems.append(f"EDITOR_PROXY_HEIGHT is {config.EDITOR_PROXY_HEIGHT}; use 240 to 1080 pixels")
     if not 1 <= config.EDITOR_CHUNK_SECONDS <= 30:
         problems.append(f"EDITOR_CHUNK_SECONDS is {config.EDITOR_CHUNK_SECONDS:g}; use 1 to 30 seconds")
+    if config.INSTAGRAM_API not in ("instagram", "facebook"):
+        problems.append(f"INSTAGRAM_API is '{config.INSTAGRAM_API}'; use instagram (Instagram Login) or facebook (Facebook Login for Business)")
+    if config.INSTAGRAM_UPLOAD not in ("auto", "resumable", "link"):
+        problems.append(f"INSTAGRAM_UPLOAD is '{config.INSTAGRAM_UPLOAD}'; use auto, resumable (from this computer) or link (through fal.ai's storage)")
+    if not re.fullmatch(r"v\d{1,3}\.\d{1,2}", config.INSTAGRAM_API_VERSION):
+        problems.append(f"INSTAGRAM_API_VERSION is '{config.INSTAGRAM_API_VERSION}'; use Meta's form, e.g. v27.0")
     if config.LIBRARY_DIR.exists() and not config.LIBRARY_DIR.is_dir():
         problems.append(f"LIBRARY_DIR points to {config.LIBRARY_DIR}, which is a file, not a folder")
     if config.AI_IMAGE_COST < 0 or config.AI_VIDEO_COST < 0 or config.AI_ANIMATE_COST < 0 or config.AI_REMOVE_BG_COST < 0:
@@ -319,7 +325,7 @@ def main() -> None:
 # tests use them: reading one gives its module's current value, and setting one (a test's fake, say) sets
 # it on the module that defines it, so every caller sees the change.
 # ----------------------------------------------------------------------------
-MODULES = (config, common, costs, claude, channels, writer, voice, visuals, render, youtube, auto, editor, compose, library)
+MODULES = (config, common, costs, claude, channels, writer, voice, visuals, render, youtube, auto, editor, compose, library, instagram)
 
 
 class _Pipeline(types.ModuleType):

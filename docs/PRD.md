@@ -270,5 +270,5 @@ Proposed in December 2026:
 
 Decided in review of the open questions:
 
-- Publish Shorts to TikTok and Instagram Reels as well as YouTube. The Editor plan narrows this: a vertical MP4 and post text for both at launch, direct Reels posting only if an eligible account is verified, and no direct TikTok posting for a solo-creator tool.
+- Publish Shorts to TikTok and Instagram Reels as well as YouTube. The Editor plan narrows this: a vertical MP4 and post text for both at launch, direct Reels posting through Meta's API once the Settings page's account check passes for your professional account (TASK-045), and no direct TikTok posting for a solo-creator tool.
 - Split `pipeline.py` into modules (script, voice, visuals, render, YouTube) before the next round of features. Done: see System architecture.

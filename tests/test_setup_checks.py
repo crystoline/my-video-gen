@@ -83,6 +83,9 @@ def test_editor_jobs_are_refused_with_the_fix_and_the_editor_is_told(client, fak
     assert r.status_code == 409 and r.get_json()["error"] == setup["generate"][0], \
         "removing a background needs fal.ai too, and the set-up is checked before the picture"
 
+    r = start(client, slug, action="editor_instagram", export="r1-9x16-20261202T120000")
+    assert r.status_code == 409 and "INSTAGRAM_ACCESS_TOKEN" in r.get_json()["error"], "posting a Reel needs the token first"
+    assert setup["instagram"] == [r.get_json()["error"]]
     pl.YT_TOKEN.unlink()
     r = start(client, slug, action="editor_publish", export="r1-9x16-20261202T120000")
     assert r.status_code == 409 and "--login" in r.get_json()["error"], "the sign-in is checked before the export is looked up"

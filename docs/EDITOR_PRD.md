@@ -32,7 +32,7 @@ The Editor optimises for a finished, publishable cut from prepared scenes or a d
 
 - Layered character rigs, poses, lip sync, in-app drawing and background removal. These are the third milestone.
 - Several people editing at once, or a hosted editor. The Editor runs on the creator's machine like the rest of the app.
-- Direct posting to TikTok (its Direct Post guidelines exclude tools for the developer's own accounts) and direct Instagram Reels posting (evaluated in milestone 3, not promised).
+- Direct posting to TikTok (its Direct Post guidelines exclude tools for the developer's own accounts). Direct Instagram Reels posting, once "evaluated in milestone 3, not promised", shipped in TASK-045 with the account's eligibility checked in the app (FR-E51).
 - Recording audio in the app, automatic ducking in the editor's mix, AI-generated sound effects.
 - Free-form tracks ("Add track"), nested sequences, speed changes, masks, chroma key, transparent video sources, 4K, frame rates other than 30, keyframe easing curves.
 - Multi-shot AI consistency (the same generated character in several takes).
@@ -48,6 +48,7 @@ The primary user is the same solo faceless-channel creator. The Editor adds the 
 | Reuse a character across episodes | Inspector → **Save to library**; media bin → **Library** | Saves a drawing once; adds it from the library in the next project |
 | Generate a background or a motion take in a style | **Generate with AI** in the media bin, or **Animate with AI** on a selected layer | Confirms the estimate, ticks the takes to insert |
 | Cut a picture out of its background, or fix a spot on it | **Remove background…** or **Touch up…** on a selected picture | Confirms the estimate; or erases and paints, then saves |
+| Post the vertical export as a Reel | **Post to Instagram** in the Export dialog | Confirms the account, the caption, the Feed and the AI label |
 | A vertical cut for Reels or TikTok | **Export** → **9:16 vertical** | Checks the vertical layout, **Download MP4**, **Copy post text** (addition) |
 | Publish the approved cut | **Export** → **Publish to YouTube** | Confirms channel, render, title, description, visibility and disclosure |
 
@@ -83,7 +84,7 @@ The copy below is the design's. Measurements and colours come from the design fi
 
 **Export** (modal). **Layout**: **9:16 vertical** / **16:9 landscape**. **Range**: **Whole timeline** / **Selected clip range** (disabled without a selection). **Burn in captions**. The summary "1920×1080 MP4 · 30 fps · 00:30:00 · captions burned in". **Render revision 12**. While rendering: a progress bar and "Rendering a snapshot of revision 12 · 45%". Done, headed **Export r12 is ready**: "…. Later edits do not change this file.", **Publish to YouTube**, **Download MP4**, **Save as reusable clip** / **Saved to library**. (Addition: the finished export plays here, and **Copy post text** for Reels and TikTok.)
 
-**Publish** (a screen). Header: **MyVideoGen · Why is Mars red? · Publish**, **Back to editor**. Left: **Publish to YouTube**; the render card with its thumbnail ("export r12") and facts Render "Export r12 · 1920×1080 MP4", Duration, Captions "Burned in" / "Off", Format "YouTube Short" (9:16) or "YouTube video"; **Credits and provenance for media in this export**, one row per asset. Right: **Channel** (the signed-in channel · Connected), **Title**, **Description**, **Visibility**: **Private**, **Unlisted**, **Public**, **Scheduled**; for Public "I confirm this video will be visible to everyone as soon as it uploads." and for Scheduled "I confirm this video will go public at the scheduled time." (addition: a date and time for Scheduled); "Disclose altered or synthetic content. This export uses AI-generated media." (locked on when the export uses AI media); **Upload as private**. Uploading: "Uploading export r12" and "The provider response is recorded so a retry can be reconciled before another post is attempted." Done: "Uploaded as private", "Export r12 is on *channel*. The editable project stays available for revisions.", **Back to editor**.
+**Publish** (a screen). Header: **MyVideoGen · Why is Mars red? · Publish**, **Back to editor**. Left: **Publish to YouTube**; the render card with its thumbnail ("export r12") and facts Render "Export r12 · 1920×1080 MP4", Duration, Captions "Burned in" / "Off", Format "YouTube Short" (9:16) or "YouTube video"; **Credits and provenance for media in this export**, one row per asset. Right: **Channel** (the signed-in channel · Connected), **Title**, **Description**, **Visibility**: **Private**, **Unlisted**, **Public**, **Scheduled**; for Public "I confirm this video will be visible to everyone as soon as it uploads." and for Scheduled "I confirm this video will go public at the scheduled time." (addition: a date and time for Scheduled); "Disclose altered or synthetic content. This export uses AI-generated media." (locked on when the export uses AI media); **Upload as private**. Uploading: "Uploading export r12" and "The provider response is recorded so a retry can be reconciled before another post is attempted." Done: "Uploaded as private", "Export r12 is on *channel*. The editable project stays available for revisions.", **Back to editor**. (Addition, milestone 3: opened from **Post to Instagram**, the same screen is headed **Post to Instagram as a Reel** and its form shows the account the token belongs to with its posting quota, the caption with its count, **Also show it in the Feed**, **Label it as AI-generated**, how the video reaches Meta and **Post the Reel**; done: "Posted as a Reel" with the link; unknown: the link field with **Not on Instagram** / **Mark as posted**.)
 
 **Videos page** (addition). A **New animation** form (title, canvas, channel) beside the two script forms creates a project with no script and opens its Editor on the Start screen with Blank canvas chosen. Cards for such projects show **Editor** as their stage.
 
@@ -104,11 +105,11 @@ The copy below is the design's. Measurements and colours come from the design fi
 | P1 | Generate in a style from the editor | Cartoon, Anime, Realistic and Custom guide a still, a clip or an animated still from the existing provider; the estimate shows first; takes keep their settings and cost. | Planned: TASK-038 |
 | P1 | Publish a specific export | The publish screen names channel, export, title, description, visibility and disclosure, lists credits, defaults to private, and records the provider response so an ambiguous failure is reconciled before another attempt. Reels and TikTok get the vertical MP4 and post text. | Planned: TASK-040 |
 | P1 | Cost, setup and settings at the point of use | Estimates for generation; setup checks for fal.ai and YouTube before queuing; an Editor section in Settings. | Planned: TASK-041 |
-| P2 | Character and distribution tools | Layered rigs, poses, lip sync, editable templates, direct Reels posting where eligible. | Done: TASK-042 (rigs and poses), TASK-043 (lip sync), TASK-044 (templates), TASK-046 (background removal and touch-ups). Later: TASK-045 |
+| P2 | Character and distribution tools | Layered rigs, poses, lip sync, editable templates, direct Reels posting where eligible. | Done: TASK-042 (rigs and poses), TASK-043 (lip sync), TASK-044 (templates), TASK-046 (background removal and touch-ups), TASK-045 (Reels posting, the account checked in the app) |
 
 ## Functional requirements
 
-FR-E1 to FR-E50 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 captions, FR-23 upload), the Editor reuses the implementation behind it.
+FR-E1 to FR-E51 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 captions, FR-23 upload), the Editor reuses the implementation behind it.
 
 ### Timeline document
 
@@ -178,7 +179,11 @@ FR-E1 to FR-E50 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 c
 
 - **FR-E38** Publish a completed export to YouTube through the existing sign-in: title and description from the script when there is one (editable), tags and category from the script and channel, the channel's language, visibility (private default; Public and Scheduled need the ticked confirmation and Scheduled a date and time), captions from the export, the export's thumbnail frame, and the synthetic-media disclosure locked on when any clip is AI-generated. Credits come from the export's media. A 9:16 export is described as a YouTube Short.
 - **FR-E39** The export folder records the publish: request, status (`uploading`, `uploaded`, `unknown`, `failed`), video id and URL. After a failure where the file may have reached YouTube, the status is `unknown` and another attempt is refused until the creator confirms in YouTube Studio or pastes the video URL.
-- **FR-E40** (Addition.) Instagram Reels and TikTok: the vertical export's **Download MP4** and **Copy post text** (title, the description's first paragraph, credits, the AI disclosure, hashtags). Direct Reels posting is evaluated against an eligible professional account in milestone 3; TikTok stays download-only.
+- **FR-E40** (Addition.) Instagram Reels and TikTok: the vertical export's **Download MP4** and **Copy post text** (title, the description's first paragraph, credits, the AI disclosure, hashtags). Direct Reels posting is FR-E51 (milestone 3); TikTok stays download-only.
+
+### Direct Reels posting (milestone 3)
+
+- **FR-E51** **Post to Instagram** in the Export dialog posts a finished export as a Reel through Meta's Instagram Platform with the token in `.env` (`INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_USER_ID`; `INSTAGRAM_API` names the login, Instagram Login or Facebook Login for Business). The Publish screen shows the account the token belongs to and its posting quota (the eligibility check, also made from Settings with **Check the account**), the caption (the post text, 2,200 characters and 30 hashtags at most), whether the Reel also shows in the Feed, and the AI label, locked on when the export uses AI media. The video reaches Meta as a resumable upload from this computer or, with Instagram Login, from a public link on fal.ai's storage (`INSTAGRAM_UPLOAD`). The export folder records the post (`instagram.json`: `uploading`, `processing`, `posted` with the media id and link, `failed`, `unknown`); after an unknown answer another attempt is refused until the creator confirms in the Instagram app or pastes the Reel's link. What Meta would refuse (under 3 seconds, over 15 minutes, over 300 MB) is said before anything is sent. Posting costs nothing; Meta allows 100 API posts per account in 24 hours.
 
 ### Character rigs (milestone 3)
 
@@ -225,7 +230,7 @@ The Editor follows the module layout: three new modules in `videogen/`, routes i
 | `videogen/library.py` | The shared library: index, save, list, copy into a project, thumbnails, provenance |
 | `webui/editor.js`, `webui/pose.js`, `webui/editor.css` | The Editor tab as an ES module; `pose.js` is the JavaScript twin of the compositor's pose math and runs in Node for the vector tests |
 
-New routes: the document (`GET`/`PUT /api/projects/<slug>/editor`, revisions, restore), media (`POST …/editor/media`, waveforms, proxies), the import, exports (`GET`, the export job, downloads), the publish job, generation from the editor, and the library (`GET`/`POST`/`DELETE /api/library`, files at `/library/<path>`). New job actions `editor_export`, `editor_generate`, `editor_publish`, each in `STAGES` and `NEEDS` so failures recover like the others.
+New routes: the document (`GET`/`PUT /api/projects/<slug>/editor`, revisions, restore), media (`POST …/editor/media`, waveforms, proxies), the import, exports (`GET`, the export job, downloads), the publish job, generation from the editor, and the library (`GET`/`POST`/`DELETE /api/library`, files at `/library/<path>`). New job actions `editor_export`, `editor_generate`, `editor_publish` (and later `editor_remove_bg` and `editor_instagram`), each in `STAGES` and `NEEDS` so failures recover like the others.
 
 **Project folder additions**
 
@@ -235,7 +240,7 @@ New routes: the document (`GET`/`PUT /api/projects/<slug>/editor`, revisions, re
 | `editor/revisions/<rev>.json` | Kept revisions and export snapshots |
 | `editor/media/`, `editor/proxies/`, `editor/waveforms/` | Files added in the editor, their 540p proxies, peak waveforms |
 | `editor/cache/chunks/<hash>.mp4` | Rendered chunks, reused across exports |
-| `editor/exports/<id>/` | `snapshot.json`, `export.json`, `video.mp4`, `captions.srt`, `thumbnail.jpg`, `publish.json` |
+| `editor/exports/<id>/` | `snapshot.json`, `export.json`, `video.mp4`, `captions.srt`, `thumbnail.jpg`, `publish.json`, `instagram.json` |
 
 **Library folder** (`LIBRARY_DIR`, default `library/` beside `projects/`): `index.json` with one entry per item (id, kind: character or render; name; file; thumbnail; length; source project; provenance; created), the files, and `thumbs/`.
 
@@ -264,7 +269,7 @@ Measure the first few real projects before setting targets, as the main PRD does
 | Browser video decoding limits | Several clips at once stutter | Proxies, a single decoded frame per video per paint |
 | `webui.py` and `app.js` grow further | Slower iteration | The Editor lives in its own files; shared pieces move to modules only when both sides need them |
 | YouTube policy and API changes | Uploads fail or stay private | The existing preflight and private default. Checked on 2026-12-02 with TASK-040: the API revision history's entry of 2026-11-02 lifts the private-only restriction on uploads from unverified API projects (reversing the rule of 2020-07-28) and makes public the default when no privacy is set, so every upload sets one; the README's "API audit" note says so |
-| Instagram or TikTok eligibility | A promised integration cannot ship | Download and post text at launch; direct posting only after a real eligible account is verified |
+| Instagram or TikTok eligibility | A promised integration cannot ship | Download and post text at launch; direct Reels posting ships with the account's eligibility checked in the app (Settings → Check the account), so an ineligible account is told before anything is sent; TikTok stays download-only |
 
 **Open questions and decisions needed**
 

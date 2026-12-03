@@ -418,6 +418,9 @@ class Editor {
         h("div", { class: "ed-export-actions" },
           r.publish && r.publish.status === "uploaded" ? h("a", { class: "btn", href: r.publish.url, target: "_blank", rel: "noopener" }, "On YouTube")
             : h("button", { class: "primary", onclick: () => this.openPublish(r) }, "Publish to YouTube"),
+          r.instagram && r.instagram.status === "posted" ? (r.instagram.url ? h("a", { class: "btn", href: r.instagram.url, target: "_blank", rel: "noopener" }, "On Instagram")
+            : h("button", { disabled: true, title: `Posted as media ${r.instagram.media_id}` }, "On Instagram"))
+            : h("button", { onclick: () => this.openPublish(r, "instagram") }, "Post to Instagram"),
           h("a", { class: "btn", href: r.video_url, download: `${this.slug}-${r.id}.mp4` }, "Download MP4"),
           r.srt_url ? h("a", { class: "btn", href: r.srt_url, download: `${this.slug}-${r.id}.srt` }, "Download captions") : null,
           r.in_library ? h("button", { disabled: true, title: "This render is in the library (the bin's Library tab)" }, "Saved to library")
@@ -470,37 +473,43 @@ class Editor {
   }
 
   // ---------------------------------------------------------------- the Publish screen (the design's third screen):
-  // one finished export to YouTube through the saved sign-in. The record beside the export (publish.json) goes
-  // through uploading, uploaded, failed or unknown; an unknown answer is settled here against YouTube Studio.
-  async openPublish(r) {
+  // one finished export to YouTube through the saved sign-in, or to Instagram as a Reel through the token in .env
+  // (`to`). The record beside the export (publish.json, or instagram.json) goes through uploading, uploaded or
+  // posted, failed or unknown; an unknown answer is settled here against YouTube Studio or the Instagram app.
+  async openPublish(r, to = "youtube") {
     this.modal = null;
     if (this.playing) this.togglePlay();
     this.screen = "publish";
-    const pub = this.pub = { export: r, defaults: null, channel: null, phase: "loading", title: "", description: "", vis: "private", when: "",
-      confirmed: false, synthetic: !!r.uses_ai, error: null, link: "", busy: false, stage: null };
+    const pub = this.pub = { to, export: r, defaults: null, reel: null, channel: null, account: null, phase: "loading", title: "", description: "",
+      vis: "private", when: "", confirmed: false, synthetic: !!r.uses_ai, caption: "", feed: true, ai: !!r.uses_ai, error: null, link: "", busy: false, stage: null };
     this.render();
     try {
-      const [e, channel] = await Promise.all([
+      const [e, who] = await Promise.all([
         this.ctx.api("GET", `${this.base}/exports/${encodeURIComponent(r.id)}`),
-        this.ctx.api("GET", "/api/youtube/channel").catch(err => ({ status: "error", message: err.message })),
+        this.ctx.api("GET", to === "instagram" ? "/api/instagram/account" : "/api/youtube/channel").catch(err => ({ status: "error", message: err.message })),
       ]);
       if (this.pub !== pub) return;
       pub.export = e;
       pub.defaults = e.defaults || { title: "", description: "", format: e.layout === "9:16" ? "YouTube Short" : "YouTube video", synthetic_locked: false };
       pub.title = pub.defaults.title; pub.description = pub.defaults.description;
       pub.synthetic = pub.synthetic || pub.defaults.synthetic_locked;
-      pub.channel = channel;
-      pub.phase = this.publishPhase(e.publish);
-      if (e.publish && e.publish.status === "failed") pub.error = `The last upload failed: ${e.publish.error || "see the Log tab"}`;
+      pub.reel = e.reel || { caption: e.post_text || "", ai_locked: false, upload: "link", format: "Reel", problems: [] };
+      pub.caption = pub.reel.caption || ""; pub.ai = pub.ai || !!pub.reel.ai_locked;
+      if (to === "instagram") pub.account = who; else pub.channel = who;
+      const rec = this.pubRecord(pub);
+      pub.phase = this.publishPhase(rec);
+      if (rec && rec.status === "failed") pub.error = `The last ${to === "instagram" ? "post" : "upload"} failed: ${rec.error || "see the Log tab"}`;
     } catch (err) { pub.phase = "form"; pub.error = err.message; }
     if (this.pub === pub) this.render();
   }
-  publishPhase(p) { return !p ? "form" : p.status === "uploaded" ? "done" : p.status === "unknown" || p.status === "uploading" ? "unknown" : "form"; }
+  pubRecord(pub) { return pub.to === "instagram" ? pub.export.instagram : pub.export.publish; }
+  publishPhase(p) { return !p ? "form" : p.status === "uploaded" || p.status === "posted" ? "done" : ["unknown", "uploading", "processing"].includes(p.status) ? "unknown" : "form"; }
   closePublish() { this.screen = "editor"; this.pub = null; this.render(); }
 
   publishScreen() {
     const h = this.h, pub = this.pub, e = pub.export, [W, H] = CANVASES[e.layout] || [0, 0];
-    const format = pub.defaults ? pub.defaults.format : e.layout === "9:16" ? "YouTube Short" : "YouTube video";
+    const ig = pub.to === "instagram";
+    const format = ig ? (pub.reel ? pub.reel.format : "Reel") : pub.defaults ? pub.defaults.format : e.layout === "9:16" ? "YouTube Short" : "YouTube video";
     const facts = [["Render", `${e.name} · ${W}×${H} MP4`], ["Duration", timecode(e.frames || 0)], ["Captions", e.captions ? "Burned in" : "Off"], ["Format", format]];
     const credits = e.credits || [];
     return h("div", { class: "ed-publish" },
@@ -508,14 +517,67 @@ class Editor {
         h("span", { class: "grow" }), h("button", { class: "small", disabled: pub.phase === "busy", onclick: () => this.closePublish() }, "Back to editor")),
       h("div", { class: "ed-publish-grid" },
         h("div", { class: "ed-publish-left" },
-          h("h2", { class: "ed-start-title" }, "Publish to YouTube"),
+          h("h2", { class: "ed-start-title" }, ig ? "Post to Instagram as a Reel" : "Publish to YouTube"),
           h("div", { class: "ed-pub-card ed-pub-render" },
             h("div", { class: "ed-pub-thumb" + (e.layout === "9:16" ? " tall" : "") }, e.thumbnail_url ? h("img", { src: e.thumbnail_url, alt: "" }) : null, h("span", { class: "ed-tag" }, `export r${e.rev}`)),
             h("div", { class: "ed-facts" }, facts.map(([a, b]) => h("div", { class: "ed-fact" }, h("span", { class: "muted" }, a), h("span", {}, b))))),
           h("div", { class: "ed-pub-card" }, h("div", { class: "ed-pub-heading" }, "Credits and provenance for media in this export"),
             credits.length ? credits.map(c => h("div", { class: "ed-credit" }, h("span", {}, c.name), h("span", { class: "muted" }, c.credit || c.provenance || "—")))
               : h("p", { class: "muted small" }, "This export uses no media files (titles and captions only)."))),
-        h("div", { class: "ed-pub-card ed-pub-form" }, ...this.publishForm(pub))));
+        h("div", { class: "ed-pub-card ed-pub-form" }, ...(ig ? this.reelForm(pub) : this.publishForm(pub)))));
+  }
+
+  // The Reel form: the account the token belongs to (and its posting quota), the caption (the export's post text,
+  // 2,200 characters), whether it also shows in the Feed, the AI label (locked on when the export uses AI media),
+  // how the video reaches Meta, and what would make Meta refuse the export
+  reelForm(pub) {
+    const h = this.h, e = pub.export, p = e.instagram, acc = pub.account, ok = !!(acc && acc.status === "ok");
+    if (pub.phase === "loading") return [h("p", { class: "muted" }, "Loading…")];
+    if (pub.phase === "busy") {
+      const st = pub.stage;
+      return [
+        h("div", { class: "ed-pub-big" }, `Posting ${e.name.toLowerCase()}`),
+        h("p", { class: "muted" }, st ? `${st.name}${st.of ? ` · ${Math.min(100, Math.round(100 * st.step / st.of))}%` : ""}` : "Starting…"),
+        h("p", { class: "muted" }, "The provider response is recorded so a retry can be reconciled before another post is attempted."),
+        h("p", { class: "muted small" }, "The editor waits while the post runs; your edit is saved. Instagram processes the video after the upload, which can take a few minutes.")];
+    }
+    if (pub.phase === "done" && p) return [
+      h("div", { class: "ed-pub-big" }, "Posted as a Reel"),
+      h("p", { class: "muted" }, `${e.name} is on Instagram${p.account ? ` as @${p.account}` : ""}. The editable project stays available for revisions.`),
+      p.url ? h("a", { href: p.url, target: "_blank", rel: "noopener" }, p.url)
+        : h("p", { class: "muted small" }, `Instagram gave no link; the Reel is on the account as media ${p.media_id || "?"}.`),
+      h("button", { onclick: () => this.closePublish() }, "Back to editor")];
+    if (pub.phase === "unknown" && p) return [
+      h("div", { class: "ed-pub-big" }, "The post's answer never came"),
+      h("p", { class: "muted" }, `${e.name} may or may not be on Instagram${p.error ? ` (${p.error})` : ""}. Open Instagram before another attempt.`),
+      h("label", {}, h("div", { class: "muted small" }, "The Reel's link on Instagram, if it is there"),
+        h("input", { value: pub.link, placeholder: "https://www.instagram.com/reel/…", oninput: ev => { pub.link = ev.target.value; this.render(); } })),
+      pub.error ? h("p", { class: "ed-state bad" }, pub.error) : null,
+      h("div", { class: "ed-actions-end" },
+        h("button", { disabled: !!pub.busy, onclick: () => this.resolvePublish("") }, "Not on Instagram"),
+        h("button", { class: "primary", disabled: !!pub.busy || !pub.link.trim(), onclick: () => this.resolvePublish(pub.link) }, "Mark as posted"))];
+    const reel = pub.reel || {}, setup = this.setupProblems("instagram"), problems = reel.problems || [];
+    const locked = !!reel.ai_locked;
+    const count = h("span", { class: "muted small ed-mono" }, `${pub.caption.length}/2200`);
+    const disabled = !ok || setup.length > 0 || problems.length > 0;
+    return [
+      this.setupNote("instagram"),
+      h("div", {}, h("div", { class: "muted small" }, "Account"),
+        h("div", { class: "ed-channel" }, ok ? [h("strong", {}, `@${acc.username}`),
+          h("span", { class: "muted" }, acc.quota_total != null ? `Connected · ${acc.quota_usage || 0} of ${acc.quota_total} API posts used today` : "Connected")]
+          : h("span", { class: "ed-state bad" }, acc ? acc.message : "Checking the Instagram account…"))),
+      h("label", {}, h("div", { class: "row between" }, h("span", { class: "muted small" }, "Caption"), count),
+        h("textarea", { rows: 8, maxlength: 2200, oninput: ev => { pub.caption = ev.target.value; count.textContent = `${pub.caption.length}/2200`; } }, pub.caption)),
+      h("label", { class: "row" }, h("input", { type: "checkbox", checked: pub.feed, onchange: ev => { pub.feed = ev.target.checked; } }),
+        h("span", {}, "Also show it in the Feed, not only in the Reels tab.")),
+      h("label", { class: "row" }, h("input", { type: "checkbox", checked: pub.ai, disabled: locked, onchange: ev => { pub.ai = ev.target.checked; } }),
+        h("span", {}, locked ? "Label it as AI-generated. This export uses AI-generated media." : "Label it as AI-generated.")),
+      h("p", { class: "muted small" }, reel.upload === "resumable" ? "The video is uploaded from this computer."
+        : "Instagram fetches the video from a link: the export is put on fal.ai's storage first."),
+      problems.length ? h("p", { class: "ed-state bad" }, problems.join(" ")) : null,
+      pub.error ? h("p", { class: "ed-state bad" }, pub.error) : null,
+      h("button", { class: "primary", disabled, onclick: () => this.runPublish() }, "Post the Reel"),
+    ];
   }
 
   publishForm(pub) {
@@ -569,16 +631,20 @@ class Editor {
   async runPublish() {
     const pub = this.pub;
     if (!pub || pub.phase !== "form") return;
-    const body = { action: "editor_publish", export: pub.export.id, title: pub.title, description: pub.description,
-      privacy: pub.vis === "scheduled" ? "public" : pub.vis, confirm: pub.confirmed, synthetic: pub.synthetic,
-      channel: pub.channel && pub.channel.status === "ok" ? pub.channel.title : null };
-    if (pub.vis === "scheduled") {
+    const ig = pub.to === "instagram";
+    const body = ig
+      ? { action: "editor_instagram", export: pub.export.id, caption: pub.caption, share_to_feed: pub.feed, ai: pub.ai,
+        account: pub.account && pub.account.status === "ok" ? pub.account.username : null }
+      : { action: "editor_publish", export: pub.export.id, title: pub.title, description: pub.description,
+        privacy: pub.vis === "scheduled" ? "public" : pub.vis, confirm: pub.confirmed, synthetic: pub.synthetic,
+        channel: pub.channel && pub.channel.status === "ok" ? pub.channel.title : null };
+    if (!ig && pub.vis === "scheduled") {
       const when = pub.when ? new Date(pub.when) : null;
       if (!when || isNaN(when)) { pub.error = "Choose when the video goes public"; this.render(); return; }
       body.publish_at = when.toISOString();
     }
-    pub.phase = "busy"; pub.error = null;
-    this.busy = "Publishing…";
+    pub.phase = "busy"; pub.error = null; pub.stage = null;
+    this.busy = ig ? "Posting…" : "Publishing…";
     this.render();
     try {
       const job = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`, body);
@@ -589,10 +655,11 @@ class Editor {
         if (j.status === "done" || j.status === "failed") {
           const e = await this.ctx.api("GET", `${this.base}/exports/${encodeURIComponent(pub.export.id)}`);
           pub.export = e;
-          pub.phase = this.publishPhase(e.publish);
-          if (j.status === "failed" && pub.phase === "form") pub.error = `The upload failed: ${j.error || "see the Log tab"}`;
+          pub.phase = this.publishPhase(this.pubRecord(pub));
+          if (j.status === "failed" && pub.phase === "form") pub.error = `The ${ig ? "post" : "upload"} failed: ${j.error || "see the Log tab"}`;
           break;
         }
+        if (ig && j.stage) { pub.stage = j.stage; this.render(); }   // the upload's progress, then Meta's processing
       }
     } catch (err) { pub.phase = "form"; pub.error = err.message; }
     finally { this.busy = null; if (this.pub === pub) this.render(); else this.update(["bar"]); }
@@ -601,12 +668,14 @@ class Editor {
   async resolvePublish(link) {
     const pub = this.pub;
     if (!pub || pub.busy) return;
-    if (!link.trim() && !confirm("Mark this upload as not on YouTube? Check YouTube Studio first: if the export is there, uploading again makes a second copy.")) return;
+    const ig = pub.to === "instagram";
+    if (!link.trim() && !confirm(ig ? "Mark this post as not on Instagram? Open Instagram first: if the Reel is there, posting again makes a second copy."
+      : "Mark this upload as not on YouTube? Check YouTube Studio first: if the export is there, uploading again makes a second copy.")) return;
     pub.busy = true; pub.error = null; this.render();
     try {
-      const e = await this.ctx.api("POST", `${this.base}/exports/${encodeURIComponent(pub.export.id)}/resolve`, { url: link.trim() });
-      pub.export = e; pub.phase = this.publishPhase(e.publish);
-      if (pub.phase === "form") this.ctx.toast("Marked as not on YouTube; you can upload again");
+      const e = await this.ctx.api("POST", `${this.base}/exports/${encodeURIComponent(pub.export.id)}/${ig ? "instagram/resolve" : "resolve"}`, { url: link.trim() });
+      pub.export = e; pub.phase = this.publishPhase(this.pubRecord(pub));
+      if (pub.phase === "form") this.ctx.toast(ig ? "Marked as not on Instagram; you can post again" : "Marked as not on YouTube; you can upload again");
     } catch (err) { pub.error = err.message; }
     finally { pub.busy = false; if (this.pub === pub) this.render(); }
   }

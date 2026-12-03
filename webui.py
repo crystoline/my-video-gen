@@ -176,8 +176,9 @@ STAGES = {
     "upload": ("Upload", "video"), "short": ("Short", "short"), "upload_short": ("Short upload", "short"),
     "build": ("Build", "video"), "editor_export": ("Export", "editor"), "editor_generate": ("Generate", "editor"),
     "editor_publish": ("Publish", "editor"), "editor_remove_bg": ("Background removal", "editor"),
+    "editor_instagram": ("Instagram", "editor"),
 }
-EDITOR_ACTIONS = {"editor_export", "editor_generate", "editor_publish", "editor_remove_bg"}   # jobs of the Editor: they need its document, not a script
+EDITOR_ACTIONS = {"editor_export", "editor_generate", "editor_publish", "editor_remove_bg", "editor_instagram"}   # jobs of the Editor: they need its document, not a script
 SCENE_VISUAL_ACTIONS = {"find_visual", "pick_visual", "generate_visual", "use_chart", "write_prompt", "animate_visual"}
 # A job that succeeds also settles earlier failures of these actions (a render fetches missing visuals and needs
 # the voiceover done, so it also completes a build; a build does all three)
@@ -239,6 +240,19 @@ def failure_hint(action: str, error: str, status: str) -> str:
         return "The web interface stopped while this job was running. Finished work was kept; try again to continue."
     if action == "editor_publish" and ("did not come back" in e or "never came" in e):   # before the network hint
         return "YouTube's answer never came, so the export may or may not be there. " + pl.RECONCILE
+    if action == "editor_instagram":
+        if "did not come back" in e or "never came" in e:
+            return "Instagram's answer never came, so the Reel may or may not be posted. " + pl.IG_RECONCILE
+        if "code 190" in e or "access token" in e:
+            return ("Instagram did not accept the access token (a long-lived token lasts 60 days). Generate a new one "
+                    "in the Meta app dashboard, put it in .env as INSTAGRAM_ACCESS_TOKEN and restart the web interface.")
+        if "2207042" in e or "maximum number of posts" in e:
+            return "Instagram's daily limit of API posts is reached. Try again tomorrow."
+        if "resumable" in e or "upload_type" in e:
+            return ("Meta refused the resumable upload for this login. In Settings, set the Instagram upload to "
+                    "“through a public link” (the video is put on fal.ai's storage for Instagram to fetch) and try again.")
+        if "fal.ai" in e:
+            return "The video could not be put on fal.ai's storage. Check FAL_KEY and the internet connection, then try again."
     if "authentication_error" in e or "x-api-key" in e or ("anthropic" in e and ("api_key" in e or "api key" in e)):
         return "Claude did not accept the API key. Check ANTHROPIC_API_KEY in .env, then try again."
     if "credit balance" in e:
@@ -260,6 +274,8 @@ def failure_hint(action: str, error: str, status: str) -> str:
         return "A network request failed. Check your internet connection, then try again."
     if action in ("upload", "upload_short", "editor_publish"):
         return "See the Log tab for YouTube's message, fix it and try again."
+    if action == "editor_instagram":
+        return "See the Log tab for Instagram's message, fix it and try again."
     return "See the Log tab for details. Finished work is kept, so trying again continues from where it stopped."
 
 
@@ -1290,7 +1306,7 @@ NEEDS = {
     "direction": ("claude",), "prepare": ("claude",),
     "chapters": ("claude",), "translate": ("claude",), "dub": ("claude",), "write_prompt": ("claude",),
     "upload": ("youtube",), "upload_short": ("youtube",), "editor_export": ("ffmpeg",), "editor_generate": ("fal",),
-    "editor_publish": ("youtube",), "editor_remove_bg": ("fal",),
+    "editor_publish": ("youtube",), "editor_remove_bg": ("fal",), "editor_instagram": ("instagram",),
 }
 
 
@@ -1324,6 +1340,18 @@ def setup_problems(p: Path, action: str) -> list[str]:
             cached = _channel_cache["data"]
             if cached and cached.get("status") == "expired" and _channel_cache["token"] == file_version(pl.YT_TOKEN) \
                     and time.time() - _channel_cache["at"] < 300:
+                problems.append(cached["message"])
+    if "instagram" in needs:
+        if not pl.ig_enabled():
+            problems.append(pl.IG_NOT_SET_UP)
+        else:
+            if pl.ig_upload_mode() == "link" and not pl.FAL_KEY:
+                problems.append("Instagram fetches the video from a public link, which the Editor gets from fal.ai's storage: "
+                                "add FAL_KEY to .env, or set the Instagram upload to “from this computer” in Settings "
+                                "(Facebook Login for Business).")
+            cached = _account_cache["data"]   # a recent check found the token invalid (no new network call here)
+            if cached and cached.get("status") == "invalid" and _account_cache["key"] == _ig_key() \
+                    and time.time() - _account_cache["at"] < 300:
                 problems.append(cached["message"])
     return problems
 
@@ -1949,7 +1977,8 @@ def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
             "preview": pl.import_preview(p), "styles": pl.style_texts(doc),
             # What each of the editor's jobs still needs set up (the checks made before one is queued)
             "setup": {"export": setup_problems(p, "editor_export"), "generate": setup_problems(p, "editor_generate"),
-                      "publish": setup_problems(p, "editor_publish")}}
+                      "publish": setup_problems(p, "editor_publish"),
+                      "instagram": setup_problems(p, "editor_instagram")}}
 
 
 @app.post("/api/projects/<slug>/editor/import")
@@ -2124,6 +2153,8 @@ def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
         return start_editor_publish(p, slug, data, retry)
     if action == "editor_remove_bg":
         return start_editor_remove_bg(p, slug, doc, data, retry)
+    if action == "editor_instagram":
+        return start_editor_instagram(p, slug, data, retry)
     layout = str(data.get("layout") or doc["canvas"])
     if layout not in pl.CANVASES:
         raise ValueError("Choose the 9:16 or the 16:9 layout")
@@ -2256,6 +2287,40 @@ def job_editor_publish(slug: str, export: str, meta: dict) -> None:
     pl.log(f"{pub.get('format') or 'Video'} on YouTube ({how}): {pub['url']}")
 
 
+def start_editor_instagram(p: Path, slug: str, data: dict, retry: dict) -> Job:
+    """Queue the post of a finished export to Instagram as a Reel: the caption as edited (the post text otherwise),
+    whether it also shows in the Feed, the AI label (locked on when the export uses AI media) and the account the
+    screen showed. Refused while the export is on Instagram already, its last attempt is unsettled, or Meta would
+    refuse it (too short, too long, too big)."""
+    export_id = str(data.get("export") or "")
+    record = pl.load_export(p, export_id) if export_id else None
+    if not record:
+        raise ValueError("Unknown export")
+    if record.get("status") != "done":
+        raise ValueError("Only a finished export can be posted")
+    blocked = pl.reel_blocked(pl.load_reel(p, export_id))
+    if blocked:
+        abort(409, blocked)
+    defaults = pl.reel_defaults(p, record)
+    if defaults["problems"]:
+        raise ValueError(" ".join(defaults["problems"]))
+    caption = str(data["caption"]) if data.get("caption") is not None else defaults["caption"]
+    caption = caption.strip()[:pl.REEL_CAPTION_MAX]
+    if pl.caption_hashtags(caption) > pl.REEL_HASHTAGS_MAX:
+        raise ValueError(f"A caption may carry at most {pl.REEL_HASHTAGS_MAX} hashtags")
+    meta = {"caption": caption, "share_to_feed": data.get("share_to_feed", True) is not False,
+            "ai": bool(data.get("ai")) or defaults["ai_locked"],
+            "account": " ".join(str(data.get("account") or "").split())[:100] or None}
+    return enqueue(slug, "editor_instagram", f"Post {record['name']} to Instagram", job_editor_instagram, retry=retry,
+                   slug=slug, export=export_id, meta=meta)
+
+
+def job_editor_instagram(slug: str, export: str, meta: dict) -> None:
+    rec = pl.post_reel(pl.PROJECTS_DIR / slug, export, meta, progress=set_stage)
+    who = f" as @{rec['account']}" if rec.get("account") else ""
+    pl.log(f"Reel on Instagram{who}: {rec.get('url') or rec.get('media_id')}")
+
+
 def export_payload(slug: str, p: Path, record: dict) -> dict:
     """An export record with the browser's URLs, its credits and the post text for Reels and TikTok."""
     folder = pl.export_dir(p, record["id"])
@@ -2272,6 +2337,8 @@ def export_payload(slug: str, p: Path, record: dict) -> dict:
     if "publish" not in out:
         publish = folder / "publish.json"
         out["publish"] = pl.load_json(publish) if publish.exists() else None
+    reel = folder / pl.REEL_FILE   # the Instagram post, when one was tried
+    out["instagram"] = pl.load_json(reel) if reel.exists() else None
     try:   # saved to the library (and still there): the dialog reads Saved to library, the Video tab shows a chip
         out["in_library"] = bool(record.get("library") and pl.library_item(record["library"]))
     except ValueError:   # a damaged library index: the export lists all the same
@@ -2294,6 +2361,7 @@ def api_editor_export(slug, export_id):
         abort(404, "Unknown export")
     out = export_payload(slug, p, record)
     out["defaults"] = pl.publish_defaults(p, record) if record.get("status") == "done" else None
+    out["reel"] = pl.reel_defaults(p, record) if record.get("status") == "done" else None
     return jsonify(out)
 
 
@@ -2305,6 +2373,17 @@ def api_editor_resolve_publish(slug, export_id):
     if not record:
         abort(404, "Unknown export")
     pl.resolve_publish(p, export_id, str(body().get("url") or ""))
+    return jsonify(export_payload(slug, p, record))
+
+
+@app.post("/api/projects/<slug>/editor/exports/<export_id>/instagram/resolve")
+def api_editor_resolve_reel(slug, export_id):
+    """Settle a post whose answer never came: with the Reel's link it is on Instagram; without one it is not."""
+    p = project_dir(slug)
+    record = pl.load_export(p, export_id)
+    if not record:
+        abort(404, "Unknown export")
+    pl.resolve_reel(p, export_id, str(body().get("url") or ""))
     return jsonify(export_payload(slug, p, record))
 
 
@@ -2539,7 +2618,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "CLAUDE_DIRECTION": "bool", "AUTO_AI_IMAGES": "float", "AUTO_AI_CLIPS": "float", "AUTO_APPLY_FIXES": "bool",
     "ELEVENLABS_COST_PER_1K": "float", "EDITOR_REVISIONS": "float", "EDITOR_PROXY_HEIGHT": "float",
     "EDITOR_CHUNK_SECONDS": "float", "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text",
-    "LIBRARY_DIR": "folder",
+    "LIBRARY_DIR": "folder", "INSTAGRAM_API": "choice", "INSTAGRAM_UPLOAD": "choice", "INSTAGRAM_API_VERSION": "text",
 }
 
 
@@ -2580,7 +2659,8 @@ def current_settings() -> dict:
             "EDITOR_REVISIONS": pl.EDITOR_REVISIONS, "EDITOR_PROXY_HEIGHT": pl.EDITOR_PROXY_HEIGHT,
             "EDITOR_CHUNK_SECONDS": pl.EDITOR_CHUNK_SECONDS, "AI_STYLE_CARTOON": pl.AI_STYLE_CARTOON,
             "AI_STYLE_ANIME": pl.AI_STYLE_ANIME, "AI_STYLE_REALISTIC": pl.AI_STYLE_REALISTIC,
-            "LIBRARY_DIR": rel_to_app(Path(pl.LIBRARY_DIR))}
+            "LIBRARY_DIR": rel_to_app(Path(pl.LIBRARY_DIR)), "INSTAGRAM_API": pl.INSTAGRAM_API,
+            "INSTAGRAM_UPLOAD": pl.INSTAGRAM_UPLOAD, "INSTAGRAM_API_VERSION": pl.INSTAGRAM_API_VERSION}
 
 
 def write_env(updates: dict[str, str]) -> None:
@@ -2690,6 +2770,36 @@ def api_youtube_channel():
     return jsonify(_channel_cache["data"])
 
 
+_account_cache: dict = {"at": 0.0, "key": None, "data": None}
+
+
+def _ig_key() -> tuple:
+    return (pl.INSTAGRAM_API, pl.INSTAGRAM_USER_ID, pl.INSTAGRAM_ACCESS_TOKEN)
+
+
+@app.get("/api/instagram/account")
+def api_instagram_account():
+    """Which Instagram account the token belongs to and whether it may publish (its posting quota answers only
+    with that permission): the eligibility check for direct Reels posting, made on the Settings page and before a
+    post. Cached for 5 minutes, or until the token or the account changes; ?refresh=1 asks Meta again."""
+    if not pl.ig_enabled():
+        return jsonify({"status": "missing", "message": pl.IG_NOT_SET_UP})
+    fresh = time.time() - _account_cache["at"] < 300 and _account_cache["key"] == _ig_key()
+    if request.args.get("refresh") or not fresh or _account_cache["data"] is None:
+        try:
+            data = dict(pl.ig_account(), status="ok")
+        except Exception as e:   # an invalid or expired token, a missing permission, or no connection
+            message = str(e) or type(e).__name__
+            low = message.lower()
+            invalid = "code 190" in low or "access token" in low or "oauth" in low
+            if invalid:
+                message += (" Generate a new long-lived token in the Meta app dashboard (they last 60 days), put it in "
+                            ".env as INSTAGRAM_ACCESS_TOKEN and restart the web interface.")
+            data = {"status": "invalid" if invalid else "error", "message": message[:500]}
+        _account_cache.update(at=time.time(), key=_ig_key(), data=data)
+    return jsonify(_account_cache["data"])
+
+
 @app.post("/api/stats/refresh")
 def api_refresh_stats():
     running = next((j for j in all_jobs() if j.action == "stats" and j.status in ("queued", "running")), None)
@@ -2710,7 +2820,7 @@ def api_status():
                  "voice_id": bool(pl.ELEVENLABS_VOICE_ID), "pexels": bool(pl.PEXELS_API_KEY),
                  "pixabay": bool(pl.PIXABAY_API_KEY), "fal": bool(pl.FAL_KEY),
                  "youtube_client": pl.YT_CLIENT_SECRETS.exists(),
-                 "youtube_login": pl.YT_TOKEN.exists()},
+                 "youtube_login": pl.YT_TOKEN.exists(), "instagram": pl.ig_enabled()},
         "models": {"writer": pl.ANTHROPIC_MODEL, "factcheck": pl.FACTCHECK_MODEL, "voice": pl.ELEVENLABS_MODEL},
         "ffmpeg": ffmpeg, "xfade": pl.ffmpeg_has_filter("xfade"),
         "settings": current_settings(), "music_files": music_files, "music_library": music["library"],

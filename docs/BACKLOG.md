@@ -58,6 +58,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-052 | Cut out characters from a sheet | Editor: characters | P2 | 3 | DONE |
 | TASK-053 | Remove the background of each character cut from a busy sheet with AI | Editor: characters | P2 | 2 | DONE |
 | TASK-054 | First browser walkthrough of the Editor, and its fixes | Editor | P1 | 2 | DONE |
+| TASK-055 | Find the characters of a busy sheet with AI | Editor: characters | P2 | 1 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -638,3 +639,12 @@ No session had opened the Editor in a browser: every task since TASK-028 was ver
 Seen and left for later: an imported narration at −36 LUFS puts the imported music at **Volume 1 %** (right for the mix, which normalises the whole to −14 LUFS, but a slider whose next step is +6 dB); each single import lands on the timeline at the playhead, so several imports in a row stack there; the preview plays the raw levels, so a quiet narration is quiet in the browser.
 
 Verification: VERIFIED in headless Edge (the scenarios above, screenshots read by the session), by `webui/tests/editor.test.mjs` (the bin's order, a batch import against a single one, the Assemble ticks and their note, the decoding ahead, the Export dialog's list and the opened export's summary) and `tests/test_editor_sheet.py` (the stamp on a cut picture, kept by the validator). No paid service was called.
+
+## TASK-055: Find the characters of a busy sheet with AI
+
+On a busy sheet the creator still had to draw a box around each character (or lay a grid), and Remove with AI then paid for each box.
+
+- [x] **Find with AI** in the Cut out characters dialog, offered on a busy sheet when fal.ai is set up, with its price on the button (one `AI_REMOVE_BG_COST`): the whole sheet goes to the matting model once through the existing Remove background job (`editor_remove_bg` without a clip), the transparent sheet it answers joins Project media as "<name> · cut out", and the dialog moves to it: `sheet_boxes` finds the figures on the transparent result, and **Add N pictures** cuts them out for free. For a few large characters, Remove with AI (one request per box at full size) stays the better choice, and the dialog says so. The dialog shows the job's stage and can be closed meanwhile (the cut-out sheet still joins the bin, with a toast saying to press ✂ on it).
+- [x] The dialog's two jobs share one follower (`followSheetJob`): the stage shown, the document reloaded, the assets the job added found by its id.
+
+Verification: VERIFIED by `webui/tests/editor.test.mjs` (the price asked once and shown on the button, the job's request, the dialog following it and moving to the transparent sheet with its figures found, no offer on a transparent sheet or without fal.ai). The server side is TASK-046's job, unchanged. fal.ai was not called.

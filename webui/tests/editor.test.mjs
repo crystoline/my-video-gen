@@ -1287,3 +1287,48 @@ test("walkthrough fixes: the bin lists the newest first, several files import at
   assert.ok(root.querySelector("#ed-modal").textContent.includes("00:20:00"), "the summary is the export's own length");
   assert.ok(root.querySelector("#ed-modal").querySelectorAll("button").some(b => b.textContent === "Publish to YouTube"));
 });
+
+test("find characters with AI: a busy sheet offers one Remove background of the whole sheet, priced; the dialog then moves to the transparent sheet with its figures found", async () => {
+  server.rev = 1; server.doc = { version: 1, rev: 1, saved: "", canvas: "9:16", style: { preset: "cartoon", custom: "" }, muted: {}, assets: structuredClone(assets), clips: structuredClone(clips) };
+  toasts.length = 0; server.setup = {}; server.estimates = [];
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  const modal = () => root.querySelector("#ed-modal");
+  const button = (where, text) => where().querySelectorAll("button").find(b => b.textContent === text);
+  const origApi = ctx.api;
+  ctx.api = async (method, url, body, isForm) => {
+    if (method === "GET" && url === "/api/projects/x/editor/sheet/bg") return { width: 1920, height: 1080, background: "busy", boxes: [] };
+    if (method === "GET" && url.startsWith("/api/projects/x/editor/sheet/") && url.endsWith("-cut")) return { width: 1920, height: 1080, background: "transparent", boxes: [[100, 100, 400, 800], [700, 120, 380, 760]] };
+    return origApi(method, url, body, isForm);
+  };
+  try {
+    root.querySelectorAll("button.ed-cut")[0].click();
+    await settle();
+    const m = ed.modal;
+    assert.deepEqual(server.estimates.filter(e => e.action === "editor_remove_bg"), [{ action: "editor_remove_bg", source: "bg" }], "the whole-sheet price is asked once");
+    assert.ok(button(modal, "Find with AI · $0.01") && !button(modal, "Find with AI · $0.01").hasAttribute("disabled"));
+    assert.ok(modal().textContent.includes("cuts the whole sheet out of its background in one request"));
+    const done = ed.findSheetWithAi(m);
+    await settle();
+    assert.deepEqual(server.job.request, { action: "editor_remove_bg", source: "bg" });
+    assert.ok(modal().textContent.includes("Cutting the sheet out of its background…"), "the dialog follows the job");
+    await done;
+    const cut = `${server.job.id}-cut`;
+    assert.equal(ed.modal.source, cut, "the dialog moved to the cut-out sheet");
+    assert.ok(ed.doc.assets[cut] && ed.doc.assets[cut].alpha);
+    assert.equal(ed.modal.bg, "keep");
+    assert.equal(modal().querySelectorAll(".ed-sheet-box").length, 2);
+    assert.ok(modal().textContent.includes("Found 2 characters on the transparent sheet"));
+    assert.equal(button(modal, "Find with AI · $0.01"), undefined, "a transparent sheet has nothing to find with AI");
+    assert.ok(button(modal, "Add 2 pictures"));
+    // A transparent sheet imported as such never offers it, and a busy sheet without fal.ai neither
+    ed.modal = null;
+    ed.payload.setup = { generate: ["Add FAL_KEY to .env."] };
+    root.querySelectorAll("button.ed-cut")[0].click();
+    await settle();
+    assert.equal(ed.modal.source, "bg");
+    assert.equal(modal().querySelectorAll("button").filter(b => b.textContent.startsWith("Find with AI")).length, 0);
+    button(modal, "Close").click();
+  } finally { ctx.api = origApi; }
+});

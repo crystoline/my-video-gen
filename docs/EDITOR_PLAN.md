@@ -344,6 +344,12 @@ Depends on: TASK-046, TASK-052. Verification: `tests/test_editor_sheet.py`, `web
 
 Depends on: TASK-028 to TASK-053. Verification: the browser run, `webui/tests/editor.test.mjs`, `tests/test_editor_sheet.py`.
 
+### TASK-055: Find the characters of a busy sheet with AI (1)
+
+- [x] **Find with AI** on a busy sheet: one Remove background of the whole sheet (priced on the button), then the figures found on the transparent result and cut out for free.
+
+Depends on: TASK-046, TASK-052. Verification: `webui/tests/editor.test.mjs`.
+
 ## Milestone acceptance checks
 
 | Check (from the proposal) | Done by |

@@ -1073,7 +1073,7 @@ class Editor {
     // by fal.ai's matting model, one request per box (TASK-053)
     const m = { kind: "sheet", source: aid, name: a.name || "picture", width: a.width || 1000, height: a.height || 1000, alpha: !!a.alpha,
       boxes: [], background: null, detecting: true, bg: a.alpha ? "keep" : "plain", rows: 2, cols: 3, drag: null, stage: null, layer: null,
-      busy: false, phase: "form", stage_name: null, estimate: null, estimating: null, error: null };
+      busy: false, phase: "form", stage_name: null, estimate: null, estimating: null, find: null, error: null };
     this.modal = m;
     this.update(["modal"]);
     await this.detectSheet(m);
@@ -1088,6 +1088,7 @@ class Editor {
       m.boxes = r.boxes.map(b => [...b]);
       // (a busy background cannot be cleared for free: AI, when it is set up)
       if (r.background === "busy" && m.bg === "plain") m.bg = this.setupProblems("generate").length ? "keep" : "ai";
+      if (r.background === "busy" && !m.alpha && !m.find && !this.setupProblems("generate").length) this.estimateFind(m);
     } catch (e) { m.error = e.message; }
     m.detecting = false;
     if (this.modal === m) this.update(["modal"]);
@@ -1167,6 +1168,11 @@ class Editor {
       : m.background === "busy" ? "The background is not one plain colour, so the characters could not be found: drag a box around each one, or lay a grid."
       : n ? `Found ${n} character${n === 1 ? "" : "s"} ${m.background === "transparent" ? "on the transparent sheet" : "on the plain background"}. Drag on the picture to add a box; × removes one.`
       : "No characters were found: drag a box around each one, or lay a grid.";
+    const find = m.background === "busy" && !m.alpha && !aiBlocked ? h("div", { class: "ed-sheet-find" },
+      h("button", { class: "small", disabled: m.busy || m.detecting || !m.find || !!m.find.error, onclick: () => this.findSheetWithAi(m) },
+        m.find && !m.find.error ? `Find with AI · $${(m.find.usd || 0).toFixed(2)}` : "Find with AI"),
+      h("span", { class: "muted small" }, m.find && m.find.error ? `The estimate could not load (${m.find.error}).`
+        : "fal.ai cuts the whole sheet out of its background in one request; the characters are then found on it and cut out for free. For a few large characters, Remove with AI below does each box at full size instead.")) : null;
     const count = (key, label) => h("label", { class: "row" }, h("span", { class: "muted small" }, label),
       h("input", { type: "number", min: 1, max: 6, step: 1, value: m[key], style: "width:4rem", "aria-label": `Grid ${label.toLowerCase()}`,
         oninput: e => { m[key] = Number(e.target.value); } }));
@@ -1179,6 +1185,7 @@ class Editor {
         h("button", { class: "small", disabled: m.busy || m.detecting, onclick: () => this.sheetGrid(m) }, "Lay a grid"),
         h("button", { class: "small", disabled: m.busy || !n, onclick: () => { m.boxes = []; this.update(["modal"]); } }, "Clear boxes")),
       h("p", { class: "muted small", role: "status" }, note),
+      find,
       h("div", { class: "ed-sheet-wrap" }, stage),
       m.alpha ? null : h("div", { class: "ed-sheet-bg" },
         h("span", { class: "muted small" }, "Background around each character"),
@@ -1237,42 +1244,80 @@ class Editor {
   // Remove with AI (TASK-053): a job sends each box to fal.ai's matting model; the dialog follows its stage, and the
   // pictures it adds (each marked with the job) join Project media, also those matted before a failure
   async cutSheetWithAi(m) {
-    m.busy = true; m.phase = "busy"; m.error = null; m.stage_name = null;
-    this.busy = "Cutting out the characters…";
-    this.update(["modal", "bar"]);
     try {
-      const job = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`, { action: "editor_cut_sheet", source: m.source, boxes: m.boxes });
-      for (;;) {
-        await new Promise(r => setTimeout(r, 1000));
-        const j = await this.ctx.api("GET", `/api/jobs/${job.id}?since=0`);
-        if (j.stage && j.stage.name) m.stage_name = j.stage.name;
-        if (j.status === "done" || j.status === "failed") {
-          const p = await this.ctx.api("GET", this.base);   // the pictures joined the document as a new revision
-          const added = Object.keys(p.doc.assets).filter(id => { const x = p.doc.assets[id].prov && p.doc.assets[id].prov.cutout; return !!(x && x.job === job.id); });
-          if (this.dirty) {   // edits made meanwhile go out with the next save, from the new revision
-            this.doc.assets = { ...p.doc.assets, ...this.doc.assets };
-            this.doc.rev = p.doc.rev; this.rev = p.doc.rev; this.urls = p.urls || this.urls; this.payload = p;
-          } else this.setPayload(p, true);
-          this.binTab = "media";
-          if (j.status === "failed") {
-            m.busy = false; m.phase = "form";
-            m.error = j.error || "The characters could not be cut out; see the Log tab";
-            const cut = new Set(added.map(id => JSON.stringify(((p.doc.assets[id].prov || {}).cut || {}).box)));
-            const left = m.boxes.filter(b => !cut.has(JSON.stringify(b)));
-            if (left.length < m.boxes.length) {   // (those are in Project media: Confirm again pays for the rest)
-              const k = m.boxes.length - left.length;
-              m.error += `. ${k === 1 ? "The box" : `The ${k} boxes`} already cut out ${k === 1 ? "was" : "were"} taken off; Confirm cuts out the rest.`;
-              m.boxes = left;
-            }
-            if (this.modal !== m) this.ctx.toast(m.error, true);
-          } else {
-            if (this.modal === m) this.modal = null;
-            this.ctx.toast(`${added.length} picture${added.length === 1 ? "" : "s"} cut out and added to Project media; press + on one to use it`);
-          }
-          break;
+      const { j, p, added } = await this.followSheetJob(m, { action: "editor_cut_sheet", source: m.source, boxes: m.boxes }, "Cutting out the characters");
+      if (j.status === "failed") {
+        m.busy = false; m.phase = "form";
+        m.error = j.error || "The characters could not be cut out; see the Log tab";
+        const cut = new Set(added.map(id => JSON.stringify(((p.doc.assets[id].prov || {}).cut || {}).box)));
+        const left = m.boxes.filter(b => !cut.has(JSON.stringify(b)));
+        if (left.length < m.boxes.length) {   // (those are in Project media: Confirm again pays for the rest)
+          const k = m.boxes.length - left.length;
+          m.error += `. ${k === 1 ? "The box" : `The ${k} boxes`} already cut out ${k === 1 ? "was" : "were"} taken off; Confirm cuts out the rest.`;
+          m.boxes = left;
         }
-        if (this.modal === m) this.update(["modal"]);
+        if (this.modal !== m) this.ctx.toast(m.error, true);
+      } else {
+        if (this.modal === m) this.modal = null;
+        this.ctx.toast(`${added.length} picture${added.length === 1 ? "" : "s"} cut out and added to Project media; press + on one to use it`);
       }
+    } catch (e) {
+      m.busy = false; m.phase = "form"; m.error = e.message;
+      if (this.modal !== m) this.ctx.toast(e.message, true);
+    } finally {
+      this.busy = null;
+      this.update();
+    }
+  }
+
+  // A job started from the sheet dialog and followed to its end: the dialog shows the stage and can be closed
+  // meanwhile. Answers the job's record and the document it left, with the assets it added (marked with the job)
+  async followSheetJob(m, body, label) {
+    m.busy = true; m.phase = "busy"; m.error = null; m.stage_name = label;
+    this.busy = `${label}…`;
+    this.update(["modal", "bar"]);
+    const job = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`, body);
+    for (;;) {
+      await new Promise(r => setTimeout(r, 1000));
+      const j = await this.ctx.api("GET", `/api/jobs/${job.id}?since=0`);
+      if (j.stage && j.stage.name) m.stage_name = j.stage.name;
+      if (j.status === "done" || j.status === "failed") {
+        const p = await this.ctx.api("GET", this.base);   // the pictures joined the document as a new revision
+        const added = Object.keys(p.doc.assets).filter(id => { const x = p.doc.assets[id].prov && p.doc.assets[id].prov.cutout; return !!(x && x.job === job.id); });
+        if (this.dirty) {   // edits made meanwhile go out with the next save, from the new revision
+          this.doc.assets = { ...p.doc.assets, ...this.doc.assets };
+          this.doc.rev = p.doc.rev; this.rev = p.doc.rev; this.urls = p.urls || this.urls; this.payload = p;
+        } else this.setPayload(p, true);
+        this.binTab = "media";
+        return { job, j, p, added };
+      }
+      if (this.modal === m) this.update(["modal"]);
+    }
+  }
+
+  // What cutting the whole sheet out would spend (one Remove background), for the Find with AI button
+  async estimateFind(m) {
+    m.find = { pending: true };
+    let est;
+    try { est = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/estimate`, { action: "editor_remove_bg", source: m.source }); }
+    catch (e) { est = { error: e.message }; }
+    m.find = est;
+    if (this.modal === m) this.update(["modal"]);
+  }
+
+  // Find with AI (TASK-055): the sheet goes to fal.ai's matting model once (the Remove background job); the
+  // transparent sheet it answers joins Project media and the dialog moves to it, its figures found and cut for free
+  async findSheetWithAi(m) {
+    if (this.dirty && !(await this.save("leave"))) { m.error = "The edit could not be saved, so nothing was sent."; this.update(["modal"]); return; }
+    try {
+      const { j, p, added } = await this.followSheetJob(m, { action: "editor_remove_bg", source: m.source }, "Cutting the sheet out of its background");
+      const cut = added[0];
+      if (j.status === "failed" || !cut) {
+        m.busy = false; m.phase = "form";
+        m.error = j.error || "The sheet could not be cut out; see the Log tab";
+        if (this.modal !== m) this.ctx.toast(m.error, true);
+      } else if (this.modal === m) await this.openSheet(cut);
+      else this.ctx.toast(`${p.doc.assets[cut].name} joined Project media; press ✂ on it to cut the characters out`);
     } catch (e) {
       m.busy = false; m.phase = "form"; m.error = e.message;
       if (this.modal !== m) this.ctx.toast(e.message, true);

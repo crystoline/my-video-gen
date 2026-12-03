@@ -208,5 +208,6 @@
 .ed-sheet-n { position: absolute; left: 0; top: 0; padding: 0 .35rem; background: var(--accent); color: #fff; font-size: .75rem; font-weight: 600; }
 .ed-sheet-bg { display: grid; gap: .35rem; }
 .ed-exports { display: grid; gap: .3rem; margin-top: .5rem; }
+.ed-sheet-find { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
 .ed-sheet-bg p { margin: 0; }
 .ed-sheet-x { position: absolute; right: -1px; top: -1px; width: 1.4rem; height: 1.4rem; padding: 0; border: 0; border-radius: 0 0 0 6px; background: #1f2937; color: #fff; line-height: 1; cursor: pointer; }

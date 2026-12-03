@@ -22,6 +22,18 @@ const SNAP_PX = 6;
 const AUTOSAVE_MS = 1500;
 const COALESCE_MS = 700;    // slider nudges this close together are one undo step
 const DEFAULT_LEN = { image: 90, title: 75 };
+const FLIP_RATE = 8;   // pictures a second a new flip-book plays at (editor.FLIP_RATE)
+
+// A flip-book's picture at `offset` frames into its clip (null for a plain picture), as editor.flip_picture: the
+// pictures show in turn at the asset's rate, the first at the clip's start
+export function flipIndex(a, offset) {
+  const n = ((a && a.pictures) || []).length;
+  return n ? Math.floor(Math.max(0, offset) * (a.rate || FLIP_RATE) / FPS) % n : -1;
+}
+export function flipPicture(a, offset) {
+  const i = flipIndex(a, offset);
+  return i < 0 ? null : a.pictures[i];
+}
 // The same as videogen/compose.py, so the preview and the export draw alike
 const CAPTION_SIZE = 0.034, CAPTION_BOTTOM = 0.93, CAPTION_WIDTH = 0.88, SHADOW = 0.015, SHADOW_OPACITY = 0.7;
 const TITLE_SHADOW = [0.03, 0.17, 0.6], CAPTION_BOX = "rgba(15,16,18,.85)";
@@ -345,6 +357,7 @@ class Editor {
     if (m.kind === "export") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.exportDialog(m, close));
     if (m.kind === "save") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.saveDialog(m, close));
     if (m.kind === "rig") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.rigDialog(m, close));
+    if (m.kind === "flip") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.flipDialog(m, close));
     if (m.kind === "template") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.templateDialog(m, close));
     if (m.kind === "gen") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.genDialog(m, close));
     if (m.kind === "rembg") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.rembgDialog(m, close));
@@ -1354,7 +1367,7 @@ class Editor {
       else if (a.kind === "video") track = "bg";
       else if (/^Narration/.test(a.name || "")) track = "nar";
       else if (/^Music/.test(a.meta || "")) track = "mus";
-      items.push({ aid, name: a.name || aid, meta: a.meta || a.kind, track, kind: a.kind, prov: a.prov, added: a.added || "" });
+      items.push({ aid, name: a.name || aid, meta: a.meta || a.kind, track, kind: a.kind, prov: a.prov, added: a.added || "", flip: !!(a.pictures || []).length });
     }
     items.sort((p, q) => (q.added > p.added) - (q.added < p.added));   // the newest first; a tie keeps the document's order
     items.push({ title: true, name: "Title", meta: "Text layer", track: "title" });
@@ -1369,7 +1382,7 @@ class Editor {
         h("div", { class: "ed-item-thumb" + (it.kind ? ` ${it.kind}` : " title") }, it.aid && this.thumbUrl(it.aid)
           ? h("img", { src: this.thumbUrl(it.aid), alt: "" }) : null),
         h("div", { class: "ed-item-text" }, h("div", { class: "ed-item-name" }, it.name), h("div", { class: "muted small" }, it.meta)),
-        it.kind === "image" ? h("button", { class: "ed-add ed-cut", title: "Cut out characters: a picture with several on it becomes a picture for each",
+        it.kind === "image" && !it.flip ? h("button", { class: "ed-add ed-cut", title: "Cut out characters: a picture with several on it becomes a picture for each",
           "aria-label": `Cut out characters from ${it.name}`, onclick: () => this.openSheet(it.aid) }, "\u2702") : null,   // TASK-052
         it.kind === "audio" && it.track !== "mus" ? h("button", { class: "ed-add ed-music", title: "Add as music at playhead", "aria-label": "Add as music",
           onclick: () => this.addItem({ ...it, track: "mus" }) }, "\u266a") : null,   // any sound can be music (TASK-047)
@@ -1382,6 +1395,7 @@ class Editor {
       h("div", { class: "ed-bin-actions" },
         h("button", { class: "ed-ai", onclick: () => this.openGenerate() }, "Generate with AI"),
         h("button", { onclick: () => this.openRig() }, "Assemble character"),
+        h("button", { onclick: () => this.openFlip() }, "Make a flip-book"),
         h("button", { onclick: () => file.click() }, "Import media"), file),
     ];
   }
@@ -1572,8 +1586,11 @@ class Editor {
   }
 
   // ---------------------------------------------------------------- character rigs: parts, pivots, parents and poses
+  singlePictures() {   // the pictures that can be a part or a frame of a flip-book: every picture that is not a flip-book
+    return Object.entries(this.doc.assets).filter(([, a]) => a.kind === "image" && !(a.pictures || []).length);
+  }
   openRig() {
-    const pics = Object.entries(this.doc.assets).filter(([, a]) => a.kind === "image");
+    const pics = this.singlePictures();
     if (!pics.length) { this.ctx.toast("Import or generate the character's pictures first: one transparent PNG per part", true); return; }
     const picked = {}, sizes = {};
     for (const [aid, a] of pics) if (a.alpha) (sizes[`${a.width}×${a.height}`] ||= []).push(aid);
@@ -1590,7 +1607,7 @@ class Editor {
     this.update(["modal"]);
   }
   rigDialog(m, close) {
-    const h = this.h, pics = Object.entries(this.doc.assets).filter(([, a]) => a.kind === "image");
+    const h = this.h, pics = this.singlePictures();
     const n = Object.keys(m.picked).filter(k => m.picked[k]).length;
     return h("div", { class: "ed-dialog ed-dialog-narrow", role: "dialog", "aria-label": "Assemble a character" },
       h("h2", {}, "Assemble a character"),
@@ -1628,6 +1645,72 @@ class Editor {
       this.update(["modal"]);
     }
   }
+  // ---------------------------------------------------------------- flip-books: pictures shown in turn (TASK-056)
+  openFlip() {
+    const pics = this.singlePictures();
+    if (pics.length < 2) { this.ctx.toast("Import, cut out or generate at least two pictures first: a flip-book shows them in turn", true); return; }
+    this.modal = { kind: "flip", name: "Flip-book", order: [], rate: FLIP_RATE, busy: false, error: null };
+    this.update(["modal"]);
+  }
+  toggleFlipPicture(aid) {   // ticked pictures play in the order they were ticked
+    const m = this.modal;
+    if (!m || m.kind !== "flip") return;
+    m.order = m.order.includes(aid) ? m.order.filter(x => x !== aid) : [...m.order, aid];
+    this.update(["modal"]);
+  }
+  flipDialog(m, close) {
+    const h = this.h, pics = this.singlePictures(), n = m.order.length;
+    return h("div", { class: "ed-dialog ed-dialog-narrow", role: "dialog", "aria-label": "Make a flip-book" },
+      h("h2", {}, "Make a flip-book"),
+      h("p", { class: "muted small" }, "Tick the pictures in the order they play: the frames of a walk, a blink or a flame, cut from a sheet or drawn one by one. The clip shows them in turn from its start, at this rate; the Inspector changes the rate later."),
+      h("label", { class: "muted small", for: "ed-flip-name" }, "Name"),
+      h("input", { id: "ed-flip-name", value: m.name, oninput: e => { m.name = e.target.value; } }),
+      h("label", { class: "ed-flip-rate" }, h("span", { class: "muted small" }, "Rate"),
+        h("input", { id: "ed-flip-rate", type: "number", min: 1, max: FPS, step: 1, value: m.rate, style: "width:4.5rem",
+          onchange: e => { m.rate = Math.min(FPS, Math.max(1, Math.round(Number(e.target.value)) || FLIP_RATE)); e.target.value = m.rate; } }),
+        h("span", { class: "muted small" }, "pictures a second")),
+      h("div", { class: "ed-rig-pick ed-flip-pick" }, pics.map(([aid, a]) => { const at = m.order.indexOf(aid); return h("label", {},
+        h("input", { type: "checkbox", checked: at >= 0, onchange: () => this.toggleFlipPicture(aid) }),
+        h("span", { class: "ed-flip-n" + (at >= 0 ? "" : " muted") }, at >= 0 ? String(at + 1) : "·"),
+        this.urls[aid] && this.urls[aid].file ? h("img", { src: this.urls[aid].file, alt: "" }) : h("span", { class: "ed-item-thumb image" }),
+        h("span", {}, a.name || aid, " ", h("span", { class: "muted small" }, `${a.width}×${a.height}`))); })),
+      m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
+      h("div", { class: "ed-actions-end" },
+        h("button", { onclick: close, disabled: m.busy }, "Cancel"),
+        h("button", { class: "primary", disabled: m.busy || n < 2, onclick: () => this.makeFlip() }, m.busy ? "Making…" : n >= 2 ? `Make from ${n} pictures` : "Tick at least two pictures")));
+  }
+  async makeFlip() {
+    const m = this.modal;
+    if (!m || m.kind !== "flip" || m.busy) return;
+    const pictures = [...m.order], name = m.name.trim() || "Flip-book";
+    if (pictures.length < 2) { m.error = "Tick at least two pictures"; this.update(["modal"]); return; }
+    if (this.dirty && !(await this.save("leave"))) { m.error = "The edit could not be saved first."; this.update(["modal"]); return; }
+    m.busy = true; m.error = null;
+    this.update(["modal"]);
+    try {
+      const p = await this.ctx.api("POST", `${this.base}/flip`, { name, pictures, rate: m.rate });
+      this.setPayload(p, true);
+      this.modal = null;
+      this.update();
+      const it = this.binItems().find(x => x.aid === p.asset);
+      if (it) this.addItem(it);
+      this.ctx.toast(`${name} made from ${pictures.length} pictures`);
+    } catch (e) {
+      m.busy = false; m.error = e.message;
+      this.update(["modal"]);
+    }
+  }
+  setFlipRate(aid, rate) {
+    const v = Math.min(FPS, Math.max(1, Math.round(rate)));
+    this.commit(d => { const a = d.assets[aid]; a.rate = v; a.meta = `Flip-book · ${a.pictures.length} pictures · ${v}/s`; }, true, ["preview", "bin"]);
+  }
+  flipSection(c, a, section, slider) {
+    const h = this.h, n = a.pictures.length, rate = a.rate || FLIP_RATE, inClip = this.frame >= c.start && this.frame < endOf(c);
+    const at = inClip ? flipIndex(a, this.frame - c.start) + 1 : 0;
+    return section("Flip-book",
+      h("p", { class: "muted small" }, `${n} pictures show in turn from the clip's start, each for ${(FPS / rate).toFixed(1)} frames.${at ? ` Picture ${at} is at the playhead.` : ""}`),
+      slider("Rate", 1, FPS, Math.round(rate), `${Math.round(rate)}/s`, v => this.setFlipRate(c.asset, v)));
+  }
   partDescends(a, pid, ancestor) {   // whether part pid is ancestor, or follows it through its parents
     const byId = Object.fromEntries(a.parts.map(p => [p.id, p]));
     let cur = pid, n = 0;
@@ -1636,7 +1719,7 @@ class Editor {
   }
   rigSections(c, a, section, slider) {
     const h = this.h, parts = a.parts || [], poses = a.poses || {}, names = Object.keys(poses);
-    const pictures = Object.entries(this.doc.assets).filter(([, x]) => x.kind === "image"), cap = s => s[0].toUpperCase() + s.slice(1);
+    const pictures = this.singlePictures(), cap = s => s[0].toUpperCase() + s.slice(1);
     const mouths = parts.filter(p => Object.values(p.shapes || {}).some(Boolean)), nars = this.doc.clips.filter(x => x.track === "nar");
     const ui = this.rigUi[c.asset] || (this.rigUi[c.asset] = { part: parts[0] && parts[0].id, pose: REST_POSE });
     if (!parts.some(p => p.id === ui.part)) ui.part = parts[0] && parts[0].id;
@@ -1868,7 +1951,8 @@ class Editor {
     for (const c of this.doc.clips) {
       if (!c.asset || c.start >= from + span || endOf(c) <= from) continue;
       const a = this.doc.assets[c.asset];
-      const ids = !a ? [] : a.kind === "rig" ? a.parts.flatMap(p => [p.asset, ...Object.values(p.shapes || {})]) : a.kind === "image" ? [c.asset] : [];
+      const ids = !a ? [] : a.kind === "rig" ? a.parts.flatMap(p => [p.asset, ...Object.values(p.shapes || {})])
+        : a.kind === "image" ? ((a.pictures || []).length ? a.pictures : [c.asset]) : [];
       for (const id of ids) {
         const s = this.source(id);
         if (s && s.kind === "image" && !s.warmed) { s.warmed = true; if (s.img.decode) s.img.decode().catch(() => {}); }
@@ -1940,13 +2024,14 @@ class Editor {
         ctx.restore();
       }
     } else {
-      const s = this.source(c.asset), a = this.asset(c);
+      const a = this.asset(c), pid = flipPicture(a, n - c.start), s = this.source(pid || c.asset);   // a flip-book: this frame's picture
       if (s && a) {
+        const pa = (pid && this.doc.assets[pid]) || a;   // laid out at the picture's own size, as compose.draw_clip
         const el = s.kind === "image" ? s.img : s.video;
         const ready = s.kind === "image" ? (el.complete && el.naturalWidth > 0) : el.readyState >= 2;
         if (s.kind === "video" && !this.playing) this.seek(el, (c.in || 0) + (n - c.start));
         if (ready) {
-          const w0 = a.width || el.naturalWidth || el.videoWidth || 16, h0 = a.height || el.naturalHeight || el.videoHeight || 9;
+          const w0 = pa.width || el.naturalWidth || el.videoWidth || 16, h0 = pa.height || el.naturalHeight || el.videoHeight || 9;
           const lay = layout(c.track, pose, W, H, w0, h0);
           ctx.translate(lay.cx, lay.cy);
           ctx.rotate(lay.rot * Math.PI / 180);
@@ -2251,6 +2336,7 @@ class Editor {
         h("label", { class: "row" }, h("input", { type: "checkbox", checked: !!c.tint, onchange: e => this.setField(c.id, "tint", e.target.checked) }), "Tint"),
         h("label", { class: "row" }, h("input", { type: "checkbox", checked: !!c.shadow, onchange: e => this.setField(c.id, "shadow", e.target.checked) }), "Drop shadow")));
       if (a && a.kind === "rig") out.push(...this.rigSections(c, a, section, slider));
+      if (a && (a.pictures || []).length) out.push(this.flipSection(c, a, section, slider));
       if (c.track === "bg") {
         const prev = this.doc.clips.find(x => x.track === "bg" && x.id !== c.id && endOf(x) === c.start);
         const tr = c.transition || null;
@@ -2281,14 +2367,16 @@ class Editor {
         slider("Fade in", 0, 60, c.fade_in || 0, `${c.fade_in || 0}f`, v => this.setField(c.id, "fade_in", v, true)),
         slider("Fade out", 0, 60, c.fade_out || 0, `${c.fade_out || 0}f`, v => this.setField(c.id, "fade_out", v, true))));
     }
+    const flip = !!(a && (a.pictures || []).length);   // a flip-book is its pictures: what takes one picture is off
     out.push(section(null,
       c.track === "char" ? (this.isSaved(c)
         ? h("button", { disabled: true, title: "This character is in the library (the bin's Library tab)" }, "Saved in library")
+        : flip ? h("button", { disabled: true, title: "A flip-book is not saved to the library yet; save one of its pictures" }, "Save to library")
         : h("button", { onclick: () => this.openSaveCharacter(c) }, "Save to library")) : null,
-      c.track === "char" || c.track === "bg" ? (a && a.kind === "image"
+      c.track === "char" || c.track === "bg" ? (a && a.kind === "image" && !flip
         ? h("button", { class: "ed-ai", onclick: () => this.openGenerate(c.asset) }, "Animate with AI")
-        : h("button", { class: "ed-ai", disabled: true, title: "Only a picture can be animated" }, "Animate with AI")) : null,
-      (c.track === "char" || c.track === "bg") && a && a.kind === "image" ? [
+        : h("button", { class: "ed-ai", disabled: true, title: flip ? "Animate one of its pictures instead" : "Only a picture can be animated" }, "Animate with AI")) : null,
+      (c.track === "char" || c.track === "bg") && a && a.kind === "image" && !flip ? [
         a.alpha ? h("button", { disabled: true, title: "This picture is already transparent" }, "Remove background…")
           : h("button", { class: "ed-ai", onclick: () => this.openRemoveBg(c) }, "Remove background…"),
         h("button", { onclick: () => this.openTouchUp(c) }, "Touch up…"),

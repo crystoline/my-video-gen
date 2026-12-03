@@ -57,6 +57,8 @@ MAX_PARTS = 32
 MAX_POSES = 32
 MOUTH_SHAPES = ("small", "open", "round")   # a mouth part's other pictures; its own picture is the closed mouth
 MOUTH_LETTERS = {"c": "closed", "s": "small", "o": "open", "r": "round"}   # a mouth track: one letter per frame
+MAX_FLIP_PICTURES = 64     # the most pictures a flip-book shows in turn
+FLIP_RATE = 8.0            # pictures a second a new flip-book plays at
 
 
 # ----------------------------------------------------------------------------
@@ -148,9 +150,13 @@ class Asset(BaseModel):
     parts: list[Part] = []      # a rig: its parts, drawn in this order (the first at the back)
     poses: dict[str, dict[str, PartPose]] = {}   # a rig: its saved poses, each naming the parts it moves
     added: str | None = None    # when it joined the edit (ISO time); the bin lists the newest first
+    pictures: list[str] = []    # a flip-book (TASK-056): pictures of this edit shown in turn at `rate`; `file` copies the first
+    rate: float | None = None   # a flip-book: pictures a second
 
     @model_validator(mode="after")
     def _check(self):
+        if self.pictures or self.rate is not None:
+            self._check_flip()
         if self.kind == "rig":
             return self._check_rig()
         if self.parts or self.poses:
@@ -161,6 +167,17 @@ class Asset(BaseModel):
         if self.kind != "image" and (self.frames is None or self.frames < 1):
             raise ValueError(f"{self.kind} {self.name or self.file!r} needs its length in frames")
         return self
+
+    def _check_flip(self):
+        where = f"flip-book {self.name or self.file!r}"
+        if self.kind != "image":
+            raise ValueError(f"{self.kind} {self.name or self.file!r}: only a picture can be a flip-book")
+        if len(self.pictures) < 2:
+            raise ValueError(f"{where} needs at least two pictures")
+        if len(self.pictures) > MAX_FLIP_PICTURES:
+            raise ValueError(f"{where} has more than {MAX_FLIP_PICTURES} pictures")
+        if self.rate is None or not (0 < self.rate <= config.FPS):
+            raise ValueError(f"{where} needs a rate above 0 and at most {config.FPS} pictures a second")
 
     def _check_rig(self):
         where = f"rig {self.name!r}"
@@ -291,15 +308,20 @@ class Document(BaseModel):
         for track in self.muted:
             if track not in AUDIO_TRACKS:
                 raise ValueError(f"only sound tracks can be muted, not {track}")
+        def single(pid: str) -> bool:   # a picture of this edit that is not itself a flip-book
+            pic = self.assets.get(pid)
+            return pic is not None and pic.kind == "image" and not pic.pictures
+
         for aid, a in self.assets.items():
             for p in a.parts:   # a rig's parts are pictures of this edit
-                part = self.assets.get(p.asset)
-                if part is None or part.kind != "image":
+                if not single(p.asset):
                     raise ValueError(f"rig {a.name or aid}: part {p.id} needs a picture of this edit, not {p.asset}")
                 for shape, sid in (p.shapes or {}).items():
-                    pic = self.assets.get(sid)
-                    if pic is None or pic.kind != "image":
+                    if not single(sid):
                         raise ValueError(f"rig {a.name or aid}: the {shape} mouth of part {p.id} needs a picture of this edit, not {sid}")
+            for i, pid in enumerate(a.pictures):   # a flip-book's pictures are single pictures of this edit
+                if not single(pid):
+                    raise ValueError(f"flip-book {a.name or aid}: picture {i + 1} needs a picture of this edit, not {pid}")
         for c in self.clips:
             if c.asset is not None:
                 a = self.assets.get(c.asset)
@@ -522,6 +544,17 @@ def now_stamp() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+def flip_picture(asset: dict, offset: int) -> str | None:
+    """A flip-book's picture at `offset` frames into its clip, or None for a plain picture: the pictures show in
+    turn at `rate` a second, the first at the clip's start. The preview's flipPicture (editor.js) is this
+    function, so both pick the same picture for a frame."""
+    pictures = asset.get("pictures") or []
+    if not pictures:
+        return None
+    rate = asset.get("rate") or FLIP_RATE
+    return pictures[int(max(0, offset) * rate / config.FPS) % len(pictures)]
+
+
 def clock_text(frames: int) -> str:
     seconds = round(frames / config.FPS)
     return f"{seconds // 60}:{seconds % 60:02d}"
@@ -641,6 +674,8 @@ def make_rig(project: Path, name: str, part_aids: list[str]) -> tuple[str, dict]
             a = doc["assets"].get(aid)
             if not a or a["kind"] != "image":
                 raise ValueError("Only pictures of this edit can be parts of a character")
+            if a.get("pictures"):
+                raise ValueError(f"{a.get('name') or aid} is a flip-book; a part is one picture")
             if not (a.get("width") and a.get("height")):
                 raise ValueError(f"{a.get('name') or aid} has no size")
             pictures.append((aid, a))
@@ -658,6 +693,58 @@ def make_rig(project: Path, name: str, part_aids: list[str]) -> tuple[str, dict]
                                        "text": "Character rig · AI-generated parts" if ai else "Character rig · your drawing"}}
         doc = save_document(project, doc, None)
     return rid, doc
+
+
+def flip_meta(count: int, rate: float) -> str:
+    return f"Flip-book · {count} pictures · {rate:g}/s"
+
+
+def make_flip(project: Path, name: str, picture_aids: list[str], rate: float = FLIP_RATE) -> tuple[str, dict]:
+    """A flip-book (TASK-056): a picture asset that shows pictures of the edit in turn, `rate` a second, from its
+    clip's start (a walk cycle, a blink, a flame cut from a sheet). A picture may come round more than once. Its
+    own file is a copy of the first picture, so everything that takes a picture (the bin, the thumbnail, the
+    library's file checks) works unchanged; the compositor and the preview pick the picture frame by frame. It is
+    AI media when any picture is. One new revision. Returns the asset id and the saved document."""
+    name = " ".join(str(name or "").split())[:80] or "Flip-book"
+    ids = [str(a) for a in picture_aids if a]
+    if len(ids) < 2:
+        raise ValueError("Tick at least two pictures, in the order they play")
+    if len(ids) > MAX_FLIP_PICTURES:
+        raise ValueError(f"A flip-book has at most {MAX_FLIP_PICTURES} pictures")
+    try:
+        rate = float(rate)
+    except (TypeError, ValueError):
+        raise ValueError("The rate must be a number of pictures a second") from None
+    if not (0 < rate <= config.FPS):
+        raise ValueError(f"The rate must be above 0 and at most {config.FPS} pictures a second")
+    with editor_lock(project):
+        doc = load_document(project)
+        if doc is None:
+            raise ValueError("This video has no edit yet; open the editor first")
+        pictures = []
+        for aid in ids:
+            a = doc["assets"].get(aid)
+            if not a or a["kind"] != "image":
+                raise ValueError("Only pictures of this edit can be in a flip-book")
+            if a.get("pictures"):
+                raise ValueError(f"{a.get('name') or aid} is a flip-book itself; tick its pictures instead")
+            pictures.append(a)
+        first = pictures[0]
+        ai = next(((a.get("prov") or {}).get("ai") for a in pictures if (a.get("prov") or {}).get("ai")), None)
+        fid = new_id()
+        src = project / first["file"]
+        dest_dir = project / EDITOR_DIR / "media"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / f"{fid}{src.suffix.lower()}"
+        shutil.copy2(src, dest)
+        asset = _picture_record(project, dest, first, name, flip_meta(len(ids), rate),
+                                "Flip-book · AI-generated pictures" if ai else "Flip-book · your drawing",
+                                {"ai": {k: v for k, v in ai.items() if k != "job"}} if ai else None)
+        asset["pictures"] = ids
+        asset["rate"] = rate
+        doc["assets"][fid] = asset
+        doc = save_document(project, doc, None)
+    return fid, doc
 
 
 def start_derived(project: Path, aid: str, kind: str, background: bool = True) -> None:
@@ -1161,6 +1248,8 @@ def range_assets(doc: dict, first: int, last: int) -> list[tuple[str, dict]]:
             add(part.get("asset"))
             for sid in (part.get("shapes") or {}).values():   # a mouth's other pictures
                 add(sid)
+        for pid in a.get("pictures") or []:   # a flip-book's pictures
+            add(pid)
 
     for c in clips_between(doc, first, last):
         add(c.get("asset"))

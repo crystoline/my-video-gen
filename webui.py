@@ -2149,6 +2149,19 @@ def api_editor_rig(slug):
     return jsonify(dict(editor_payload(slug, p, doc), asset=aid))
 
 
+@app.post("/api/projects/<slug>/editor/flip")
+def api_editor_flip(slug):
+    """A flip-book made from pictures of the edit, in the order given (the bin's Make a flip-book)."""
+    p = project_dir(slug)
+    require_idle(slug)
+    data = body()
+    pictures = data.get("pictures")
+    if not isinstance(pictures, list) or not pictures:
+        raise ValueError("Tick the pictures of the flip-book, in the order they play")
+    aid, doc = pl.make_flip(p, str(data.get("name") or ""), [str(x) for x in pictures], data.get("rate", pl.FLIP_RATE))
+    return jsonify(dict(editor_payload(slug, p, doc), asset=aid))
+
+
 def export_range(doc: dict, data: dict) -> tuple[int, int]:
     """The frames an export covers: the whole timeline ("all") or one clip's range ("clip:<id>")."""
     rng = data.get("range") or "all"

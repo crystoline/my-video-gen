@@ -251,6 +251,8 @@ def save_character(project: Path, aid: str, name: str, clip_id: str | None = Non
             raise ValueError("That picture is no longer in the edit")
         if asset["kind"] == "rig":
             item = _save_rig(project, doc, asset, name)
+        elif asset.get("pictures"):
+            raise ValueError("A flip-book is not saved to the library yet; save one of its pictures instead")
         elif asset["kind"] != "image":
             raise ValueError("Only a picture or a character rig can be saved as a character")
         else:

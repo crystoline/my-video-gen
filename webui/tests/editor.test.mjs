@@ -202,6 +202,14 @@ const api = async (method, url, body, isForm) => {
     server.doc = { ...server.doc, rev: server.rev, assets: { ...server.doc.assets, rig1: rig } };
     return { ...payloadFor(server.doc), asset: "rig1" };
   }
+  if (method === "POST" && path === "/flip") {   // a flip-book: a picture asset that shows the pictures ticked in turn
+    server.rev += 1;
+    const first = server.doc.assets[body.pictures[0]];
+    const flip = { kind: "image", file: "editor/media/flip1.png", name: body.name, width: first.width, height: first.height, alpha: true, pictures: body.pictures, rate: body.rate,
+      meta: `Flip-book · ${body.pictures.length} pictures · ${body.rate}/s`, prov: { text: "Flip-book · your drawing" } };
+    server.doc = { ...server.doc, rev: server.rev, assets: { ...server.doc.assets, flip1: flip } };
+    return { ...payloadFor(server.doc), asset: "flip1" };
+  }
   if (method === "POST" && path === "/touchup") {   // the brush's PNG: a new picture in the clip's place
     server.rev += 1; server.touch = body;
     const assets = { ...server.doc.assets, touch1: { kind: "image", file: "editor/media/touch1.png", name: "Rover drawing.png · touched up", width: 800, height: 600, alpha: true,
@@ -1331,4 +1339,70 @@ test("find characters with AI: a busy sheet offers one Remove background of the 
     assert.equal(modal().querySelectorAll("button").filter(b => b.textContent.startsWith("Find with AI")).length, 0);
     button(modal, "Close").click();
   } finally { ctx.api = origApi; }
+});
+
+test("a flip-book: pictures ticked in order become one picture that shows them in turn at a rate, in the preview and the Inspector", async () => {
+  server.rev = 0; server.doc = null; server.calls = [];
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  ed.startCanvas = "9:16";
+  await ed.openEditor();
+  const { flipPicture } = await import("../editor.js");
+  const cuts = () => root.querySelector("#ed-bin").querySelectorAll("button.ed-cut").length;
+  assert.equal(cuts(), 2, "the two pictures of the bin offer Cut out characters");
+  ed.openFlip();
+  assert.equal(ed.modal.kind, "flip");
+  const dialog = () => root.querySelector("#ed-modal").textContent;
+  assert.ok(dialog().includes("Tick at least two pictures") && dialog().includes("pictures a second"), dialog());
+  const boxes = () => root.querySelector("#ed-modal").querySelectorAll("input").filter(i => i.attrs.type === "checkbox").length;
+  assert.equal(boxes(), 2, "every single picture is offered");
+  ed.toggleFlipPicture("rover");
+  ed.toggleFlipPicture("bg");
+  assert.deepEqual(ed.modal.order, ["rover", "bg"]);
+  assert.ok(dialog().includes("Make from 2 pictures"));
+  ed.toggleFlipPicture("rover");
+  assert.deepEqual(ed.modal.order, ["bg"], "unticking takes a picture out of the order");
+  ed.toggleFlipPicture("rover");
+  ed.modal.rate = 15;
+  ed.frame = 500;
+  await ed.makeFlip();
+  const call = server.calls.find(([m, path]) => m === "POST" && path === "/flip");
+  assert.deepEqual(call[2], { name: "Flip-book", pictures: ["bg", "rover"], rate: 15 });
+  const id = ed.sel, c = ed.clip(id);
+  assert.ok(c && c.track === "char" && c.asset === "flip1" && c.start === 500 && c.len === 90, "the flip-book is added at the playhead as a character and selected");
+  assert.equal(ed.modal, null);
+  assert.ok(toasts.at(-1).includes("made from 2 pictures"), toasts.at(-1));
+  const a = ed.doc.assets.flip1;
+  assert.deepEqual([0, 1, 2, 3, 4, 5].map(f => flipPicture(a, f)), ["bg", "bg", "rover", "rover", "bg", "bg"], "15 a second: two frames each");
+  assert.equal(flipPicture(ed.doc.assets.rover, 7), null, "a plain picture is not flipped");
+  // The preview asks for this frame's picture
+  const seen = [], orig = ed.source.bind(ed);
+  ed.source = aid => { seen.push(aid); return orig(aid); };
+  ed.frame = 502; ed.paint();
+  assert.ok(seen.includes("rover") && !seen.includes("bg"), `frame 2 of the clip shows the second picture (${seen})`);
+  seen.length = 0;
+  ed.frame = 504; ed.paint();
+  assert.ok(seen.includes("bg") && !seen.includes("rover"), `frame 4 shows the first again (${seen})`);
+  ed.source = orig;
+  // The Inspector: the rate, and what takes one picture is off
+  const insp = () => root.querySelector("#ed-inspector").textContent;
+  ed.update(["inspector"]);
+  assert.ok(insp().includes("Flip-book") && insp().includes("15/s") && insp().includes("Picture 1 is at the playhead"), insp());
+  const buttons = root.querySelector("#ed-inspector").querySelectorAll("button");
+  assert.ok(buttons.find(b => b.textContent === "Save to library").hasAttribute("disabled"), "a flip-book is not saved as a character");
+  assert.ok(!buttons.some(b => b.textContent.startsWith("Cut out characters")) && !buttons.some(b => b.textContent.startsWith("Remove background")), "the picture tools are off");
+  ed.lastCommit = 0;
+  ed.setFlipRate("flip1", 10);
+  assert.equal(ed.doc.assets.flip1.rate, 10);
+  assert.equal(ed.doc.assets.flip1.meta, "Flip-book · 2 pictures · 10/s");
+  assert.equal(flipPicture(ed.doc.assets.flip1, 3), "rover", "10 a second: three frames each");
+  ed.undo();
+  assert.equal(ed.doc.assets.flip1.rate, 15, "the rate is one undo step");
+  assert.ok(ed.clip(id), "and the clip stays");
+  // The bin and Assemble character treat it as one picture that is not cut up or made a part
+  assert.equal(cuts(), 2, "the flip-book offers no Cut out characters");
+  ed.openRig();
+  assert.equal(boxes(), 2, "a flip-book cannot be a part");
+  ed.modal = null; ed.update(["modal"]);
 });

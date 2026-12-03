@@ -350,6 +350,13 @@ Depends on: TASK-028 to TASK-053. Verification: the browser run, `webui/tests/ed
 
 Depends on: TASK-046, TASK-052. Verification: `webui/tests/editor.test.mjs`.
 
+### TASK-056: Flip-book clips: pictures shown in turn (2)
+
+- [x] **Make a flip-book** in the bin: pictures ticked in order, a name, a rate; a picture asset with `pictures` and `rate`, its file a copy of the first.
+- [x] The compositor and the preview pick the picture per frame with one function (`flip_picture` / `flipPicture`); the Inspector's **Flip-book** section sets the rate.
+
+Depends on: TASK-032, TASK-052. Verification: `tests/test_editor_flip.py`, `webui/tests/editor.test.mjs`.
+
 ## Milestone acceptance checks
 
 | Check (from the proposal) | Done by |

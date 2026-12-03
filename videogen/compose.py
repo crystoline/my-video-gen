@@ -455,7 +455,8 @@ class Sources:
         asset = self.doc["assets"][clip["asset"]]
         path = self.project / asset["file"]
         if asset["kind"] == "image":
-            return load_image(path)
+            pid = editor.flip_picture(asset, n - clip["start"])   # a flip-book: this frame's picture
+            return load_image(self.project / self.doc["assets"][pid]["file"] if pid else path)
         index = min(clip.get("in", 0) + (n - clip["start"]), (asset.get("frames") or 1) - 1)
         vs = self.videos.get(clip["id"])
         if vs is None:
@@ -830,6 +831,8 @@ def asset_signature(project: Path, doc: dict, aid: str):
         pictures = [pid for p in a["parts"] for pid in (p["asset"], *(p.get("shapes") or {}).values())]
         return {"parts": a["parts"], "poses": a.get("poses") or {}, "width": a["width"], "height": a["height"],
                 "files": {pid: asset_signature(project, doc, pid) for pid in pictures}}
+    if a.get("pictures"):   # a flip-book: each picture's file, and the rate they show at
+        return {"pictures": [asset_signature(project, doc, pid) for pid in a["pictures"]], "rate": a.get("rate")}
     sig = [a["file"], *render._file_sig(project / a["file"])]
     if a.get("align") and (project / a["align"]).is_file():   # a narration's word timings move mouths
         sig += [a["align"], *render._file_sig(project / a["align"])]

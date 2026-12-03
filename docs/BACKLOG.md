@@ -59,6 +59,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-053 | Remove the background of each character cut from a busy sheet with AI | Editor: characters | P2 | 2 | DONE |
 | TASK-054 | First browser walkthrough of the Editor, and its fixes | Editor | P1 | 2 | DONE |
 | TASK-055 | Find the characters of a busy sheet with AI | Editor: characters | P2 | 1 | DONE |
+| TASK-056 | Flip-book clips: pictures shown in turn | Editor: characters | P2 | 2 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -648,3 +649,15 @@ On a busy sheet the creator still had to draw a box around each character (or la
 - [x] The dialog's two jobs share one follower (`followSheetJob`): the stage shown, the document reloaded, the assets the job added found by its id.
 
 Verification: VERIFIED by `webui/tests/editor.test.mjs` (the price asked once and shown on the button, the job's request, the dialog following it and moving to the transparent sheet with its figures found, no offer on a transparent sheet or without fal.ai). The server side is TASK-046's job, unchanged. fal.ai was not called.
+
+## TASK-056: Flip-book clips: pictures shown in turn
+
+A character cut from a sheet often comes as the frames of a walk, a blink or a flame; the Editor could show one picture per clip, or a rig posed by hand.
+
+- [x] A **flip-book** is a picture asset with `pictures` (pictures of the edit, in the order they play; a picture may come round more than once) and a `rate` (pictures a second, up to the frame rate). Its own file is a copy of the first picture, so everything that takes a picture (the bin, the thumbnail, the library's file checks, templates) works unchanged. `make_flip` and `POST /api/projects/<slug>/editor/flip` make one; the document checks that every picture is a single picture of the edit (not a flip-book), that a flip-book is not a rig's part or a mouth shape, and that the rate is usable.
+- [x] `flip_picture(asset, offset)` (editor.py) and `flipPicture` (editor.js) pick the same picture for a frame; the compositor's `Sources.frame` and the preview's `drawClip` draw it at its own size. `asset_signature` covers the pictures and the rate, so a changed rate re-renders the chunk; `range_assets` carries the pictures into exports' credits and templates; the preview decodes them ahead (`warm`).
+- [x] The bin's **Make a flip-book** dialog: tick pictures in the order they play (each shows its number), a name and a rate (8 a second by default); the flip-book lands at the playhead as a character. The Inspector's **Flip-book** section says which picture is at the playhead and sets the rate (undoable). What takes one picture is off for a flip-book: Save to library, Animate with AI, Remove background, Touch up, Cut out characters and the bin's ✂; Assemble character does not list flip-books.
+
+Not yet: a flip-book saved to the library on its own (save its pictures, or save a template); a flip-book as a rig's part (a blinking eye on a rig).
+
+Verification: VERIFIED by `tests/test_editor_flip.py` (the asset made and its file a copy of the first picture, the picture per frame, the compositor's pixel at frames of each picture, the pictures in `range_assets`, the signature changing with the rate, every refusal of the endpoint, the document, the rig and the library) and `webui/tests/editor.test.mjs` (the dialog's order and button, the request, the clip added, the preview asking for the frame's picture, the Inspector's rate and its undo, the tools that are off, Assemble not listing it).

@@ -109,7 +109,7 @@ The copy below is the design's. Measurements and colours come from the design fi
 
 ## Functional requirements
 
-FR-E1 to FR-E54 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 captions, FR-23 upload), the Editor reuses the implementation behind it.
+FR-E1 to FR-E55 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 captions, FR-23 upload), the Editor reuses the implementation behind it.
 
 ### Timeline document
 
@@ -206,6 +206,7 @@ FR-E1 to FR-E54 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 c
 - **FR-E52** **Cut out characters…** (✂ in Project media, or the Inspector of a picture) finds the figures on a sheet of characters (transparent, or on one plain colour) and boxes them in reading order; the creator adds, removes or lays a grid of boxes, and **Add N pictures** makes each box a picture of its own in Project media, numbered after the sheet and credited like it, optionally with the plain background around each figure made transparent (enclosed spots of that colour stay). One revision; the sheet stays.
 - **FR-E53** In **Cut out characters…**, **Remove with AI** cuts each box out of its background with fal.ai's matting model (`AI_REMOVE_BG_MODEL`), for characters on a busy background. The dialog shows the model and the estimate (one `AI_REMOVE_BG_COST` per box) before anything is sent, and the job's stage while it runs. The cut-outs join Project media as transparent pictures numbered after the sheet, credited like it, recording the model and the job; each request is recorded as spent. A failure part-way keeps the pictures already paid for and says which box failed; trying again sends only the boxes not yet cut out.
 - **FR-E54** On a busy sheet, **Find with AI** has fal.ai cut the whole sheet out of its background once (one `AI_REMOVE_BG_COST`, shown on the button); the transparent sheet joins Project media and the dialog moves to it with the figures found, so each becomes a picture for free.
+- **FR-E55** A **flip-book** is a picture made of pictures of the edit shown in turn at a rate (pictures a second, up to the frame rate) from the clip's start: **Make a flip-book** in the bin ticks them in the order they play and names it; the Inspector sets the rate; the preview and the export show the same picture at every frame.
 
 ## Non-functional requirements
 

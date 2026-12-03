@@ -31,7 +31,7 @@ import types
 from datetime import datetime
 from pathlib import Path
 
-from videogen import config, common, costs, claude, channels, writer, voice, visuals, render, youtube, auto, editor, compose, library, instagram
+from videogen import config, common, costs, claude, channels, writer, voice, visuals, render, youtube, auto, editor, compose, library, instagram, smoke
 
 
 # ----------------------------------------------------------------------------
@@ -298,12 +298,19 @@ def main() -> None:
     p.add_argument("--synthetic", action="store_true",
                    help="Tick YouTube's altered/synthetic content disclosure (use if you add realistic AI visuals)")
     p.add_argument("--login", action="store_true", help="Sign in to YouTube in the browser, save the login, and exit")
+    p.add_argument("--smoke", action="store_true",
+                   help="Check the services live with one smallest call to each: prints the plan and its price; "
+                        "with --yes makes the calls (a fraction of a cent) and exits")
+    p.add_argument("--only", help="With --smoke: only these checks, comma-separated "
+                                  "(claude, fal, narrate, transcribe, youtube, instagram)")
     args = p.parse_args()
 
     if args.login:
         youtube.youtube_credentials(interactive=True, force=True)
         common.log(f"YouTube login saved to {config.YT_TOKEN}")
         return
+    if args.smoke:
+        sys.exit(smoke.smoke_main(args.yes, args.only))
     if args.channel and args.channel not in {c["id"] for c in channels.load_channels()["channels"]}:
         p.error(f"Unknown channel '{args.channel}'; channels: "
                 f"{', '.join(c['id'] for c in channels.load_channels()['channels'])}")
@@ -329,7 +336,7 @@ def main() -> None:
 # tests use them: reading one gives its module's current value, and setting one (a test's fake, say) sets
 # it on the module that defines it, so every caller sees the change.
 # ----------------------------------------------------------------------------
-MODULES = (config, common, costs, claude, channels, writer, voice, visuals, render, youtube, auto, editor, compose, library, instagram)
+MODULES = (config, common, costs, claude, channels, writer, voice, visuals, render, youtube, auto, editor, compose, library, instagram, smoke)
 
 
 class _Pipeline(types.ModuleType):

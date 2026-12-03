@@ -62,6 +62,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-056 | Flip-book clips: pictures shown in turn | Editor: characters | P2 | 2 | DONE |
 | TASK-057 | Narration made in the Editor with ElevenLabs | Editor: sound | P2 | 2 | DONE |
 | TASK-058 | Word timings for an imported sound (speech-to-text) | Editor: sound | P2 | 2 | DONE |
+| TASK-059 | Live check of the services from a terminal (`--smoke`) | Setup | P2 | 1 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -684,3 +685,13 @@ A sound recorded or made elsewhere and imported into the Editor had no word timi
 - [x] Settings: `ELEVENLABS_STT_COST_PER_HOUR` under Voice generation; the browser gets the models for the dialogs' facts.
 
 Verification: VERIFIED by `tests/test_editor_align.py` (the answer to character timings and cues with every rule, the estimate unpriced and priced, the refusals before anything is sent, the job's label and stage, the asset's align, meta and provenance, the mouth track in the payload, the captions' frames under an offset clip, the cost entry in seconds, the second request refused, timings without captions, the 409 without the key, the settings) with ElevenLabs faked, and `webui/tests/editor.test.mjs` (the button only for a sound on Narration without timings, the estimate, the request, the mouth track and caption after the job, the Inspector's text).
+
+## TASK-059: Live check of the services from a terminal
+
+The tests fake every paid service, so nothing proved that a real key, voice, token or sign-in worked until a video spent money on it.
+
+- [x] `python pipeline.py --smoke` prints the plan: one smallest call to each service (Claude asked for a one-word answer with `ANTHROPIC_MODEL`; fal.ai removing the background of a 16-pixel picture with `AI_REMOVE_BG_MODEL`; ElevenLabs reading "Hello." with the default channel's voice, then transcribing that sound; YouTube's signed-in channel and Instagram's account and quota, free), what each costs (Claude at list price, fal.ai at `AI_REMOVE_BG_COST`, ElevenLabs at the plan's prices when set, else in characters and seconds), what is not set up yet, and the planned spend. `--yes` makes the calls one after another, a failure never stopping the next, and exits 1 when one failed; `--only claude,narrate` picks checks; the transcription is skipped when the narration made no sound.
+- [x] `videogen/smoke.py`: `smoke_checks` (the plan; nothing called), `smoke_run`, `smoke_spend`, `smoke_main`. The calls are recorded under the task `smoke` in `costs.json` in the projects folder (a refused call is not billed, so not recorded). The Settings page's setup panel points at the command.
+- [x] Never in the tests or the web interface's checks: `tests/test_smoke.py` runs the command with every service faked through `pipeline.<name>`.
+
+Verification: VERIFIED by `tests/test_smoke.py` (the plan with and without the ElevenLabs prices and without a voice; the command without `--yes` calling nothing; every service called once with `--yes` and the spend recorded; a failing service not stopping the others, and the exit code; the transcription skipped without a sound; `--only` and an unknown check; nothing runnable before setup, and checks that are not ready counted), and by running `python pipeline.py --smoke` (the plan only, no call) against this checkout's `.env`.

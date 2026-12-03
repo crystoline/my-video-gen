@@ -119,6 +119,7 @@ FR-1 through FR-32 describe existing pipeline capabilities.
 - **FR-30** Show the share of viewers still watching at each scene's start and end, and the three scenes that lose the most.
 - **FR-31** Suggest new topics from the channel's subject, past performance and the current queue.
 - **FR-32** Save settings from the web interface to `.env` so the command line uses them too, and show ElevenLabs characters left this month.
+- **FR-33** Check the services live from the command line (`--smoke`): the plan of one smallest call to each service with its price first, the calls only with `--yes`, each recorded, a failure never stopping the others; the tests never make them.
 
 ## Non-functional requirements
 
@@ -182,6 +183,7 @@ Setup takes three keys at minimum (Anthropic, ElevenLabs key and voice ID) plus 
 3. Copy `.env.example` to `.env` and add `ANTHROPIC_API_KEY`, `ELEVENLABS_API_KEY` and `ELEVENLABS_VOICE_ID`.
 4. Optionally add visual-source keys (Pixabay, Pexels, Unsplash, Smithsonian) and `FAL_KEY` for AI visuals.
 5. For upload, create a Google Cloud OAuth desktop client with YouTube Data API v3 (and YouTube Analytics API for watch time), save it as `client_secret.json`, then run `python pipeline.py --login`.
+6. Run `python pipeline.py --smoke` to see which services are set up and what one smallest call to each costs, then `--smoke --yes` to make them (about a cent in all).
 
 **Ways to run it**
 

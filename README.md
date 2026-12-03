@@ -65,6 +65,8 @@ If your system Python is older than 3.10 (Ubuntu 20.04 ships 3.8), get a newer o
 
   How the video reaches Meta depends on the login: Meta documents the resumable upload from your computer for Facebook Login for Business; with Instagram Login it fetches the video from a public link, so the Editor puts the export on fal.ai's storage first (`FAL_KEY` needed). `INSTAGRAM_UPLOAD` in Settings overrides that choice. No session has posted for real: the flow follows Meta's documentation and is tested against a fake of it, so the first real post may find a detail to fix.
 
+**Check the keys with one call each.** `python pipeline.py --smoke` lists one smallest call to each service you have set up (Claude asked for a one-word answer, fal.ai removing the background of a 16-pixel picture, ElevenLabs reading "Hello." and transcribing it, YouTube and Instagram looked up for free) with what each costs, and says what is not set up yet; `--yes` makes the calls, about a cent in all, and reports what each service answered. `--only narrate,transcribe` picks checks. The spend is recorded in `costs.json` in the projects folder. The tests never make these calls.
+
 ## 3. Run
 
 Activate the venv first (`source .venv/bin/activate`, on Windows `.venv\Scripts\activate`) or call `.venv/bin/python` directly instead of `python` below.

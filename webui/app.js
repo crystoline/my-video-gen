@@ -2443,7 +2443,8 @@ function statusPanel(st) {
       h("tr", {}, h("td", {}, "Models"), h("td", {}, `writer ${st.models.writer}, fact-check ${st.models.factcheck}, voice ${st.models.voice}`)),
       h("tr", {}, h("td", {}, "FFmpeg"), h("td", {}, st.ffmpeg || chip("not found", "bad"), " ", st.xfade ? chip("cross-fades", "ok") : chip("hard cuts only", "warn"))),
       h("tr", {}, h("td", {}, "Projects folder"), h("td", {}, st.projects_dir))),
-    h("p", { class: "muted small" }, "API keys and models are changed in the .env file; restart the web UI afterwards."));
+    h("p", { class: "muted small" }, "API keys and models are changed in the .env file; restart the web UI afterwards. To prove the keys work, run ",
+      h("code", {}, "python pipeline.py --smoke"), " in a terminal: it prices one smallest call to each service, and makes them with ", h("code", {}, "--yes"), "."));
 }
 
 // ---------------------------------------------------------------- start

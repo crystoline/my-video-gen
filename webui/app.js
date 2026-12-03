@@ -2173,6 +2173,8 @@ function renderSettings(voiced) {
         h("label", {}, h("span", {}, "Speed (0.7-1.2)"), num("VOICE_SPEED", 0.7, 1.2, 0.05)),
         h("label", {}, h("span", {}, "What 1,000 characters cost on your plan, USD (e.g. 0.22 for 100,000 at $22; 0 = count characters only)"),
           num("ELEVENLABS_COST_PER_1K", 0, 5, 0.01)),
+        h("label", {}, h("span", {}, "What an hour of speech-to-text costs on your plan, USD (the Editor's word timings for an imported sound; 0 = count minutes only)"),
+          num("ELEVENLABS_STT_COST_PER_HOUR", 0, 20, 0.01)),
         h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.VOICE_SPEAKER_BOOST, onchange: e => { vals.VOICE_SPEAKER_BOOST = e.target.checked; } }),
           h("span", { style: "margin:0" }, "Speaker boost (off can sound less harsh)"))),
       h("p", { class: "muted small" }, "These only affect narration generated after you save. To hear them on an existing scene, use Re-voice on the Script tab (it costs that scene's characters).")),

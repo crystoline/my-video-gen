@@ -222,6 +222,7 @@ const api = async (method, url, body, isForm) => {
     (server.estimates ||= []).push(body);
     if (body.action === "editor_remove_bg") return { items: [{ service: "fal.ai", what: "remove the background of 1 picture", usd: 0.01 }], usd: 0.01, text: "x", spent: 0.42 };
     if (body.action === "editor_narrate") return { items: [{ service: "ElevenLabs", what: `narrate ${body.text.length} characters`, usd: 0.02, chars: body.text.length }], usd: 0.02, elevenlabs_chars: body.text.length, text: "x", spent: 0.42 };
+    if (body.action === "editor_align") return { items: [{ service: "ElevenLabs", what: "transcribe 0:30 of sound", usd: 0.01, chars: 0 }], usd: 0.01, elevenlabs_chars: 0, text: "x", spent: 0.42 };
     return { items: [{ service: "fal.ai", what: `${body.takes} AI images`, usd: 0.05 * body.takes }], usd: 0.05 * body.takes, text: "x", spent: 0.42 };
   }
   if (method === "POST" && url === "/api/projects/x/jobs") {
@@ -258,6 +259,14 @@ const api = async (method, url, body, isForm) => {
       server.doc = { ...server.doc, rev: server.rev, assets: { ...server.doc.assets, [id]: { kind: "audio", file: `editor/media/${id}.mp3`, name: `Narration · ${body.name || body.text.slice(0, 40)}`,
         frames: 90, align: `editor/media/${id}.align.json`, meta: "Narration · 0:03 · ElevenLabs",
         prov: { provider: "ElevenLabs", text: "ElevenLabs narration · AI voice", ai: { job: server.job.id, text: body.text } } } } };
+    }
+    if (body.action === "editor_align") {   // the sound gets its timings file; the words become captions under the clip
+      server.rev += 1;
+      const a = { ...server.doc.assets[body.source], align: `editor/media/${body.source}.align.json`, meta: `${server.doc.assets[body.source].meta} · word timings`,
+        prov: { ...(server.doc.assets[body.source].prov || {}), timings: { job: server.job.id, text: "Calm music has no words." } } };
+      const clip = server.doc.clips.find(c => c.asset === body.source && c.track === "nar");
+      const caps = body.captions && clip ? [{ id: `${server.job.id}-k1`, track: "cap", text: "Calm music has no words.", start: clip.start, len: 60, link: clip.id }] : [];
+      server.doc = { ...server.doc, rev: server.rev, assets: { ...server.doc.assets, [body.source]: a }, clips: [...server.doc.clips, ...caps] };
     }
     if (body.action === "editor_remove_bg") {   // the cut-out joins the document and the clip shows it
       server.rev += 1;
@@ -1455,5 +1464,40 @@ test("narrate with AI: typed text is estimated in characters, read by ElevenLabs
   assert.ok(confirm && confirm.hasAttribute("disabled"), "Confirm is off until ElevenLabs is set up");
   server.setup = {};
   ed.modal = null; ed.update(["modal"]);
+  await ed.unmount();
+});
+
+test("word timings for an imported sound: a narration clip without them offers Find the word timings, estimated first; the job gives the sound its mouth track and captions under the clip", async () => {
+  server.rev = 0; server.doc = null; server.calls = []; server.setup = {};
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  ed.startCanvas = "9:16";
+  await ed.openEditor();
+  const insp = () => root.querySelector("#ed-inspector").textContent;
+  const button = () => root.querySelector("#ed-inspector").querySelectorAll("button").find(b => b.textContent.startsWith("Find the word timings"));
+  ed.sel = "n1"; ed.update(["inspector"]);
+  assert.ok(!button(), "the pipeline's narration has its timings already");
+  ed.sel = "m1"; ed.update(["inspector"]);
+  assert.ok(!button(), "a sound on Music is not offered timings");
+  ed.setTrack("m1", "nar");
+  ed.update(["inspector"]);
+  assert.ok(button(), "an imported sound on Narration without timings is");
+  button().click();
+  assert.equal(ed.modal.kind, "align");
+  await settle();
+  const dialog = () => root.querySelector("#ed-modal").textContent;
+  assert.ok(dialog().includes("Find the word timings") && dialog().includes("calm") && dialog().includes("Confirm $0.01 and transcribe"), dialog());
+  assert.deepEqual(server.estimates.filter(e => e.action === "editor_align").at(-1), { action: "editor_align", source: "m1" });
+  await ed.runAlign();
+  const call = server.calls.find(([m, url, body]) => m === "POST" && url === "/api/projects/x/jobs" && body && body.action === "editor_align");
+  assert.deepEqual(call[2], { action: "editor_align", source: "m1", captions: true });
+  assert.equal(ed.modal, null, "the dialog closes when the timings are in");
+  assert.ok(ed.mouths.m1 && ed.doc.assets.m1.align, "the sound has its mouth track now");
+  const caps = ed.doc.clips.filter(c => c.track === "cap" && c.link === "m1");
+  assert.equal(caps.length, 1, "the words became a caption linked to the clip");
+  assert.ok(toasts.at(-1).includes("has its word timings and 1 caption"), toasts.at(-1));
+  ed.update(["inspector"]);
+  assert.ok(!button() && insp().includes("Heard: Calm music has no words."), "the Inspector shows what was heard and offers no second transcription");
   await ed.unmount();
 });

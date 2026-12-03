@@ -364,6 +364,13 @@ Depends on: TASK-032, TASK-052. Verification: `tests/test_editor_flip.py`, `webu
 
 Depends on: TASK-038, TASK-043. Verification: `tests/test_editor_narrate.py`, `webui/tests/editor.test.mjs`.
 
+### TASK-058: Word timings for an imported sound (2)
+
+- [x] **Find the word timings…** on a Narration clip without them: ElevenLabs speech-to-text, estimated in minutes first, the timings file and optional captions from the words.
+- [x] `voice.stt`, `stt_alignment`, `stt_cues`; `editor_align`; the `ELEVENLABS_STT_COST_PER_HOUR` setting.
+
+Depends on: TASK-043, TASK-057. Verification: `tests/test_editor_align.py`, `webui/tests/editor.test.mjs`.
+
 ## Milestone acceptance checks
 
 | Check (from the proposal) | Done by |

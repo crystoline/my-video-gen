@@ -179,7 +179,7 @@ STAGES = {
     "editor_instagram": ("Instagram", "editor"), "editor_cut_sheet": ("Background removal", "editor"),
 }
 EDITOR_ACTIONS = {"editor_export", "editor_generate", "editor_publish", "editor_remove_bg", "editor_instagram",
-                  "editor_cut_sheet", "editor_narrate"}   # jobs of the Editor: they need its document, not a script
+                  "editor_cut_sheet", "editor_narrate", "editor_align"}   # jobs of the Editor: they need its document, not a script
 SCENE_VISUAL_ACTIONS = {"find_visual", "pick_visual", "generate_visual", "use_chart", "write_prompt", "animate_visual"}
 # A job that succeeds also settles earlier failures of these actions (a render fetches missing visuals and needs
 # the voiceover done, so it also completes a build; a build does all three)
@@ -1314,7 +1314,7 @@ NEEDS = {
     "chapters": ("claude",), "translate": ("claude",), "dub": ("claude",), "write_prompt": ("claude",),
     "upload": ("youtube",), "upload_short": ("youtube",), "editor_export": ("ffmpeg",), "editor_generate": ("fal",),
     "editor_publish": ("youtube",), "editor_remove_bg": ("fal",), "editor_instagram": ("instagram",),
-    "editor_cut_sheet": ("fal",), "editor_narrate": ("elevenlabs",),
+    "editor_cut_sheet": ("fal",), "editor_narrate": ("elevenlabs",), "editor_align": ("elevenlabs",),
 }
 
 
@@ -1706,6 +1706,7 @@ def api_estimate(slug):
                  else [_cost("fal.ai", "remove the background of 1 picture", pl.AI_REMOVE_BG_COST)] if action == "editor_remove_bg"
                  else editor_cut_sheet_costs(data) if action == "editor_cut_sheet"
                  else editor_narrate_costs(data) if action == "editor_narrate"
+                 else editor_align_costs(p, data) if action == "editor_align"
                  else [])
         return jsonify(dict(estimate_summary(items), spent=spend(pl.load_costs(p))["usd"]))
     script = need_script(p)
@@ -1998,7 +1999,7 @@ def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
             "setup": {"export": setup_problems(p, "editor_export"), "generate": setup_problems(p, "editor_generate"),
                       "publish": setup_problems(p, "editor_publish"),
                       "instagram": setup_problems(p, "editor_instagram"),
-                      "narrate": setup_problems(p, "editor_narrate")}}
+                      "narrate": setup_problems(p, "editor_narrate"), "align": setup_problems(p, "editor_align")}}
 
 
 @app.post("/api/projects/<slug>/editor/import")
@@ -2208,6 +2209,18 @@ def editor_narrate_costs(data: dict) -> list[dict]:
     return [_cost("ElevenLabs", f"narrate {chars:,} characters", narration_usd(chars), chars)]
 
 
+def editor_align_costs(p: Path, data: dict) -> list[dict]:
+    """What the word timings of a sound spend: ElevenLabs' transcription of its length, priced when
+    ELEVENLABS_STT_COST_PER_HOUR is set."""
+    doc = pl.load_document(p)
+    a = (doc or {}).get("assets", {}).get(str(data.get("source") or ""))
+    if not a or a["kind"] != "audio":
+        raise ValueError("Choose a sound of the edit")
+    seconds = (a.get("frames") or 0) / pl.FPS
+    price = pl.ELEVENLABS_STT_COST_PER_HOUR
+    return [_cost("ElevenLabs", f"transcribe {pl.clock_text(a.get('frames') or 0)} of sound", seconds / 3600 * price if price > 0 else None)]
+
+
 def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
     """Queue an Editor job (an export or a generation; publishing comes later) after the same checks as the others."""
     doc = pl.load_document(p)
@@ -2227,6 +2240,8 @@ def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
         return start_editor_cut_sheet(p, slug, doc, data, retry)
     if action == "editor_narrate":
         return start_editor_narrate(p, slug, doc, data, retry)
+    if action == "editor_align":
+        return start_editor_align(p, slug, doc, data, retry)
     if action == "editor_instagram":
         return start_editor_instagram(p, slug, data, retry)
     layout = str(data.get("layout") or doc["canvas"])
@@ -2355,6 +2370,26 @@ def start_editor_narrate(p: Path, slug: str, doc: dict, data: dict, retry: dict)
     name = " ".join(str(data.get("name") or "").split())[:80]
     return enqueue(slug, "editor_narrate", f"Narrate {len(text):,} characters with ElevenLabs", job_editor_narrate,
                    retry=retry, slug=slug, text=text, name=name)
+
+
+def start_editor_align(p: Path, slug: str, doc: dict, data: dict, retry: dict) -> Job:
+    """Queue the word timings of an imported sound (`source`): ElevenLabs transcribes it; with `captions` the
+    words also become caption clips. The estimate was shown first; the job records the spend."""
+    source = str(data.get("source") or "")
+    a = doc["assets"].get(source)
+    if not a or a["kind"] != "audio":
+        raise ValueError("Choose a sound of the edit")
+    if a.get("align") and (p / a["align"]).is_file():
+        raise ValueError(f"{a.get('name') or source} already has its word timings")
+    captions = bool(data.get("captions", True))
+    return enqueue(slug, "editor_align", f"Find the word timings of {a.get('name') or 'a sound'}", job_editor_align,
+                   retry=retry, slug=slug, source=source, captions=captions)
+
+
+def job_editor_align(slug: str, source: str, captions: bool) -> None:
+    job = getattr(_current, "job", None)
+    pl.editor_align(pl.PROJECTS_DIR / slug, source, captions, job_id=job.id if job else None,
+                    progress=lambda stage, n, of: set_stage(stage, n, of))
 
 
 def job_editor_narrate(slug: str, text: str, name: str) -> None:
@@ -2730,7 +2765,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "AI_VIDEO_COST": "float", "AI_ANIMATE_MODEL": "text", "AI_ANIMATE_COST": "float", "CLAUDE_IMAGE_PROMPTS": "bool",
     "AI_REMOVE_BG_MODEL": "text", "AI_REMOVE_BG_COST": "float", "AI_TAKES": "float",
     "CLAUDE_DIRECTION": "bool", "AUTO_AI_IMAGES": "float", "AUTO_AI_CLIPS": "float", "AUTO_APPLY_FIXES": "bool",
-    "ELEVENLABS_COST_PER_1K": "float", "EDITOR_REVISIONS": "float", "EDITOR_PROXY_HEIGHT": "float",
+    "ELEVENLABS_COST_PER_1K": "float", "ELEVENLABS_STT_COST_PER_HOUR": "float", "EDITOR_REVISIONS": "float", "EDITOR_PROXY_HEIGHT": "float",
     "EDITOR_CHUNK_SECONDS": "float", "EDITOR_DUCK_DB": "float", "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text",
     "LIBRARY_DIR": "folder", "INSTAGRAM_API": "choice", "INSTAGRAM_UPLOAD": "choice", "INSTAGRAM_API_VERSION": "text",
 }
@@ -2769,7 +2804,8 @@ def current_settings() -> dict:
             "AI_REMOVE_BG_MODEL": pl.AI_REMOVE_BG_MODEL, "AI_REMOVE_BG_COST": pl.AI_REMOVE_BG_COST, "AI_TAKES": pl.AI_TAKES,
             "CLAUDE_IMAGE_PROMPTS": pl.CLAUDE_IMAGE_PROMPTS, "CLAUDE_DIRECTION": pl.CLAUDE_DIRECTION,
             "AUTO_AI_IMAGES": pl.AUTO_AI_IMAGES, "AUTO_AI_CLIPS": pl.AUTO_AI_CLIPS, "AUTO_APPLY_FIXES": pl.AUTO_APPLY_FIXES,
-            "ELEVENLABS_COST_PER_1K": pl.ELEVENLABS_COST_PER_1K,
+            "ELEVENLABS_COST_PER_1K": pl.ELEVENLABS_COST_PER_1K, "ELEVENLABS_STT_COST_PER_HOUR": pl.ELEVENLABS_STT_COST_PER_HOUR,
+            "ELEVENLABS_MODEL": pl.ELEVENLABS_MODEL, "ELEVENLABS_STT_MODEL": pl.ELEVENLABS_STT_MODEL,
             "EDITOR_REVISIONS": pl.EDITOR_REVISIONS, "EDITOR_PROXY_HEIGHT": pl.EDITOR_PROXY_HEIGHT,
             "EDITOR_CHUNK_SECONDS": pl.EDITOR_CHUNK_SECONDS, "EDITOR_DUCK_DB": pl.EDITOR_DUCK_DB,
             "AI_STYLE_CARTOON": pl.AI_STYLE_CARTOON,

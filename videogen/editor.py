@@ -809,6 +809,68 @@ def editor_narrate(project: Path, text: str, name: str = "", job_id: str | None 
     return aid, doc
 
 
+def editor_align(project: Path, source: str, captions: bool = True, job_id: str | None = None,
+                 progress=None) -> tuple[str, dict]:
+    """Word timings for an imported sound (TASK-058): ElevenLabs transcribes the sound, the per-character timings
+    join editor/media/ as its `align` file (a speaking character's mouth follows them), and with `captions` the
+    words become caption clips under every clip that plays the sound on Narration. The spend is recorded in
+    seconds. Returns the asset id and the saved document."""
+    doc = load_document(project)
+    if doc is None:
+        raise ValueError("This video has no edit yet; open the editor first")
+    a = doc["assets"].get(source)
+    if not a or a["kind"] != "audio":
+        raise ValueError("Choose a sound of the edit")
+    if a.get("align") and (project / a["align"]).is_file():
+        raise ValueError(f"{a.get('name') or source} already has its word timings")
+    src = project / a["file"]
+    if not src.is_file():
+        raise ValueError(f"The file {a['file']} is missing from the video's folder")
+    if progress:
+        progress("Asking ElevenLabs to transcribe the sound", 1, 2)
+    answer = voice.stt(src)
+    seconds = (a.get("frames") or 0) / config.FPS
+    price = config.ELEVENLABS_STT_COST_PER_HOUR
+    costs.record_cost("ElevenLabs", "transcribe", f"Word timings of {a.get('name') or source}", project=project,
+                      usd=seconds / 3600 * price if price > 0 else None, seconds=round(seconds, 2),
+                      model=config.ELEVENLABS_STT_MODEL)
+    alignment = voice.stt_alignment(answer)
+    cues = voice.stt_cues(answer) if captions else []
+    if progress:
+        progress("Adding the word timings to the edit", 2, 2)
+    with editor_lock(project):
+        doc = load_document(project)
+        if doc is None or source not in doc["assets"]:
+            raise ValueError("That sound is no longer in the edit")
+        a = doc["assets"][source]
+        dest_dir = project / EDITOR_DIR / "media"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        align = dest_dir / f"{source}.align.json"
+        common.save_json(align, alignment)
+        a["align"] = align.relative_to(project).as_posix()
+        if " · word timings" not in (a.get("meta") or ""):
+            a["meta"] = f"{a.get('meta') or 'Imported audio'} · word timings"
+        prov = dict(a.get("prov") or {})
+        prov["timings"] = {"model": config.ELEVENLABS_STT_MODEL, "job": job_id, "text": str(answer.get("text") or "")[:2000]}
+        a["prov"] = prov
+        added = 0
+        for c in [c for c in doc["clips"] if c.get("asset") == source and c["track"] == "nar"]:
+            offset = (c.get("in") or 0) / config.FPS
+            for start, end, text in cues:
+                if end <= offset or start >= offset + c["len"] / config.FPS:
+                    continue   # the clip does not play these words
+                first = c["start"] + round(max(0.0, start - offset) * config.FPS)
+                last = min(c["start"] + c["len"], c["start"] + round((end - offset) * config.FPS))
+                if last <= first:
+                    continue
+                doc["clips"].append({"id": new_id(), "track": "cap", "text": text, "start": first, "len": last - first, "link": c["id"]})
+                added += 1
+        doc = save_document(project, doc, None)
+    common.log(f"Word timings of {a.get('name') or source}: {len(alignment['characters'])} characters"
+               + (f", {added} captions added" if added else ""))
+    return source, doc
+
+
 def start_derived(project: Path, aid: str, kind: str, background: bool = True) -> None:
     """Make a clip's proxy or a sound's waveform, in a thread unless `background` is off (nothing for a picture)."""
     if kind == "image":

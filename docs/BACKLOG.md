@@ -61,6 +61,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-055 | Find the characters of a busy sheet with AI | Editor: characters | P2 | 1 | DONE |
 | TASK-056 | Flip-book clips: pictures shown in turn | Editor: characters | P2 | 2 | DONE |
 | TASK-057 | Narration made in the Editor with ElevenLabs | Editor: sound | P2 | 2 | DONE |
+| TASK-058 | Word timings for an imported sound (speech-to-text) | Editor: sound | P2 | 2 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -672,3 +673,14 @@ A video started in the Editor (an animation, a template) had no way to get a nar
 - [x] The browser polls the job, reloads the document, finds the asset by its job and adds it on Narration at the playhead where the dialog was opened (`addItem`), with a toast.
 
 Verification: VERIFIED by `tests/test_editor_narrate.py` (the estimate unpriced and priced, every refusal before anything is sent, the 409 without the key and the payload's setup note, the job's label and stage, the asset's name, files, meta, provenance and word timings in the payload, the cost entry with its characters and job, the creator's name kept with the prefix) with ElevenLabs faked, and `webui/tests/editor.test.mjs` (the estimate asked with the tidied text, the request, the clip on Narration at the playhead with its mouth track, the Inspector's text, Confirm off without ElevenLabs).
+
+## TASK-058: Word timings for an imported sound (speech-to-text)
+
+A sound recorded or made elsewhere and imported into the Editor had no word timings, so no character could speak with it and captions had to be typed by hand.
+
+- [x] **Find the word timings…** in the Inspector of a clip on Narration whose sound has no timings: a dialog with the sound's length, the provider (`ELEVENLABS_STT_MODEL`, scribe_v1), the **estimate** (the minutes of sound, priced when `ELEVENLABS_STT_COST_PER_HOUR` is set in Settings, else a note saying so) and a tick to add captions from the words (on by default); **Confirm** starts the `editor_align` job, which needs ElevenLabs set up.
+- [x] `voice.stt(path)` posts the file to ElevenLabs speech-to-text with character timestamps; `stt_alignment` turns the answer into the per-character timings file the mouth track and captions read (a word's own character timings when given, else spread evenly over the word; spacing as a space; audio events left out); `stt_cues` groups the words into caption cues broken at sentence ends, seven words or four seconds.
+- [x] `editor_align(project, source, captions)` (editor.py): the timings saved as `editor/media/<id>.align.json` and set as the asset's `align`, its meta gaining "· word timings", `prov.timings` keeping the model, the job and the text heard (the Inspector shows "Heard: …"); with captions, one caption clip per cue under every clip that plays the sound on Narration, linked to it, shifted by the clip's start and its offset into the sound and cut at its end. The spend is recorded in seconds with its price (`entry_usd` keeps a recorded price for ElevenLabs entries with seconds). A sound that already has timings is refused before anything is sent.
+- [x] Settings: `ELEVENLABS_STT_COST_PER_HOUR` under Voice generation; the browser gets the models for the dialogs' facts.
+
+Verification: VERIFIED by `tests/test_editor_align.py` (the answer to character timings and cues with every rule, the estimate unpriced and priced, the refusals before anything is sent, the job's label and stage, the asset's align, meta and provenance, the mouth track in the payload, the captions' frames under an offset clip, the cost entry in seconds, the second request refused, timings without captions, the 409 without the key, the settings) with ElevenLabs faked, and `webui/tests/editor.test.mjs` (the button only for a sound on Narration without timings, the estimate, the request, the mouth track and caption after the job, the Inspector's text).

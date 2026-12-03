@@ -57,7 +57,7 @@ TRANSITIONS = {
 def configure() -> None:
     """Read settings from the environment (.env). Called at import, and again by the web UI after it saves settings."""
     global ANTHROPIC_MODEL, FACTCHECK_MODEL, FACTCHECK_SEARCHES, ELEVENLABS_API_KEY, ELEVENLABS_VOICE_ID
-    global ELEVENLABS_MODEL, ELEVENLABS_COST_PER_1K
+    global ELEVENLABS_MODEL, ELEVENLABS_COST_PER_1K, ELEVENLABS_STT_MODEL, ELEVENLABS_STT_COST_PER_HOUR
     global VOICE_STABILITY, VOICE_SIMILARITY, VOICE_STYLE, VOICE_SPEAKER_BOOST, VOICE_SPEED
     global VOICE_TONE, PEXELS_API_KEY, PIXABAY_API_KEY, MUSIC_PATH, MUSIC_VOLUME, MUSIC_DUCKING, CROSSFADE, TRANSITION
     global UNSPLASH_ACCESS_KEY, SMITHSONIAN_API_KEY, VISUAL_PROVIDERS, ALLOW_SHARE_ALIKE, AUTO_PICK, VISION_MODEL
@@ -76,6 +76,10 @@ def configure() -> None:
     ELEVENLABS_MODEL = os.getenv("ELEVENLABS_MODEL", "eleven_multilingual_v2")
     # What 1,000 narration characters cost on your ElevenLabs plan, in USD; 0 = count characters only
     ELEVENLABS_COST_PER_1K = float(os.getenv("ELEVENLABS_COST_PER_1K") or 0)
+    # Speech-to-text for the word timings of an imported sound (the Editor): the model, and what an hour of sound
+    # costs on your plan in USD; 0 = count minutes only
+    ELEVENLABS_STT_MODEL = os.getenv("ELEVENLABS_STT_MODEL", "scribe_v1")
+    ELEVENLABS_STT_COST_PER_HOUR = float(os.getenv("ELEVENLABS_STT_COST_PER_HOUR") or 0)
     # ElevenLabs voice settings; they only affect narration generated after a change
     VOICE_STABILITY = float(os.getenv("VOICE_STABILITY", "0.5"))
     VOICE_SIMILARITY = float(os.getenv("VOICE_SIMILARITY", "0.75"))

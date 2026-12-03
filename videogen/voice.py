@@ -46,6 +46,71 @@ def tts(text: str, mp3: Path, align_path: Path, prev_text: str = "", next_text: 
                                "end": align["character_end_times_seconds"]})
 
 
+def stt(path: Path) -> dict:
+    """ElevenLabs speech-to-text (Scribe) of a sound file, with the timing of every character: the answer's
+    `words` (each with `text`, `start`, `end`, `type` and, when the model gives them, `characters`)."""
+    with open(path, "rb") as f:
+        r = common.HTTP.post(
+            "https://api.elevenlabs.io/v1/speech-to-text",
+            headers={"xi-api-key": config.ELEVENLABS_API_KEY},
+            data={"model_id": config.ELEVENLABS_STT_MODEL, "timestamps_granularity": "character", "tag_audio_events": "false"},
+            files={"file": (path.name, f, "application/octet-stream")},
+            timeout=300,
+        )
+    if r.status_code != 200:
+        raise RuntimeError(f"ElevenLabs error {r.status_code}: {r.text[:500]}")
+    return r.json()
+
+
+def stt_alignment(answer: dict) -> dict:
+    """The per-character timings file the mouth track and captions read ({characters, start, end}), from a
+    speech-to-text answer: a word's own character timings when given, else its characters spread evenly over the
+    word; the spacing between words as one space."""
+    chars, starts, ends = [], [], []
+    for w in answer.get("words") or []:
+        if w.get("type") == "audio_event":
+            continue
+        text, start, end = str(w.get("text") or ""), float(w.get("start") or 0), float(w.get("end") or 0)
+        if not text:
+            continue
+        given = w.get("characters") or []
+        if len(given) == len(text):
+            for ch in given:
+                chars.append(str(ch.get("text") or ""))
+                starts.append(float(ch.get("start") or start))
+                ends.append(float(ch.get("end") or end))
+            continue
+        if w.get("type") == "spacing":
+            text = " "
+        step = max(0.0, end - start) / len(text)
+        for i, ch in enumerate(text):
+            chars.append(ch)
+            starts.append(start + i * step)
+            ends.append(start + (i + 1) * step)
+    if not chars:
+        raise ValueError("No speech was found in the sound")
+    return {"characters": chars, "start": starts, "end": ends}
+
+
+def stt_cues(answer: dict, words_per_cue: int = 7, max_seconds: float = 4.0) -> list[tuple[float, float, str]]:
+    """Caption cues (start, end, text in seconds) from a speech-to-text answer: a few words each, broken at
+    sentence ends, at `words_per_cue` words or at `max_seconds`."""
+    cues, cur, cur_start, cur_end = [], [], 0.0, 0.0
+    words = [w for w in (answer.get("words") or []) if w.get("type", "word") == "word" and str(w.get("text") or "").strip()]
+    for w in words:
+        text, start, end = str(w["text"]).strip(), float(w.get("start") or 0), float(w.get("end") or 0)
+        if not cur:
+            cur_start = start
+        cur.append(text)
+        cur_end = max(cur_end, end)
+        if text[-1] in ".!?" or len(cur) >= words_per_cue or cur_end - cur_start >= max_seconds:
+            cues.append((cur_start, cur_end, " ".join(cur)))
+            cur, cur_end = [], 0.0
+    if cur:
+        cues.append((cur_start, cur_end, " ".join(cur)))
+    return cues
+
+
 def audio_files(project: Path, i: int) -> dict:
     return {ext: project / "audio" / f"scene_{i:02d}.{ext}" for ext in ("mp3", "wav", "txt", "json")}
 

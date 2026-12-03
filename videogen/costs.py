@@ -93,7 +93,7 @@ def all_costs(outside: bool = True) -> list[dict]:
 
 def entry_usd(entry: dict) -> float | None:
     """A call's cost in USD: as recorded, or for narration from the ElevenLabs price now set (None if unset)."""
-    if entry.get("service") == "ElevenLabs":
+    if entry.get("service") == "ElevenLabs" and entry.get("usd") is None and "seconds" not in entry:
         price = config.ELEVENLABS_COST_PER_1K
         return entry.get("characters", 0) / 1000 * price if price > 0 else None
     return entry.get("usd")

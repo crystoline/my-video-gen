@@ -359,6 +359,7 @@ class Editor {
     if (m.kind === "rig") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.rigDialog(m, close));
     if (m.kind === "flip") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.flipDialog(m, close));
     if (m.kind === "nar") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.narDialog(m, close));
+    if (m.kind === "align") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.alignDialog(m, close));
     if (m.kind === "template") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.templateDialog(m, close));
     if (m.kind === "gen") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.genDialog(m, close));
     if (m.kind === "rembg") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.rembgDialog(m, close));
@@ -968,6 +969,96 @@ class Editor {
     } finally {
       if (this.modal === m) this.update(["modal"]);
       this.update(["bin", "inspector"]);
+    }
+  }
+
+  // Word timings for an imported sound (TASK-058): ElevenLabs transcribes it; the timings move a speaking
+  // character's mouth, and the words can become captions under the clip. The estimate comes first.
+  openAlign(c) {
+    const a = this.asset(c);
+    if (!a || a.kind !== "audio") { this.ctx.toast("Only a sound can be transcribed", true); return; }
+    this.modal = { kind: "align", phase: "form", source: c.asset, clip: c.id, name: a.name, frames: a.frames || 0, captions: true, estimate: null, error: null, stage: null, job: null };
+    this.update(["modal"]);
+    this.estimateAlign();
+  }
+  async estimateAlign() {
+    const m = this.modal;
+    if (!m || m.kind !== "align") return;
+    m.estimate = null;
+    try {
+      const est = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/estimate`, { action: "editor_align", source: m.source });
+      if (this.modal === m) m.estimate = est;
+    } catch (e) { if (this.modal === m) m.estimate = { error: e.message }; }
+    if (this.modal === m) this.update(["modal"]);
+  }
+  alignDialog(m, close) {
+    const h = this.h, settings = (this.ctx.status && this.ctx.status.settings) || {};
+    const fact = (a, b) => h("div", { class: "ed-fact" }, h("span", { class: "muted" }, a), h("span", {}, b));
+    const est = m.estimate, cost = est && !est.error ? (est.usd ? `$${est.usd.toFixed(2)}` : `${timecode(m.frames)} of sound`) : "…";
+    let body;
+    if (m.phase === "form") {
+      body = [
+        h("p", { class: "muted small" }, `ElevenLabs listens to ${m.name} and times every word. A character given a mouth in Speech then follows it, and the words can become captions under the clip.`),
+        h("label", { class: "row" }, h("input", { type: "checkbox", checked: m.captions, onchange: e => { m.captions = e.target.checked; } }), "Also add captions from the words, linked to the clip"),
+        h("div", { class: "ed-facts ed-gen-facts" },
+          fact("Provider", `ElevenLabs · ${settings.ELEVENLABS_STT_MODEL || "scribe_v1"}`),
+          fact("Sound", `${m.name} · ${timecode(m.frames)}`),
+          h("div", { class: "ed-fact" }, h("span", { class: "muted" }, "Estimated cost"), h("strong", { class: "ed-cost" }, cost),
+            h("span", { class: "muted small" }, est && !est.error && !est.usd ? "No price set: ELEVENLABS_STT_COST_PER_HOUR in Settings prices the minutes"
+              : est && !est.error && est.spent != null ? `Spent in this project: $${est.spent.toFixed(2)}` : ""))),
+        est && est.error ? h("p", { class: "ed-state bad" }, `The estimate could not load (${est.error}).`) : null,
+        this.setupNote("align"),
+        m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
+        h("button", { class: "primary", disabled: !est || !!est.error || this.setupProblems("align").length > 0, onclick: () => this.runAlign() }, `Confirm ${cost} and transcribe`),
+      ];
+    } else {
+      body = [
+        h("p", { class: "muted" }, m.stage ? `${m.stage}…` : "Transcription job running."),
+        h("p", { class: "muted small" }, "Closing this keeps the job running; the timings still join the sound."),
+      ];
+    }
+    return h("div", { class: "ed-dialog", role: "dialog", "aria-label": "Find the word timings" },
+      h("div", { class: "row between" }, h("h2", {}, "Find the word timings"), h("button", { class: "small", onclick: close }, "Close")),
+      ...body);
+  }
+  async runAlign() {
+    const m = this.modal;
+    if (!m || m.kind !== "align" || m.phase !== "form") return;
+    if (this.dirty && !(await this.save("leave"))) { m.error = "The edit could not be saved, so nothing was transcribed."; this.update(["modal"]); return; }
+    m.phase = "busy"; m.error = null; m.stage = null;
+    this.update(["modal"]);
+    try {
+      const job = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`, { action: "editor_align", source: m.source, captions: m.captions });
+      m.job = job;
+      for (;;) {
+        await new Promise(r => setTimeout(r, 1000));
+        const j = await this.ctx.api("GET", `/api/jobs/${job.id}?since=0`);
+        if (j.stage && j.stage.name) m.stage = j.stage.name;
+        if (j.status === "done" || j.status === "failed") {
+          const p = await this.ctx.api("GET", this.base);   // the timings (and captions) joined the document as a new revision
+          if (this.dirty) {
+            this.doc.assets = { ...this.doc.assets, [m.source]: p.doc.assets[m.source] || this.doc.assets[m.source] };
+            const have = new Set(this.doc.clips.map(c => c.id));
+            this.doc.clips.push(...p.doc.clips.filter(c => c.track === "cap" && !have.has(c.id)));
+            this.doc.rev = p.doc.rev; this.rev = p.doc.rev; this.urls = p.urls || this.urls; this.payload = p; this.mouths = p.mouths || this.mouths;
+          } else this.setPayload(p, true);
+          if (j.status === "failed") { m.phase = "form"; m.error = `The transcription failed: ${j.error || "see the Log tab"}`; }
+          else if (!this.mouths[m.source]) { m.phase = "form"; m.error = "The job finished, but the sound has no word timings."; }
+          else {
+            if (this.modal === m) this.modal = null;
+            const caps = this.doc.clips.filter(c => c.track === "cap" && c.link === m.clip).length;
+            this.update();
+            this.ctx.toast(`${m.name} has its word timings` + (caps ? ` and ${caps} caption${caps === 1 ? "" : "s"}` : "") + "; a character can speak with it now");
+          }
+          break;
+        }
+        if (this.modal === m) this.update(["modal"]);
+      }
+    } catch (e) {
+      m.phase = "form"; m.error = e.message;
+    } finally {
+      if (this.modal === m) this.update(["modal"]);
+      this.update(["bin", "inspector", "timeline"]);
     }
   }
 
@@ -1888,7 +1979,7 @@ class Editor {
               h("option", { value: "", selected: !c.mouth.nar ? true : null }, "The narration playing"),
               ...nars.map(x => h("option", { value: x.id, selected: c.mouth.nar === x.id ? true : null }, x.name || x.id)))) : null,
           c.mouth && !Object.keys(this.mouths || {}).length ? h("p", { class: "muted small" },
-            "No narration in this edit has word timings yet, so the mouth stays closed. Narration the pipeline made (Use prepared scenes) has them.") : null,
+            "No narration in this edit has word timings yet, so the mouth stays closed. Narration the pipeline made (Use prepared scenes) and Narrate with AI have them; an imported sound gets them with Find the word timings… in its Inspector.") : null,
         ] : h("p", { class: "muted small" }, "Give a part its mouth shapes above (Small, Open, Round) and the character can speak.")),
     ];
   }
@@ -2463,6 +2554,9 @@ class Editor {
             ...TRACKS.filter(t => t.audio).map(t => h("option", { value: t.id, selected: c.track === t.id ? true : null }, t.name)))),
         followers ? h("p", { class: "muted small" }, `${followers} follow${caps + mouths === 1 ? "s" : ""} this narration, so it stays on Narration.`) : null,
         a && a.prov && a.prov.ai && a.prov.ai.text ? h("p", { class: "muted small ed-says" }, `Says: ${a.prov.ai.text}`) : null,
+        a && a.prov && a.prov.timings && a.prov.timings.text ? h("p", { class: "muted small ed-says" }, `Heard: ${a.prov.timings.text}`) : null,
+        c.track === "nar" && a && a.kind === "audio" && !(this.mouths || {})[c.asset]
+          ? h("button", { class: "ed-ai", onclick: () => this.openAlign(c) }, "Find the word timings…") : null,
         c.track === "mus" ? [
           slider("Duck under narration", 0, DUCK.max, this.doc.duck || 0, `${Math.round(this.doc.duck || 0)} dB`, v => this.setDuck(v)),
           h("p", { class: "muted small" }, "The whole edit: every music clip dips this far while the narration speaks, in the preview and the export. 0 dB turns it off."),

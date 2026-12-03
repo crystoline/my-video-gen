@@ -293,9 +293,10 @@ function claudeForm() {
 function autoOption(checkbox) {
   const st = S.status.settings || {};
   const fal = S.status.keys.fal && st.AI_VISUALS !== "off";
-  const images = fal ? Number(st.AUTO_AI_IMAGES || 0) : 0;
+  const takes = S.status.keys.anthropic ? Math.min(4, Math.max(1, Number(st.AI_TAKES || 1))) : 1;
+  const images = fal ? Number(st.AUTO_AI_IMAGES || 0) * takes : 0;
   const clips = fal && st.AI_VISUALS === "images_and_video" ? Number(st.AUTO_AI_CLIPS || 0) : 0;
-  const spend = [images ? `up to ${images} AI image${images === 1 ? "" : "s"} (about $${(images * Number(st.AI_IMAGE_COST || 0)).toFixed(2)})` : "",
+  const spend = [images ? `up to ${images} AI image${images === 1 ? "" : "s"}${takes > 1 ? ` (${takes} takes of each, Claude keeps the best)` : ""} (about $${(images * Number(st.AI_IMAGE_COST || 0)).toFixed(2)})` : "",
     clips ? `up to ${clips} animated clip${clips === 1 ? "" : "s"} (about $${(clips * Number(st.AI_ANIMATE_COST || 0)).toFixed(2)})` : ""].filter(Boolean);
   return h("label", { class: "row", style: "align-items:flex-start" }, checkbox,
     h("span", { style: "margin:0" }, h("strong", {}, "Prepare the whole video for review"),
@@ -2176,7 +2177,7 @@ function renderSettings(voiced) {
           num("END_PAUSE", 0, 10, 0.5))),
       h("h3", { style: "margin:.5rem 0 0" }, "Preparing the whole video"),
       h("div", { class: "field-grid" },
-        h("label", {}, h("span", {}, "AI images Claude may make per video, where no real footage exists (0 = none)"), num("AUTO_AI_IMAGES", 0, 20, 1)),
+        h("label", {}, h("span", {}, "Scenes Claude may give an AI image per video, where no real footage exists (0 = none; each costs Takes per scene images)"), num("AUTO_AI_IMAGES", 0, 20, 1)),
         h("label", {}, h("span", {}, "Key stills Claude may animate into clips per video (0 = none)"), num("AUTO_AI_CLIPS", 0, 10, 1))),
       h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.AUTO_APPLY_FIXES, onchange: e => { vals.AUTO_APPLY_FIXES = e.target.checked; } }),
         h("span", { style: "margin:0" }, "Put the fact-checker's corrections into the narration (the Script tab shows each change, with Undo)")),
@@ -2314,6 +2315,9 @@ function aiPanel(vals) {
       h("label", {}, h("span", {}, "Price per animated 5-second clip, USD"), money("AI_ANIMATE_COST")),
       h("label", {}, h("span", {}, "Background removal model, for the Editor's Remove background (takes image_url)"), text("AI_REMOVE_BG_MODEL")),
       h("label", {}, h("span", {}, "Price per background removed, USD"), money("AI_REMOVE_BG_COST"))),
+    h("label", {}, h("span", {}, "Takes per scene set to AI-generated: Claude looks at them all and keeps the best, leaving out garbled lettering or extra fingers (1-4; 1 = one image, no pick; every take is paid for and stays in the picker)"),
+      h("input", { type: "number", min: 1, max: 4, step: 1, value: vals.AI_TAKES, style: "width:7rem",
+        oninput: e => { vals.AI_TAKES = Number(e.target.value); } })),
     h("label", { class: "row" }, h("input", { type: "checkbox", checked: vals.CLAUDE_IMAGE_PROMPTS,
       onchange: e => { vals.CLAUDE_IMAGE_PROMPTS = e.target.checked; } }),
       h("span", { style: "margin:0" }, "Claude writes the image prompts for scenes set to AI-generated, from the narration, with one look for the whole video (about a cent per video). Off: the visual search words are the prompt.")),

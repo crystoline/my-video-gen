@@ -53,6 +53,27 @@ def test_render_includes_the_paid_work_it_triggers(client, fakes):
     assert [i["service"] for i in estimate(client, slug, action="find_visual", scene=1)["items"]] == ["fal.ai"]
 
 
+def test_several_ai_takes_are_priced_with_claudes_pick(client, fakes):
+    """TASK-050: each scene set to AI-generated costs AI_TAKES images and one look by Claude, when finding its visual
+    and when preparing the whole video."""
+    slug, P = new_project(client)
+    script = pl.load_json(P / "script.json")
+    script["scenes"][1]["visual"].update(source="ai", prompt="a lava river")
+    pl.save_json(P / "script.json", script)
+    settings(AI_VISUALS="images", FAL_KEY="fal-test", AI_IMAGE_COST="0.03", AI_TAKES="3")
+    e = estimate(client, slug, action="find_visual", scene=1)
+    assert [(i["service"], i["what"], i["usd"]) for i in e["items"]] == [
+        ("fal.ai", "3 AI images for scenes set to AI-generated (3 takes each)", 0.09),
+        ("Claude", "keeps the best take for 1 scene", 0.01)]
+    settings(AUTO_AI_IMAGES="2")
+    whats = {i["what"]: i["usd"] for i in estimate(client, slug, action="prepare")["items"]}
+    assert whats["up to 6 AI images where no real footage exists (3 takes of each)"] == 0.18
+    assert whats["keeps the best take for up to 2 scenes"] == 0.02
+    settings(AI_TAKES="1")
+    e = estimate(client, slug, action="find_visual", scene=1)
+    assert [(i["service"], i["what"]) for i in e["items"]] == [("fal.ai", "1 AI image for scenes set to AI-generated")]
+
+
 def test_claude_steps_and_translations_are_estimated(client, fakes):
     slug, P = new_project(client)
     settings(FACTCHECK_SEARCHES=8)

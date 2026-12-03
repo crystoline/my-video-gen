@@ -62,7 +62,7 @@ def configure() -> None:
     global VOICE_TONE, PEXELS_API_KEY, PIXABAY_API_KEY, MUSIC_PATH, MUSIC_VOLUME, MUSIC_DUCKING, CROSSFADE, TRANSITION
     global UNSPLASH_ACCESS_KEY, SMITHSONIAN_API_KEY, VISUAL_PROVIDERS, ALLOW_SHARE_ALIKE, AUTO_PICK, VISION_MODEL
     global FAL_KEY, AI_VISUALS, AI_IMAGE_MODEL, AI_VIDEO_MODEL, AI_IMAGE_COST, AI_VIDEO_COST, AI_ANIMATE_MODEL, AI_ANIMATE_COST
-    global AI_REMOVE_BG_MODEL, AI_REMOVE_BG_COST
+    global AI_REMOVE_BG_MODEL, AI_REMOVE_BG_COST, AI_TAKES
     global INSTAGRAM_ACCESS_TOKEN, INSTAGRAM_USER_ID, INSTAGRAM_API, INSTAGRAM_UPLOAD, INSTAGRAM_API_VERSION
     global CLAUDE_IMAGE_PROMPTS, CLAUDE_DIRECTION, AUTO_AI_IMAGES, AUTO_AI_CLIPS, AUTO_APPLY_FIXES
     global SCENE_PAUSE, END_PAUSE, EDITOR_REVISIONS, EDITOR_PROXY_HEIGHT, EDITOR_CHUNK_SECONDS, EDITOR_DUCK_DB, LIBRARY_DIR
@@ -104,6 +104,8 @@ def configure() -> None:
     AI_IMAGE_COST = float(os.getenv("AI_IMAGE_COST") or 0.045)   # USD per image, shown before generating
     AI_VIDEO_COST = float(os.getenv("AI_VIDEO_COST") or 0.35)    # USD per 5-second clip
     AI_ANIMATE_COST = float(os.getenv("AI_ANIMATE_COST") or 0.35)   # USD per animated 5-second clip
+    # Takes of a scene's AI image: with 2 to 4, Claude looks at them all and keeps the best (each take is paid for)
+    AI_TAKES = int(float(os.getenv("AI_TAKES") or 1))
     # Background removal in the Editor (a matting model that takes image_url and answers image.url)
     AI_REMOVE_BG_MODEL = (os.getenv("AI_REMOVE_BG_MODEL") or "fal-ai/birefnet").strip()
     AI_REMOVE_BG_COST = float(os.getenv("AI_REMOVE_BG_COST") or 0.01)   # USD per picture

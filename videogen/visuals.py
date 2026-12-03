@@ -824,7 +824,9 @@ def fetch_into(project: Path, manifest: list, i: int, scene: dict, used: set, mi
     stock photo otherwise."""
     if (scene.get("visual") or {}).get("source") == "ai":
         if ai_enabled():
-            item = generate_ai_visual(project, ai_prompt(scene, style), "image", 1)[0]
+            takes = ai_takes()
+            items = generate_ai_visual(project, ai_prompt(scene, style), "image", takes)
+            item = pick_take(project, scene, items) if takes > 1 else items[0]
             return use_visual(project, i, item, manifest=manifest, chosen="ai")
         common.log(f"  Scene {i + 1} is set to an AI image, but AI visuals are off in Settings; using a stock photo")
         scene = dict(scene, visual=dict(scene["visual"], source="stock_photo"))
@@ -957,6 +959,67 @@ def ai_prompt(scene: dict, style: str | None = None) -> str:
     what = ((visual.get("prompt") or "").strip() or (visual.get("query") or "").strip()
             or scene.get("narration", "")[:200].strip())
     return " ".join(f"{what.rstrip('.')}. {(style or '').strip() or AI_STYLE} {AI_CLEAN}".split())
+
+
+# --- Several takes: Claude keeps the best one --------------------------------------------------------------
+MAX_AI_TAKES = 4
+AI_TAKE_SYSTEM = """You are the picture editor of a faceless YouTube channel. An image generator made several takes of the same picture for one moment of narration, and you keep the best. Prefer the take that shows what the prompt and the narration describe, accurately, clearly and with a pleasing composition. Leave out takes with garbled or invented lettering, extra or missing fingers or limbs, warped faces or bodies, melted or impossible objects, watermarks, or anything that would mislead viewers."""
+
+
+def ai_takes() -> int:
+    """How many images a scene set to AI-generated gets: AI_TAKES (1 to MAX_AI_TAKES) when Claude can choose among
+    them, else 1."""
+    if not os.getenv("ANTHROPIC_API_KEY"):
+        return 1
+    return max(1, min(MAX_AI_TAKES, int(config.AI_TAKES)))
+
+
+def local_preview(path: Path, size: int = 512) -> str | None:
+    """A small JPEG of a picture on disk, base64-encoded for Claude, or None if it cannot be read."""
+    try:
+        from PIL import Image
+        with Image.open(path) as img:
+            img = img.convert("RGB")
+            img.thumbnail((size, size))
+            buf = io.BytesIO()
+            img.save(buf, "JPEG", quality=80)
+        return base64.b64encode(buf.getvalue()).decode()
+    except Exception:   # an unreadable take is simply not shown
+        return None
+
+
+def rank_ai_takes(project: Path, scene: dict, items: list[dict]) -> tuple[list[int], str]:
+    """Claude ranks the takes worth using, best first. Returns (indices into items, reason)."""
+    shown = [(k, data) for k, data in ((k, local_preview(project / "ai" / it["file"])) for k, it in enumerate(items)) if data]
+    if not shown:
+        return [], "None of the takes could be loaded"
+    content = [{"type": "text", "text": f"Narration at this moment:\n{scene.get('narration', '')}\n\n"
+                                        f"Image prompt: {items[0].get('prompt', '')}\n\n"
+                                        f"{len(shown)} takes follow, numbered from 1."}]
+    for n, (k, data) in enumerate(shown, start=1):
+        content += [{"type": "text", "text": f"Take {n}"},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}}]
+    content.append({"type": "text", "text": "Rank the takes worth using, best first."})
+    choice = claude.claude_json(config.VISION_MODEL, AI_TAKE_SYSTEM, content, VisualChoice, max_tokens=1000, task="pick")
+    order = list(dict.fromkeys(shown[n - 1][0] for n in choice.ranking if 1 <= n <= len(shown)))
+    return order, choice.reason
+
+
+def pick_take(project: Path, scene: dict, items: list[dict]) -> dict:
+    """Claude's choice among several takes of a scene's AI image; the first take when Claude cannot be reached or
+    finds none of them good (every take stays in the picker's AI-generated results either way)."""
+    if len(items) < 2:
+        return items[0]
+    try:
+        order, reason = rank_ai_takes(project, scene, items)
+    except Exception as e:   # Claude unavailable: the first take still makes a picture
+        common.log(f"  Claude could not compare the takes ({type(e).__name__}: {str(e)[:150]}); using the first")
+        return items[0]
+    if not order:
+        common.log(f"  Claude found none of the {len(items)} takes good ({reason}); using the first")
+        return items[0]
+    common.log(f"  Claude chose take {order[0] + 1} of {len(items)} ({reason})")
+    return items[order[0]]
 
 
 def ensure_ai_prompts(project: Path, script: dict, scenes: list[int]) -> int:

@@ -1404,8 +1404,13 @@ def prepare_costs(p: Path, script: dict | None, recorded: list[dict]) -> list[di
     images, clips = pl.ai_budget()
     images = min(images, missing)
     if images:
+        takes = pl.ai_takes()
         items.append(_cost("Claude", "write the AI image prompts", claude_cost("prompts", recorded)))
-        items.append(_cost("fal.ai", f"up to {_count(images, 'AI image')} where no real footage exists", images * pl.AI_IMAGE_COST))
+        items.append(_cost("fal.ai", f"up to {_count(images * takes, 'AI image')} where no real footage exists"
+                           + (f" ({takes} takes of each)" if takes > 1 else ""), images * takes * pl.AI_IMAGE_COST))
+        if takes > 1:
+            items.append(_cost("Claude", f"keeps the best take for up to {_count(images, 'scene')}",
+                               images * claude_cost("pick", recorded)))
     if clips:
         items.append(_cost("fal.ai", f"animate up to {_count(clips, 'key still')} into clips", clips * pl.AI_ANIMATE_COST))
     if missing - images > 0:
@@ -1424,8 +1429,12 @@ def visual_costs(script: dict, scenes: list[int], recorded: list[dict], shots: i
         out.append(_cost("Claude", f"write the image prompts for {_count(len(unwritten), 'scene')}",
                          claude_cost("prompts", recorded)))
     if ai:
-        out.append(_cost("fal.ai", f"{_count(len(ai), 'AI image')} for scenes set to AI-generated",
-                         len(ai) * pl.AI_IMAGE_COST))
+        takes = pl.ai_takes()
+        out.append(_cost("fal.ai", f"{_count(len(ai) * takes, 'AI image')} for scenes set to AI-generated"
+                         + (f" ({takes} takes each)" if takes > 1 else ""), len(ai) * takes * pl.AI_IMAGE_COST))
+        if takes > 1:
+            out.append(_cost("Claude", f"keeps the best take for {_count(len(ai), 'scene')}",
+                             len(ai) * claude_cost("pick", recorded)))
     searched = len(scenes) - len(ai) + shots
     if searched and pl.AUTO_PICK == "auto" and os.getenv("ANTHROPIC_API_KEY"):
         out.append(_cost("Claude", f"picks {_count(searched, 'visual')} from search previews",
@@ -2614,7 +2623,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "VISUAL_PROVIDERS": "providers", "ALLOW_SHARE_ALIKE": "bool", "AUTO_PICK": "choice",
     "AI_VISUALS": "choice", "AI_IMAGE_MODEL": "text", "AI_VIDEO_MODEL": "text", "AI_IMAGE_COST": "float",
     "AI_VIDEO_COST": "float", "AI_ANIMATE_MODEL": "text", "AI_ANIMATE_COST": "float", "CLAUDE_IMAGE_PROMPTS": "bool",
-    "AI_REMOVE_BG_MODEL": "text", "AI_REMOVE_BG_COST": "float",
+    "AI_REMOVE_BG_MODEL": "text", "AI_REMOVE_BG_COST": "float", "AI_TAKES": "float",
     "CLAUDE_DIRECTION": "bool", "AUTO_AI_IMAGES": "float", "AUTO_AI_CLIPS": "float", "AUTO_APPLY_FIXES": "bool",
     "ELEVENLABS_COST_PER_1K": "float", "EDITOR_REVISIONS": "float", "EDITOR_PROXY_HEIGHT": "float",
     "EDITOR_CHUNK_SECONDS": "float", "EDITOR_DUCK_DB": "float", "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text",
@@ -2652,7 +2661,7 @@ def current_settings() -> dict:
             "AI_IMAGE_MODEL": pl.AI_IMAGE_MODEL, "AI_VIDEO_MODEL": pl.AI_VIDEO_MODEL,
             "AI_IMAGE_COST": pl.AI_IMAGE_COST, "AI_VIDEO_COST": pl.AI_VIDEO_COST,
             "AI_ANIMATE_MODEL": pl.AI_ANIMATE_MODEL, "AI_ANIMATE_COST": pl.AI_ANIMATE_COST,
-            "AI_REMOVE_BG_MODEL": pl.AI_REMOVE_BG_MODEL, "AI_REMOVE_BG_COST": pl.AI_REMOVE_BG_COST,
+            "AI_REMOVE_BG_MODEL": pl.AI_REMOVE_BG_MODEL, "AI_REMOVE_BG_COST": pl.AI_REMOVE_BG_COST, "AI_TAKES": pl.AI_TAKES,
             "CLAUDE_IMAGE_PROMPTS": pl.CLAUDE_IMAGE_PROMPTS, "CLAUDE_DIRECTION": pl.CLAUDE_DIRECTION,
             "AUTO_AI_IMAGES": pl.AUTO_AI_IMAGES, "AUTO_AI_CLIPS": pl.AUTO_AI_CLIPS, "AUTO_APPLY_FIXES": pl.AUTO_APPLY_FIXES,
             "ELEVENLABS_COST_PER_1K": pl.ELEVENLABS_COST_PER_1K,

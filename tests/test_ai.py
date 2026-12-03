@@ -214,6 +214,60 @@ def test_scenes_set_to_ai_get_an_image_or_fall_back_to_stock(fal, tmp_path, monk
     assert asset["id"] == "x:1" and asset["source"] == "stock_photo" and len(fal.calls["posts"]) == 1
 
 
+def test_claude_keeps_the_best_of_several_takes(fal, tmp_path, monkeypatch, client):
+    """TASK-050: with AI_TAKES above 1 a scene set to AI-generated gets that many takes and Claude keeps the best;
+    when Claude finds none good or cannot be reached the first take is used. Every take stays in ai/."""
+    monkeypatch.setattr(pl, "AI_TAKES", 2)
+    seen, answer = [], {"ranking": [2, 1], "error": False}
+
+    def judge(model, system, content, schema, **kw):
+        seen.append((system, content, kw))
+        if answer["error"]:
+            raise RuntimeError("overloaded")
+        return schema(ranking=answer["ranking"], reason="no garbled lettering")
+
+    monkeypatch.setattr(pl, "claude_json", judge)
+    scene = {"narration": "Lava meets the sea.", "visual": {"source": "ai", "query": "lava ocean"}}
+    asset = pl.fetch_into(tmp_path, [], 0, scene, set(), 5)
+    assert fal.calls["posts"][0][2]["num_images"] == 2
+    takes = pl.ai_items(tmp_path)
+    assert len(takes) == 2 and asset["id"] == takes[1]["id"] and asset["chosen"] == "ai", "Claude's first choice"
+    system, content, kw = seen[0]
+    assert kw["task"] == "pick" and "garbled" in system and "extra or missing fingers" in system
+    assert [c["text"] for c in content if c["type"] == "text"][1:] == ["Take 1", "Take 2", "Rank the takes worth using, best first."]
+    assert "Lava meets the sea." in content[0]["text"] and "Image prompt: lava ocean. Photorealistic" in content[0]["text"]
+    assert sum(c["type"] == "image" for c in content) == 2
+    answer["ranking"] = [7]   # (a number that is no take is ignored)
+    assert pl.fetch_into(tmp_path, [], 0, scene, set(), 5)["id"] == pl.ai_items(tmp_path)[2]["id"], "none good: the first take"
+    answer["error"] = True
+    assert pl.fetch_into(tmp_path, [], 0, scene, set(), 5)["id"] == pl.ai_items(tmp_path)[4]["id"], "no Claude: the first take"
+    assert len(pl.ai_items(tmp_path)) == 6 and len(seen) == 3
+    # An unreadable take is not shown; with none readable Claude is not asked
+    items = pl.ai_items(tmp_path)[:2]
+    (tmp_path / "ai" / items[0]["file"]).write_bytes(b"not a picture")
+    answer.update(error=False, ranking=[1])
+    assert pl.pick_take(tmp_path, scene, items)["id"] == items[1]["id"]
+    assert sum(c["type"] == "image" for c in seen[-1][1]) == 1
+    (tmp_path / "ai" / items[1]["file"]).write_bytes(b"")
+    assert pl.pick_take(tmp_path, scene, items)["id"] == items[0]["id"] and len(seen) == 4
+    # Without a Claude key there is no one to choose, so one image is made
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    assert pl.ai_takes() == 1
+    pl.fetch_into(tmp_path, [], 0, scene, set(), 5)
+    assert fal.calls["posts"][-1][2]["num_images"] == 1 and len(seen) == 4
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-not-a-real-key")
+    monkeypatch.setattr(pl, "AI_TAKES", 9)
+    assert pl.ai_takes() == pl.MAX_AI_TAKES == 4
+    assert any("AI_TAKES" in p for p in pl.settings_problems())
+    monkeypatch.setattr(pl, "AI_TAKES", 1)
+    # The setting, through Settings
+    r = client.put("/api/settings", json={"AI_TAKES": 3}, headers=H)
+    assert r.status_code == 200 and r.get_json()["settings"]["AI_TAKES"] == 3 and pl.ai_takes() == 3
+    assert client.put("/api/settings", json={"AI_TAKES": 0}, headers=H).status_code == 400
+    assert client.put("/api/settings", json={"AI_TAKES": 5}, headers=H).status_code == 400
+    assert client.put("/api/settings", json={"AI_TAKES": 1}, headers=H).status_code == 200 and pl.AI_TAKES == 1
+
+
 def test_ai_visuals_are_always_disclosed_to_youtube():
     args = SimpleNamespace(privacy="private", synthetic=False, publish_at=None)
     assert not pl.upload_status(args, [{"source": "nasa"}])["containsSyntheticMedia"]

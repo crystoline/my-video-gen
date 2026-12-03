@@ -88,6 +88,8 @@ def settings_problems() -> list[str]:
         problems.append(f"INSTAGRAM_API_VERSION is '{config.INSTAGRAM_API_VERSION}'; use Meta's form, e.g. v27.0")
     if config.LIBRARY_DIR.exists() and not config.LIBRARY_DIR.is_dir():
         problems.append(f"LIBRARY_DIR points to {config.LIBRARY_DIR}, which is a file, not a folder")
+    if not 1 <= config.AI_TAKES <= visuals.MAX_AI_TAKES:
+        problems.append(f"AI_TAKES is {config.AI_TAKES}; use 1 (one image, no pick) to {visuals.MAX_AI_TAKES} takes per AI scene")
     if config.AI_IMAGE_COST < 0 or config.AI_VIDEO_COST < 0 or config.AI_ANIMATE_COST < 0 or config.AI_REMOVE_BG_COST < 0:
         problems.append("AI_IMAGE_COST, AI_VIDEO_COST, AI_ANIMATE_COST and AI_REMOVE_BG_COST cannot be negative")
     if not 0 <= config.ELEVENLABS_COST_PER_1K <= 5:

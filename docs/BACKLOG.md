@@ -53,6 +53,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-047 | Sounds on any audio track | Editor: edit on a timeline | P2 | 1 | DONE |
 | TASK-048 | Music ducking in the Editor's mix | Editor: export matches preview | P2 | 3 | DONE |
 | TASK-049 | Keyframe easing curves | Editor: animate layers | P2 | 2 | DONE |
+| TASK-050 | Claude keeps the best of several AI takes | AI visuals | P2 | 2 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -576,3 +577,13 @@ Layers and characters moved between keys in straight lines at constant speed, wh
 - [x] Interface: the Inspector's Transform section shows **Easing** for the two keyframes around the playhead (with their times), and the Poses section **Pose easing** for the pose keys; a key set again keeps its curve; linear is stored as no curve; one undo step. A keyframe with a curve shows in the accent colour on the timeline (its name as the tooltip), and a pose key's chip names its curve. A change re-renders only the chunks it touches (the chunk key holds the clip).
 
 Verification: VERIFIED by `tests/test_compose.py` and `webui/tests/pose.test.mjs` (every curve at a quarter and three quarters of the way, the overshoot's limits, hold at the next key's frame, a pose key's curve, the presets' curves), `tests/test_editor.py` (a curve kept, none left out, an unknown one refused) and `webui/tests/editor.test.mjs` (the select between two keys and its options, the move it makes, the timeline's mark, a key set again keeping its curve, one undo step, linear stored as none, the hint past the last key, a preset's curve, pose keys). Nothing was called for real. The browser has still not been opened.
+
+## TASK-050: Claude keeps the best of several AI takes
+
+An AI image can come out with garbled lettering, an extra finger or a warped face, and a scene set to AI-generated used whatever the first image was.
+
+- [x] Setting: `AI_TAKES` (Settings, AI-generated visuals; 1 to 4, default 1, `settings_problems` refuses others). With 2 or more and a Claude key, a scene set to AI-generated gets that many takes of its image in one request (or one request per take for models that make one image a request), and Claude keeps the best. Without a Claude key one image is made, since no one can choose.
+- [x] Choice: `visuals.pick_take` shows Claude the takes (small JPEGs read from `ai/`, numbered) with the narration and the prompt, under `AI_TAKE_SYSTEM`, which asks it to leave out garbled or invented lettering, extra or missing fingers or limbs, warped faces, melted objects and watermarks (`VisualChoice`, recorded as a `pick` call). The first take is used when Claude cannot be reached, finds none good, or no take can be read; the log says which take was chosen and why. Every take stays in the picker's AI-generated results, so another can be picked by hand at no cost. Used by Fetch visuals, Find a visual for one scene, and Prepare the whole video.
+- [x] Estimates: finding visuals counts the images times the takes plus one Claude pick per AI scene; preparing the whole video counts its AI budget (`AUTO_AI_IMAGES`, now scenes) times the takes, plus the picks; the New video form's spend line says so.
+
+Verification: VERIFIED by `tests/test_ai.py` (the takes asked for, Claude's choice used, what Claude is shown, a ranking that names no take, Claude unavailable, an unreadable take left out, none readable, no Claude key, the limit and the setting through Settings) and `tests/test_estimates.py` (finding a visual and preparing the video with 3 takes, and with 1). Claude and fal.ai were faked; nothing was called for real. The browser has still not been opened.

@@ -1541,11 +1541,54 @@ def _clear_edge_colour(piece, colour):
     return Image.fromarray(rgba, "RGBA")
 
 
+def sheet_cuts(width: int, height: int, boxes) -> list[tuple[int, int, int, int]]:
+    """The boxes drawn on a sheet of `width` × `height` pixels ([x, y, width, height] each), checked and clipped to
+    the sheet: (left, top, right, bottom) each, at least 8 pixels a side, at most SHEET_MAX of them."""
+    if not isinstance(boxes, list) or not boxes:
+        raise ValueError("Draw at least one box around a character")
+    if len(boxes) > SHEET_MAX:
+        raise ValueError(f"At most {SHEET_MAX} boxes at a time")
+    cuts = []
+    for k, b in enumerate(boxes, start=1):
+        if not isinstance(b, (list, tuple)) or len(b) != 4 \
+                or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in b):
+            raise ValueError(f"Box {k} is not [x, y, width, height]")
+        x0, y0 = max(0, round(b[0])), max(0, round(b[1]))
+        x1, y1 = min(width, round(b[0] + b[2])), min(height, round(b[1] + b[3]))
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            raise ValueError(f"Box {k} is too small or outside the picture")
+        cuts.append((x0, y0, x1, y1))
+    return cuts
+
+
+def _sheet_stem(name: str) -> str:
+    """The sheet's name without its picture extension, which its pictures are named after."""
+    return re.sub(r"\.(png|jpe?g|webp)$", "", name or "", flags=re.I) or "picture"
+
+
+def _matted_boxes(doc: dict, source: str, model: str) -> set[tuple]:
+    """The boxes of a sheet ([x, y, width, height]) already in the edit as pictures cut out of their background
+    by `model`: a retry, or the dialog's Confirm again after a failure, skips them rather than paying twice."""
+    found = set()
+    for a in doc["assets"].values():
+        prov = a.get("prov") or {}
+        cut, cutout = prov.get("cut") or {}, prov.get("cutout") or {}
+        if cut.get("from") == source and cutout.get("model") == model and isinstance(cut.get("box"), list):
+            found.add(tuple(cut["box"]))
+    return found
+
+
+def _cut_from(doc: dict, source: str) -> int:
+    """How many pictures of the edit were cut from this sheet (the next ones are numbered on from there)."""
+    return sum(1 for x in doc["assets"].values() if ((x.get("prov") or {}).get("cut") or {}).get("from") == source)
+
+
 def cut_sheet(project: Path, source: str, boxes, clear_bg: bool = False) -> tuple[list[str], dict]:
     """Each box ([x, y, width, height] in the picture's pixels) of a sheet of characters becomes a picture of its
-    own, named after the sheet and numbered in the boxes' order (on from those cut from it before), that keeps the sheet's credit, licence and AI
-    status. With `clear_bg` (an opaque sheet on one plain colour), the background around each figure becomes
-    transparent. One new revision; the sheet stays. Returns the new asset ids and the saved document."""
+    own, named after the sheet and numbered in the boxes' order (on from those cut from it before), that keeps
+    the sheet's credit, licence and AI status. With `clear_bg` (an opaque sheet on one plain colour), the
+    background around each figure becomes transparent. One new revision; the sheet stays. Returns the new asset
+    ids and the saved document."""
     import numpy as np
     from PIL import Image
     project = Path(project)
@@ -1558,17 +1601,7 @@ def cut_sheet(project: Path, source: str, boxes, clear_bg: bool = False) -> tupl
         before, path = _sheet(project, doc, source)
         with Image.open(path) as img:
             sheet = img.convert("RGBA")
-        width, height = sheet.size
-        cuts = []
-        for k, b in enumerate(boxes, start=1):
-            if not isinstance(b, (list, tuple)) or len(b) != 4 \
-                    or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in b):
-                raise ValueError(f"Box {k} is not [x, y, width, height]")
-            x0, y0 = max(0, round(b[0])), max(0, round(b[1]))
-            x1, y1 = min(width, round(b[0] + b[2])), min(height, round(b[1] + b[3]))
-            if x1 - x0 < 8 or y1 - y0 < 8:
-                raise ValueError(f"Box {k} is too small or outside the picture")
-            cuts.append((x0, y0, x1, y1))
+        cuts = sheet_cuts(*sheet.size, boxes)
         colour = None
         if clear_bg and not _has_alpha(sheet):
             small = sheet.copy()
@@ -1577,13 +1610,11 @@ def cut_sheet(project: Path, source: str, boxes, clear_bg: bool = False) -> tupl
             if plain < SHEET_PLAIN:
                 raise ValueError("The picture's background is not one plain colour, so it cannot be cleared: untick "
                                  "it, then use Remove background… on the pictures that need it")
-        name = before.get("name") or "picture"
-        stem = re.sub(r"\.(png|jpe?g|webp)$", "", name, flags=re.I) or "picture"
+        stem = _sheet_stem(before.get("name") or "picture")
         old_text = (before.get("prov") or {}).get("text") or "Your file"
         dest_dir = project / EDITOR_DIR / "media"
         dest_dir.mkdir(parents=True, exist_ok=True)
-        # (numbered on from the pictures already cut from this sheet)
-        first = 1 + sum(1 for x in doc["assets"].values() if ((x.get("prov") or {}).get("cut") or {}).get("from") == source)
+        first = 1 + _cut_from(doc, source)
         added: list[str] = []
         written: list[Path] = []
         try:
@@ -1607,6 +1638,87 @@ def cut_sheet(project: Path, source: str, boxes, clear_bg: bool = False) -> tupl
         doc = save_document(project, doc, None)
     common.log(f"{len(added)} picture{'s' if len(added) != 1 else ''} cut from {stem}")
     return added, doc
+
+
+def cut_sheet_ai(project: Path, source: str, boxes, job_id: str | None = None, progress=None) -> list[str]:
+    """Each box of a sheet of characters cut out of its background by fal.ai's matting model
+    (config.AI_REMOVE_BG_MODEL, one request per box at AI_REMOVE_BG_COST, each recorded): for characters on a busy
+    background, which clearing a plain colour cannot handle. Each box is cropped, uploaded and matted, and the
+    results join the edit in one revision as pictures named after the sheet and numbered, credited like it (an
+    AI sheet's pictures stay AI media). When a box fails, the ones matted before it are still added (they were
+    paid for) and the failure is raised after, saying which box and what was kept. A box already cut out of this
+    sheet by this model, its picture still in the edit, is skipped, so a retry pays only for the rest. Returns the
+    new asset ids."""
+    from PIL import Image
+    project = Path(project)
+    doc = load_document(project)
+    before, path = _sheet(project, doc, source)
+    with Image.open(path) as img:
+        sheet = img.convert("RGB")
+    cuts = sheet_cuts(*sheet.size, boxes)
+    stem, model = _sheet_stem(before.get("name") or "picture"), config.AI_REMOVE_BG_MODEL
+    have = _matted_boxes(doc, source, model)
+    todo = [(k, c) for k, c in enumerate(cuts, start=1) if (c[0], c[1], c[2] - c[0], c[3] - c[1]) not in have]
+    if not todo:
+        what = "That box is" if len(cuts) == 1 else f"All {len(cuts)} boxes are"
+        raise RuntimeError(f"{what} already cut out with {model} and in Project media; "
+                           "move a box, or delete its picture, to cut it out again")
+    work = project / "uploads"
+    work.mkdir(exist_ok=True)
+    made: list[tuple[Path, tuple]] = []
+    failed: tuple[int, Exception] | None = None
+    added: list[str] = []
+    try:
+        for k, box in todo:
+            if progress:
+                progress(f"Removing the background of picture {k} of {len(cuts)}", k, len(cuts))
+            try:
+                crop = work / f"sheet_{source}_{k}.png"
+                sheet.crop(box).save(crop, "PNG")
+                url = visuals.fal_picture_url(crop, None, f"{source}-{k}.jpg")
+                result = visuals.fal_run(model, {"image_url": url})
+                costs.record_cost("fal.ai", "remove_bg", f"background removed from {stem}, picture {k}",
+                                  usd=config.AI_REMOVE_BG_COST, project=project, model=model, count=1)
+                out = result.get("image") or (result.get("images") or [{}])[0] or {}
+                if not out.get("url"):
+                    raise RuntimeError(f"{model} answered without a picture ({str(result)[:200]})")
+                done = work / f"sheet_{source}_{k}_cut.png"
+                common.download(out["url"], done)
+                made.append((done, box))
+            except Exception as e:   # (what was matted so far is kept below)
+                failed = (k, e)
+                break
+        if made:
+            with editor_lock(project):
+                doc = load_document(project)
+                before, _ = _sheet(project, doc, source)
+                old_text = (before.get("prov") or {}).get("text") or "Your file"
+                dest_dir = project / EDITOR_DIR / "media"
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                for n, (done, (x0, y0, x1, y1)) in enumerate(made, start=1 + _cut_from(doc, source)):
+                    aid = new_id()
+                    dest = dest_dir / f"{aid}.png"
+                    shutil.copy2(done, dest)
+                    asset = _picture_record(project, dest, before, f"{stem} · {n}", "",
+                                            f"{old_text} · cut from {stem} · background removed (fal.ai)",
+                                            {"cut": {"from": source, "box": [x0, y0, x1 - x0, y1 - y0]},
+                                             "cutout": {"model": model, "from": source, **({"job": job_id} if job_id else {})}})
+                    asset["meta"] = f"{'Transparent PNG' if asset['alpha'] else 'Image'} · cut from {stem} · background removed"
+                    doc["assets"][aid] = asset
+                    added.append(aid)
+                save_document(project, doc, None)
+    finally:
+        for f in work.glob(f"sheet_{source}_*"):
+            f.unlink(missing_ok=True)
+    if failed:
+        k, e = failed
+        kept = (f"the {len(added)} before it {'was' if len(added) == 1 else 'were'} added to Project media" if added
+                else "nothing was added")
+        raise RuntimeError(f"Picture {k} of {len(cuts)} could not be cut out ({type(e).__name__}: {str(e)[:200]}); {kept}") from e
+    skipped = len(cuts) - len(todo)
+    common.log(f"{len(added)} picture{'s' if len(added) != 1 else ''} cut out of {stem} with {model}"
+               + (f" ({skipped} already in Project media)" if skipped else ""))
+    return added
 
 
 def editor_remove_bg(project: Path, source: str, clip: str | None = None, job_id: str | None = None,

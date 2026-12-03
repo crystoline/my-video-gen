@@ -9,8 +9,9 @@ import pytest
 from PIL import Image, ImageDraw
 
 import pipeline as pl
-from helpers import H
-from test_editor import upload
+from helpers import H, run_job
+from test_ai import fal  # noqa: F401  (the fake fal.ai: its queue, its storage and its files)
+from test_editor import rgba_png, upload
 from test_editor_ui import animation
 
 # The figures on the test sheet: (left, top, right, bottom), the right and bottom edges excluded
@@ -145,3 +146,95 @@ def test_clearing_a_large_box_holds_back_at_a_thin_outline():
     d.rectangle([300, 300, 1500, 1000], outline=(0, 0, 0, 255), width=1)   # a white figure drawn with a thin line
     out = np.asarray(pl._clear_edge_colour(img, np.array([255, 255, 255])))
     assert out[10, 10, 3] == 0 and out[650, 900, 3] == 255 and out[300, 900, 3] == 255
+
+
+def test_each_box_is_cut_out_of_a_busy_background_by_fal(client, fal, monkeypatch):
+    """TASK-053: with AI, each box is cropped, uploaded and matted by fal.ai (one request each, its price
+    recorded); the transparent results join the edit numbered after the sheet. A failure part-way keeps what was
+    paid for and says so; the same boxes again send nothing, and a retry pays only for the boxes still to do."""
+    monkeypatch.setattr(pl, "AI_REMOVE_BG_COST", 0.02)
+    slug, p = animation(client, "Busy pack")
+    aid = upload(client, slug, noise_png(), "pack.png", name="Pack.png").get_json()["asset"]
+    boxes = [[0, 0, 100, 60], [100, 0, 100, 60], [0, 60, 200, 60]]
+    e = client.post(f"/api/projects/{slug}/estimate", headers=H, json={"action": "editor_cut_sheet", "source": aid, "count": 3}).get_json()
+    assert [(i["service"], i["what"], i["usd"]) for i in e["items"]] == [("fal.ai", "remove the background of 3 pictures", 0.06)]
+    assert client.post(f"/api/projects/{slug}/estimate", headers=H, json={"action": "editor_cut_sheet", "boxes": boxes[:1]}).get_json()["usd"] == 0.02
+    for bad in ({"count": 0}, {"count": 25}, {"count": True}, {}):
+        r = client.post(f"/api/projects/{slug}/estimate", headers=H, json={"action": "editor_cut_sheet", **bad})
+        assert r.status_code == 400, bad
+    # Refused before anything is sent
+    for bad, words in (({"source": "nope", "boxes": boxes}, "Choose a picture"), ({"source": aid, "boxes": []}, "at least one box"),
+                       ({"source": aid, "boxes": [[500, 0, 50, 50]]}, "Box 1 is too small or outside")):
+        r = client.post(f"/api/projects/{slug}/jobs", headers=H, json={"action": "editor_cut_sheet", **bad})
+        assert r.status_code == 400 and words in r.get_json()["error"], (bad, r.get_json())
+    assert fal.calls["posts"] == [] and fal.calls["uploads"] == []
+    fal.state["result"] = {"image": {"url": "https://v3.fal.media/files/cut.png", "content_type": "image/png"}}
+    monkeypatch.setattr(pl, "download", lambda u, dest: dest.write_bytes(rgba_png((64, 32))))
+    j = run_job(client, slug, action="editor_cut_sheet", source=aid, boxes=boxes)
+    assert len(fal.calls["uploads"]) == 3 and [d[:2] for _, _, d, _ in fal.calls["uploads"]] == [b"\xff\xd8"] * 3, "each box goes up once, as a JPEG"
+    assert [(url, body["image_url"]) for url, _, body in fal.calls["posts"]] == [
+        ("https://queue.fal.run/fal-ai/birefnet", f"https://v3.fal.media/files/uploaded{k}.jpg") for k in (1, 2, 3)]
+    assert j["stage"] == {"name": "Removing the background of picture 3 of 3", "step": 3, "of": 3}
+    doc = pl.load_document(p)
+    cut = [k for k, a in doc["assets"].items() if ((a.get("prov") or {}).get("cutout") or {}).get("job") == j["id"]]
+    assert [doc["assets"][k]["name"] for k in cut] == ["Pack · 1", "Pack · 2", "Pack · 3"] and aid in doc["assets"]
+    a = doc["assets"][cut[0]]
+    assert a["alpha"] is True and a["meta"] == "Transparent PNG · cut from Pack · background removed" and (p / a["file"]).is_file()
+    assert a["prov"]["cut"] == {"from": aid, "box": [0, 0, 100, 60]}
+    assert a["prov"]["cutout"] == {"model": "fal-ai/birefnet", "from": aid, "job": j["id"]}
+    assert a["prov"]["text"].endswith(" · cut from Pack · background removed (fal.ai)") and "ai" not in a["prov"]
+    spent = [c for c in pl.load_costs(p) if c.get("job") == j["id"]]
+    assert len(spent) == 3 and sum(c["usd"] for c in spent) == pytest.approx(0.06)
+    assert not list((p / "uploads").glob("sheet_*")), "the crops and results on the way are removed"
+    # The same boxes again: they are in Project media already, so nothing is sent or paid for
+    again = run_job(client, slug, "failed", action="editor_cut_sheet", source=aid, boxes=boxes)
+    assert "All 3 boxes are already cut out with fal-ai/birefnet and in Project media" in again["error"]
+    assert len(fal.calls["posts"]) == 3 and not [c for c in pl.load_costs(p) if c.get("job") == again["id"]]
+    # A failure part-way: the picture already paid for is added, and the error says so
+    boxes = [[0, 0, 50, 60], [50, 0, 50, 60], [100, 0, 90, 60]]
+    calls = {"n": 0}
+
+    def flaky(url, dest):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("connection reset")
+        dest.write_bytes(rgba_png((64, 32)))
+
+    monkeypatch.setattr(pl, "download", flaky)
+    j2 = run_job(client, slug, "failed", action="editor_cut_sheet", source=aid, boxes=boxes)
+    assert "Picture 2 of 3 could not be cut out (RuntimeError: connection reset)" in j2["error"]
+    assert "the 1 before it was added to Project media" in j2["error"]
+    doc = pl.load_document(p)
+    assert [a["name"] for a in doc["assets"].values() if ((a.get("prov") or {}).get("cutout") or {}).get("job") == j2["id"]] == ["Pack · 4"]
+    assert len([c for c in pl.load_costs(p) if c.get("job") == j2["id"]]) == 2, "the second box was matted, so it was paid for"
+    assert not list((p / "uploads").glob("sheet_*"))
+    # Retried: the box already cut out is skipped; the other two are sent, paid for and numbered on
+    monkeypatch.setattr(pl, "download", lambda u, dest: dest.write_bytes(rgba_png((64, 32))))
+    posts = len(fal.calls["posts"])
+    j2b = run_job(client, slug, action="editor_cut_sheet", source=aid, boxes=boxes)
+    assert len(fal.calls["posts"]) == posts + 2
+    mine = [a for a in pl.load_document(p)["assets"].values() if ((a.get("prov") or {}).get("cutout") or {}).get("job") == j2b["id"]]
+    assert [(a["name"], a["prov"]["cut"]["box"]) for a in mine] == [("Pack · 5", boxes[1]), ("Pack · 6", boxes[2])]
+    assert len([c for c in pl.load_costs(p) if c.get("job") == j2b["id"]]) == 2
+    # A failure on the first box adds nothing
+    monkeypatch.setattr(pl, "download", lambda u, dest: (_ for _ in ()).throw(RuntimeError("gone")))
+    j3 = run_job(client, slug, "failed", action="editor_cut_sheet", source=aid, boxes=[[0, 60, 100, 60]])
+    assert "Picture 1 of 1 could not be cut out" in j3["error"] and "nothing was added" in j3["error"]
+    # With AI visuals off the job is refused with the fix
+    monkeypatch.setattr(pl, "AI_VISUALS", "off")
+    r = client.post(f"/api/projects/{slug}/jobs", headers=H, json={"action": "editor_cut_sheet", "source": aid, "boxes": boxes})
+    assert r.status_code == 409 and "FAL_KEY" in r.get_json()["error"]
+
+
+def test_an_ai_sheet_cut_out_with_ai_stays_ai_media(client, fal, monkeypatch):
+    slug, p = animation(client, "AI pack")
+    aid = upload(client, slug, noise_png(), "pack.png", name="Pack.png").get_json()["asset"]
+    doc = client.get(f"/api/projects/{slug}/editor").get_json()["doc"]
+    doc["assets"][aid]["prov"] = {"provider": "fal.ai", "chosen": "ai", "text": "AI-generated · fal.ai · Cartoon style",
+                                  "ai": {"model": "fal-ai/flux-2-pro", "job": "old"}}
+    assert client.put(f"/api/projects/{slug}/editor", json={"rev": doc["rev"], "doc": doc}, headers=H).status_code == 200
+    fal.state["result"] = {"image": {"url": "https://v3.fal.media/files/cut.png"}}
+    monkeypatch.setattr(pl, "download", lambda u, dest: dest.write_bytes(rgba_png((64, 32))))
+    j = run_job(client, slug, action="editor_cut_sheet", source=aid, boxes=[[0, 0, 100, 60]])
+    [a] = [a for a in pl.load_document(p)["assets"].values() if ((a.get("prov") or {}).get("cutout") or {}).get("job") == j["id"]]
+    assert a["prov"]["chosen"] == "ai" and a["prov"]["ai"] == {"model": "fal-ai/flux-2-pro"}

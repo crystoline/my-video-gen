@@ -332,6 +332,12 @@ Depends on: TASK-034, TASK-042. Verification: `tests/test_compose.py`, `webui/te
 
 Depends on: TASK-031, TASK-046. Verification: `tests/test_editor_sheet.py`, `webui/tests/editor.test.mjs`.
 
+### TASK-053: Remove the background of each character cut from a busy sheet with AI (2)
+
+- [x] **Remove with AI** in the Cut out characters dialog: each box goes to fal.ai's matting model (`editor.cut_sheet_ai`, the `editor_cut_sheet` job, one request per box), priced first (n × `AI_REMOVE_BG_COST`). The cut-outs join Project media in one revision with the sheet's credit; a failure keeps what was paid for, and a retry skips the boxes already cut out.
+
+Depends on: TASK-046, TASK-052. Verification: `tests/test_editor_sheet.py`, `webui/tests/editor.test.mjs`.
+
 ## Milestone acceptance checks
 
 | Check (from the proposal) | Done by |

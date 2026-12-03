@@ -2323,7 +2323,7 @@ function aiPanel(vals) {
       h("label", {}, h("span", {}, "Price per 5-second clip, USD"), money("AI_VIDEO_COST")),
       h("label", {}, h("span", {}, "Animation model, from one of your AI images (image-to-video)"), text("AI_ANIMATE_MODEL")),
       h("label", {}, h("span", {}, "Price per animated 5-second clip, USD"), money("AI_ANIMATE_COST")),
-      h("label", {}, h("span", {}, "Background removal model, for the Editor's Remove background (takes image_url)"), text("AI_REMOVE_BG_MODEL")),
+      h("label", {}, h("span", {}, "Background removal model, for the Editor's Remove background and Cut out characters (takes image_url)"), text("AI_REMOVE_BG_MODEL")),
       h("label", {}, h("span", {}, "Price per background removed, USD"), money("AI_REMOVE_BG_COST"))),
     h("label", {}, h("span", {}, "Takes per scene set to AI-generated: Claude looks at them all and keeps the best, leaving out garbled lettering or extra fingers (1-4; 1 = one image, no pick; every take is paid for and stays in the picker)"),
       h("input", { type: "number", min: 1, max: 4, step: 1, value: vals.AI_TAKES, style: "width:7rem",

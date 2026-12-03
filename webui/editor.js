@@ -1054,8 +1054,11 @@ class Editor {
   async openSheet(aid) {
     const a = this.doc.assets[aid];
     if (!a || a.kind !== "image") { this.ctx.toast("Only a picture can be cut into characters", true); return; }
+    // bg: what happens to the background around each character: kept, the plain colour cleared (free), or removed
+    // by fal.ai's matting model, one request per box (TASK-053)
     const m = { kind: "sheet", source: aid, name: a.name || "picture", width: a.width || 1000, height: a.height || 1000, alpha: !!a.alpha,
-      boxes: [], background: null, detecting: true, clear: !a.alpha, rows: 2, cols: 3, drag: null, stage: null, layer: null, busy: false, error: null };
+      boxes: [], background: null, detecting: true, bg: a.alpha ? "keep" : "plain", rows: 2, cols: 3, drag: null, stage: null, layer: null,
+      busy: false, phase: "form", stage_name: null, estimate: null, estimating: null, error: null };
     this.modal = m;
     this.update(["modal"]);
     await this.detectSheet(m);
@@ -1068,7 +1071,8 @@ class Editor {
       const r = await this.ctx.api("GET", `${this.base}/sheet/${encodeURIComponent(m.source)}`);
       m.width = r.width; m.height = r.height; m.background = r.background;
       m.boxes = r.boxes.map(b => [...b]);
-      if (r.background === "busy") m.clear = false;
+      // (a busy background cannot be cleared for free: AI, when it is set up)
+      if (r.background === "busy" && m.bg === "plain") m.bg = this.setupProblems("generate").length ? "keep" : "ai";
     } catch (e) { m.error = e.message; }
     m.detecting = false;
     if (this.modal === m) this.update(["modal"]);
@@ -1139,7 +1143,12 @@ class Editor {
 
   sheetDialog(m, close) {
     const h = this.h, stage = this.sheetStage(m), n = m.boxes.length;
-    const note = m.detecting ? "Looking for the characters…"
+    const settings = (this.ctx.status && this.ctx.status.settings) || {};
+    const ai = m.bg === "ai", aiBlocked = this.setupProblems("generate").length > 0;
+    const est = m.estimate && m.estimate.n === n ? m.estimate : null, cost = est && !est.error ? `$${(est.usd || 0).toFixed(2)}` : "…";
+    if (ai && n && !m.busy && !est && m.estimating !== n) this.estimateSheet(m, n);
+    const note = m.phase === "busy" ? `${m.stage_name || "Cutting out the characters"}… Closing this keeps the job running; the pictures still join Project media.`
+      : m.detecting ? "Looking for the characters…"
       : m.background === "busy" ? "The background is not one plain colour, so the characters could not be found: drag a box around each one, or lay a grid."
       : n ? `Found ${n} character${n === 1 ? "" : "s"} ${m.background === "transparent" ? "on the transparent sheet" : "on the plain background"}. Drag on the picture to add a box; × removes one.`
       : "No characters were found: drag a box around each one, or lay a grid.";
@@ -1147,7 +1156,7 @@ class Editor {
       h("input", { type: "number", min: 1, max: 6, step: 1, value: m[key], style: "width:4rem", "aria-label": `Grid ${label.toLowerCase()}`,
         oninput: e => { m[key] = Number(e.target.value); } }));
     return h("div", { class: "ed-dialog ed-dialog-wide", role: "dialog", "aria-label": `Cut out characters from ${m.name}` },
-      h("div", { class: "row between" }, h("h2", {}, `Cut out characters from ${m.name}`), h("button", { class: "small", onclick: close, disabled: m.busy }, "Close")),
+      h("div", { class: "row between" }, h("h2", {}, `Cut out characters from ${m.name}`), h("button", { class: "small", onclick: close, disabled: m.busy && m.phase !== "busy" }, "Close")),
       h("p", { class: "muted small" }, "For a picture with several characters on it: each box becomes a picture of its own in Project media, with the sheet's credit. The sheet stays."),
       h("div", { class: "ed-brush-tools" },
         h("button", { class: "small", disabled: m.busy || m.detecting, onclick: () => this.detectSheet(m) }, "Detect again"),
@@ -1156,26 +1165,48 @@ class Editor {
         h("button", { class: "small", disabled: m.busy || !n, onclick: () => { m.boxes = []; this.update(["modal"]); } }, "Clear boxes")),
       h("p", { class: "muted small", role: "status" }, note),
       h("div", { class: "ed-sheet-wrap" }, stage),
-      m.alpha ? null : h("label", { class: "row" },
-        h("input", { type: "checkbox", checked: m.clear && m.background !== "busy", disabled: m.background === "busy" || m.busy,
-          onchange: e => { m.clear = e.target.checked; } }),
-        h("span", { style: "margin:0" }, "Make the plain background around each character transparent")),
+      m.alpha ? null : h("div", { class: "ed-sheet-bg" },
+        h("span", { class: "muted small" }, "Background around each character"),
+        h("div", { class: "seg" }, [["keep", "Keep it"], ["plain", "Clear the plain colour"], ["ai", "Remove with AI"]].map(([v, label]) =>
+          h("button", { type: "button", class: m.bg === v ? "active" : "", "aria-pressed": String(m.bg === v),
+            disabled: m.busy || (v === "plain" && m.background === "busy") || (v === "ai" && aiBlocked),
+            onclick: () => { m.bg = v; m.error = null; this.update(["modal"]); } }, label))),
+        h("p", { class: "muted small" }, m.bg === "plain"
+          ? "Free: the colour around the sheet's edge becomes transparent around each character; spots of it inside a character, such as the whites of the eyes, stay."
+          : ai ? `Each box is sent to fal.ai (${settings.AI_REMOVE_BG_MODEL || "the model set in Settings"}), which cuts the character out of any background: one request per box, paid for each. Each picture is sent as a JPEG; a slow upload takes a while.`
+          : "Each picture keeps the background it was cut with.")),
+      ai ? this.setupNote("generate") : null,
+      ai ? h("div", { class: "ed-fact" }, h("span", { class: "muted" }, "Estimated cost"), h("strong", { class: "ed-cost" }, n ? cost : "$0.00"),
+        h("span", { class: "muted small" }, est && est.error ? `The estimate could not load (${est.error}).` : est && est.spent != null ? `Spent in this project: $${est.spent.toFixed(2)}` : "")) : null,
       m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
       h("div", { class: "ed-actions-end" },
-        h("button", { onclick: close, disabled: m.busy }, "Cancel"),
-        h("button", { class: "primary", disabled: m.busy || m.detecting || !n, onclick: () => this.cutSheet() },
-          m.busy ? "Adding…" : `Add ${n} picture${n === 1 ? "" : "s"}`)));
+        h("button", { onclick: close, disabled: m.busy && m.phase !== "busy" }, m.phase === "busy" ? "Close" : "Cancel"),
+        h("button", { class: "primary", disabled: m.busy || m.detecting || !n || (ai && (!est || !!est.error || aiBlocked)), onclick: () => this.cutSheet() },
+          m.phase === "busy" ? "Cutting out…" : m.busy ? "Adding…"
+            : ai ? `Confirm ${cost} and add ${n} picture${n === 1 ? "" : "s"}` : `Add ${n} picture${n === 1 ? "" : "s"}`)));
+  }
+
+  // What removing the background of n boxes would spend (fal.ai's price in Settings, per box), asked once per count
+  async estimateSheet(m, n) {
+    m.estimating = n;
+    let est;
+    try { est = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/estimate`, { action: "editor_cut_sheet", source: m.source, count: n }); }
+    catch (e) { est = { error: e.message }; }
+    if (m.estimating === n) m.estimating = null;
+    m.estimate = { ...est, n };
+    if (this.modal === m) this.update(["modal"]);
   }
 
   async cutSheet() {
     const m = this.modal;
     if (!m || m.kind !== "sheet" || m.busy || !m.boxes.length) return;
     if (this.dirty && !(await this.save("leave"))) { m.error = "The edit could not be saved, so nothing was cut."; this.update(["modal"]); return; }
+    if (m.bg === "ai") return this.cutSheetWithAi(m);
     m.busy = true; m.error = null;
     this.update(["modal"]);
     try {
       const p = await this.ctx.api("POST", `${this.base}/sheet`,
-        { source: m.source, boxes: m.boxes, clear_bg: !m.alpha && m.clear && m.background !== "busy" });
+        { source: m.source, boxes: m.boxes, clear_bg: !m.alpha && m.bg === "plain" && m.background !== "busy" });
       this.setPayload(p, true);
       this.modal = null;
       this.binTab = "media";
@@ -1185,6 +1216,54 @@ class Editor {
     } catch (e) {
       m.busy = false; m.error = e.message;
       this.update(["modal"]);
+    }
+  }
+
+  // Remove with AI (TASK-053): a job sends each box to fal.ai's matting model; the dialog follows its stage, and the
+  // pictures it adds (each marked with the job) join Project media, also those matted before a failure
+  async cutSheetWithAi(m) {
+    m.busy = true; m.phase = "busy"; m.error = null; m.stage_name = null;
+    this.busy = "Cutting out the characters…";
+    this.update(["modal", "bar"]);
+    try {
+      const job = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`, { action: "editor_cut_sheet", source: m.source, boxes: m.boxes });
+      for (;;) {
+        await new Promise(r => setTimeout(r, 1000));
+        const j = await this.ctx.api("GET", `/api/jobs/${job.id}?since=0`);
+        if (j.stage && j.stage.name) m.stage_name = j.stage.name;
+        if (j.status === "done" || j.status === "failed") {
+          const p = await this.ctx.api("GET", this.base);   // the pictures joined the document as a new revision
+          const added = Object.keys(p.doc.assets).filter(id => { const x = p.doc.assets[id].prov && p.doc.assets[id].prov.cutout; return !!(x && x.job === job.id); });
+          if (this.dirty) {   // edits made meanwhile go out with the next save, from the new revision
+            this.doc.assets = { ...p.doc.assets, ...this.doc.assets };
+            this.doc.rev = p.doc.rev; this.rev = p.doc.rev; this.urls = p.urls || this.urls; this.payload = p;
+          } else this.setPayload(p, true);
+          this.binTab = "media";
+          if (j.status === "failed") {
+            m.busy = false; m.phase = "form";
+            m.error = j.error || "The characters could not be cut out; see the Log tab";
+            const cut = new Set(added.map(id => JSON.stringify(((p.doc.assets[id].prov || {}).cut || {}).box)));
+            const left = m.boxes.filter(b => !cut.has(JSON.stringify(b)));
+            if (left.length < m.boxes.length) {   // (those are in Project media: Confirm again pays for the rest)
+              const k = m.boxes.length - left.length;
+              m.error += `. ${k === 1 ? "The box" : `The ${k} boxes`} already cut out ${k === 1 ? "was" : "were"} taken off; Confirm cuts out the rest.`;
+              m.boxes = left;
+            }
+            if (this.modal !== m) this.ctx.toast(m.error, true);
+          } else {
+            if (this.modal === m) this.modal = null;
+            this.ctx.toast(`${added.length} picture${added.length === 1 ? "" : "s"} cut out and added to Project media; press + on one to use it`);
+          }
+          break;
+        }
+        if (this.modal === m) this.update(["modal"]);
+      }
+    } catch (e) {
+      m.busy = false; m.phase = "form"; m.error = e.message;
+      if (this.modal !== m) this.ctx.toast(e.message, true);
+    } finally {
+      this.busy = null;
+      this.update();
     }
   }
 

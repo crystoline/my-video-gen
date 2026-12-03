@@ -109,7 +109,7 @@ The copy below is the design's. Measurements and colours come from the design fi
 
 ## Functional requirements
 
-FR-E1 to FR-E52 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 captions, FR-23 upload), the Editor reuses the implementation behind it.
+FR-E1 to FR-E53 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 captions, FR-23 upload), the Editor reuses the implementation behind it.
 
 ### Timeline document
 
@@ -204,6 +204,7 @@ FR-E1 to FR-E52 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 c
 - **FR-E49** **Remove background…** on a picture of the edit shows the provider and model (`AI_REMOVE_BG_MODEL`), the source, the expected output and the estimate (`AI_REMOVE_BG_COST`) before anything is sent, then has fal.ai cut the picture out of its background. The cut-out joins Project media as a new transparent picture that keeps the original's credit, licence and AI status and records the model and the job; the clip shows it instead; the original stays. The spend is recorded; a failed job says why.
 - **FR-E50** **Touch up…** opens the picture on a canvas with an eraser and a brush (size, colour), **Undo** and **Save as new picture**: the drawing joins Project media as a new picture in the clip's place, with the original's credit. Nothing leaves the machine.
 - **FR-E52** **Cut out characters…** (✂ in Project media, or the Inspector of a picture) finds the figures on a sheet of characters (transparent, or on one plain colour) and boxes them in reading order; the creator adds, removes or lays a grid of boxes, and **Add N pictures** makes each box a picture of its own in Project media, numbered after the sheet and credited like it, optionally with the plain background around each figure made transparent (enclosed spots of that colour stay). One revision; the sheet stays.
+- **FR-E53** In **Cut out characters…**, **Remove with AI** cuts each box out of its background with fal.ai's matting model (`AI_REMOVE_BG_MODEL`), for characters on a busy background. The dialog shows the model and the estimate (one `AI_REMOVE_BG_COST` per box) before anything is sent, and the job's stage while it runs. The cut-outs join Project media as transparent pictures numbered after the sheet, credited like it, recording the model and the job; each request is recorded as spent. A failure part-way keeps the pictures already paid for and says which box failed; trying again sends only the boxes not yet cut out.
 
 ## Non-functional requirements
 

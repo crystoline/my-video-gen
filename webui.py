@@ -176,9 +176,10 @@ STAGES = {
     "upload": ("Upload", "video"), "short": ("Short", "short"), "upload_short": ("Short upload", "short"),
     "build": ("Build", "video"), "editor_export": ("Export", "editor"), "editor_generate": ("Generate", "editor"),
     "editor_publish": ("Publish", "editor"), "editor_remove_bg": ("Background removal", "editor"),
-    "editor_instagram": ("Instagram", "editor"),
+    "editor_instagram": ("Instagram", "editor"), "editor_cut_sheet": ("Background removal", "editor"),
 }
-EDITOR_ACTIONS = {"editor_export", "editor_generate", "editor_publish", "editor_remove_bg", "editor_instagram"}   # jobs of the Editor: they need its document, not a script
+EDITOR_ACTIONS = {"editor_export", "editor_generate", "editor_publish", "editor_remove_bg", "editor_instagram",
+                  "editor_cut_sheet"}   # jobs of the Editor: they need its document, not a script
 SCENE_VISUAL_ACTIONS = {"find_visual", "pick_visual", "generate_visual", "use_chart", "write_prompt", "animate_visual"}
 # A job that succeeds also settles earlier failures of these actions (a render fetches missing visuals and needs
 # the voiceover done, so it also completes a build; a build does all three)
@@ -1313,6 +1314,7 @@ NEEDS = {
     "chapters": ("claude",), "translate": ("claude",), "dub": ("claude",), "write_prompt": ("claude",),
     "upload": ("youtube",), "upload_short": ("youtube",), "editor_export": ("ffmpeg",), "editor_generate": ("fal",),
     "editor_publish": ("youtube",), "editor_remove_bg": ("fal",), "editor_instagram": ("instagram",),
+    "editor_cut_sheet": ("fal",),
 }
 
 
@@ -1561,7 +1563,7 @@ def estimate_summary(items: list[dict]) -> dict:
 # Request fields kept with a job, so "Try again" can repeat the request exactly
 RETRY_FIELDS = ("action", "scene", "minutes", "language", "kind", "prompt", "count", "candidate", "query", "shot",
                 "seconds", "privacy", "publish_at", "synthetic", "source", "layout", "range", "captions", "style", "takes",
-                "export", "title", "description", "confirm", "channel", "clip")
+                "export", "title", "description", "confirm", "channel", "clip", "boxes")
 
 
 def publish_time(value) -> str | None:
@@ -1702,6 +1704,7 @@ def api_estimate(slug):
     if action in EDITOR_ACTIONS:   # exporting spends nothing; generating spends fal.ai's price per take
         items = (editor_generate_costs(data) if action == "editor_generate"
                  else [_cost("fal.ai", "remove the background of 1 picture", pl.AI_REMOVE_BG_COST)] if action == "editor_remove_bg"
+                 else editor_cut_sheet_costs(data) if action == "editor_cut_sheet"
                  else [])
         return jsonify(dict(estimate_summary(items), spent=spend(pl.load_costs(p))["usd"]))
     script = need_script(p)
@@ -2170,6 +2173,16 @@ def editor_generate_costs(data: dict) -> list[dict]:
     return [_cost("fal.ai", _count(takes, "AI image"), takes * pl.AI_IMAGE_COST)]
 
 
+def editor_cut_sheet_costs(data: dict) -> list[dict]:
+    """What cutting characters out of a sheet with AI spends: fal.ai's matting price (Settings) per box, counted
+    from the boxes sent or `count`."""
+    boxes = data.get("boxes")
+    n = len(boxes) if isinstance(boxes, list) else data.get("count")
+    if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= pl.SHEET_MAX:
+        raise ValueError(f"Draw 1 to {pl.SHEET_MAX} boxes")
+    return [_cost("fal.ai", f"remove the background of {_count(n, 'picture')}", n * pl.AI_REMOVE_BG_COST)]
+
+
 def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
     """Queue an Editor job (an export or a generation; publishing comes later) after the same checks as the others."""
     doc = pl.load_document(p)
@@ -2185,6 +2198,8 @@ def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
         return start_editor_publish(p, slug, data, retry)
     if action == "editor_remove_bg":
         return start_editor_remove_bg(p, slug, doc, data, retry)
+    if action == "editor_cut_sheet":
+        return start_editor_cut_sheet(p, slug, doc, data, retry)
     if action == "editor_instagram":
         return start_editor_instagram(p, slug, data, retry)
     layout = str(data.get("layout") or doc["canvas"])
@@ -2280,6 +2295,26 @@ def job_editor_remove_bg(slug: str, source: str, clip: str | None) -> None:
     job = getattr(_current, "job", None)
     pl.editor_remove_bg(pl.PROJECTS_DIR / slug, source, clip, job_id=job.id if job else None,
                         progress=lambda name, n, of: set_stage(name, n, of))
+
+
+def start_editor_cut_sheet(p: Path, slug: str, doc: dict, data: dict, retry: dict) -> Job:
+    """Queue cutting characters out of a sheet (`source`) with fal.ai's matting model, one request per box
+    (`boxes`, checked first against the picture's size). The estimate was shown in the dialog; the job records
+    the spend."""
+    source = str(data.get("source") or "")
+    picture = doc["assets"].get(source)
+    if not picture or picture["kind"] != "image":
+        raise ValueError("Choose a picture of the edit")
+    boxes = data.get("boxes")
+    cuts = pl.sheet_cuts(int(picture.get("width") or 0), int(picture.get("height") or 0), boxes)
+    return enqueue(slug, "editor_cut_sheet", f"Cut {_count(len(cuts), 'character')} out of {picture.get('name') or 'a picture'}",
+                   job_editor_cut_sheet, retry=retry, slug=slug, source=source, boxes=boxes)
+
+
+def job_editor_cut_sheet(slug: str, source: str, boxes: list) -> None:
+    job = getattr(_current, "job", None)
+    pl.cut_sheet_ai(pl.PROJECTS_DIR / slug, source, boxes, job_id=job.id if job else None,
+                    progress=lambda name, n, of: set_stage(name, n, of))
 
 
 def start_editor_publish(p: Path, slug: str, data: dict, retry: dict) -> Job:

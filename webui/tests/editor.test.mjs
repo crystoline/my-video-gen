@@ -1107,18 +1107,18 @@ test("cut out characters: the bin's scissors and the Inspector's button, the box
     await settle();
     assert.deepEqual(m.boxes, [[100, 100, 400, 800], [700, 120, 380, 760]]);
     // Add: the boxes and the background choice go to the server; the pictures join Project media and the sheet stays
-    const checkbox = modal().querySelectorAll("input").find(i => i.getAttribute("type") === "checkbox");
-    assert.ok(checkbox.checked, "an opaque sheet clears its plain background by default");
+    assert.equal(button(modal, "Clear the plain colour").attrs["aria-pressed"], "true", "an opaque sheet clears its plain background by default");
     await ed.cutSheet();
     assert.deepEqual(sent, { source: "bg", boxes: [[100, 100, 400, 800], [700, 120, 380, 760]], clear_bg: true });
     assert.equal(ed.modal, null);
     assert.ok(ed.doc.assets.cut1 && ed.doc.assets.cut2 && ed.doc.assets.bg);
     assert.ok(toasts.at(-1).includes("2 pictures added to Project media"));
     assert.ok(root.querySelector(".ed-bin-list").textContent.includes("Mars landscape · 2"));
-    // Unticked, nothing is cleared
+    // Kept, nothing is cleared
     cuts[0].click();
     await settle();
-    ed.modal.clear = false;
+    button(modal, "Keep it").click();
+    assert.equal(ed.modal.bg, "keep");
     await ed.cutSheet();
     assert.equal(sent.clear_bg, false);
     // The Inspector: a transparent sheet where nothing was found, with no background to clear
@@ -1128,8 +1128,106 @@ test("cut out characters: the bin's scissors and the Inspector's button, the box
     assert.equal(ed.modal.source, "rover");
     assert.ok(modal().textContent.includes("No characters were found"));
     assert.ok(button(modal, "Add 0 pictures").hasAttribute("disabled"));
-    assert.equal(modal().querySelectorAll("input").filter(i => i.getAttribute("type") === "checkbox").length, 0, "a transparent sheet has no background to clear");
+    assert.equal(button(modal, "Keep it"), undefined, "a transparent sheet has no background to deal with");
     button(modal, "Close").click();
     assert.equal(ed.modal, null);
   } finally { ctx.api = origApi; }
+});
+
+test("cut out characters with AI: the choice on a busy sheet, the estimate per box, the job and the pictures it adds", async () => {
+  server.rev = 1; server.doc = { version: 1, rev: 1, saved: "", canvas: "9:16", style: { preset: "cartoon", custom: "" }, muted: {}, assets: structuredClone(assets), clips: structuredClone(clips) };
+  toasts.length = 0; server.setup = {};
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  const modal = () => root.querySelector("#ed-modal");
+  const button = (where, text) => where().querySelectorAll("button").find(b => b.textContent === text);
+  const origApi = ctx.api;
+  const estimates = [];
+  ctx.api = async (method, url, body, isForm) => {
+    if (method === "GET" && url === "/api/projects/x/editor/sheet/bg") return { width: 1920, height: 1080, background: "busy", boxes: [] };
+    if (method === "POST" && url === "/api/projects/x/estimate" && body.action === "editor_cut_sheet") {
+      estimates.push(body);
+      return { items: [{ service: "fal.ai", what: `remove the background of ${body.count} pictures`, usd: 0.01 * body.count }], usd: 0.01 * body.count, text: "x", spent: 0.42 };
+    }
+    if (method === "POST" && url === "/api/projects/x/jobs" && body.action === "editor_cut_sheet") {   // the pictures join the document, marked with the job
+      server.jobN = (server.jobN || 0) + 1;
+      server.job = { id: `job${server.jobN}`, action: body.action, status: "running", stage: { name: "Removing the background of picture 1 of 2", step: 1, of: 2 }, request: structuredClone(body) };
+      server.rev += 1;
+      const added = Object.fromEntries(body.boxes.map((b, k) => [`${server.job.id}-c${k + 1}`, { kind: "image", file: `editor/media/${server.job.id}-c${k + 1}.png`,
+        name: `Mars landscape · ${k + 1}`, width: b[2], height: b[3], alpha: true, meta: "Transparent PNG · cut from Mars landscape · background removed",
+        prov: { text: "AI-generated · fal.ai · cut from Mars landscape · background removed (fal.ai)", cut: { from: "bg", box: b }, cutout: { job: server.job.id, from: "bg", model: "fal-ai/birefnet" } } }]));
+      server.doc = { ...server.doc, rev: server.rev, assets: { ...server.doc.assets, ...added } };
+      return server.job;
+    }
+    return origApi(method, url, body, isForm);
+  };
+  try {
+    ctx.status.settings = { AI_REMOVE_BG_MODEL: "fal-ai/birefnet" };
+    root.querySelectorAll("button.ed-cut")[0].click();
+    await settle();
+    const m = ed.modal;
+    assert.ok(modal().textContent.includes("The background is not one plain colour"));
+    assert.equal(m.bg, "ai", "a busy sheet turns to AI when fal.ai is set up");
+    assert.ok(button(modal, "Clear the plain colour").hasAttribute("disabled"), "a busy background has no plain colour to clear");
+    assert.ok(modal().textContent.includes("fal.ai (fal-ai/birefnet)"));
+    assert.ok(button(modal, "Confirm … and add 0 pictures").hasAttribute("disabled"));
+    assert.equal(estimates.length, 0, "no boxes, nothing to estimate");
+    // A grid of 1 × 2: the estimate for 2 boxes, asked once
+    m.rows = 1; m.cols = 2; button(modal, "Lay a grid").click();
+    await settle();
+    assert.deepEqual(estimates, [{ action: "editor_cut_sheet", source: "bg", count: 2 }]);
+    assert.ok(modal().textContent.includes("Spent in this project: $0.42"));
+    assert.ok(!button(modal, "Confirm $0.02 and add 2 pictures").hasAttribute("disabled"));
+    ed.update(["modal"]);
+    await settle();
+    assert.equal(estimates.length, 1, "the same count is not asked again");
+    // Keep it: no price; back to AI
+    button(modal, "Keep it").click();
+    assert.ok(button(modal, "Add 2 pictures"));
+    button(modal, "Remove with AI").click();
+    // The job: the dialog follows it, then the pictures join Project media and the dialog closes
+    const done = ed.cutSheet();
+    await settle();
+    assert.deepEqual(server.job.request, { action: "editor_cut_sheet", source: "bg", boxes: [[0, 0, 960, 1080], [960, 0, 960, 1080]] });
+    assert.ok(button(modal, "Cutting out…").hasAttribute("disabled"));
+    assert.ok(!button(modal, "Close").hasAttribute("disabled"), "the dialog can be closed while the job runs");
+    await done;
+    assert.equal(ed.modal, null);
+    assert.ok(ed.doc.assets[`${server.job.id}-c1`] && ed.doc.assets[`${server.job.id}-c2`] && ed.doc.assets.bg);
+    assert.ok(toasts.at(-1).includes("2 pictures cut out and added to Project media"));
+    assert.ok(root.querySelector(".ed-bin-list").textContent.includes("Mars landscape · 2"));
+    // A failed job keeps the dialog open with the reason
+    root.querySelectorAll("button.ed-cut")[0].click();
+    await settle();
+    ed.modal.boxes = [[0, 0, 500, 500], [500, 0, 500, 500]];
+    ed.update(["modal"]);
+    await settle();
+    const wrapped = ctx.api;
+    ctx.api = async (method, url, body, isForm) => {   // the second box fails; the first was added
+      const r = await wrapped(method, url, body, isForm);
+      if (method === "POST" && url.endsWith("/jobs")) {
+        r.fail = true; r.error = "Picture 2 of 2 could not be cut out (RuntimeError: gone); the 1 before it was added to Project media";
+        delete server.doc.assets[`${r.id}-c2`];
+      }
+      return r;
+    };
+    await ed.cutSheet();
+    ctx.api = wrapped;
+    assert.equal(ed.modal.phase, "form");
+    assert.ok(ed.modal.error.includes("the 1 before it was added") && modal().textContent.includes("the 1 before it was added"));
+    assert.ok(ed.modal.error.endsWith("Project media. The box already cut out was taken off; Confirm cuts out the rest."));
+    assert.deepEqual(ed.modal.boxes, [[500, 0, 500, 500]], "Confirm again pays only for the box still to do");
+    await settle();
+    assert.ok(button(modal, "Confirm $0.01 and add 1 picture"), "the estimate follows the boxes left");
+    // Without fal.ai set up, AI cannot be chosen and a busy sheet keeps its background
+    ed.modal = null;
+    ed.payload.setup = { generate: ["Add FAL_KEY to .env."] };
+    root.querySelectorAll("button.ed-cut")[0].click();
+    await settle();
+    assert.equal(ed.modal.bg, "keep");
+    assert.ok(button(modal, "Remove with AI").hasAttribute("disabled"));
+    button(modal, "Close").click();
+    assert.equal(ed.modal, null);
+  } finally { ctx.api = origApi; delete ctx.status.settings; }
 });

@@ -395,6 +395,60 @@ def test_a_rig_turns_a_part_about_its_pivot_and_draws_its_parts_back_to_front(tm
         rig=dict(doc["assets"]["rig"], poses={"up": {"arm": {"rot": -45}}}))), (640, 360), 0, 20, False), "a changed pose re-renders"
 
 
+def test_the_ducking_matches_the_vectors():
+    for c in VECTORS["duck_envelope"]:
+        close(pl.duck_envelope(c["clips"], c["peaks"], c["depth"], c["first"], c["last"], c["muted"]), c["want"], c["name"])
+
+
+def tone_level(video: Path, freq: float, start: float, seconds: float, tmp: Path) -> float:
+    """The amplitude of one frequency in a stretch of a file's sound (mono, 8 kHz), from its Fourier coefficient."""
+    import numpy as np
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{seconds:.3f}", "-i", str(video),
+                          "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"], capture_output=True, check=True).stdout
+    x = np.frombuffer(raw, dtype="<i2").astype(float) / 32768
+    t = np.arange(len(x)) / 8000
+    return float(2 * abs(np.sum(x * np.exp(-2j * np.pi * freq * t))) / len(x))
+
+
+@needs_ffmpeg
+def test_the_music_ducks_under_the_narration_in_the_export(tmp_path, monkeypatch):
+    """TASK-048: the Music track dips by the document's depth while the narration speaks, comes back after it,
+    stays level with ducking off or the narration muted, and a range export dips from its first frame."""
+    import math
+    monkeypatch.setattr(pl, "CANVASES", SMALL)
+    p, doc = project_with(tmp_path, {"white": ((255, 255, 255), (10, 10))})
+    (p / "audio").mkdir()
+    tone_file(p / "audio" / "voice.wav", 2, freq=1000, amp=0.25)
+    tone_file(p / "audio" / "bed.wav", 6, freq=220, amp=0.3)
+    doc["assets"]["voice"] = {"kind": "audio", "file": "audio/voice.wav", "name": "voice", "frames": 60}
+    doc["assets"]["bed"] = {"kind": "audio", "file": "audio/bed.wav", "name": "bed", "frames": 180}
+    doc["clips"] = [{"id": "bg", "track": "bg", "asset": "white", "start": 0, "len": 180},
+                    {"id": "v", "track": "nar", "asset": "voice", "start": 60, "len": 60, "vol": 40},   # 2-4 s
+                    {"id": "m", "track": "mus", "asset": "bed", "start": 0, "len": 180, "vol": 100}]
+    doc["duck"] = 9
+    doc = pl.validate_document(doc)
+    picture = pl.render_picture(p, doc, "16:9", 0, 180, False, tmp_path / "picture.mp4")
+    out = pl.mix_audio(p, doc, picture, tmp_path / "ducked.mp4", 0, 180)
+    assert not list(tmp_path.glob("*_duck.f32")), "the envelope file is removed"
+    assert (p / "editor" / "waveforms" / "voice.json").exists(), "the narration's peaks were made for the export"
+    music = lambda video, at: tone_level(video, 220, at, 0.5, tmp_path)
+    before, during, after = music(out, 0.8), music(out, 2.8), music(out, 5.2)
+    assert 20 * math.log10(before / during) == pytest.approx(9, abs=0.6), (before, during)
+    assert after == pytest.approx(before, rel=0.06), "the music comes back after the narration"
+    voice = tone_level(out, 1000, 2.8, 0.5, tmp_path)
+    assert voice / before == pytest.approx((0.25 * 0.4) / 0.3, rel=0.06), "the narration keeps its level"
+    # Off, or with the narration muted: the music stays level
+    for variant in (dict(doc, duck=0), dict(doc, muted={"nar": True})):
+        flat = pl.mix_audio(p, variant, picture, tmp_path / "flat.mp4", 0, 180)
+        assert music(flat, 2.8) == pytest.approx(music(flat, 0.8), rel=0.06)
+    # A range from 2.5 s: already down at its first frame, with the same balance as the whole export there
+    part_pic = pl.render_picture(p, doc, "16:9", 75, 150, False, tmp_path / "part_pic.mp4")
+    part = pl.mix_audio(p, doc, part_pic, tmp_path / "part.mp4", 75, 150)
+    whole_balance = tone_level(out, 1000, 2.6, 0.5, tmp_path) / music(out, 2.6)
+    part_balance = tone_level(part, 1000, 0.1, 0.5, tmp_path) / music(part, 0.1)
+    assert part_balance == pytest.approx(whole_balance, rel=0.06)
+
+
 def test_mouth_shapes_match_the_vectors():
     for c in VECTORS["mouth_shape_at"]:
         assert pl.mouth_shape_at(c["clips"], c["clip"], c["frame"], c["tracks"], c["muted"]) == c["want"], c["name"]

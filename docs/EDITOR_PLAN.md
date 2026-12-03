@@ -184,7 +184,7 @@ Depends on: TASK-029. Verification: an export with two overlapping clips at diff
 
 ### TASK-031: Import prepared scenes (5)
 
-- [ ] `editor.import_scenes(project)`: Background clips per scene and shot from `shot_plan` and `split_frames` with the trims of TASK-026 as `in`, Ken Burns keyframes for stills (alternating in and out as `render_segments` does), the scene's transition as `transition` (unsupported effects become `fade` with a log line); narration clips from each scene's speech file at the scene's start (`voice.current_timeline`); the music track as Music clips per `music_sections` section at a volume matching `music_gain_db`, and a log line that ducking is not applied; callouts as Title clips at `callout_timing`; captions from `build_cues` linked to their narration clips; silent scenes with no narration; the ending as opacity keyframes and an audio fade out.
+- [ ] `editor.import_scenes(project)`: Background clips per scene and shot from `shot_plan` and `split_frames` with the trims of TASK-026 as `in`, Ken Burns keyframes for stills (alternating in and out as `render_segments` does), the scene's transition as `transition` (unsupported effects become `fade` with a log line); narration clips from each scene's speech file at the scene's start (`voice.current_timeline`); the music track as Music clips per `music_sections` section at a volume matching `music_gain_db` (ducked by the editor's mix since TASK-048); callouts as Title clips at `callout_timing`; captions from `build_cues` linked to their narration clips; silent scenes with no narration; the ending as opacity keyframes and an audio fade out.
 - [ ] The Start screen facts (shots, narration clips, captions) from `editor.import_preview(project)`.
 - [ ] `POST …/editor/import` (refused while a job runs; keeps the old document as a revision); `Re-import` is the same call.
 
@@ -311,6 +311,14 @@ Reported from use after TASK-045: a sound imported in the Editor always landed o
 - [x] The Inspector's **Audio** section gains **Track** (Narration, Sound effects, Music): one undo step, the level and fades kept; held while captions or a character's mouth follow the clip. The bin's sounds gain **♪** (Add as music) beside **+**, whose tooltip names the track it adds to.
 
 Depends on: TASK-032. Verification: `webui/tests/editor.test.mjs` (the bin's buttons, the select, a move, undo, a held narration), `tests/test_editor.py` (a sound on each audio track; one saved on Music through the route).
+
+### TASK-048: Music ducking in the Editor's mix (3)
+
+The first release's non-goal, done: the music dips under the narration in the preview and the export alike.
+
+- [x] `duck` on the document (dB, 0 to 24); new edits take `EDITOR_DUCK_DB` (Settings, default 6), imports only with `MUSIC_DUCKING` on. `compose.duck_envelope` and `pose.js duckEnvelope` (shared vectors) give the gain per frame from the narration's waveform peaks: speech at a tenth of the sound's loudest peak, 3 frames of lead, 10 of hold, 4 down, 15 up. The export multiplies the Music track's sum by it (`amultiply`); the preview routes the Music clips through one gain following it. A music clip's Inspector sets **Duck under narration** for the whole edit.
+
+Depends on: TASK-030, TASK-033. Verification: `tests/test_compose.py` (vectors; a measured 9 dB dip and recovery in an export; off and muted; a range), `webui/tests/pose.test.mjs`, `tests/test_editor.py`, `tests/test_editor_import.py`, `webui/tests/editor.test.mjs`.
 
 ## Milestone acceptance checks
 

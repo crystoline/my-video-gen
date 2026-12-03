@@ -65,7 +65,7 @@ def configure() -> None:
     global AI_REMOVE_BG_MODEL, AI_REMOVE_BG_COST
     global INSTAGRAM_ACCESS_TOKEN, INSTAGRAM_USER_ID, INSTAGRAM_API, INSTAGRAM_UPLOAD, INSTAGRAM_API_VERSION
     global CLAUDE_IMAGE_PROMPTS, CLAUDE_DIRECTION, AUTO_AI_IMAGES, AUTO_AI_CLIPS, AUTO_APPLY_FIXES
-    global SCENE_PAUSE, END_PAUSE, EDITOR_REVISIONS, EDITOR_PROXY_HEIGHT, EDITOR_CHUNK_SECONDS, LIBRARY_DIR
+    global SCENE_PAUSE, END_PAUSE, EDITOR_REVISIONS, EDITOR_PROXY_HEIGHT, EDITOR_CHUNK_SECONDS, EDITOR_DUCK_DB, LIBRARY_DIR
     global AI_STYLE_CARTOON, AI_STYLE_ANIME, AI_STYLE_REALISTIC
     global RENDER_JOBS, SHOT_SECONDS, AUTO_CHAPTERS, CAPTION_LANGUAGES, CALLOUTS, YT_CLIENT_SECRETS, YT_TOKEN, THUMB_FONT, PROJECTS_DIR, MAX_ATTEMPTS
     ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
@@ -125,6 +125,9 @@ def configure() -> None:
     # An export renders in chunks of this many seconds, each cached by what it shows (a change re-renders only
     # the chunks it touches)
     EDITOR_CHUNK_SECONDS = float(os.getenv("EDITOR_CHUNK_SECONDS") or 5)
+    # How far the music dips while the narration speaks in a new edit, in dB (0 = no ducking; each edit can change
+    # it in the Inspector of a music clip). An edit imported from prepared scenes ducks only with MUSIC_DUCKING on.
+    EDITOR_DUCK_DB = float(os.getenv("EDITOR_DUCK_DB") or 6)
     # The shared library of characters and rendered clips saved from the Editor (index.json, the files, thumbs/);
     # relative to the MyVideoGen folder unless absolute
     LIBRARY_DIR = _path("LIBRARY_DIR", "library")

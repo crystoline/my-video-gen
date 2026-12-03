@@ -164,3 +164,40 @@ export function mouthShapeAt(clips, clip, frame, tracks, muted = false) {
   }
   return "closed";
 }
+
+// The music's gain (1 = as set) at each frame first..last-1 (as compose.duck_envelope): down by `depth` dB while a
+// narration clip speaks. A frame speaks when the clip's waveform peak there reaches a tenth of the sound's loudest;
+// the dip starts 3 frames early, holds 10 frames over the gaps between words, takes 4 frames down and 15 back up.
+// A narration whose peaks are unknown speaks for its whole length; a muted or silent one never does.
+export const DUCK = { threshold: 0.1, lead: 3, hold: 10, attack: 4, release: 15, max: 24 };
+export function duckEnvelope(clips, peaks, depth, first, last, muted = false) {
+  if (last <= first) return [];
+  if (!(depth > 0) || muted) return new Array(last - first).fill(1);
+  const n = last + DUCK.lead, active = new Array(n).fill(false);
+  for (const c of clips) {
+    if (c.track !== "nar" || (c.vol ?? 80) <= 0) continue;
+    const p = peaks[c.asset] && peaks[c.asset].length ? peaks[c.asset] : null;
+    let top = 0;
+    if (p) for (const v of p) if (v > top) top = v;
+    for (let f = Math.max(c.start, 0); f < Math.min(c.start + c.len, n); f++) {
+      const i = (c.in || 0) + f - c.start;
+      if (!p || (top > 0 && i >= 0 && i < p.length && p[i] >= DUCK.threshold * top)) active[f] = true;
+    }
+  }
+  const speak = new Array(last).fill(false);
+  let on = -1e9;
+  for (let f = 0; f < last; f++) { if (active[f]) on = f; speak[f] = f - on <= DUCK.hold; }
+  let upcoming = 1e9;
+  for (let f = n - 1; f >= 0; f--) { if (active[f]) upcoming = f; if (f < last && upcoming - f <= DUCK.lead) speak[f] = true; }
+  const low = Math.pow(10, -Math.min(depth, DUCK.max) / 20), down = (1 - low) / DUCK.attack, up = (1 - low) / DUCK.release;
+  const out = [];
+  let g = 1;
+  for (let f = 0; f < last; f++) {
+    const target = speak[f] ? low : 1;
+    if (f === 0) g = target;
+    else if (target < g) g = Math.max(target, g - down);
+    else if (target > g) g = Math.min(target, g + up);
+    if (f >= first) out.push(g);
+  }
+  return out;
+}

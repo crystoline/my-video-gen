@@ -272,6 +272,90 @@ def mouth_shape_at(clips: list, clip: dict, frame: int, tracks: dict, muted: boo
 
 
 # ----------------------------------------------------------------------------
+# Ducking (TASK-048): the music dips while the narration speaks. A frame speaks when the narration's waveform peak
+# there (editor/waveforms/, one per frame) reaches a share of that sound's loudest peak; the dip starts a little
+# before the speech, holds over the gaps between words and ramps down and up in straight lines. pose.js
+# duckEnvelope is the twin the preview plays with, and tests/vectors/pose.json holds cases both answer alike.
+# ----------------------------------------------------------------------------
+DUCK_THRESHOLD = 0.1   # a frame speaks when its peak reaches this share of the sound's loudest (-20 dB)
+DUCK_LEAD = 3          # frames the dip starts before the speech
+DUCK_HOLD = 10         # frames it holds after the last spoken frame (the gaps between words)
+DUCK_ATTACK = 4        # frames to go all the way down
+DUCK_RELEASE = 15      # frames to come all the way back up
+
+
+def duck_envelope(clips: list, peaks: dict, depth: float, first: int, last: int, muted: bool = False) -> list[float]:
+    """The music's gain (1 = as set) at each frame first..last-1: down by `depth` dB while a narration clip
+    speaks. `peaks` maps a sound to its per-frame peaks; a narration whose peaks are unknown speaks for its whole
+    length, and a muted or silent (volume 0) narration never does. Worked out from frame 0, so a range export
+    dips exactly as the whole timeline does."""
+    if last <= first:
+        return []
+    if depth <= 0 or muted:
+        return [1.0] * (last - first)
+    n = last + DUCK_LEAD
+    active = [False] * n
+    for c in clips:
+        if c.get("track") != "nar" or c.get("vol", 80) <= 0:
+            continue
+        p = peaks.get(c.get("asset")) or None
+        top = max(p) if p else 0
+        for f in range(max(c["start"], 0), min(c["start"] + c["len"], n)):
+            i = c.get("in", 0) + f - c["start"]
+            if p is None or (top > 0 and 0 <= i < len(p) and p[i] >= DUCK_THRESHOLD * top):
+                active[f] = True
+    speak = [False] * last
+    on = -10 ** 9
+    for f in range(last):
+        if active[f]:
+            on = f
+        speak[f] = f - on <= DUCK_HOLD
+    upcoming = 10 ** 9
+    for f in range(n - 1, -1, -1):
+        if active[f]:
+            upcoming = f
+        if f < last and upcoming - f <= DUCK_LEAD:
+            speak[f] = True
+    low = 10 ** (-min(depth, editor.MAX_DUCK) / 20)
+    down, up = (1 - low) / DUCK_ATTACK, (1 - low) / DUCK_RELEASE
+    g, out = 1.0, []
+    for f in range(last):
+        target = low if speak[f] else 1.0
+        if f == 0:
+            g = target
+        elif target < g:
+            g = max(target, g - down)
+        elif target > g:
+            g = min(target, g + up)
+        if f >= first:
+            out.append(g)
+    return out
+
+
+def narration_peaks(project: Path, doc: dict) -> dict:
+    """The per-frame peaks of every sound on Narration (made now when not cached); a sound that cannot be read is
+    left out, so it ducks the music for its whole length."""
+    peaks = {}
+    for aid in {c["asset"] for c in doc["clips"] if c["track"] == "nar" and c.get("asset")}:
+        try:
+            peaks[aid] = editor.waveform(project, aid, doc)
+        except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as e:
+            common.log(f"Editor: no waveform for {aid} ({type(e).__name__}), so it ducks the music throughout")
+    return peaks
+
+
+def write_duck(gains: list[float], seconds: float, path: Path) -> Path:
+    """The per-frame gains as raw mono 32-bit float samples at 48 kHz, joined by straight lines (the export's
+    music is multiplied by it)."""
+    import numpy as np
+    rate = 48000
+    count = max(1, int(round(seconds * rate)))
+    at = np.arange(count, dtype=float) * (config.FPS / rate)   # frames from the export's start
+    np.interp(at, np.arange(len(gains), dtype=float), np.asarray(gains, dtype=float)).astype("<f4").tofile(path)
+    return path
+
+
+# ----------------------------------------------------------------------------
 # Source pictures: images decoded once, a clip's frames in order from an FFmpeg pipe
 # ----------------------------------------------------------------------------
 class FrameSource:
@@ -818,10 +902,22 @@ def mix_audio(project: Path, doc: dict, picture: Path, out: Path, first: int, la
     """The export: `picture` (video only) with the timeline's sound from frame `first` to `last`. Each audio
     clip is cut from its source at its offset, set to its volume (0 to 100, linear), faded in and out and
     delayed to its frame; all are summed, then the whole is brought to VOICE_LUFS with one gain (the levels
-    the creator set stay as they are) and limited at -1 dBTP. A timeline without sound gets silence, so every
-    export has an audio stream."""
+    the creator set stay as they are) and limited at -1 dBTP. With the document's `duck` above 0, the Music
+    track's sum is multiplied by duck_envelope while the narration speaks. A timeline without sound gets silence,
+    so every export has an audio stream."""
     fps = config.FPS
     clips = audio_clips(doc, first, last)
+    out = Path(out)
+    music = [k for k, c in enumerate(clips) if c["track"] == "mus"]
+    depth = float(doc.get("duck") or 0)
+    envelope = None
+    if depth > 0 and music and not (doc.get("muted") or {}).get("nar"):
+        gains = duck_envelope(doc["clips"], narration_peaks(project, doc), depth, first, last)
+        if min(gains, default=1.0) < 1.0:
+            if common.ffmpeg_has_filter("amultiply"):
+                envelope = write_duck(gains, (last - first) / fps, out.with_name(out.stem + "_duck.f32"))
+            else:
+                common.log("Note: this FFmpeg has no amultiply filter, so the editor's music is not ducked")
     inputs, chains, labels = [], [], []
     for k, c in enumerate(clips):
         asset = doc["assets"][c["asset"]]
@@ -840,14 +936,21 @@ def mix_audio(project: Path, doc: dict, picture: Path, out: Path, first: int, la
         chains.append(f"[{k}:a]{','.join(chain)}[s{k}]")
         labels.append(f"[s{k}]")
     seconds = (last - first) / fps
-    if len(clips) > 1:
-        chains.append(f"{''.join(labels)}amix=inputs={len(clips)}:normalize=0:duration=longest[m]")
+    if envelope is not None:   # the Music track summed, then multiplied by the ducking
+        inputs += ["-f", "f32le", "-ar", "48000", "-ac", "1", "-i", str(envelope.resolve())]
+        bus = [labels[k] for k in music]
+        chains.append(f"{''.join(bus)}amix=inputs={len(bus)}:normalize=0:duration=longest,{render.AUDIO_FORMAT}[mb]"
+                      if len(bus) > 1 else f"{bus[0]}{render.AUDIO_FORMAT}[mb]")
+        chains.append(f"[{len(clips)}:a]pan=stereo|c0=c0|c1=c0,{render.AUDIO_FORMAT}[env]")
+        chains.append("[mb][env]amultiply[md]")
+        labels = [lab for k, lab in enumerate(labels) if k not in music] + ["[md]"]
+    if len(labels) > 1:
+        chains.append(f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0:duration=longest[m]")
     elif clips:
         chains.append(f"{labels[0]}acopy[m]")
     else:
         chains.append(f"anullsrc=r=48000:cl=stereo,{render.AUDIO_FORMAT}[m]")
     chains.append(f"[m]apad,atrim=duration={seconds:.6f}[a]")
-    out = Path(out)
     mixed = out.with_name(out.stem + "_mix.wav")
     common.run(["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", ";".join(chains), "-map", "[a]",
                 "-c:a", "pcm_s16le", mixed], cwd=out.parent)
@@ -859,6 +962,8 @@ def mix_audio(project: Path, doc: dict, picture: Path, out: Path, first: int, la
                 "-map", "[a]", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", "-shortest", out],
                cwd=out.parent)
     mixed.unlink(missing_ok=True)
+    if envelope is not None:
+        envelope.unlink(missing_ok=True)
     return out
 
 

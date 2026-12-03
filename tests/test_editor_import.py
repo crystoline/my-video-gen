@@ -117,6 +117,7 @@ def test_the_import_follows_shots_trims_silence_callouts_and_music(client, fakes
     mus = by_track(doc, "mus")
     assert mus and mus[0]["start"] == 0 and sum(c["len"] for c in mus) == starts[4] and all(c["len"] <= 120 for c in mus)
     assert all(1 <= c["vol"] < 80 for c in mus) and mus[-1]["fade_out"] == 0   # it stops before the ending
+    assert doc["duck"] == pl.EDITOR_DUCK_DB > 0, "it ducks under the narration, as the scene render does (MUSIC_DUCKING)"
     m = doc["assets"][mus[0]["asset"]]
     assert m["file"] == "editor/media/music_calm.wav" and (P / m["file"]).exists() and m["frames"] == 120
     assert pl.import_preview(P) == {"scenes": 5, "shots": 4, "narration": 4, "captions": "Linked to narration"}

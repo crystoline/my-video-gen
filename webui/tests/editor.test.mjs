@@ -938,3 +938,61 @@ test("sounds on any audio track: the bin's \u266a adds as music, the Inspector's
   ed.setTrack("n1", "sfx");
   assert.equal(ed.clip("n1").track, "sfx");
 });
+
+test("music ducking: the Inspector's slider for the whole edit, and the preview's music bus following the envelope", async () => {
+  server.rev = 1; server.doc = { version: 1, rev: 1, saved: "", canvas: "9:16", style: { preset: "cartoon", custom: "" }, muted: {}, duck: 6, assets: structuredClone(assets), clips: structuredClone(clips) };
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  // The slider shows on a music clip only, sets the whole edit's depth, and its drags coalesce into one undo step
+  const duckSlider = () => root.querySelectorAll(".ed-slider").find(s => s.textContent.includes("Duck under narration"));
+  ed.sel = "n1"; ed.update(["inspector"]);
+  assert.equal(duckSlider(), undefined, "not on a narration clip");
+  ed.sel = "m1"; ed.update(["inspector"]);
+  assert.ok(duckSlider() && duckSlider().textContent.includes("6 dB"));
+  const range = duckSlider().querySelector("input");
+  range.fire("input", { target: { value: "8" } });
+  range.fire("input", { target: { value: "12" } });
+  assert.equal(ed.doc.duck, 12);
+  assert.ok(duckSlider().textContent.includes("12 dB"), "the value shown follows the drag");
+  ed.undo();
+  assert.equal(ed.doc.duck, 6, "one undo step for the drag");
+  // The preview: music clips go through one gain whose curve is the envelope from the playhead; other sounds do not
+  const made = [];
+  class Param { constructor() { this.calls = []; } setValueAtTime(...a) { this.calls.push(["set", ...a]); } linearRampToValueAtTime(...a) { this.calls.push(["ramp", ...a]); } setValueCurveAtTime(...a) { this.calls.push(["curve", ...a]); } }
+  class Node { constructor(kind) { this.kind = kind; this.gain = new Param(); this.out = []; made.push(this); } connect(n) { this.out.push(n); } start(...a) { this.started = a; } stop() {} }
+  globalThis.AudioContext = class { constructor() { this.currentTime = 2; this.state = "running"; this.destination = { kind: "destination" }; }
+    createGain() { return new Node("gain"); } createBufferSource() { return new Node("source"); } decodeAudioData() { return Promise.resolve({ duration: 30 }); } resume() {} };
+  const saveFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => opts ? saveFetch(url, opts) : { arrayBuffer: async () => new ArrayBuffer(8) };
+  try {
+    ed.playing = true;
+    const clock = await ed.startAudio(0);
+    assert.ok(clock && clock.t0 > 2);
+    const buses = made.filter(n => n.kind === "gain" && n.gain.calls.some(c => c[0] === "curve"));
+    assert.equal(buses.length, 1, "one music bus");
+    const [, curve, at, seconds] = buses[0].gain.calls.find(c => c[0] === "curve");
+    assert.equal(at, clock.t0);
+    assert.equal(curve.length, ed.length(), "a gain per frame from the playhead to the end");
+    assert.ok(Math.abs(seconds - (curve.length - 1) / 30) < 1e-9);
+    assert.equal(curve[0], 1, "full level before the narration (it starts at frame 6)");
+    assert.ok(Math.abs(curve[40] - Math.pow(10, -6 / 20)) < 1e-6, "6 dB down while it speaks");
+    assert.ok(buses[0].out.includes(ed.audio.destination));
+    const sources = made.filter(n => n.kind === "source");
+    const clipGain = src => made.find(n => n.kind === "gain" && src.out.includes(n));
+    const routes = sources.map(s => clipGain(s).out[0] === buses[0] ? "bus" : clipGain(s).out[0] === ed.audio.destination ? "out" : "?");
+    assert.deepEqual(routes.sort(), ["bus", "out"], "the music through the bus, the narration straight out");
+    ed.playing = false; ed.stopAudio();
+    // Ducking off: no bus
+    made.length = 0;
+    ed.commit(d => { d.duck = 0; });
+    ed.playing = true;
+    await ed.startAudio(0);
+    assert.ok(!made.some(n => n.gain.calls.some(c => c[0] === "curve")), "no curve with ducking off");
+    ed.playing = false; ed.stopAudio();
+  } finally {
+    delete globalThis.AudioContext;
+    globalThis.fetch = saveFetch;
+    ed.playing = false;
+  }
+});

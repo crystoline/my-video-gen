@@ -43,6 +43,7 @@ EDITOR_PRESETS = ("slide_in", "bounce", "fade")
 EDITOR_TRANSITIONS = ("fade", "fadeblack", "fadewhite", "wipeleft", "wiperight", "slideleft", "slideright")
 STYLES = ("cartoon", "anime", "realistic", "custom")
 MAX_FADE = 60              # frames an audio clip may fade in or out over
+MAX_DUCK = 24              # dB the music may dip while the narration speaks
 REVISION_EVERY = 120.0     # seconds between the revision files autosaving keeps
 EDITOR_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 EDITOR_VIDEO_EXTS = {".mp4", ".mov", ".webm"}
@@ -270,6 +271,7 @@ class Document(BaseModel):
     canvas: Literal[tuple(CANVASES)] = "9:16"
     style: Style = Field(default_factory=Style)
     muted: dict[str, bool] = {}
+    duck: float = Field(0.0, ge=0, le=MAX_DUCK)   # dB the music dips while the narration speaks (0: it does not)
     assets: dict[str, Asset] = {}
     clips: list[Clip] = []
 
@@ -342,7 +344,7 @@ def validate_document(doc: dict) -> dict:
 def new_document(canvas: str = "9:16") -> dict:
     if canvas not in CANVASES:
         raise ValueError(f"Unknown canvas {canvas!r}; use {' or '.join(CANVASES)}")
-    return validate_document({"canvas": canvas})
+    return validate_document({"canvas": canvas, "duck": min(max(float(config.EDITOR_DUCK_DB), 0.0), MAX_DUCK)})
 
 
 def timeline_length(doc: dict) -> int:
@@ -706,12 +708,13 @@ def waveform_path(project: Path, aid: str) -> Path:
     return project / EDITOR_DIR / "waveforms" / f"{aid}.json"
 
 
-def waveform(project: Path, aid: str) -> list[float]:
-    """One peak (0 to 1) per frame of a sound, for the timeline; cached in editor/waveforms/."""
+def waveform(project: Path, aid: str, doc: dict | None = None) -> list[float]:
+    """One peak (0 to 1) per frame of a sound, for the timeline and the ducking; cached in editor/waveforms/.
+    `doc` names the sound (an export's snapshot); the saved document otherwise."""
     path = waveform_path(project, aid)
     if path.exists():
         return common.load_json(path)
-    doc = load_document(project)
+    doc = doc or load_document(project)
     src = asset_file(project, doc, aid)
     frames = doc["assets"][aid].get("frames") or 1
     rate = 8000
@@ -986,9 +989,8 @@ def import_scenes(project: Path, canvas: str = "16:9") -> dict:
             pos += piece
             left -= piece
             repeat += 1
-    if music_clips and config.MUSIC_DUCKING:
-        notes.append("The music is at the mix's level under the narration, but the editor's mix does not duck it "
-                     "while the narrator speaks")
+    # The music dips under the narration as the scene render's does, by the editor's depth (TASK-048)
+    doc["duck"] = min(max(float(config.EDITOR_DUCK_DB), 0.0), MAX_DUCK) if config.MUSIC_DUCKING else 0.0
     # Callouts as titles, captions linked to their narration
     for i, callout in enumerate(render.scene_callouts(project, script, timeline)):
         if callout:

@@ -77,6 +77,19 @@ def test_what_the_document_refuses(clip, reason):
         pl.new_document("4:3")
 
 
+def test_the_music_ducking_is_part_of_the_document(monkeypatch):
+    """TASK-048: a new edit ducks by EDITOR_DUCK_DB, an older document without the field does not, and the depth
+    is checked."""
+    assert pl.new_document("9:16")["duck"] == pl.EDITOR_DUCK_DB == 6
+    assert pl.validate_document({"canvas": "16:9"})["duck"] == 0
+    monkeypatch.setattr(pl, "EDITOR_DUCK_DB", 0.0)
+    assert pl.new_document("16:9")["duck"] == 0
+    with pytest.raises(ValueError, match="duck"):
+        pl.validate_document({"canvas": "16:9", "duck": 30})
+    with pytest.raises(ValueError, match="duck"):
+        pl.validate_document({"canvas": "16:9", "duck": -1})
+
+
 def test_a_sound_may_sit_on_any_audio_track():
     """TASK-047: a sound is not bound to Sound effects; the same file validates as narration, an effect or music."""
     d = doc_with({"s": WAV}, [{"id": f"a{i}", "track": t, "asset": "s", "start": i * 10, "len": 20} for i, t in enumerate(pl.AUDIO_TRACKS)])
@@ -278,6 +291,11 @@ def test_the_editor_settings_are_saved_and_checked(client):
     assert client.put("/api/settings", json={"EDITOR_REVISIONS": 2}, headers=H).status_code == 400
     assert client.put("/api/settings", json={"EDITOR_PROXY_HEIGHT": 4000}, headers=H).status_code == 400
     assert pl.EDITOR_REVISIONS == 20
+    # The music ducking of a new edit (TASK-048)
+    r = client.put("/api/settings", json={"EDITOR_DUCK_DB": 10}, headers=H)
+    assert r.status_code == 200 and r.get_json()["settings"]["EDITOR_DUCK_DB"] == 10 and pl.new_document()["duck"] == 10
+    assert client.put("/api/settings", json={"EDITOR_DUCK_DB": 30}, headers=H).status_code == 400
+    assert client.put("/api/settings", json={"EDITOR_DUCK_DB": 6}, headers=H).status_code == 200
 
 
 def test_the_editor_files_are_served(client):

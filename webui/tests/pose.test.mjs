@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { poseAt, layout, presetKeyframes, partPoseAt, rigLayouts, mouthShapeAt } from "../pose.js";
+import { poseAt, layout, presetKeyframes, partPoseAt, rigLayouts, mouthShapeAt, duckEnvelope } from "../pose.js";
 
 const vectors = JSON.parse(fs.readFileSync(new URL("../../tests/vectors/pose.json", import.meta.url), "utf8"));
 
@@ -40,6 +40,10 @@ test("part_pose_at", () => {
 
 test("rig_layouts", () => {
   for (const c of vectors.rig_layouts) close(rigLayouts(c.rig, c.clip, c.frame, c.W, c.H, c.sizes), c.want, c.name);
+});
+
+test("duck_envelope", () => {
+  for (const c of vectors.duck_envelope) close(duckEnvelope(c.clips, c.peaks, c.depth, c.first, c.last, c.muted), c.want, c.name);
 });
 
 test("mouth_shape_at", () => {

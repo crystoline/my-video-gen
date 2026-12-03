@@ -78,6 +78,8 @@ def settings_problems() -> list[str]:
         problems.append(f"EDITOR_PROXY_HEIGHT is {config.EDITOR_PROXY_HEIGHT}; use 240 to 1080 pixels")
     if not 1 <= config.EDITOR_CHUNK_SECONDS <= 30:
         problems.append(f"EDITOR_CHUNK_SECONDS is {config.EDITOR_CHUNK_SECONDS:g}; use 1 to 30 seconds")
+    if not 0 <= config.EDITOR_DUCK_DB <= editor.MAX_DUCK:
+        problems.append(f"EDITOR_DUCK_DB is {config.EDITOR_DUCK_DB:g}; use 0 (no ducking) to {editor.MAX_DUCK} dB")
     if config.INSTAGRAM_API not in ("instagram", "facebook"):
         problems.append(f"INSTAGRAM_API is '{config.INSTAGRAM_API}'; use instagram (Instagram Login) or facebook (Facebook Login for Business)")
     if config.INSTAGRAM_UPLOAD not in ("auto", "resumable", "link"):

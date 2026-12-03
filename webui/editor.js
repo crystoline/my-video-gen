@@ -2,7 +2,7 @@
 // the Inspector and the timeline, over the document webui.py keeps per video (GET/PUT /api/projects/<slug>/editor).
 // app.js loads this module when the tab opens and calls mountEditor(root, ctx); the instance's unmount() flushes
 // the last save. The pose maths comes from pose.js, the same functions the export uses.
-import { poseAt, layout, presetKeyframes, rigLayouts, mouthShapeAt, POSE, PART_POSE, REST_POSE, MOUTH_SHAPES, CANVASES } from "./pose.js";
+import { poseAt, layout, presetKeyframes, rigLayouts, mouthShapeAt, duckEnvelope, POSE, PART_POSE, REST_POSE, MOUTH_SHAPES, CANVASES, DUCK } from "./pose.js";
 
 const FPS = 30;
 const TRACKS = [
@@ -1804,17 +1804,39 @@ class Editor {
     return this.buffers[aid];
   }
 
-  // Schedule every audible clip from frame f0 on; returns the clock {now, t0} or null without Web Audio
+  // A sound's per-frame peaks (the timeline's waveform), fetched once; null when it cannot be had
+  async loadPeaks(aid) {
+    if (Array.isArray(this.waves[aid])) return this.waves[aid];
+    const url = (this.urls[aid] || {}).waveform;
+    if (!url) return null;
+    try { const peaks = await this.ctx.api("GET", url); this.waves[aid] = peaks; return peaks; } catch (e) { return null; }
+  }
+
+  // Schedule every audible clip from frame f0 on; returns the clock {now, t0} or null without Web Audio. The Music
+  // track goes through one gain that follows the ducking (pose.js duckEnvelope, as the export's mix)
   async startAudio(f0) {
     if (typeof AudioContext === "undefined") return null;
     const ctx = (this.audio ||= new AudioContext());
     if (ctx.state === "suspended") await ctx.resume();
     const muted = this.doc.muted || {};
     const clips = this.doc.clips.filter(c => isAudio(c) && !muted[c.track] && c.vol > 0 && endOf(c) > f0 && this.asset(c));
-    await Promise.all(clips.map(c => this.loadBuffer(c.asset)));
+    const depth = this.doc.duck || 0, ducks = depth > 0 && !muted.nar && clips.some(c => c.track === "mus");
+    const nars = ducks ? [...new Set(this.doc.clips.filter(c => c.track === "nar" && c.asset).map(c => c.asset))] : [];
+    const peaks = {};
+    await Promise.all([...clips.map(c => this.loadBuffer(c.asset)),
+      ...nars.map(aid => this.loadPeaks(aid).then(p => { if (Array.isArray(p)) peaks[aid] = p; }))]);
     if (!this.playing) return null;
     const t0 = ctx.currentTime + 0.05;
     this.sources = [];
+    let musicBus = ctx.destination;
+    if (ducks) {
+      const env = duckEnvelope(this.doc.clips, peaks, depth, f0, this.length());
+      if (env.length > 1 && env.some(g => g < 1)) {
+        musicBus = ctx.createGain();
+        musicBus.connect(ctx.destination);
+        musicBus.gain.setValueCurveAtTime(Float32Array.from(env), t0, (env.length - 1) / FPS);
+      }
+    }
     for (const c of clips) {
       const buffer = this.buffers[c.asset];
       if (!buffer) continue;
@@ -1824,7 +1846,7 @@ class Editor {
       src.buffer = buffer;
       const gain = ctx.createGain();
       src.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(c.track === "mus" ? musicBus : ctx.destination);
       const clipStart = t0 + (c.start - f0) / FPS, end = clipStart + c.len / FPS;
       const v = c.vol / 100, fi = (c.fade_in || 0) / FPS, fo = (c.fade_out || 0) / FPS;
       gain.gain.setValueAtTime(fi ? 0 : v, Math.max(0, clipStart));
@@ -1902,6 +1924,10 @@ class Editor {
           h("select", { "aria-label": "Track", disabled: followers ? true : null, onchange: e => this.setTrack(c.id, e.target.value) },
             ...TRACKS.filter(t => t.audio).map(t => h("option", { value: t.id, selected: c.track === t.id ? true : null }, t.name)))),
         followers ? h("p", { class: "muted small" }, `${followers} follow${caps + mouths === 1 ? "s" : ""} this narration, so it stays on Narration.`) : null,
+        c.track === "mus" ? [
+          slider("Duck under narration", 0, DUCK.max, this.doc.duck || 0, `${Math.round(this.doc.duck || 0)} dB`, v => this.setDuck(v)),
+          h("p", { class: "muted small" }, "The whole edit: every music clip dips this far while the narration speaks, in the preview and the export. 0 dB turns it off."),
+        ] : null,
         slider("Volume", 0, 100, c.vol, `${Math.round(c.vol)}%`, v => this.setField(c.id, "vol", v, true)),
         slider("Fade in", 0, 60, c.fade_in || 0, `${c.fade_in || 0}f`, v => this.setField(c.id, "fade_in", v, true)),
         slider("Fade out", 0, 60, c.fade_out || 0, `${c.fade_out || 0}f`, v => this.setField(c.id, "fade_out", v, true))));
@@ -1927,6 +1953,10 @@ class Editor {
   }
   setField(id, key, value, coalesce = false) {
     this.commit(d => { d.clips.find(x => x.id === id)[key] = value; }, coalesce, ["preview", "timeline"]);
+  }
+  // How far the music dips while the narration speaks, for the whole edit (a slider: drags coalesce into one step)
+  setDuck(db) {
+    this.commit(d => { d.duck = clamp(Math.round(db), 0, DUCK.max); }, true, []);
   }
   // A sound moved to another audio track keeps its level and fades; one undo step. Refused off the audio tracks, and
   // for a narration that captions or a character's mouth follow (the document wants those on Narration).

@@ -33,7 +33,7 @@ The Editor optimises for a finished, publishable cut from prepared scenes or a d
 - Layered character rigs, poses, lip sync, in-app drawing and background removal. These are the third milestone.
 - Several people editing at once, or a hosted editor. The Editor runs on the creator's machine like the rest of the app.
 - Direct posting to TikTok (its Direct Post guidelines exclude tools for the developer's own accounts). Direct Instagram Reels posting, once "evaluated in milestone 3, not promised", shipped in TASK-045 with the account's eligibility checked in the app (FR-E51).
-- Recording audio in the app, automatic ducking in the editor's mix, AI-generated sound effects.
+- Recording audio in the app, AI-generated sound effects. (Automatic ducking in the editor's mix, once a non-goal, shipped in TASK-048.)
 - Free-form tracks ("Add track"), nested sequences, speed changes, masks, chroma key, transparent video sources, 4K, frame rates other than 30, keyframe easing curves.
 - Multi-shot AI consistency (the same generated character in several takes).
 
@@ -154,7 +154,7 @@ FR-E1 to FR-E51 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 c
 - **FR-E24** Audio clips have volume (0 to 100 %, linear), fade in and fade out (0 to 60 frames); tracks can be muted. (Solo is later work.)
 - **FR-E25** The server computes a peak waveform per audio asset (one value per frame) for the timeline, cached in `editor/waveforms/`.
 - **FR-E26** The export mix sums the clips with FFmpeg at their volumes and fades and normalises the whole to the pipeline's −14 LUFS; the preview mix applies the same volumes and fades in the browser.
-- **FR-E27** Imported narration keeps its word timings for captions; imported music takes a volume matching the pipeline's loudness-matched level. Ducking is not applied in the editor's mix in the first release, and the import says so.
+- **FR-E27** Imported narration keeps its word timings for captions; imported music takes a volume matching the pipeline's loudness-matched level. Ducking was not applied in the editor's mix in the first release; since TASK-048 the music dips under the narration by the edit's depth (`EDITOR_DUCK_DB` for an import with `MUSIC_DUCKING` on, set per edit in a music clip's Inspector), in the preview and the export alike.
 
 ### Captions
 

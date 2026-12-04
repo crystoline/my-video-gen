@@ -1049,7 +1049,9 @@ def job_upload(slug: str, privacy: str, publish_at: str | None, synthetic: bool)
     assets = pl.load_manifest(p)[:len(script["scenes"])]
     video_id = pl.upload(p, script, assets, args)
     pl.save_json(p / "youtube.json", {"video_id": video_id, "url": f"https://youtu.be/{video_id}",
-                                      "uploaded_at": datetime.now().isoformat()})
+                                      "uploaded_at": datetime.now().isoformat(),
+                                      # (as upload_status sets it: AI visuals are always disclosed)
+                                      "synthetic": bool(synthetic) or pl.uses_ai(assets)})
     if pl.CAPTION_LANGUAGES:
         try:
             pl.upload_translations(p, script, assets, pl.CAPTION_LANGUAGES)

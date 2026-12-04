@@ -2172,7 +2172,7 @@ function renderSettings(voiced) {
     h("h1", {}, "Settings"),
     st.problems.length ? h("div", { class: "panel callout bad" }, h("strong", {}, "Problems: "), st.problems.join("; ")) : null,
     channelsPanel(voiced),
-    h("div", { class: "panel stack" }, h("h2", {}, "Sound"),
+    h("div", { class: "panel stack", id: "set-sound" }, h("h2", {}, "Sound"),
       h("div", { class: "field-grid" },
         h("label", {}, h("span", {}, "Background music for videos without their own choice"),
           h("select", { onchange: e => { vals.MUSIC_PATH = e.target.value; } },
@@ -2204,7 +2204,7 @@ function renderSettings(voiced) {
           } catch (e) { toast(e.message, true); }
         } }, "Save and preview 45 s"), previewPlayer) : h("p", { class: "muted small" }, "Previews need a video with a voiceover.")),
     musicLibraryPanel(voiced),
-    h("div", { class: "panel stack" }, h("h2", {}, "Voice generation (ElevenLabs)"),
+    h("div", { class: "panel stack", id: "set-voice" }, h("h2", {}, "Voice generation (ElevenLabs)"),
       h("div", { class: "field-grid" },
         h("label", {}, h("span", {}, "Stability (0-1, higher is calmer and steadier)"), num("VOICE_STABILITY", 0, 1, 0.05)),
         h("label", {}, h("span", {}, "Similarity (0-1, lower can sound smoother)"), num("VOICE_SIMILARITY", 0, 1, 0.05)),
@@ -2217,7 +2217,7 @@ function renderSettings(voiced) {
         h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.VOICE_SPEAKER_BOOST, onchange: e => { vals.VOICE_SPEAKER_BOOST = e.target.checked; } }),
           h("span", { style: "margin:0" }, "Speaker boost (off can sound less harsh)"))),
       h("p", { class: "muted small" }, "These only affect narration generated after you save. To hear them on an existing scene, use Re-voice on the Script tab (it costs that scene's characters).")),
-    h("div", { class: "panel stack" }, h("h2", {}, "Video"),
+    h("div", { class: "panel stack", id: "set-video" }, h("h2", {}, "Video"),
       h("div", { class: "field-grid" },
         h("label", {}, h("span", {}, "Transition between scenes (each scene can choose its own on the Visuals tab)"),
           h("select", { onchange: e => { vals.TRANSITION = e.target.value; } },
@@ -2247,7 +2247,7 @@ function renderSettings(voiced) {
     editorPanel(vals),
     instagramPanel(vals, save),
     assistantPanel(vals),
-    h("div", { class: "panel stack" }, h("h2", {}, "Caption languages"),
+    h("div", { class: "panel stack", id: "set-captions" }, h("h2", {}, "Caption languages"),
       h("p", { class: "muted small" }, "When a video is uploaded, Claude translates its captions, title and description into these languages and adds them to the video (about a cent per language), so viewers can watch with subtitles and find it in their language."),
       h("div", { class: "row" }, Object.entries(st.languages || {}).map(([k, name]) => h("label", { class: "row", style: "gap:.3rem" },
         h("input", { type: "checkbox", checked: (vals.CAPTION_LANGUAGES || []).includes(k), onchange: e => {
@@ -2313,7 +2313,7 @@ function channelsPanel(voiced) {
       } }, "Save channels")));
   };
   draw();
-  return h("div", { class: "panel stack" }, h("h2", {}, "Channels"),
+  return h("div", { class: "panel stack", id: "set-channels" }, h("h2", {}, "Channels"),
     h("p", { class: "muted small" }, "Each video belongs to a channel. The script writer, fact-checker and visual planner follow its description, and its videos use its voice, music, language and YouTube category. Add one per subject (history, nature, finance…) or per YouTube channel."),
     box);
 }
@@ -2333,7 +2333,7 @@ function providersPanel(vals) {
       h("button", { class: "small", disabled: i === list.length - 1, title: "Try later", onclick: () => { [list[i + 1], list[i]] = [list[i], list[i + 1]]; sync(); draw(); } }, "↓"))));
   };
   draw();
-  return h("div", { class: "panel stack" }, h("h2", {}, "Visual sources"),
+  return h("div", { class: "panel stack", id: "set-sources" }, h("h2", {}, "Visual sources"),
     h("p", { class: "muted small" }, "Ticked sources are searched in this order when a scene's visual is fetched automatically; the picker shows results from all of them. ",
       "Providers that need a key are skipped until the key is in .env (restart the web UI after adding one)."),
     box,
@@ -2352,7 +2352,7 @@ function aiPanel(vals) {
   const keyed = S.status.keys.fal;
   const text = (key, width) => h("input", { value: vals[key], style: `width:${width || "100%"}`, oninput: e => { vals[key] = e.target.value; } });
   const money = key => h("input", { type: "number", min: 0, step: 0.005, value: vals[key], style: "width:7rem", oninput: e => { vals[key] = Number(e.target.value); } });
-  return h("div", { class: "panel stack" }, h("h2", {}, "AI-generated visuals (fal.ai)"),
+  return h("div", { class: "panel stack", id: "set-ai" }, h("h2", {}, "AI-generated visuals (fal.ai)"),
     keyed ? null : h("div", { class: "callout warn panel" }, "Add FAL_KEY to .env (get a key at fal.ai) and restart the web UI to use AI visuals."),
     h("label", {}, h("span", {}, "AI visuals"),
       h("select", { onchange: e => { vals.AI_VISUALS = e.target.value; } },
@@ -2387,7 +2387,7 @@ function editorPanel(vals) {
   const num = (key, min, max, step) => h("input", { type: "number", min, max, step, value: vals[key], style: "width:6rem",
     oninput: e => { vals[key] = Number(e.target.value); } });
   const wide = { style: "grid-column:1/-1" };
-  return h("div", { class: "panel stack" }, h("h2", {}, "Editor"),
+  return h("div", { class: "panel stack", id: "set-editor" }, h("h2", {}, "Editor"),
     h("div", { class: "field-grid" },
       h("label", wide, h("span", {}, "Library folder: the characters and rendered clips saved from any video, inside the MyVideoGen folder (made if it does not exist yet; a new folder starts empty, the old one is not moved)"),
         text("LIBRARY_DIR", 120)),
@@ -2422,7 +2422,7 @@ function instagramPanel(vals, save) {
   };
   const select = (key, options) => h("select", { onchange: e => { vals[key] = e.target.value; } },
     options.map(([k, label]) => h("option", { value: k, selected: vals[key] === k ? true : null }, label)));
-  return h("div", { class: "panel stack" }, h("h2", {}, "Instagram Reels (Editor)"),
+  return h("div", { class: "panel stack", id: "set-instagram" }, h("h2", {}, "Instagram Reels (Editor)"),
     keyed ? null : h("div", { class: "callout warn panel" }, "Add INSTAGRAM_ACCESS_TOKEN and INSTAGRAM_USER_ID to .env (see the README: a Meta app, an Instagram professional account and a long-lived token) and restart the web UI to post Reels from the Editor's Publish screen."),
     h("div", { class: "field-grid" },
       h("label", {}, h("span", {}, "Login the token was made with"), select("INSTAGRAM_API", [["instagram", "Instagram Login (a professional account; no Facebook Page needed)"], ["facebook", "Facebook Login for Business (the account linked to a Facebook Page)"]])),
@@ -2476,7 +2476,7 @@ function musicLibraryPanel(voiced) {
       toast(`${f.name} added to ${S.music.library}/`);
     } catch (err) { toast(err.message, true); }
   } });
-  return h("div", { class: "panel stack" }, h("h2", {}, "Music library"),
+  return h("div", { class: "panel stack", id: "set-music" }, h("h2", {}, "Music library"),
     h("p", { class: "muted small" }, `Tracks in ${lib.library}/. Each video can use its own track (Video tab), or take the default above. `,
       "With “a different track for each video”, a new video gets the track used least so far and keeps it. Use only music you have the rights to, such as the YouTube Audio Library."),
     lib.tracks.length ? h("div", {}, lib.tracks.map(t => h("div", { class: "queue-item" },

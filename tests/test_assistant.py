@@ -2,6 +2,7 @@
 what the tools return, how a turn ends), what each turn costs, and what the dock is shown."""
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -342,3 +343,238 @@ def test_a_refused_optional_part_is_left_out_and_remembered(client, on, monkeypa
     view = ask(client, tid, "Once more", want="failed")
     assert turn_of(view)["status"] == "failed" and "max_tokens: too large" in turn_of(view)["note"]
     assert len(fake.requests) == 4   # any other 400 is the turn's error, not retried
+
+
+# ----------------------------------------------------------------------------
+# TASK-067: the read tools and the health check
+# ----------------------------------------------------------------------------
+def tool(slug, name, **args):
+    """A tool run as a turn would run it; its result parsed when it is JSON."""
+    text, bad = pl.run_tool(wu.ASSISTANT_HOST, slug, name, args)
+    assert not bad, text
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+def tool_error(slug, name, **args) -> str:
+    text, bad = pl.run_tool(wu.ASSISTANT_HOST, slug, name, args)
+    assert bad, text
+    return text
+
+
+def planted_state(**more) -> dict:
+    """A project's state as GET /api/projects/<slug> gives it, with one of each problem of the fix catalogue."""
+    clip = {"kind": "video", "url": "/files/x/a.mp4", "chosen": "auto", "length": 3.0, "start": None, "end": None,
+            "query": "rocket", "shots": []}
+    picture = lambda chosen: {"kind": "image", "url": "/files/x/b.jpg", "chosen": chosen, "query": "moon", "shots": []}
+    scenes = [{"narration": "A long first scene " * 6, "visual": {"source": "stock_video", "query": "rocket"}},
+              {"narration": "", "seconds": 3, "visual": {"source": "nasa", "query": "moon"}},
+              {"narration": "The moon is 300,000 km away.", "visual": {"source": "nasa", "query": "moon"}},
+              {"narration": "Fourth.", "visual": {"source": "nasa", "query": "moon craters"}},
+              {"narration": "Fifth.", "visual": {"source": "nasa", "query": "moon"}},
+              {"narration": "Sixth.", "visual": {"source": "nasa", "query": "moon"}}]
+    state = {
+        "slug": "planted", "title": "Planted", "kind": "video", "minutes": 3.0, "target_minutes": 3,
+        "script": {"scenes": scenes},
+        "scene_info": [{"audio": {"state": "current"}, "asset": clip, "shot_plan": [{"seconds": 12.0, "loops": True}]},
+                       {"audio": {"state": "silent"}, "asset": None, "shot_plan": []},
+                       {"audio": {"state": "current"}, "asset": picture("auto"), "shot_plan": [{"seconds": 4.0, "loops": False}]},
+                       {"audio": {"state": "current"}, "asset": picture("fallback"), "shot_plan": []},
+                       {"audio": {"state": "current"}, "asset": picture(None), "shot_plan": []},
+                       {"audio": {"state": "missing"}, "asset": None, "shot_plan": []}],
+        "factcheck": {"issues": [{"scene": 2, "problem": "It is 384,400 km.", "fixed_narration": "The moon is 384,400 km away."},
+                                 {"scene": None, "problem": "In a deleted scene", "fixed_narration": "x"}]},
+        "video": "outdated", "video_changes": ["scene 3's narration"], "voice_todo": [], "visuals_ready": 4,
+        "thumbnail_url": "/files/x/thumbnail.jpg", "thumbnail_outdated": True, "thumbnail_changes": ["the title"],
+        "short": {"first": 0, "last": 3, "seconds": 75.0, "max_seconds": 60, "scene_seconds": [12.0, 3.0, 4.0, 2.0, 2.0, 2.0]},
+        "youtube": {"url": "https://youtu.be/abc", "synthetic": False}, "uses_ai": True,
+        "translations": {"languages": ["de", "fr"], "uploaded": {"de": "captions+title"}},
+        "failure": {"label": "Re-voice scene 4", "status": "failed", "error": "ElevenLabs said no", "tab": "script",
+                    "retry": {"action": "revoice", "scene": 3}},
+        "setup": {"voiceover": ["Choose an ElevenLabs voice."], "build": ["Choose an ElevenLabs voice."], "upload": []},
+    }
+    state.update(more)
+    return state
+
+
+def test_the_health_check_finds_each_problem_of_the_catalogue_with_its_fixes():
+    found = pl.health_findings(planted_state())
+    assert [(f["code"], f["scene"]) for f in found] == [
+        ("job_failed", 4), ("not_set_up", None), ("factcheck_issue", 3), ("clip_loops", 1), ("silent_no_visual", 2),
+        ("fallback_visual", 4), ("provenance_missing", 5), ("no_visual", 6), ("render_outdated", None),
+        ("thumbnail_outdated", None), ("short_long", None), ("ai_undisclosed", None), ("translations_missing", None)]
+    by = {f["code"]: f for f in found}
+    assert by["job_failed"]["fixes"][0] == {"tool": "run_action", "label": "Run “Re-voice scene 4” again",
+                                            "args": {"project": "planted", "action": "revoice", "scene": 4}}
+    assert by["job_failed"]["fixes"][1]["args"] == {"route": "#/p/planted/script", "label": "the script tab"}
+    assert by["not_set_up"]["text"] == "Not set up (voiceover, build): Choose an ElevenLabs voice."
+    assert [x["tool"] for x in by["factcheck_issue"]["fixes"]] == ["apply_factcheck_fix", "set_narration"]
+    assert "384,400" in by["factcheck_issue"]["text"]
+    assert by["clip_loops"]["text"] == "Scene 1 lasts 12.0 s but its clip lasts 3.0 s, so a clip plays more than once."
+    assert [(x["tool"], x["args"]) for x in by["clip_loops"]["fixes"]] == [
+        ("set_shots", {"project": "planted", "scene": 1, "shots": 2}), ("search_visuals", {"project": "planted", "scene": 1}),
+        ("set_narration", {"project": "planted", "scene": 1})]
+    assert by["render_outdated"]["text"] == "The render is outdated: scene 3's narration."
+    assert by["render_outdated"]["fixes"][0]["args"]["action"] == "build"   # two scenes still have no visual
+    assert "75 s" in by["short_long"]["text"] and "scenes 1 to 4" in by["short_long"]["text"]
+    assert by["translations_missing"]["text"].endswith("in: fr.") and by["ai_undisclosed"]["fixes"] == []
+    # Each one goes away when its problem does
+    fine = planted_state(failure=None, setup={}, factcheck=None, video="ready", thumbnail_outdated=False, youtube=None,
+                         short={"seconds": 40, "max_seconds": 60, "scene_seconds": []},
+                         scene_info=[{"audio": {"state": "current"}, "asset": {"kind": "image", "url": "/f", "chosen": "you"},
+                                      "shot_plan": [{"seconds": 4, "loops": False}]}] * 6)
+    assert pl.health_findings(fine) == []
+    assert [f["code"] for f in pl.health_findings(dict(fine, minutes=6.5))] == ["length_off"]
+    assert pl.health_findings(dict(fine, minutes=6.5))[0]["fixes"][1]["args"] == {"project": "planted", "action": "rewrite", "minutes": 3}
+    recorded_disclosure = dict(fine, youtube={"url": "u", "synthetic": True}, translations={"languages": []})
+    assert pl.health_findings(recorded_disclosure) == [] and pl.health_findings(dict(recorded_disclosure, youtube={"url": "u"})) == []
+
+
+def test_the_health_check_reads_a_planted_project(client, fakes, on, monkeypatch):
+    monkeypatch.setenv("CAPTION_LANGUAGES", "de,fr")
+    monkeypatch.setenv("ELEVENLABS_VOICE_ID", "")
+    pl.configure()
+    slug, p = new_project(client, "Health check topic")
+    script = pl.load_json(p / "script.json")
+    script["scenes"][0]["narration"] = " ".join(["word"] * 30)   # about 12 s
+    script["scenes"][1].update(narration="", seconds=3)         # a silent pause
+    pl.save_json(p / "script.json", script)
+    (p / "assets").mkdir(exist_ok=True)
+    manifest = []
+    for i in range(4):
+        path = p / "assets" / f"scene_{i:02d}.{'mp4' if i == 0 else 'jpg'}"
+        path.write_bytes(b"x")
+        manifest.append(None if i == 1 else {"kind": "video" if i == 0 else "image", "path": str(path), "seconds": 3,
+                                             "source": "stock_video", "provider": "pexels", "chosen": "auto",
+                                             "id": f"pexels-{i}", "query": "q"})
+    pl.save_json(p / "assets.json", manifest)
+    (p / "final.mp4").write_bytes(b"x")   # a render older than the narration it needs
+    pl.save_json(p / "youtube.json", {"video_id": "abc", "url": "https://youtu.be/abc", "synthetic": True,
+                                      "translations": {"de": "captions+title"}})
+    state = client.get(f"/api/projects/{slug}").get_json()
+    meta = pl.load_meta(p)
+    pl.save_meta(p, dict(meta, minutes=state["minutes"]))   # on target, so the length is not a finding
+    out = tool(slug, "health_check", project="")
+    codes = [(f["code"], f["scene"]) for f in out["findings"]]
+    assert codes[0] == ("not_set_up", None)
+    assert out["findings"][0]["text"].startswith("Not set up (voiceover, build): Choose an ElevenLabs voice")
+    assert [c for c in codes if c[0] != "not_set_up"] == [
+        ("factcheck_issue", 3), ("clip_loops", 1), ("silent_no_visual", 2), ("render_outdated", None),
+        ("translations_missing", None)]
+    by = {f["code"]: f for f in out["findings"]}
+    assert by["clip_loops"]["text"].startswith("Scene 1 lasts ") and "its clip lasts 3.0 s" in by["clip_loops"]["text"]
+    assert by["clip_loops"]["fixes"][0]["args"] == {"project": slug, "scene": 1, "shots": 2}
+    assert by["factcheck_issue"]["fixes"][0] == {"tool": "apply_factcheck_fix", "args": {"project": slug, "scene": 3},
+                                                 "label": "Put the fact-checker's wording into scene 3"}
+    assert by["render_outdated"]["fixes"][0]["args"]["action"] == "build"
+    assert by["translations_missing"]["text"].endswith("in: fr.")
+    # Fixed on the Script tab's terms: the fact-checker's wording put in, and the finding is gone
+    script["scenes"][2]["narration"] = "Corrected scene two."
+    pl.save_json(p / "script.json", script)
+    assert "factcheck_issue" not in [f["code"] for f in tool(slug, "health_check", project="")["findings"]]
+
+
+def test_the_read_tools_summarise_a_video(client, fakes, on, monkeypatch):
+    slug, p = new_project(client, "Read tools topic")
+    # The edit: none yet, then an animation with a title
+    assert "has no edit yet" in tool(slug, "editor_summary", project="")
+    r = client.post("/api/projects", json={"kind": "animation", "title": "Rover cartoon", "canvas": "9:16"}, headers=H)
+    ani = r.get_json()["slug"]
+    doc = client.get(f"/api/projects/{ani}/editor").get_json()["doc"]
+    doc["clips"].append({"id": "t1", "track": "title", "text": "Mars", "start": 0, "len": 60, "preset": "fade"})
+    assert client.put(f"/api/projects/{ani}/editor", json={"rev": doc["rev"], "doc": doc}, headers=H).status_code == 200
+    ed = tool(None, "editor_summary", project=ani)
+    assert ed["canvas"] == "9:16" and ed["seconds"] == 2.0 and ed["exports"] == [] and ed["characters"] == []
+    assert ed["tracks"] == {"Titles (title)": [{"id": "t1", "name": "Mars", "start": 0.0, "end": 2.0, "effects": ["preset fade"]}]}
+    # Costs: one video, and all of them in a general thread
+    costs = tool(slug, "costs_summary", project="")
+    assert costs["video"] == "Title for Read tools topic" and isinstance(costs["by_task"], list) and costs["total"]
+    every = tool(None, "costs_summary", project="")
+    assert {"all_videos", "outside_videos", "per_video"} <= set(every) and slug in [v["slug"] for v in every["per_video"]]
+    # Setup: whether keys are set, never the keys
+    setup = tool(slug, "setup_status", project="")
+    assert setup["keys_set"]["anthropic"] is True and setup["route"] == "#/settings/setup"
+    assert setup["video"] == "Title for Read tools topic" and isinstance(setup["steps_not_set_up"], dict)
+    assert "test-not-a-real-key" not in json.dumps(setup)
+    # Jobs: the list, one job with its log, an unknown one
+    jobs = tool(slug, "job_status", job="")
+    created = next(j for j in jobs["latest"] if j["project"] == slug and j["action"] == "create")
+    one = tool(slug, "job_status", job=created["id"])
+    assert one["status"] == "done" and one["label"] == created["label"] and isinstance(one["log"], list)
+    assert "Unknown job" in tool_error(slug, "job_status", job="nope")
+    assert "is not a job id" in tool_error(slug, "job_status", job="../../etc")
+    # The activity log's last lines
+    (p / "activity.log").write_text("".join(f"2026-12-04 10:{k:02d} line {k}\n" for k in range(30)), encoding="utf-8")
+    assert tool(slug, "activity_tail", project="", lines=3) == "2026-12-04 10:27 line 27\n2026-12-04 10:28 line 28\n2026-12-04 10:29 line 29"
+    # Retention: none before the upload, then per scene with the biggest drops
+    assert "not on YouTube yet" in tool(slug, "retention", project="")
+    pl.save_json(p / "youtube.json", {"video_id": "abc", "url": "https://youtu.be/abc"})
+    assert tool(slug, "retention", project="")["retention"] is None
+    pl.save_json(p / "stats.json", {"video": {"views": 120, "avg_view_percent": 41.5,
+                                              "retention": [[0, 1.0], [0.25, 0.5], [1.0, 0.4]]}})
+    ret = tool(slug, "retention", project="")
+    assert ret["views"] == 120 and len(ret["scenes"]) == 4 and ret["scenes"][0]["start"] == 100.0
+    assert ret["biggest_drops"][0] == 1 and ret["scenes"][0]["starts"].startswith("This is narration number 0")
+
+
+def test_search_visuals_finds_candidates_the_picker_can_use(client, fakes, on, monkeypatch):
+    slug, p = new_project(client, "Search tool topic")
+    asked = []
+
+    def search(source, query, page):
+        asked.append((source, query, page))
+        return [{"id": "pexels-77", "kind": "video", "provider": "pexels", "source": "stock_video", "title": "Night sky",
+                 "thumb": "https://example.org/t.jpg", "duration": 9, "width": 1920, "height": 1080,
+                 "credit": "Someone on Pexels"}], []
+
+    monkeypatch.setattr(pl, "search_candidates", search)
+    out = tool(slug, "search_visuals", project="", scene=2, query="  night   sky ", source="stock_video")
+    assert asked == [("stock_video", "night sky", 1)]
+    assert out["scene"] == 2 and out["query"] == "night sky" and out["source"] == "stock_video"
+    assert out["results"] == [{"id": "pexels-77", "kind": "video", "provider": "pexels", "title": "Night sky",
+                               "thumb": "https://example.org/t.jpg", "seconds": 9, "size": "1920x1080",
+                               "credit": "Someone on Pexels"}]
+    assert "pexels-77" in wu.CANDIDATES   # so picking it later works as the picker's does
+    tool(slug, "search_visuals", project="", scene=1, query="", source="")
+    assert asked[-1] == ("nasa", "query 0", 1)   # the scene's own source and query
+    assert "numbered from 1" in tool_error(slug, "search_visuals", project="", scene=0, query="", source="")
+    assert "Unknown scene" in tool_error(slug, "search_visuals", project="", scene=9, query="", source="")
+
+
+def test_settings_values_names_each_section_and_never_a_key(client, on):
+    out = tool(None, "settings_values", section="")
+    names = [s["name"] for sec in out["sections"] for s in sec["settings"]]
+    assert sorted(names) == sorted(wu.current_settings())   # every setting, in exactly one section
+    text = json.dumps(out)
+    assert "test-not-a-real-key" not in text and "API_KEY" not in text and "ACCESS_TOKEN" not in text
+    sound = tool(None, "settings_values", section="sound")["sections"]
+    assert [s["section"] for s in sound] == ["sound"] and sound[0]["route"] == "#/settings/sound"
+    tone = next(s for s in sound[0]["settings"] if s["name"] == "VOICE_TONE")
+    assert tone["value"] == "soft" and "natural = untouched" in tone["does"]
+    assert "There is no section" in tool_error(None, "settings_values", section="keys")
+    # The Settings page has a place for each section, so #/settings/<section> opens it
+    app_js = (Path(pl.__file__).resolve().parent / "webui" / "app.js").read_text(encoding="utf-8")
+    for sid, _title, _keys in pl.ASSIST_SETTING_SECTIONS:
+        assert (f'id: "set-{sid}"' if sid != "setup" else 'id: "setup"') in app_js, sid
+
+
+def test_the_read_tools_are_offered_to_claude_strict():
+    defs = {d["name"]: d for d in pl.assist_definitions()}
+    for name in ("editor_summary", "costs_summary", "setup_status", "job_status", "activity_tail", "settings_values",
+                 "retention", "search_visuals", "health_check"):
+        schema = defs[name]["input_schema"]
+        assert defs[name]["strict"] is True and schema["additionalProperties"] is False
+        assert schema["required"] == list(schema["properties"])
+    assert defs["search_visuals"]["input_schema"]["properties"]["source"]["enum"][0] == ""
+
+
+def test_an_upload_records_the_disclosure(client, fakes, on, monkeypatch):
+    slug, p = new_project(client, "Disclosure topic")
+    monkeypatch.setattr(wu, "project_state", lambda s, detail=False: {"video": "ready"})
+    monkeypatch.setattr(pl, "upload", lambda *a, **k: "vid123")
+    monkeypatch.setenv("CAPTION_LANGUAGES", "")
+    pl.configure()
+    wu.job_upload(slug, "private", None, False)
+    assert pl.load_json(p / "youtube.json")["synthetic"] is False

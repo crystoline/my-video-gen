@@ -340,7 +340,7 @@ table.kv td:first-child { color: var(--muted); width: 40%; }
 .project-topic { margin: 0 0 .6rem; }
 .next-step p, .job-failure p { margin-bottom: 0; overflow-wrap: anywhere; }
 .setup-note { padding: .6rem .75rem; border-radius: 7px; background: var(--chip); color: var(--ink); }
-.setup-panel { scroll-margin-top: 7rem; }
+.setup-panel, [id^="set-"] { scroll-margin-top: 7rem; }   /* (#/settings/<section> scrolls to one below the top bar) */
 .video-review { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 1rem; align-items: start; }
 .video-preview .player { aspect-ratio: 16 / 9; }
 .video-preview details, .thumbnail-panel { overflow-wrap: anywhere; }

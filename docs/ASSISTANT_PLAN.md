@@ -1,6 +1,6 @@
 # Assistant implementation plan
 
-Last updated: 2026-12-04 · Status: approved 2026-12-04; TASK-066 done · For [ASSISTANT_PRD.md](ASSISTANT_PRD.md) · Tasks TASK-066 to TASK-073 for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-04 · Status: approved 2026-12-04; TASK-066 and TASK-067 done · For [ASSISTANT_PRD.md](ASSISTANT_PRD.md) · Tasks TASK-066 to TASK-073 for [BACKLOG.md](BACKLOG.md)
 
 This plan turns the Assistant PRD into tasks the way the Editor's plan did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -35,7 +35,7 @@ The first release is milestones 1 to 3, 28 points: four to five working sessions
 
 **D7. Edits never overwrite the creator's work.** The context carries `dirty` (unsaved script edits on the project page) and `editor_dirty` (unsaved Editor changes); an edit tool refuses with the reason while either is set. An Editor edit saves through `save_document(p, doc, rev, keep="assistant")`, which keeps the previous document as a revision; the dock, when a turn's result lists `editor_changed`, calls the Editor's reload (the Editor already handles a 409 stale save by taking the server's copy; the reload uses that path without waiting for the autosave). A script edit keeps the previous `script.json` as `assistant/undo/<change>.json` and the dock reloads the project view (`loadProject`) when the turn ends with `project_changed`. `undo(change)` restores the snapshot through the same save path, so it is validated and logged too.
 
-**D8. The health check is Python.** `assistant.health_check(p, slug)` returns findings `{code, scene, text, fixes: [{tool, args, label}]}` from the project's files and the existing helpers (`timeline.json` for scene seconds, `clip_info` for clip lengths, `voice.silent_seconds`, the render record's changes, `setup_problems`, `untranslated`, `uses_ai`). The review hands the findings to Claude as data; Claude adds judgement and never recomputes them.
+**D8. The health check is Python.** `assistant.health_check(p, slug)` returns findings `{code, scene, text, fixes: [{tool, args, label}]}` from the project's files and the existing helpers (`timeline.json` for scene seconds, `clip_info` for clip lengths, `voice.silent_seconds`, the render record's changes, `setup_problems`, `untranslated`, `uses_ai`). The review hands the findings to Claude as data; Claude adds judgement and never recomputes them. (As built in TASK-067: `assistant.health_findings(state)` reads the project's state as `GET /api/projects/<slug>` gives it, which carries all of these, so the checks use the numbers the pages show.)
 
 **D9. The dock is its own module.** `webui/assistant.js` (an ES module imported by `app.js` at start when `/api/status` says the Assistant is on), `webui/assistant.css`, an `<aside id="assistant">` and a top-bar button in `index.html`. `app.js` exposes what the dock needs (`api`, `h`, `toast`, `S` for the context, `loadProject`, the Editor instance for reload and selection) through a small `ctx` object, as `editor.js` gets its `ctx`. The dock never reaches into `#app`. Markdown is rendered by a small safe renderer in the module (no library, no raw HTML).
 
@@ -86,9 +86,9 @@ Verification: the browser walkthrough asks "what is this video about?" on a copy
 
 ### TASK-067: Read tools and the health check (3 points)
 
-- [ ] `editor_summary`, `costs_summary`, `setup_status`, `job_status`, `activity_tail`, `settings_values` (keys and tokens never), `retention`, `search_visuals` (the candidates search as a tool; results held in `CANDIDATES` as today, returned by id with thumbnail URLs for the dock's picker in TASK-069).
-- [ ] `health_check` (D8) with the catalogue of FR-A31; each finding names its fixes as tool calls.
-- [ ] Tests: a planted project (a 3 s clip under 12 s of narration, a silent scene without a picture, an outdated render, an unresolved issue, a missing translation, a stage not set up) yields exactly those findings with the expected fixes; the summaries' shapes; `settings_values` has no key.
+- [x] `editor_summary`, `costs_summary`, `setup_status`, `job_status`, `activity_tail`, `settings_values` (keys and tokens never), `retention`, `search_visuals` (the candidates search as a tool; results held in `CANDIDATES` as today, returned by id with thumbnail URLs for the dock's picker in TASK-069).
+- [x] `health_check` (D8) with the catalogue of FR-A31; each finding names its fixes as tool calls.
+- [x] Tests: a planted project (a 3 s clip under 12 s of narration, a silent scene without a picture, an outdated render, an unresolved issue, a missing translation, a stage not set up) yields exactly those findings with the expected fixes; the summaries' shapes; `settings_values` has no key.
 
 Verification: VERIFIED by `tests/test_assistant.py`.
 

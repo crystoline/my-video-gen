@@ -46,12 +46,16 @@ Rules:
 - Answer from what the tools return now, never from memory of earlier in the thread: read again when the project \
 may have changed. Say in a few words what you read ("From the brief: ...").
 - Never say that something was done unless a tool result says so.
-- You never change Settings. Asked to, say which section of the Settings page holds the setting and give a link to it.
+- You never change Settings. Asked about a setting or to change one, read settings_values, say what it does and \
+its value now, and link its section, e.g. [Settings → Sound](#/settings/sound).
+- To check a video for problems, call health_check: its findings are the app's own checks. Report them as given, \
+then add your judgement.
 - Paid work (Claude writing, ElevenLabs narration, fal.ai pictures and clips) and publishing are started only by \
 the creator, never on your own.
 - Keep answers short and concrete: a few sentences or a short list. Markdown: paragraphs, lists, **bold**, `code`, \
 and links to the app's pages written as [label](#/p/<slug>/<tab>).
-- The app's pages: #/ (the Videos page), #/queue (the topic queue), #/settings, and a video's tabs \
+- The app's pages: #/ (the Videos page), #/queue (the topic queue), #/settings (a section: #/settings/<section>), \
+and a video's tabs \
 #/p/<slug>/script, visuals, video, short, editor and log. open_page takes the creator there.
 - Questions unrelated to the creator's videos get a brief answer and a pointer back to the work.
 - After each of the creator's messages, a system note says which page they are looking at and the time; "this \
@@ -316,8 +320,8 @@ def tool_project_brief(host, slug, project):
         out.append(f"Open failure: {p['failure'].get('label')}: {p['failure'].get('error')}")
     jobs = p.get("jobs") or []
     if jobs:
-        out.append("Recent jobs: " + "; ".join(f"{j['label']} ({j['status']}{': ' + j['error'] if j.get('error') else ''})"
-                                               for j in jobs[:5]))
+        out.append("Recent jobs: " + "; ".join(f"{j['label']} (job {j['id']}, {j['status']}"
+                                               f"{': ' + j['error'] if j.get('error') else ''})" for j in jobs[:5]))
     if scenes:
         out.append("Scenes:")
         start = 0.0
@@ -373,6 +377,412 @@ def page_route(host, route: str) -> str:
              kind="client", says=lambda a: f"Opening {a.get('label') or a['route']}")
 def tool_open_page(host, slug, route, label):
     return {"opened": page_route(host, route), "label": str(label or "")[:60]}
+
+
+# ----------------------------------------------------------------------------
+# Tools: reading (TASK-067)
+# ----------------------------------------------------------------------------
+ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) and the .env settings each one holds
+    ("channels", "Channels", ()),
+    ("sound", "Sound", ("MUSIC_PATH", "MUSIC_VOLUME", "MUSIC_DUCKING", "VOICE_TONE")),
+    ("music", "Music library", ()),
+    ("voice", "Voice generation (ElevenLabs)", ("VOICE_STABILITY", "VOICE_SIMILARITY", "VOICE_STYLE", "VOICE_SPEED",
+                                                "VOICE_SPEAKER_BOOST", "ELEVENLABS_COST_PER_1K",
+                                                "ELEVENLABS_STT_COST_PER_HOUR")),
+    ("video", "Video", ("TRANSITION", "CROSSFADE", "SCENE_PAUSE", "END_PAUSE", "AUTO_AI_IMAGES", "AUTO_AI_CLIPS",
+                        "AUTO_APPLY_FIXES", "CLAUDE_DIRECTION", "CALLOUTS", "AUTO_CHAPTERS", "SHOT_SECONDS")),
+    ("sources", "Visual sources", ("VISUAL_PROVIDERS", "AUTO_PICK", "ALLOW_SHARE_ALIKE")),
+    ("ai", "AI-generated visuals (fal.ai)", ("AI_VISUALS", "AI_IMAGE_MODEL", "AI_IMAGE_COST", "AI_VIDEO_MODEL",
+                                            "AI_VIDEO_COST", "AI_ANIMATE_MODEL", "AI_ANIMATE_COST", "AI_REMOVE_BG_MODEL",
+                                            "AI_REMOVE_BG_COST", "AI_TAKES", "CLAUDE_IMAGE_PROMPTS")),
+    ("editor", "Editor", ("LIBRARY_DIR", "EDITOR_PROXY_HEIGHT", "EDITOR_REVISIONS", "EDITOR_CHUNK_SECONDS",
+                          "EDITOR_DUCK_DB", "AI_STYLE_CARTOON", "AI_STYLE_ANIME", "AI_STYLE_REALISTIC")),
+    ("instagram", "Instagram Reels (Editor)", ("INSTAGRAM_API", "INSTAGRAM_UPLOAD", "INSTAGRAM_API_VERSION")),
+    ("assistant", "Assistant", ("ASSISTANT", "ASSISTANT_MODEL", "ASSISTANT_EFFORT", "ASSISTANT_MAX_STEPS",
+                                "ASSISTANT_FRAMES", "ASSISTANT_FALLBACK", "ASSISTANT_DIR")),
+    ("captions", "Caption languages", ("CAPTION_LANGUAGES",)),
+    ("setup", "Setup (keys, sign-ins, FFmpeg; the models below are set in .env)", ("ELEVENLABS_MODEL", "ELEVENLABS_STT_MODEL")),
+)
+ASSIST_SECTION_NOTES = {
+    "channels": "Kept in channels.json, not .env: each channel's description, voice, music, language, length and "
+                "YouTube category. A video's channel is chosen on its Script tab.",
+    "music": "The tracks in music/ that videos can use; a video's own track is chosen on its Video tab.",
+    "setup": "Whether each key is set and each sign-in done (setup_status tells); keys themselves are never shown.",
+}
+ASSIST_SECRET = re.compile(r"KEY|TOKEN|SECRET|PASSWORD")
+ASSIST_CHOSEN = ("auto", "fallback", "claude", "you", "upload", "ai", "chart")   # assets.json "chosen" with a meaning
+_setting_notes: dict = {"key": None, "notes": {}}
+
+
+def setting_notes() -> dict[str, str]:
+    """What each setting does: the comment lines above it in .env.example (settings listed together share them)."""
+    path = config.SCRIPT_DIR / ".env.example"
+    try:
+        key = path.stat().st_mtime_ns
+    except OSError:
+        return {}
+    if _setting_notes["key"] != key:
+        notes, block, after_setting = {}, [], False
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line:
+                block, after_setting = [], False
+            elif line.startswith("#"):
+                if after_setting:
+                    block, after_setting = [], False
+                block.append(line.lstrip("#").strip())
+            elif "=" in line:
+                name = line.split("=", 1)[0].strip()
+                if block and not ASSIST_SECRET.search(name):
+                    notes.setdefault(name, " ".join(block))
+                after_setting = True
+        _setting_notes.update(key=key, notes=notes)
+    return _setting_notes["notes"]
+
+
+def project_or_none(slug: str | None, project: str) -> str | None:
+    return str(project or "").strip() or slug
+
+
+def assist_seconds(frames) -> float:
+    return round(float(frames or 0) / config.FPS, 2)
+
+
+@assist_tool("editor_summary", "A video's or animation's edit in the Editor: canvas, length, revision, each track's "
+             "clips in time order (id, name, start and end in seconds, asset, effects), the characters with their "
+             "poses, and the exports with their publishing.",
+             {"project": PROJECT_PROP}, says=lambda a: f"Reading the edit of {a.get('project') or 'this video'}")
+def tool_editor_summary(host, slug, project):
+    name = tool_project(host, slug, project)
+    ed = host.call("GET", f"/api/projects/{name}/editor")
+    doc = ed.get("doc")
+    if not doc:
+        return f"{name} has no edit yet: the Editor tab starts one (from the prepared scenes, or empty)."
+    assets = doc.get("assets") or {}
+    labels = ed.get("tracks") or {}
+    tracks: dict[str, list] = {}
+    for c in sorted(doc.get("clips") or [], key=lambda c: (c["start"], c["id"])):
+        a = assets.get(c.get("asset") or "") or {}
+        row = {"id": c["id"], "name": c.get("name") or c.get("text") or a.get("name") or c.get("asset") or c["track"],
+               "start": assist_seconds(c["start"]), "end": assist_seconds(c["start"] + c["len"])}
+        if c.get("asset"):
+            row.update(asset=c["asset"], kind=a.get("kind"))
+        effects = []
+        if c.get("preset"):
+            effects.append(f"preset {c['preset']}")
+        if c.get("transition"):
+            effects.append(f"transition {c['transition'].get('effect')} {assist_seconds(c['transition'].get('frames'))} s")
+        if c.get("kfs"):
+            effects.append(f"{len(c['kfs'])} keyframes")
+        effects += [words for key, words in (("flip", "mirrored"), ("face", "faces the way it moves"),
+                                             ("orient", "turns along its path"), ("tint", "tinted"),
+                                             ("shadow", "shadow")) if c.get(key)]
+        if c.get("poses"):
+            effects.append(f"{len(c['poses'])} pose changes")
+        if c.get("mouth"):
+            effects.append("speaks with the narration")
+        if c["track"] in ("nar", "sfx", "mus") and c.get("vol") not in (None, 80, 80.0):
+            effects.append(f"volume {c['vol']}")
+        if effects:
+            row["effects"] = effects
+        tracks.setdefault(f"{labels.get(c['track'], c['track'])} ({c['track']})", []).append(row)
+    characters = [{"id": aid, "name": a.get("name") or aid, "parts": len(a.get("parts") or []),
+                   "poses": sorted(a.get("poses") or {})} for aid, a in assets.items() if a.get("kind") == "rig"]
+    kinds: dict[str, int] = {}
+    for a in assets.values():
+        kinds[a.get("kind")] = kinds.get(a.get("kind"), 0) + 1
+    exports = []
+    for r in host.call("GET", f"/api/projects/{name}/editor/exports")[:10]:
+        pub = r.get("publish") or {}
+        exports.append({"id": r.get("id"), "name": r.get("name"), "layout": r.get("layout"), "seconds": r.get("seconds"),
+                        "status": r.get("status"), "started": r.get("started"), "error": r.get("error"),
+                        "published": pub.get("status"), "youtube": pub.get("url") or pub.get("video_id")})
+    return {"canvas": doc.get("canvas"), "size": ed.get("size"), "seconds": assist_seconds(ed.get("frames")),
+            "rev": doc.get("rev"), "saved": doc.get("saved"), "style": doc.get("style"),
+            "music_dips_db": doc.get("duck"), "muted": [t for t, m in (doc.get("muted") or {}).items() if m],
+            "tracks": tracks, "assets": kinds, "characters": characters, "exports": exports}
+
+
+@assist_tool("costs_summary", "What has been spent: on one video, per kind of call (Claude, ElevenLabs, fal.ai) with "
+             "calls and amounts; in a general thread with an empty project, on all videos together, per video, and "
+             "on calls outside a video (topic ideas).",
+             {"project": PROJECT_PROP}, says="Adding up the costs")
+def tool_costs_summary(host, slug, project):
+    name = project_or_none(slug, project)
+    if name:
+        p = host.call("GET", f"/api/projects/{name}")
+        c = p.get("costs") or {}
+        return {"video": p["title"], "total": c.get("text") or "nothing", "usd": c.get("usd"),
+                "elevenlabs_characters": c.get("characters"), "by_task": c.get("tasks") or []}
+    total = host.call("GET", "/api/costs")
+    rows = [{"slug": p["slug"], "title": p["title"], "usd": (p.get("costs") or {}).get("usd") or 0,
+             "text": (p.get("costs") or {}).get("text") or "nothing"} for p in host.call("GET", "/api/projects")]
+    rows.sort(key=lambda r: -r["usd"])
+    return {"all_videos": total.get("videos"), "outside_videos": total.get("outside"), "per_video": rows[:40]}
+
+
+@assist_tool("setup_status", "What is set up: whether each API key is set (never the key), the YouTube and Instagram "
+             "sign-ins, FFmpeg, the visual sources, the models and the problems Settings reports; with a project, "
+             "what each of its steps still needs. Settings -> Setup (#/settings/setup) shows the same.",
+             {"project": PROJECT_PROP}, says="Checking the setup")
+def tool_setup_status(host, slug, project):
+    st = host.call("GET", "/api/status")
+    out = {"keys_set": st.get("keys"), "ffmpeg": st.get("ffmpeg") or "not found", "cross_fades": st.get("xfade"),
+           "models": dict(st.get("models") or {}, assistant=(st.get("assistant") or {}).get("model")),
+           "problems": st.get("problems") or [],
+           "visual_sources": [{k: s.get(k) for k in ("id", "name", "enabled", "key", "key_set", "ready")}
+                              for s in st.get("providers") or []],
+           "route": "#/settings/setup"}
+    name = project_or_none(slug, project)
+    if name:
+        p = host.call("GET", f"/api/projects/{name}")
+        out["video"] = p["title"]
+        out["steps_not_set_up"] = {stage: probs for stage, probs in (p.get("setup") or {}).items() if probs}
+    return out
+
+
+@assist_tool("job_status", "One job by its id (as project_brief lists them): its label, state, error and the last "
+             "lines of its log; with an empty id, the jobs running or waiting now and the latest ones. Jobs are known "
+             "since the web interface last started.",
+             {"job": {"type": "string", "description": "The job's id, or empty for the list"}},
+             says=lambda a: "Checking a job" if a.get("job") else "Checking the jobs")
+def tool_job_status(host, slug, job):
+    keys = ("id", "label", "project", "action", "status", "error", "created", "started", "finished")
+    jid = str(job or "").strip()
+    if jid:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", jid):
+            raise AssistantError(f"{jid!r} is not a job id")
+        j = host.call("GET", f"/api/jobs/{jid}?since=0")
+        return dict({k: j.get(k) for k in keys}, log=(j.get("lines") or [])[-40:])
+    jobs = host.call("GET", "/api/jobs")
+    active = [{k: j.get(k) for k in keys} for j in jobs if j.get("status") in ("queued", "running")]
+    latest = [{k: j.get(k) for k in keys} for j in jobs if j.get("status") not in ("queued", "running")][:10]
+    return {"active": active, "latest": latest} if jobs else "No jobs since the web interface started."
+
+
+@assist_tool("activity_tail", "The last lines of a video's activity log: what its jobs and edits did, with times.",
+             {"project": PROJECT_PROP, "lines": {"type": "integer", "description": "How many lines (up to 200)"}},
+             says="Reading the activity log")
+def tool_activity_tail(host, slug, project, lines):
+    name = tool_project(host, slug, project)
+    p = host.call("GET", f"/api/projects/{name}")
+    text = p.get("activity") or ""
+    rows = text.rstrip().splitlines()
+    if len(text) >= 20000 and rows:   # (the state carries the log's end: its first line may be cut)
+        rows = rows[1:]
+    rows = rows[-min(max(int(lines or 40), 1), 200):]
+    return "\n".join(rows) if rows else f"{p['title']} has no activity yet."
+
+
+@assist_tool("settings_values", "The app's settings as they are now, grouped by the section of the Settings page "
+             "that holds each one (its route opens it), with what each does. Keys and tokens are never included. "
+             "You cannot change settings: say where the setting is and link its section.",
+             {"section": {"type": "string", "enum": [""] + [s[0] for s in ASSIST_SETTING_SECTIONS],
+                          "description": "One section, or empty for all"}},
+             says="Reading the settings")
+def tool_settings_values(host, slug, section):
+    st = host.call("GET", "/api/status")
+    values, notes = st.get("settings") or {}, setting_notes()
+    want = str(section or "").strip().lower()
+    out = []
+    for sid, title, keys in ASSIST_SETTING_SECTIONS:
+        if want and sid != want:
+            continue
+        entry = {"section": sid, "title": title, "route": f"#/settings/{sid}"}
+        if sid in ASSIST_SECTION_NOTES:
+            entry["about"] = ASSIST_SECTION_NOTES[sid]
+        entry["settings"] = [{"name": k, "value": values[k], "does": notes.get(k, "")}
+                             for k in keys if k in values and not ASSIST_SECRET.search(k)]
+        if sid == "setup":
+            entry["models"] = st.get("models")
+        out.append(entry)
+    if not out:
+        raise AssistantError(f"There is no section {want!r}: " + ", ".join(s[0] for s in ASSIST_SETTING_SECTIONS))
+    return {"sections": out}
+
+
+@assist_tool("retention", "How many viewers were still watching through each scene of the uploaded video (percent at "
+             "the scene's start and end, and the drop), the scenes that lost the most, with views, likes and the "
+             "average view, as YouTube last reported them.",
+             {"project": PROJECT_PROP}, says="Reading the audience retention")
+def tool_retention(host, slug, project):
+    name = tool_project(host, slug, project)
+    p = host.call("GET", f"/api/projects/{name}")
+    if not p.get("youtube"):
+        return f"{p['title']} is not on YouTube yet, so there is no audience data."
+    stats = (p.get("stats") or {}).get("video") or {}
+    out = {"video": p["title"], "url": p["youtube"].get("url")}
+    out.update({k: stats.get(k) for k in ("views", "likes", "comments", "avg_view_seconds", "avg_view_percent")
+                if stats.get(k) is not None})
+    ret = p.get("retention") or []
+    if not ret:
+        out["retention"] = None
+        out["note"] = ("YouTube has not reported audience retention for it yet (it comes some days after the upload, "
+                       "once enough people watched); refreshing the statistics on the Videos page fetches it.")
+        return out
+    scenes = (p.get("script") or {}).get("scenes") or []
+    rows = [{"scene": i + 1, "starts": " ".join((scenes[i].get("narration") or "").split()[:8]) if i < len(scenes) else "",
+             "start": r["start"], "end": r["end"], "drop": r["drop"]} for i, r in enumerate(ret)]
+    out.update(scenes=rows, biggest_drops=[r["scene"] for r in sorted(rows, key=lambda r: -r["drop"])[:3]])
+    return out
+
+
+@assist_tool("search_visuals", "Search for a scene's visual as the Visuals tab's picker does (free: stock, archive "
+             "and NASA searches; source ai lists the AI pictures and clips already made for this video). Returns "
+             "candidates by id with a thumbnail; nothing is downloaded or changed.",
+             {"project": PROJECT_PROP, "scene": {"type": "integer", "description": "The scene's number, from 1"},
+              "query": {"type": "string", "description": "Search words, or empty for the scene's own query"},
+              "source": {"type": "string", "enum": ["", "nasa", "stock_video", "stock_photo", "archive", "ai"],
+                         "description": "Where to search, or empty for the scene's own source"}},
+             says=lambda a: f"Searching visuals for scene {a['scene']}")
+def tool_search_visuals(host, slug, project, scene, query, source):
+    from urllib.parse import urlencode
+    name = tool_project(host, slug, project)
+    if int(scene) < 1:
+        raise AssistantError("Scenes are numbered from 1")
+    q = {k: v for k, v in (("q", " ".join(str(query or "").split())[:100]), ("source", str(source or ""))) if v}
+    r = host.call("GET", f"/api/projects/{name}/scenes/{int(scene) - 1}/candidates" + (f"?{urlencode(q)}" if q else ""))
+    results = []
+    for c in r.get("results") or []:
+        row = {"id": c.get("id"), "kind": c.get("kind"), "provider": c.get("provider"),
+               "title": str(c.get("title") or "")[:100], "thumb": c.get("thumb")}
+        if c.get("duration"):
+            row["seconds"] = c["duration"]
+        if c.get("width") and c.get("height"):
+            row["size"] = f"{c['width']}x{c['height']}"
+        if c.get("credit"):
+            row["credit"] = str(c["credit"])[:80]
+        row.update({k: c[k] for k in ("current", "used_in", "rejected") if c.get(k)})
+        results.append(row)
+    return {"scene": int(scene), "query": r.get("query"), "source": r.get("source"), "scene_seconds": r.get("scene_seconds"),
+            "results": results[:24], "errors": r.get("errors") or []}
+
+
+def clip_used(v: dict) -> float:
+    """How long a clip plays: the part of it that is used."""
+    length = float(v.get("length") or 0)
+    end = v.get("end") if v.get("end") is not None else length
+    return max(float(end or 0) - float(v.get("start") or 0), 0.0)
+
+
+def health_findings(p: dict) -> list[dict]:
+    """The deterministic checks of the fix catalogue (FR-A31) on a project's state as GET /api/projects/<slug> gives
+    it: each finding is {code, scene (from 1, or None), text, fixes: [{tool, args, label}]}; a fix's args name what
+    the check knows (the project, the scene), the rest is for Claude or the creator to fill in."""
+    slug, out = p["slug"], []
+
+    def add(code, text, scene=None, *fixes):
+        out.append({"code": code, "scene": scene, "text": text,
+                    "fixes": [{"tool": tool, "args": args if tool == "open_page" else dict({"project": slug}, **args),
+                               "label": label} for tool, args, label in fixes]})
+
+    f = p.get("failure")
+    if f:
+        retry = dict(f.get("retry") or {})
+        if isinstance(retry.get("scene"), int):
+            retry["scene"] += 1
+        fixes = [("open_page", {"route": f"#/p/{slug}/{f.get('tab') or 'log'}", "label": f"the {f.get('tab') or 'log'} tab"},
+                  "See where it stopped")]
+        if retry.get("action"):
+            fixes.insert(0, ("run_action", retry, f"Run “{f['label']}” again"))
+        add("job_failed", f"{f['label']} {'was interrupted' if f.get('status') == 'interrupted' else 'failed'}: "
+            f"{f.get('error') or 'no error was recorded'}", retry.get("scene"), *fixes)
+    by_problem: dict[str, list[str]] = {}
+    rank = {stage: k for k, stage in enumerate(("script", "voiceover", "render", "build", "upload"))}
+    for stage, probs in sorted((p.get("setup") or {}).items(), key=lambda kv: (rank.get(kv[0], 9), kv[0])):
+        for prob in probs or []:
+            by_problem.setdefault(prob, []).append(stage)
+    for prob, stages in by_problem.items():
+        add("not_set_up", f"Not set up ({', '.join(stages)}): {prob}", None,
+            ("open_page", {"route": "#/settings/setup", "label": "Settings → Setup"}, "Open Settings → Setup"))
+    script = p.get("script") or {}
+    scenes = script.get("scenes") or []
+    for issue in (p.get("factcheck") or {}).get("issues") or []:
+        k = issue.get("scene")
+        if not isinstance(k, int) or not 0 <= k < len(scenes):
+            continue   # (its scene was deleted)
+        fixed = (issue.get("fixed_narration") or "").strip()
+        if fixed and (scenes[k].get("narration") or "").strip() == fixed:
+            continue
+        add("factcheck_issue", f"Scene {k + 1}: the fact-checker found: {issue.get('problem')}", k + 1,
+            *([("apply_factcheck_fix", {"scene": k + 1}, f"Put the fact-checker's wording into scene {k + 1}")] if fixed else []),
+            ("set_narration", {"scene": k + 1}, f"Reword scene {k + 1}"))
+    target, minutes = p.get("target_minutes"), p.get("minutes")
+    if scenes and target and minutes and not 0.7 <= minutes / target <= 1.3:
+        add("length_off", f"The narration runs about {minutes} min; the target is {target} min.", None,
+            ("set_narration", {}, "Shorten or lengthen some scenes' narration"),
+            ("run_action", {"action": "rewrite", "minutes": target}, f"Have Claude write the script again at {target} min"))
+    infos = p.get("scene_info") or []
+    seconds = (p.get("short") or {}).get("scene_seconds") or []
+    for i, scene in enumerate(scenes):
+        n, info = i + 1, infos[i] if i < len(infos) else {}
+        asset = info.get("asset")
+        if not asset or not asset.get("url"):
+            silent = (info.get("audio") or {}).get("state") == "silent"
+            add("silent_no_visual" if silent else "no_visual",
+                f"Scene {n} is a silent pause with no visual." if silent else f"Scene {n} has no visual yet.", n,
+                ("search_visuals", {"scene": n}, f"Find a visual for scene {n}"),
+                ("run_action", {"action": "find_visual", "scene": n}, f"Fetch a visual for scene {n} automatically"))
+            continue
+        if asset.get("chosen") == "fallback":
+            add("fallback_visual", f"Scene {n}'s visual came from a broader search than its query "
+                f"({asset.get('query') or (scene.get('visual') or {}).get('query')!r}), so it may not fit.", n,
+                ("search_visuals", {"scene": n}, f"Look for a better visual for scene {n}"))
+        shown = [asset] + [s for s in asset.get("shots") or [] if s]
+        unknown = [v for v in shown if v.get("chosen") not in ASSIST_CHOSEN]
+        if unknown:
+            what = "its visual" if len(unknown) == 1 and unknown[0] is asset else f"{len(unknown)} of its visuals"
+            add("provenance_missing", f"Scene {n}: where {what} came from, and under what licence, was not recorded.", n,
+                ("search_visuals", {"scene": n}, "Replace it with a visual whose licence is known"))
+        plan = info.get("shot_plan") or []
+        if any(s.get("loops") for s in plan):
+            clips = [v for v in shown[:len(plan)] if v.get("kind") == "video"]
+            length = seconds[i] if i < len(seconds) else sum(s.get("seconds") or 0 for s in plan)
+            add("clip_loops", f"Scene {n} lasts {length:.1f} s but its clip{'s' if len(clips) > 1 else ''} "
+                f"{'together ' if len(clips) > 1 else ''}last{'' if len(clips) > 1 else 's'} "
+                f"{sum(clip_used(v) for v in clips):.1f} s, so a clip plays more than once.", n,
+                ("set_shots", {"scene": n, "shots": len(plan) + 1}, f"Show one more visual in scene {n}"),
+                ("search_visuals", {"scene": n}, f"Find a longer clip for scene {n}"),
+                ("set_narration", {"scene": n}, f"Shorten scene {n}'s narration"))
+    if p.get("video") == "outdated":
+        why = "; ".join(p.get("video_changes") or []) or "narration or visuals are missing, or newer than it"
+        whole = bool(p.get("voice_todo")) or p.get("visuals_ready", 0) < len(scenes)
+        add("render_outdated", f"The render is outdated: {why}.", None,
+            ("run_action", {"action": "build" if whole else "render"},
+             "Build the video (what is missing, then the render)" if whole else "Render the video again"))
+    if p.get("thumbnail_url") and p.get("thumbnail_outdated"):
+        why = "; ".join(p.get("thumbnail_changes") or []) or "the script changed after it was made"
+        add("thumbnail_outdated", f"The thumbnail is outdated: {why}.", None,
+            ("run_action", {"action": "thumbnail"}, "Make the thumbnail again"))
+    short = p.get("short") or {}
+    if short.get("seconds") and short.get("max_seconds") and short["seconds"] > short["max_seconds"]:
+        add("short_long", f"The Short (scenes {short.get('first', 0) + 1} to {short.get('last', 0) + 1}) runs "
+            f"{short['seconds']:.0f} s; a Short may last at most {short['max_seconds']} s.", None,
+            ("open_page", {"route": f"#/p/{slug}/short", "label": "the Short tab"}, "Choose fewer scenes on the Short tab"))
+    yt = p.get("youtube") or {}
+    if yt and p.get("uses_ai") and yt.get("synthetic") is False:
+        add("ai_undisclosed", "The video on YouTube shows AI-generated visuals but was uploaded without the "
+            "“altered or synthetic content” disclosure: tick it in YouTube Studio.", None)
+    tr = p.get("translations") or {}
+    missing = [lang for lang in tr.get("languages") or [] if lang not in (tr.get("uploaded") or {})]
+    if yt and missing:
+        add("translations_missing", f"The captions, title and description are not on YouTube in: {', '.join(missing)}.",
+            None, ("run_action", {"action": "translate"}, "Add the translations (about a cent per language)"))
+    return out
+
+
+@assist_tool("health_check", "The app's own checks of a video, computed from its files: clips shorter than their "
+             "scene, scenes without a visual, fallback visuals, visuals whose source was not recorded, unresolved "
+             "fact-check issues, narration far from the target length, an outdated render or thumbnail, a Short over "
+             "a minute, AI visuals uploaded without the disclosure, missing caption translations, a failed job, steps "
+             "not set up. Each finding names the tools that would fix it. Report the findings as given (do not "
+             "recompute them) and add your judgement.",
+             {"project": PROJECT_PROP}, says=lambda a: f"Checking {a.get('project') or 'this video'}")
+def tool_health_check(host, slug, project):
+    name = tool_project(host, slug, project)
+    p = host.call("GET", f"/api/projects/{name}")
+    found = health_findings(p)
+    return {"video": p["title"], "findings": found} if found else f"{p['title']}: the checks found nothing to fix."
 
 
 # ----------------------------------------------------------------------------

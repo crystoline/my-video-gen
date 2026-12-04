@@ -291,7 +291,7 @@ globalThis.fetch = async (url, opts) => {
   return { status: 200, ok: true, json: async () => payloadFor(server.doc) };
 };
 
-const { mountEditor, timecode } = await import("../editor.js");
+const { mountEditor, timecode, laneLayout, assetHue, assetColor } = await import("../editor.js");
 const toasts = [];
 const ctx = { slug: "x", api, h, toast: m => toasts.push(m), status: {}, project: { title: "Why is Mars red?", topic: "Why is Mars red?", slug: "x" } };
 const settle = () => new Promise(r => setTimeout(r, 5));
@@ -1536,5 +1536,45 @@ test("solo and flip horizontal: the S on a sound track hears only that track and
   assert.ok(!ed.clip("c1").flip, "one undo step");
   ed.sel = "t1"; ed.update(["inspector"]);
   assert.ok(!flipBox(), "a title has no Flip horizontal");
+  await ed.unmount();
+});
+
+test("overlapping clips told apart: lanes front to back, a strip colour and a thumbnail per picture, name tags on the canvas, and a click on the selected layer reaching the one beneath", async () => {
+  const second = { id: "c2", track: "char", asset: "rover", name: "Second rover", start: 100, len: 100, in: 0, x: 50, y: 66, scale: 100, rot: 0, op: 100, kfs: [] };
+  server.rev = 1; server.doc = { version: 1, rev: 1, saved: "", canvas: "9:16", style: { preset: "cartoon", custom: "" }, muted: {}, assets: structuredClone(assets), clips: [...structuredClone(clips), second] };
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  // Lanes: c2 comes later in the document, so it is drawn in front and takes the top lane; c1 sits beneath it
+  const { lanes, count } = laneLayout(ed.doc.clips.filter(c => c.track === "char"));
+  assert.deepEqual([lanes.c2, lanes.c1, count], [0, 1, 2]);
+  assert.equal(laneLayout([]).count, 1, "an empty track is one lane");
+  assert.deepEqual(laneLayout([{ id: "a", start: 0, len: 10 }, { id: "b", start: 10, len: 10 }]).lanes, { a: 0, b: 0 }, "clips that meet do not overlap");
+  const rows = root.querySelectorAll(".ed-row"), heads = root.querySelectorAll(".ed-head");
+  assert.ok(rows[1].getAttribute("style").includes("--lanes:2") && rows[0].getAttribute("style").includes("--lanes:1"), "the Characters row has two lanes");
+  assert.ok(heads[1].getAttribute("style").includes("--lanes:2"), "its head grows with it");
+  const clipEl = name => root.querySelectorAll(".ed-clip").find(el => el.getAttribute("title") === name);
+  assert.ok(clipEl("Rover drawing.png").getAttribute("style").includes("--lane:1") && clipEl("Second rover").getAttribute("style").includes("--lane:0"));
+  // A strip in the asset's colour and a thumbnail of the picture; a title has neither; a sound has the strip only
+  assert.equal(assetColor("rover"), `hsl(${assetHue("rover")} 65% 48%)`);
+  assert.notEqual(assetHue("rover"), assetHue("bg"));
+  assert.ok(clipEl("Rover drawing.png").querySelector(".ed-clip-strip").getAttribute("style").includes(assetColor("rover")));
+  assert.equal(clipEl("Rover drawing.png").querySelector("img.ed-thumb").getAttribute("src"), "/files/x/editor/media/rover.png?v=1");
+  assert.ok(!clipEl("Title").querySelector(".ed-thumb") && !clipEl("Title").querySelector(".ed-clip-strip"));
+  assert.ok(clipEl("calm").querySelector(".ed-clip-strip") && !clipEl("calm").querySelector(".ed-thumb"));
+  // The canvas: a name tag on every layer; a point inside both rovers lists the front one first
+  ed.frame = 150; ed.update(["preview"]);
+  assert.deepEqual(root.querySelectorAll(".ed-tag").map(t => t.textContent), ["Rover drawing.png", "Second rover"]);
+  assert.ok(root.querySelectorAll(".ed-hit")[1].getAttribute("style").includes(`--tone:${assetColor("rover")}`), "the layer carries its colour");
+  const [W, H] = ed.size();
+  assert.deepEqual(ed.layersAt(W / 2, H * 0.66).map(c => c.id), ["c2", "c1"]);
+  assert.deepEqual(ed.layersAt(10, 10), [], "nothing in the corner");
+  // A click on the layer already selected selects the one beneath, and round again
+  ed.sel = "c2";
+  assert.equal(ed.selectBeneath("c2", W / 2, H * 0.66), true);
+  assert.equal(ed.sel, "c1", "the layer beneath");
+  ed.selectBeneath("c1", W / 2, H * 0.66);
+  assert.equal(ed.sel, "c2", "round again");
+  assert.equal(ed.selectBeneath("c2", 10, 10), false, "nothing to reach outside the stack");
   await ed.unmount();
 });

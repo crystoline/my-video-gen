@@ -56,6 +56,28 @@ const isPicture = c => PICTURE.includes(c.track);
 const isAudio = c => !!trackOf(c.track).audio;
 const clone = doc => JSON.parse(JSON.stringify(doc));
 const endOf = c => c.start + c.len;
+
+// A stable colour per asset (its hue from the id), so a clip on the timeline and its layer on the canvas match
+export function assetHue(aid) {
+  let n = 0;
+  for (const ch of String(aid || "")) n = (n * 31 + ch.charCodeAt(0)) >>> 0;
+  return n % 360;
+}
+export function assetColor(aid) { return `hsl(${assetHue(aid)} 65% 48%)`; }
+
+// The lanes of one track's clips: when clips overlap in time, the one drawn in front (later in the document) takes
+// the lane above every overlapping clip behind it, so a track reads front to back from the top. Clips that overlap
+// nothing stay in the first lane. Returns the lane of each clip by id and how many lanes the track needs.
+export function laneLayout(clips) {
+  const lanes = {}, placed = [];
+  for (const c of [...clips].reverse()) {   // front to back
+    let lane = 0;
+    for (const p of placed) if (p.start < endOf(c) && c.start < endOf(p)) lane = Math.max(lane, lanes[p.id] + 1);
+    lanes[c.id] = lane;
+    placed.push(c);
+  }
+  return { lanes, count: placed.reduce((m, p) => Math.max(m, lanes[p.id] + 1), 1) };
+}
 // A box being drawn on a sheet of characters, from where the drag began to where it is: [x, y, width, height]
 const sheetBox = d => [Math.round(Math.min(d.x0, d.x1)), Math.round(Math.min(d.y0, d.y1)),
   Math.round(Math.abs(d.x1 - d.x0)), Math.round(Math.abs(d.y1 - d.y0))];
@@ -2306,19 +2328,49 @@ class Editor {
   overlays(W, H, n) {
     const h = this.h, out = [];
     const place = (c, lay, w, hh) => h("div", { class: "ed-hit" + (c.id === this.sel ? " on" : ""), title: c.name || c.text || "",
-      style: `left:${lay.cx / W * 100}%;top:${lay.cy / H * 100}%;width:${w / W * 100}%;height:${hh / H * 100}%;transform:translate(-50%,-50%) rotate(${lay.rot}deg)`,
-      onmousedown: e => this.layerDrag(e, c.id) });
+      style: `left:${lay.cx / W * 100}%;top:${lay.cy / H * 100}%;width:${w / W * 100}%;height:${hh / H * 100}%;transform:translate(-50%,-50%) rotate(${lay.rot}deg)`
+        + (c.asset ? `;--tone:${assetColor(c.asset)}` : ""),
+      onmousedown: e => this.layerDrag(e, c.id) },
+      h("span", { class: "ed-tag" }, c.name || c.text || c.id));
+    for (const [c, lay, w, hh] of this.layerBoxes(W, H, n)) out.push(place(c, lay, w, hh));
+    return out;
+  }
+
+  // Every picture layer at a frame with where it sits on a W × H canvas, back to front (characters, then titles)
+  layerBoxes(W, H, n = this.frame) {
+    const out = [];
     for (const c of this.activeAt("char", n)) {
       const a = this.asset(c);
       if (!a) continue;
       const lay = layout("char", poseAt(c, n), W, H, a.width || 4, a.height || 3);
-      out.push(place(c, lay, lay.w, lay.h));
+      out.push([c, lay, lay.w, lay.h]);
     }
     for (const c of this.activeAt("title", n)) {
       const lay = layout("title", poseAt(c, n), W, H);
-      out.push(place(c, lay, this.measure(c.text, lay.font), lay.font * 1.1));
+      out.push([c, lay, this.measure(c.text, lay.font), lay.font * 1.1]);
     }
     return out;
+  }
+
+  // The layers under a canvas point (in canvas pixels), front to back: each box turned back by its rotation
+  layersAt(x, y, n = this.frame) {
+    const [W, H] = this.size(), out = [];
+    for (const [c, lay, w, hh] of this.layerBoxes(W, H, n)) {
+      const th = -lay.rot * Math.PI / 180, dx = x - lay.cx, dy = y - lay.cy;
+      const lx = dx * Math.cos(th) - dy * Math.sin(th), ly = dx * Math.sin(th) + dy * Math.cos(th);
+      if (Math.abs(lx) <= w / 2 && Math.abs(ly) <= hh / 2) out.push(c);
+    }
+    return out.reverse();
+  }
+
+  // A click (no drag) on the layer already selected selects the next layer under the pointer, round and round, so
+  // every one of a stack of characters can be reached from the canvas
+  selectBeneath(id, x, y) {
+    const stack = this.layersAt(x, y), i = stack.findIndex(c => c.id === id);
+    if (stack.length < 2 || i < 0) return false;
+    this.sel = stack[(i + 1) % stack.length].id;
+    this.update(["inspector", "timeline", "preview"]);
+    return true;
   }
 
   preview() {
@@ -2663,10 +2715,16 @@ class Editor {
     }
     const sel = this.sel ? this.clip(this.sel) : null;
     const canSplit = sel && this.frame > sel.start && this.frame < endOf(sel);
-    const rows = TRACKS.map(t => h("div", { class: "ed-row" + (this.doc.muted && this.doc.muted[t.id] ? " muted" : "") },
-      this.doc.clips.filter(c => c.track === t.id).map(c => this.clipEl(c, ppf))));
     const muted = this.doc.muted || {};
-    const heads = TRACKS.map(t => h("div", { class: "ed-head" }, h("span", { class: `ed-dot ${t.id}` }), h("span", { class: "grow" }, t.name),
+    const laneOf = {}, laneCount = {};
+    for (const t of TRACKS) {
+      const l = laneLayout(this.doc.clips.filter(c => c.track === t.id));
+      Object.assign(laneOf, l.lanes);
+      laneCount[t.id] = l.count;
+    }
+    const rows = TRACKS.map(t => h("div", { class: "ed-row" + (muted[t.id] ? " muted" : ""), style: `--lanes:${laneCount[t.id]}` },
+      this.doc.clips.filter(c => c.track === t.id).map(c => this.clipEl(c, ppf, laneOf[c.id]))));
+    const heads = TRACKS.map(t => h("div", { class: "ed-head", style: `--lanes:${laneCount[t.id]}` }, h("span", { class: `ed-dot ${t.id}` }), h("span", { class: "grow" }, t.name),
       t.audio ? h("button", { class: "ed-mute" + (muted[t.id] ? " on" : ""), title: "Mute",
         onclick: () => this.commit(d => { d.muted = d.muted || {}; d.muted[t.id] = !d.muted[t.id]; }, false, ["timeline"]) }, "M") : null,
       t.audio ? h("button", { class: "ed-mute ed-solo" + (this.isSolo(t.id) ? " on" : ""), title: "Solo: hear only this track (press again to hear every track)",
@@ -2676,7 +2734,7 @@ class Editor {
         h("button", { class: "small", disabled: !canSplit, onclick: () => this.split(), title: "S" }, "Split at playhead"),
         h("button", { class: "small", disabled: !sel, onclick: () => this.del(), title: "Delete" }, "Delete"),
         h("label", { class: "row small" }, h("input", { type: "checkbox", checked: this.snap, onchange: e => { this.snap = e.target.checked; } }), "Snap"),
-        h("span", { class: "muted small grow ed-hint" }, "Drag a clip to move, its right edge to trim, the ruler to scrub"),
+        h("span", { class: "muted small grow ed-hint" }, "Drag a clip to move, its right edge to trim, the ruler to scrub; overlapping clips stack front to back"),
         h("span", { class: "muted small" }, "Zoom"),
         h("input", { type: "range", min: 20, max: 120, value: this.zoom, style: "width:110px", oninput: e => { this.zoom = Number(e.target.value); this.update(["timeline"]); } })),
       h("div", { class: "ed-tracks" },
@@ -2688,11 +2746,15 @@ class Editor {
     ];
   }
 
-  clipEl(c, ppf) {
+  clipEl(c, ppf, lane = 0) {
     const h = this.h, on = c.id === this.sel;
-    const el = h("div", { class: `ed-clip ${c.track}` + (on ? " on" : ""), style: `left:${c.start * ppf}px;width:${Math.max(4, c.len * ppf - 1)}px`,
+    const thumb = c.len * ppf >= 48 && isPicture(c) ? this.thumbUrl(c.asset) : null;   // room for a picture
+    const el = h("div", { class: `ed-clip ${c.track}` + (on ? " on" : "") + (thumb ? " thumbed" : ""),
+      style: `left:${c.start * ppf}px;width:${Math.max(4, c.len * ppf - 1)}px;--lane:${lane}`,
       onmousedown: e => this.clipDrag(e, c.id, false), title: c.name || c.text || "" },
       isAudio(c) ? this.waveEl(c, ppf) : null,
+      c.asset ? h("div", { class: "ed-clip-strip", style: `background:${assetColor(c.asset)}` }) : null,
+      thumb ? h("img", { class: "ed-thumb", src: thumb, alt: "" }) : null,
       h("div", { class: "ed-clip-name" }, c.track === "cap" ? c.text : c.name || c.text || c.id),
       ...(c.kfs || []).map(k => h("div", { class: "ed-kf" + (k.ease && k.ease !== "linear" ? " eased" : ""), style: `left:${k.f * ppf - 3}px`,
         title: k.ease && k.ease !== "linear" ? EASES.find(e => e[0] === k.ease)[1] : null })),
@@ -2783,7 +2845,8 @@ class Editor {
     if (e.button !== 0) return;
     const box = this.root.querySelector(".ed-canvas");
     const r = box.getBoundingClientRect(), before = this.doc, orig = this.clip(id), frame = this.frame;
-    const v0 = poseAt(orig, frame);
+    const v0 = poseAt(orig, frame), [W, H] = this.size(), wasSelected = this.sel === id;
+    const px = (e.clientX - r.left) / r.width * W, py = (e.clientY - r.top) / r.height * H;
     let moved = false;
     this.sel = id;
     this.update(["inspector", "timeline", "preview"]);
@@ -2796,7 +2859,7 @@ class Editor {
       this.doc = next;
       this.update(["preview"]);
     }, () => {
-      if (!moved) return;
+      if (!moved) { if (wasSelected) this.selectBeneath(id, px, py); return; }
       const after = this.doc;
       this.doc = before;
       this.commit(d => { Object.assign(d, { clips: after.clips }); }, false, ["timeline", "preview", "inspector"]);

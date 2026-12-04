@@ -378,6 +378,13 @@ Depends on: TASK-043, TASK-057. Verification: `tests/test_editor_align.py`, `web
 
 Depends on: TASK-033, TASK-042. Verification: `tests/test_compose.py`, `tests/vectors/pose.json`, `webui/tests/editor.test.mjs`.
 
+### TASK-061: Overlapping clips told apart (2)
+
+- [x] Lanes on every track (front to back from the top), a strip in the asset's colour and a thumbnail on picture clips, name tags on the canvas, the selected outline in the asset's colour.
+- [x] A click on the layer already selected reaches the one beneath it.
+
+Depends on: TASK-032, TASK-034. Verification: `webui/tests/editor.test.mjs`.
+
 ## Milestone acceptance checks
 
 | Check (from the proposal) | Done by |

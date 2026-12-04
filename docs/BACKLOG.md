@@ -64,6 +64,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-058 | Word timings for an imported sound (speech-to-text) | Editor: sound | P2 | 2 | DONE |
 | TASK-059 | Live check of the services from a terminal (`--smoke`) | Setup | P2 | 1 | DONE |
 | TASK-060 | Solo on the sound tracks, and Flip horizontal for pictures and characters | Editor | P2 | 1 | DONE |
+| TASK-061 | Overlapping clips told apart: lanes, colours, thumbnails, name tags, click-through | Editor | P1 | 2 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -705,3 +706,14 @@ Two small things the walkthroughs kept wanting: hearing one sound track alone wh
 - [x] **Flip horizontal:** a checkbox in the Effects of a Character or Background clip (`Clip.flip`; refused on titles and sounds). The compositor mirrors the picture about its centre before the clip's rotation (`warp(flip=True)`), and a rig's parts across its box (`rig_layouts`: each part's centre and pivot mirrored, its pose's turn and move the other way, its picture mirrored when drawn); `pose.js` does the same, so the preview and the export agree, and the chunk key covers it. A flip-book flips like a picture.
 
 Verification: VERIFIED by `tests/test_compose.py` (a two-tone picture's halves swap and it stays put, the clip's rotation still applies, a rig's part lands across the box, the chunk re-renders, titles and captions refused), the shared vector `tests/vectors/pose.json` (`rig_layouts` with `flip`, answered by Python and JavaScript alike) and `webui/tests/editor.test.mjs` (the S buttons, the muted set, the lit S, undo; the Flip horizontal checkbox, the preview's mirror, undo, no checkbox on a title).
+
+## TASK-061: Overlapping clips told apart
+
+Several characters on screen at once were hard to tell apart: the Characters track is one row, so clips that overlap in time were painted over each other with only the top name readable, and on the canvas the character behind another could not be reached.
+
+- [x] **Lanes.** When clips of a track overlap in time, the track grows into lanes: the clip drawn in front (later in the document) takes the lane above every overlapping clip behind it, so a track reads front to back from the top; clips that overlap nothing stay in the first lane. Every track, sounds included; the track head grows with its row. (`laneLayout` in editor.js, `--lanes` and `--lane` in the CSS.)
+- [x] **A colour and a thumbnail per clip.** Each asset gets a stable hue from its id: a strip on the left of every clip that has a file, and the same colour on the layer's selection outline and name tag on the canvas, so a clip and its layer match. A picture clip wide enough shows a thumbnail of its picture (a character rig: its first part's).
+- [x] **Name tags on the canvas.** Each layer's box shows its name on hover, and the selected one always, in its colour.
+- [x] **Click-through.** A click (no drag) on the layer already selected selects the next layer under the pointer, round and round, so every character of a stack can be reached from the canvas; boxes turned by rotation are hit-tested turned.
+
+Verification: VERIFIED by `webui/tests/editor.test.mjs` (two overlapping characters: the lanes front to back, the row and head growing, clips that merely meet, the strip colour and the thumbnail on a picture clip and neither on a title, the strip only on a sound, the name tags, the layer's colour, the stack under a point front to back, nothing in a corner, the click reaching beneath and round again) and in headless Edge (two characters stacked on the timeline, the hover tag).

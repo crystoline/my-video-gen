@@ -51,7 +51,9 @@
 .ed-canvas[style*="aspect-ratio:1080/1920"] { width: min(100cqw, calc(100cqh * 9 / 16)); }
 .ed-paint { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .ed-hit { position: absolute; cursor: move; user-select: none; }
-.ed-hit.on { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+.ed-hit.on { outline: 2px solid var(--tone, var(--accent)); outline-offset: 3px; border-radius: 4px; }
+.ed-tag { display: none; position: absolute; left: 0; bottom: 100%; margin-bottom: 4px; padding: 1px 6px; font-size: max(10px, 2.2cqmin); font-weight: 600; color: #fff; background: var(--tone, var(--accent)); border-radius: 4px; white-space: nowrap; pointer-events: none; }
+.ed-hit:hover .ed-tag, .ed-hit.on .ed-tag { display: block; }
 .ed-canvas-empty { position: absolute; inset: 0; padding: 3cqmin; color: #c9cbd1; pointer-events: none; }
 .ed-canvas-empty .ed-mono { font-family: ui-monospace, Menlo, monospace; font-size: max(10px, 2.6cqmin); background: #0f1012; padding: 2px 6px; border-radius: 4px; }
 .ed-media { position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
@@ -85,7 +87,7 @@
 .ed-tracks { display: flex; align-items: flex-start; min-width: 0; min-height: 0; overflow-y: auto; }
 .ed-heads { width: 160px; flex: none; border-right: 1px solid var(--line); }
 .ed-ruler-head { height: 24px; border-bottom: 1px solid var(--line); }
-.ed-head { height: var(--ed-track-h); display: flex; align-items: center; gap: .5rem; padding: 0 .6rem; border-bottom: 1px solid var(--line); font-size: 12px; font-weight: 500; }
+.ed-head { height: calc(var(--ed-track-h) * var(--lanes, 1)); display: flex; align-items: center; gap: .5rem; padding: 0 .6rem; border-bottom: 1px solid var(--line); font-size: 12px; font-weight: 500; }
 .ed-mute { width: 22px; height: 20px; padding: 0; font-size: 10px; font-weight: 700; border: none; border-radius: 5px; background: var(--chip); color: var(--muted); }
 .ed-mute.on { background: var(--accent); color: var(--accent-ink); }
 .ed-head .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -94,11 +96,14 @@
 .ed-inner { position: relative; }
 .ed-ruler { height: 24px; position: relative; border-bottom: 1px solid var(--line); cursor: ew-resize; user-select: none; }
 .ed-tick { position: absolute; top: 0; bottom: 0; padding-left: 5px; font-size: 10px; line-height: 24px; color: var(--muted); border-left: 1px solid var(--line); pointer-events: none; font-variant-numeric: tabular-nums; }
-.ed-row { height: var(--ed-track-h); position: relative; border-bottom: 1px solid var(--line); }
+.ed-row { height: calc(var(--ed-track-h) * var(--lanes, 1)); position: relative; border-bottom: 1px solid var(--line); }
 .ed-row.muted { opacity: .35; }
-.ed-clip { position: absolute; top: 3px; bottom: 3px; color: #0f1012; border-radius: 6px; cursor: grab; overflow: hidden; user-select: none; }
+.ed-clip { position: absolute; top: calc(3px + var(--lane, 0) * var(--ed-track-h)); height: calc(var(--ed-track-h) - 6px); color: #0f1012; border-radius: 6px; cursor: grab; overflow: hidden; user-select: none; }
 .ed-clip.on { box-shadow: 0 0 0 2px var(--ink); z-index: 2; }
-.ed-clip-name { position: relative; font-size: 11px; font-weight: 600; padding: 1px 7px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+.ed-clip-strip { position: absolute; left: 0; top: 0; bottom: 0; width: 4px; pointer-events: none; }
+.ed-thumb { position: absolute; left: 7px; top: 2px; width: 20px; height: 20px; object-fit: contain; background: rgba(15,16,18,.25); border-radius: 3px; pointer-events: none; }
+.ed-clip.thumbed .ed-clip-name { padding-left: 31px; }
+.ed-clip-name { position: relative; font-size: 11px; font-weight: 600; padding: 1px 7px 1px 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
 .ed-wave { position: absolute; left: 0; bottom: 1px; height: 45%; pointer-events: none; }
 .ed-kf { position: absolute; bottom: 2px; width: 7px; height: 7px; background: #0f1012; transform: rotate(45deg); border-radius: 1px; pointer-events: none; }
 .ed-transition { position: absolute; left: 0; top: 0; bottom: 0; background: repeating-linear-gradient(135deg, rgba(15,16,18,.25) 0 3px, transparent 3px 6px); pointer-events: none; }

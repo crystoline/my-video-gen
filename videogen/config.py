@@ -67,6 +67,7 @@ def configure() -> None:
     global CLAUDE_IMAGE_PROMPTS, CLAUDE_DIRECTION, AUTO_AI_IMAGES, AUTO_AI_CLIPS, AUTO_APPLY_FIXES
     global SCENE_PAUSE, END_PAUSE, EDITOR_REVISIONS, EDITOR_PROXY_HEIGHT, EDITOR_CHUNK_SECONDS, EDITOR_DUCK_DB, LIBRARY_DIR
     global AI_STYLE_CARTOON, AI_STYLE_ANIME, AI_STYLE_REALISTIC
+    global ASSISTANT, ASSISTANT_MODEL, ASSISTANT_EFFORT, ASSISTANT_MAX_STEPS, ASSISTANT_FRAMES, ASSISTANT_FALLBACK, ASSISTANT_DIR
     global RENDER_JOBS, SHOT_SECONDS, AUTO_CHAPTERS, CAPTION_LANGUAGES, CALLOUTS, YT_CLIENT_SECRETS, YT_TOKEN, THUMB_FONT, PROJECTS_DIR, MAX_ATTEMPTS
     ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
     FACTCHECK_MODEL = os.getenv("ANTHROPIC_FACTCHECK_MODEL", "claude-opus-5-5")
@@ -144,6 +145,17 @@ def configure() -> None:
                       "painted backgrounds, soft cinematic lighting.").strip()
     AI_STYLE_REALISTIC = (os.getenv("AI_STYLE_REALISTIC") or "Photorealistic, cinematic documentary style, natural "
                           "lighting, shallow depth of field.").strip()
+    # The Assistant (docs/ASSISTANT_PRD.md): a chat dock beside every page that answers about the videos and works
+    # with the app's own functions. on/off; the model and its effort (low, medium, high); the tool calls one turn may
+    # make; whether a review may send stills of the render; whether a request the model declines is answered by
+    # the model Anthropic routes it to (server-side fallback); the folder of the threads not about one video
+    ASSISTANT = (os.getenv("ASSISTANT") or "off").strip().lower()
+    ASSISTANT_MODEL = (os.getenv("ASSISTANT_MODEL") or "claude-opus-5-5").strip()
+    ASSISTANT_EFFORT = (os.getenv("ASSISTANT_EFFORT") or "medium").strip().lower()
+    ASSISTANT_MAX_STEPS = int(float(os.getenv("ASSISTANT_MAX_STEPS") or 12))
+    ASSISTANT_FRAMES = _flag("ASSISTANT_FRAMES", True)
+    ASSISTANT_FALLBACK = _flag("ASSISTANT_FALLBACK", True)
+    ASSISTANT_DIR = _path("ASSISTANT_DIR", "assistant")
     MUSIC_PATH = _path("MUSIC_PATH", "") if os.getenv("MUSIC_PATH") else None
     MUSIC_VOLUME = float(os.getenv("MUSIC_VOLUME", "0.10"))
     MUSIC_DUCKING = _flag("MUSIC_DUCKING", True)

@@ -152,3 +152,62 @@ def new_project(client, topic: str | None = None) -> tuple[str, Path]:
     slug = r.get_json()["slug"]
     wait(client, r.get_json()["job"]["id"])
     return slug, pl.PROJECTS_DIR / slug
+
+
+class FakeAnthropic:
+    """A stand-in for the Anthropic client's beta.messages.create: answers the scripted responses in order (an
+    exception is raised instead; a function is called with the request) and records a copy of every request."""
+
+    def __init__(self, *responses):
+        import copy
+        from types import SimpleNamespace
+        self._copy = copy.deepcopy
+        self.responses = list(responses)
+        self.requests: list[dict] = []
+        self.beta = SimpleNamespace(messages=SimpleNamespace(create=self.create))
+
+    def create(self, **request):
+        self.requests.append(self._copy(request))
+        if not self.responses:
+            raise AssertionError("FakeAnthropic: no response left for this request")
+        r = self.responses.pop(0)
+        if callable(r) and not isinstance(r, FakeResponse):
+            r = r(request)
+        if isinstance(r, BaseException):
+            raise r
+        return r
+
+
+class FakeBlock:
+    def __init__(self, data: dict):
+        self.data = data
+        self.type = data.get("type")
+
+    def to_dict(self) -> dict:
+        import copy
+        return copy.deepcopy(self.data)
+
+
+class FakeResponse:
+    def __init__(self, *blocks: dict, stop: str = "end_turn", model: str = "claude-opus-5-5", usage=None, explanation=None):
+        from types import SimpleNamespace
+        self.content = [FakeBlock(b) for b in blocks]
+        self.stop_reason = stop
+        self.model = model
+        self.stop_details = SimpleNamespace(explanation=explanation) if explanation else None
+        self.usage = usage or fake_usage()
+
+
+def fake_usage(input_tokens: int = 1000, output_tokens: int = 200, iterations=None, **more):
+    from types import SimpleNamespace
+    return SimpleNamespace(input_tokens=input_tokens, output_tokens=output_tokens, cache_creation_input_tokens=0,
+                           cache_read_input_tokens=0, cache_creation=None, server_tool_use=None,
+                           iterations=iterations, **more)
+
+
+def say(text: str) -> dict:
+    return {"type": "text", "text": text}
+
+
+def use(name: str, uid: str, **args) -> dict:
+    return {"type": "tool_use", "id": uid, "name": name, "input": args}

@@ -31,7 +31,7 @@ import types
 from datetime import datetime
 from pathlib import Path
 
-from videogen import config, common, costs, claude, channels, writer, voice, visuals, render, youtube, auto, editor, compose, library, instagram, smoke
+from videogen import config, common, costs, claude, channels, writer, voice, visuals, render, youtube, auto, editor, compose, library, instagram, smoke, assistant
 
 
 # ----------------------------------------------------------------------------
@@ -76,6 +76,14 @@ def settings_problems() -> list[str]:
         problems.append(f"EDITOR_REVISIONS is {config.EDITOR_REVISIONS}; keep 5 to 500 revisions of a timeline")
     if not 240 <= config.EDITOR_PROXY_HEIGHT <= 1080:
         problems.append(f"EDITOR_PROXY_HEIGHT is {config.EDITOR_PROXY_HEIGHT}; use 240 to 1080 pixels")
+    if config.ASSISTANT not in ("on", "off"):
+        problems.append(f"ASSISTANT is '{config.ASSISTANT}'; use on or off")
+    if config.ASSISTANT_EFFORT not in ("low", "medium", "high"):
+        problems.append(f"ASSISTANT_EFFORT is '{config.ASSISTANT_EFFORT}'; use low, medium or high")
+    if not 1 <= config.ASSISTANT_MAX_STEPS <= 40:
+        problems.append(f"ASSISTANT_MAX_STEPS is {config.ASSISTANT_MAX_STEPS}; allow 1 to 40 tool calls per turn")
+    if not config.ASSISTANT_MODEL.startswith("claude-"):
+        problems.append(f"ASSISTANT_MODEL is '{config.ASSISTANT_MODEL}'; use a Claude model id such as claude-opus-5-5")
     if not 1 <= config.EDITOR_CHUNK_SECONDS <= 30:
         problems.append(f"EDITOR_CHUNK_SECONDS is {config.EDITOR_CHUNK_SECONDS:g}; use 1 to 30 seconds")
     if not 0 <= config.EDITOR_DUCK_DB <= editor.MAX_DUCK:
@@ -336,7 +344,7 @@ def main() -> None:
 # tests use them: reading one gives its module's current value, and setting one (a test's fake, say) sets
 # it on the module that defines it, so every caller sees the change.
 # ----------------------------------------------------------------------------
-MODULES = (config, common, costs, claude, channels, writer, voice, visuals, render, youtube, auto, editor, compose, library, instagram, smoke)
+MODULES = (config, common, costs, claude, channels, writer, voice, visuals, render, youtube, auto, editor, compose, library, instagram, smoke, assistant)
 
 
 class _Pipeline(types.ModuleType):

@@ -27,7 +27,7 @@ TASK_LABELS = {
     "pick": "Picking visuals from previews", "chapters": "Chapters", "extras": "On-screen text and charts",
     "translate": "Translations", "topics": "Topic ideas", "narrate": "Narration", "prompts": "AI image prompts",
     "direction": "Transitions and picture motion", "music": "Music pauses", "smoke": "Live check of the services",
-    "image": "AI images", "video": "AI video clips",
+    "image": "AI images", "video": "AI video clips", "assistant": "Assistant",
 }
 SERVICES = ("Claude", "ElevenLabs", "fal.ai")
 

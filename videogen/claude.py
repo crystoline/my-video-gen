@@ -78,19 +78,37 @@ def claude_usd(model: str, counts: dict) -> float | None:
     return tokens / 1_000_000 + counts["searches"] * WEB_SEARCH_COST
 
 
-def record_usage(model: str, task: str, responses: list) -> None:
-    """Record what these responses (one call, possibly continued) cost, in the project being charged."""
-    counts: dict = {}
+def usage_parts(model: str, usage) -> list[tuple[str, dict]]:
+    """A response's billed amounts per model that ran. With `usage.iterations` (a server-side fallback, or a
+    compaction), each attempt is counted at the model that made it (a compaction, which names none, at the model
+    asked for); otherwise the whole usage belongs to `model`."""
+    iterations = getattr(usage, "iterations", None) or []
+    if not iterations:
+        return [(model, usage_counts(usage))]
+    parts = [(getattr(it, "model", None) or model, usage_counts(it)) for it in iterations]
+    parts[-1][1]["searches"] += usage_counts(usage)["searches"]
+    return parts
+
+
+def record_usage(model: str, task: str, responses: list) -> float | None:
+    """Record what these responses (one call, possibly continued) cost, in the project being charged: one entry per
+    model that ran (a declined attempt and the fallback model's answer each at their own rates). Returns the cost in
+    USD, or None when a model that ran has no price."""
+    by_model: dict[str, dict] = {}
     for resp in responses:
         usage = getattr(resp, "usage", None)
         if usage is not None:
-            for k, v in usage_counts(usage).items():
-                counts[k] = counts.get(k, 0) + v
-    if not counts:
-        return
-    details = {k: v for k, v in counts.items() if v or k in ("input_tokens", "output_tokens")}   # no empty counts
-    costs.record_cost("Claude", task, costs.TASK_LABELS.get(task, task), usd=claude_usd(model, counts),
-                      model=model, **details)
+            for name, part in usage_parts(model, usage):
+                counts = by_model.setdefault(str(name), {})
+                for k, v in part.items():
+                    counts[k] = counts.get(k, 0) + v
+    total: float | None = 0.0
+    for name, counts in by_model.items():
+        details = {k: v for k, v in counts.items() if v or k in ("input_tokens", "output_tokens")}   # no empty counts
+        usd = claude_usd(name, counts)
+        costs.record_cost("Claude", task, costs.TASK_LABELS.get(task, task), usd=usd, model=name, **details)
+        total = None if total is None or usd is None else total + usd
+    return total if by_model else None
 
 
 def claude_json(model: str, system: str, prompt: str, schema: type[BaseModel], max_tokens: int = 16000,

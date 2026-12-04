@@ -190,12 +190,51 @@ async function route() {
     else if (parts[0] === "queue") { stopFollowers(); S.view = "queue"; await showQueue(); }
     else if (parts[0] === "settings") {
       stopFollowers(); S.view = "settings"; await showSettings();
-      if (parts[1] === "setup") document.getElementById("setup")?.scrollIntoView();
+      if (parts[1]) document.getElementById(parts[1] === "setup" ? "setup" : `set-${parts[1]}`)?.scrollIntoView();
     }
     else { stopFollowers(); S.view = "projects"; await showProjects(); }
   } catch (e) {
     $app.replaceChildren(h("div", { class: "panel callout bad" }, h("h2", {}, "Something went wrong"), h("p", {}, e.message)));
   }
+  syncAssistant();
+}
+
+// ---------------------------------------------------------------- the Assistant
+// The chat dock (webui/assistant.js, docs/ASSISTANT_PRD.md) lives beside #app and is mounted once, when Settings
+// switch it on; after each route it is told which video the page is about, so it shows that video's thread.
+let assistant = null, assistantLoading = null;
+const ASSISTANT_TABS = { script: "the Script tab", visuals: "the Visuals tab", video: "the Video tab", short: "the Short tab",
+  editor: "the Editor", log: "the Log tab" };
+function assistantWhere() {
+  if (S.view === "project" && S.slug) {
+    const title = (S.project && S.project.title) || S.slug;
+    return { slug: S.slug, route: location.hash, where: `${ASSISTANT_TABS[S.tab] || S.tab} of “${title}”`,
+      scene: S.tab === "script" && S.draft && S.draft.scenes.length ? (S.scriptScene || 0) + 1 : null,
+      dirty: !!S.dirty, editor_dirty: !!(S.editor && S.editor.dirty) };
+  }
+  const where = S.view === "queue" ? "the topic queue" : S.view === "settings" ? "the Settings page" : "the Videos page";
+  return { slug: null, route: location.hash || "#/", where };
+}
+function assistantStore() {
+  return {
+    get: k => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } },
+    set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* private mode */ } },
+  };
+}
+async function syncAssistant() {
+  const on = !!(S.status && S.status.assistant && S.status.assistant.on);
+  if (!on) { if (assistant) { assistant.unmount(); assistant = null; } return; }
+  if (!assistant) {
+    try {
+      const m = await (assistantLoading ||= import("/static/assistant.js"));
+      if (!assistant && S.status.assistant.on) {
+        assistant = m.mountAssistant({ dock: document.getElementById("assistant"), button: document.getElementById("assistant-toggle"),
+          body: document.body, api, h, toast, store: assistantStore(), where: assistantWhere,
+          navigate: route => { location.hash = route; } });
+      }
+    } catch (e) { assistantLoading = null; toast(`The Assistant could not load (${e.message})`, true); return; }
+  }
+  assistant.follow(S.view === "project" ? S.slug : null);
 }
 
 // ---------------------------------------------------------------- videos list
@@ -2126,7 +2165,7 @@ function renderSettings(voiced) {
   const previewProject = h("select", {}, voiced.map(p => h("option", { value: p.slug }, p.title)));
   const previewPlayer = h("div", {});
   const save = async () => {
-    try { S.status = await api("PUT", "/api/settings", vals); toast("Settings saved to .env"); return true; }
+    try { S.status = await api("PUT", "/api/settings", vals); toast("Settings saved to .env"); syncAssistant(); return true; }
     catch (e) { toast(e.message, true); return false; }
   };
   $app.replaceChildren(...[
@@ -2207,6 +2246,7 @@ function renderSettings(voiced) {
     aiPanel(vals),
     editorPanel(vals),
     instagramPanel(vals, save),
+    assistantPanel(vals),
     h("div", { class: "panel stack" }, h("h2", {}, "Caption languages"),
       h("p", { class: "muted small" }, "When a video is uploaded, Claude translates its captions, title and description into these languages and adds them to the video (about a cent per language), so viewers can watch with subtitles and find it in their language."),
       h("div", { class: "row" }, Object.entries(st.languages || {}).map(([k, name]) => h("label", { class: "row", style: "gap:.3rem" },
@@ -2392,6 +2432,33 @@ function instagramPanel(vals, save) {
     h("p", { class: "muted small" }, "The check saves the settings, then asks Meta which account the token belongs to and whether it may publish: that is the eligibility test for direct posting. ",
       "A long-lived token lasts 60 days; generate a new one in the Meta app dashboard when the check fails. Posting is free; Meta allows 100 API posts per account in 24 hours. ",
       "A Reel is 3 seconds to 15 minutes long and at most 300 MB; a 9:16 export fills the screen, a 16:9 one is shown with bars."));
+}
+
+// The Assistant (docs/ASSISTANT_PRD.md): on or off, its model and effort, the tool calls per turn, frames in reviews,
+// the fallback, and the folder of the general threads
+function assistantPanel(vals) {
+  const check = (key, label) => h("label", { class: "row" }, h("input", { type: "checkbox", checked: !!vals[key],
+    onchange: e => { vals[key] = e.target.checked; } }), h("span", { style: "margin:0" }, label));
+  return h("div", { class: "panel stack", id: "set-assistant" }, h("h2", {}, "Assistant"),
+    h("p", { class: "muted small" }, "A chat beside every page that answers about your videos from their files and works with the app's own functions, with the same checks as the buttons. ",
+      "Each answer is a Claude call, recorded in the video's costs. Paid work and publishing always wait for your click, and it never changes these settings: asked to, it tells you where they are."),
+    h("label", { class: "row" }, h("input", { type: "checkbox", checked: vals.ASSISTANT === "on",
+      onchange: e => { vals.ASSISTANT = e.target.checked ? "on" : "off"; } }),
+      h("span", { style: "margin:0" }, "Show the Assistant (the button at the top right opens it)")),
+    h("div", { class: "field-grid" },
+      h("label", {}, h("span", {}, "Model (a Claude model id; its price is in the cost list)"),
+        h("input", { value: vals.ASSISTANT_MODEL || "", maxlength: 80, oninput: e => { vals.ASSISTANT_MODEL = e.target.value; } })),
+      h("label", {}, h("span", {}, "Effort: how much it thinks before it answers"),
+        h("select", { onchange: e => { vals.ASSISTANT_EFFORT = e.target.value; } },
+          [["low", "Low: quickest and cheapest"], ["medium", "Medium (recommended)"], ["high", "High: slower, for hard questions"]]
+            .map(([k, label]) => h("option", { value: k, selected: vals.ASSISTANT_EFFORT === k ? true : null }, label)))),
+      h("label", {}, h("span", {}, "Tool calls one answer may make before it stops and says what is left (1-40)"),
+        h("input", { type: "number", min: 1, max: 40, step: 1, value: vals.ASSISTANT_MAX_STEPS, style: "width:6rem",
+          oninput: e => { vals.ASSISTANT_MAX_STEPS = Number(e.target.value); } })),
+      h("label", {}, h("span", {}, "Folder of the threads not about one video, inside the MyVideoGen folder (a video's threads live in its folder)"),
+        h("input", { value: vals.ASSISTANT_DIR || "", maxlength: 120, oninput: e => { vals.ASSISTANT_DIR = e.target.value; } }))),
+    check("ASSISTANT_FRAMES", "A review may send up to eight low-resolution stills of the render to Claude"),
+    check("ASSISTANT_FALLBACK", "When the model declines a request, the model Anthropic routes it to answers instead (server-side fallback; the answer says which model answered)"));
 }
 
 function musicLibraryPanel(voiced) {

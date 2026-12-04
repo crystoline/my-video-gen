@@ -52,6 +52,7 @@ class Job:
         self.id = uuid.uuid4().hex[:12]
         self.project, self.action, self.label, self.fn, self.params = project, action, label, fn, params
         self.retry = retry   # the request that started it, so a failure can offer "Try again" (also after a restart)
+        self.charge = pl.PROJECTS_DIR / project if project else None   # whose costs.json its paid calls go to
         self.stage: dict | None = None   # a job with several steps reports {"name", "step", "of"}
         self.status = "queued"
         self.lines: list[str] = []
@@ -85,29 +86,35 @@ pl.LOG_HOOKS.append(_capture)
 
 def worker() -> None:
     while True:
-        job = JOB_QUEUE.get()
-        job.status, job.started = "running", time.time()
-        record_job(job)
-        _current.job = job
-        status = "failed"
-        folder = pl.PROJECTS_DIR / job.project if job.project else None
-        try:
-            with pl.charged_to(folder, job.id):
-                job.fn(**job.params)
-            log_spend(job, folder)
-            pl.log(f"Finished: {job.label}")
-            status = "done"
-        except (Exception, SystemExit) as e:
-            log_spend(job, folder)
-            job.error = str(e) or type(e).__name__
-            job.lines.append(f"[{datetime.now():%H:%M:%S}] FAILED: {job.error}")
+        run_job(JOB_QUEUE.get())
+
+
+def run_job(job: Job) -> None:
+    """Run a job in this thread, capturing its log lines and charging its paid calls (the queue's worker, and an
+    Assistant turn's own thread)."""
+    job.status, job.started = "running", time.time()
+    record_job(job)
+    _current.job = job
+    status = "failed"
+    folder = job.charge
+    try:
+        with pl.charged_to(folder, job.id):
+            job.fn(**job.params)
+        log_spend(job, folder)
+        pl.log(f"Finished: {job.label}")
+        status = "done"
+    except (Exception, SystemExit) as e:
+        log_spend(job, folder)
+        job.error = str(e) or type(e).__name__
+        job.lines.append(f"[{datetime.now():%H:%M:%S}] FAILED: {job.error}")
+        if not isinstance(e, pl.AssistantError):
             traceback.print_exc()
-        finally:
-            job.finished = time.time()
-            _current.job = None
-            _write_activity(job, status)
-            record_job(job, status)
-            job.status = status   # last, so anyone who sees the job finished also finds it in the project files
+    finally:
+        job.finished = time.time()
+        _current.job = None
+        _write_activity(job, status)
+        record_job(job, status)
+        job.status = status   # last, so anyone who sees the job finished also finds it in the project files
 
 
 def log_spend(job: Job, folder: Path | None) -> None:
@@ -146,14 +153,18 @@ def enqueue(project: str | None, action: str, label: str, fn, retry: dict | None
     if project and busy(project):
         abort(409, "This video already has a job queued or running. Wait for it to finish.")
     job = Job(project, action, label, fn, params, retry)
+    remember_job(job)
+    record_job(job)
+    JOB_QUEUE.put(job)
+    return job
+
+
+def remember_job(job: Job) -> None:
     with _jobs_lock:
         JOBS[job.id] = job
         finished = [j for j in JOBS.values() if j.status in ("done", "failed")]
         for old in finished[:-200]:   # keep memory bounded
             JOBS.pop(old.id, None)
-    record_job(job)
-    JOB_QUEUE.put(job)
-    return job
 
 
 # ----------------------------------------------------------------------------
@@ -452,7 +463,7 @@ def project_state(slug: str, detail: bool = False) -> dict:
         "youtube": youtube,
         "short_youtube": pl.load_json(short_yt) if short_yt.exists() else None,
         "stats": pl.load_json(stats_path) if stats_path.exists() else None,
-        "updated": max([mtime(f) for f in p.iterdir() if f.name not in ("stats.json", HISTORY_FILE, pl.COSTS_FILE)]
+        "updated": max([mtime(f) for f in p.iterdir() if f.name not in ("stats.json", HISTORY_FILE, pl.COSTS_FILE, "assistant")]
                        + [mtime(p)]) if p.exists() else 0,
         "job": job.to_dict() if job else None,
         "failure": open_failure(slug, script),
@@ -2648,7 +2659,7 @@ def api_editor_template(slug):
 # ----------------------------------------------------------------------------
 @app.get("/api/jobs")
 def api_jobs():
-    jobs = all_jobs()
+    jobs = [j for j in all_jobs() if j.action != "assistant"]
     if request.args.get("active"):
         jobs = [j for j in jobs if j.status in ("queued", "running")]
     return jsonify([j.to_dict() for j in jobs[:50]])
@@ -2660,6 +2671,127 @@ def api_job(job_id):
     if not job:
         abort(404, "Unknown job (the web UI may have restarted)")
     return jsonify(job.to_dict(since=int(request.args.get("since", 0))))
+
+
+# ----------------------------------------------------------------------------
+# Routes: the Assistant (docs/ASSISTANT_PRD.md). A turn runs in a thread of its own (never behind a render, never
+# blocking a video's jobs) as a job of the action "assistant", charged to the thread's video; its tools call the
+# routes of this file through AssistantHost, so the Assistant can do what a button can and nothing more.
+# ----------------------------------------------------------------------------
+class AssistantHost:
+    """The Assistant's way into the app: a request to one of these routes, made in this process."""
+
+    def call(self, method: str, path: str, data: dict | None = None):
+        r = app.test_client().open(path, method=method, json=data, headers={"X-Requested-By": "myvideogen"})
+        out = r.get_json(silent=True)
+        if r.status_code >= 400:
+            raise pl.AssistantError((out or {}).get("error") or f"{method} {path} answered {r.status_code}")
+        return out
+
+
+ASSISTANT_HOST = AssistantHost()
+ASSISTANT_TURNS: dict[str, Job] = {}   # "<slug>/<thread>" -> its latest turn
+ASSISTANT_STOPS: set[str] = set()      # turns asked to stop
+
+
+def assistant_scope() -> str | None:
+    """The video whose threads are meant (?project=<slug>), or None for the general threads; 404 when off."""
+    if pl.ASSISTANT != "on":
+        abort(404, "The Assistant is off (switch it on in Settings → Assistant)")
+    slug = (request.args.get("project") or "").strip() or None
+    if slug:
+        project_dir(slug)
+    return slug
+
+
+def assistant_turn(slug: str | None, tid: str) -> Job | None:
+    job = ASSISTANT_TURNS.get(f"{slug or ''}/{tid}")
+    return job if job and job.status in ("queued", "running") else None
+
+
+def assistant_view(slug: str | None, tid: str) -> dict:
+    turn = assistant_turn(slug, tid)
+    view = pl.thread_view(pl.thread_load(slug, tid), turn.id if turn else None)
+    view["job"] = turn.to_dict() if turn else None
+    return view
+
+
+def assistant_call(fn, *args, **kwargs):
+    """A thread function, with its refusal as a 404 (unknown thread) or a 400."""
+    try:
+        return fn(*args, **kwargs)
+    except pl.AssistantError as e:
+        abort(404 if "Unknown thread" in str(e) else 400, str(e))
+
+
+@app.get("/api/assistant/threads")
+def api_assistant_threads():
+    slug = assistant_scope()
+    return jsonify({"project": slug, "threads": pl.thread_list(slug), "model": pl.ASSISTANT_MODEL})
+
+
+@app.post("/api/assistant/threads")
+def api_assistant_new_thread():
+    slug = assistant_scope()
+    t = pl.thread_new(slug, str((request.get_json(silent=True) or {}).get("title") or ""))
+    return jsonify(assistant_view(slug, t["id"]))
+
+
+@app.get("/api/assistant/threads/<tid>")
+def api_assistant_thread(tid):
+    slug = assistant_scope()
+    return jsonify(assistant_call(assistant_view, slug, tid))
+
+
+@app.patch("/api/assistant/threads/<tid>")
+def api_assistant_rename(tid):
+    slug = assistant_scope()
+    assistant_call(pl.thread_rename, slug, tid, body().get("title"))
+    return jsonify(assistant_view(slug, tid))
+
+
+@app.delete("/api/assistant/threads/<tid>")
+def api_assistant_delete(tid):
+    slug = assistant_scope()
+    assistant_call(pl.thread_path, slug, tid)
+    if assistant_turn(slug, tid):
+        abort(409, "The Assistant is still answering in this thread; stop it first")
+    pl.thread_delete(slug, tid)
+    return jsonify({"threads": pl.thread_list(slug)})
+
+
+@app.post("/api/assistant/threads/<tid>/messages")
+def api_assistant_message(tid):
+    """The creator's message: starts a turn and answers at once with the thread and the turn's job to follow."""
+    slug = assistant_scope()
+    data = body()
+    text = str(data.get("text") or "").strip()
+    if not text:
+        raise ValueError("Type a message first")
+    if len(text) > 20000:
+        raise ValueError("That message is too long (20,000 characters at most)")
+    assistant_call(pl.thread_load, slug, tid)
+    if assistant_turn(slug, tid):
+        abort(409, "The Assistant is still answering in this thread")
+    words = " ".join(text.split()[:6])
+    job = Job(None, "assistant", f"Assistant: {words[:48]}{'…' if len(words) > 48 else ''}", pl.run_turn, {})
+    job.charge = pl.PROJECTS_DIR / slug if slug else None
+    job.params = {"host": ASSISTANT_HOST, "slug": slug, "tid": tid, "text": text, "context": data.get("context"),
+                  "turn_id": job.id, "stopped": lambda: job.id in ASSISTANT_STOPS}
+    remember_job(job)
+    ASSISTANT_TURNS[f"{slug or ''}/{tid}"] = job
+    threading.Thread(target=run_job, args=(job,), daemon=True, name=f"assistant-{job.id}").start()
+    return jsonify({"job": job.to_dict()})
+
+
+@app.post("/api/assistant/threads/<tid>/stop")
+def api_assistant_stop(tid):
+    """Stop the running turn after the tool that is running (a request to Claude already sent finishes first)."""
+    slug = assistant_scope()
+    turn = assistant_turn(slug, tid)
+    if turn:
+        ASSISTANT_STOPS.add(turn.id)
+    return jsonify({"stopping": bool(turn)})
 
 
 # ----------------------------------------------------------------------------
@@ -2768,7 +2900,10 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "ELEVENLABS_COST_PER_1K": "float", "ELEVENLABS_STT_COST_PER_HOUR": "float", "EDITOR_REVISIONS": "float", "EDITOR_PROXY_HEIGHT": "float",
     "EDITOR_CHUNK_SECONDS": "float", "EDITOR_DUCK_DB": "float", "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text",
     "LIBRARY_DIR": "folder", "INSTAGRAM_API": "choice", "INSTAGRAM_UPLOAD": "choice", "INSTAGRAM_API_VERSION": "text",
+    "ASSISTANT": "choice", "ASSISTANT_MODEL": "text", "ASSISTANT_EFFORT": "choice", "ASSISTANT_MAX_STEPS": "float",
+    "ASSISTANT_FRAMES": "bool", "ASSISTANT_FALLBACK": "bool", "ASSISTANT_DIR": "folder",
 }
+FOLDER_DEFAULTS = {"LIBRARY_DIR": "library", "ASSISTANT_DIR": "assistant"}
 
 
 def providers_status() -> list[dict]:
@@ -2811,7 +2946,10 @@ def current_settings() -> dict:
             "AI_STYLE_CARTOON": pl.AI_STYLE_CARTOON,
             "AI_STYLE_ANIME": pl.AI_STYLE_ANIME, "AI_STYLE_REALISTIC": pl.AI_STYLE_REALISTIC,
             "LIBRARY_DIR": rel_to_app(Path(pl.LIBRARY_DIR)), "INSTAGRAM_API": pl.INSTAGRAM_API,
-            "INSTAGRAM_UPLOAD": pl.INSTAGRAM_UPLOAD, "INSTAGRAM_API_VERSION": pl.INSTAGRAM_API_VERSION}
+            "INSTAGRAM_UPLOAD": pl.INSTAGRAM_UPLOAD, "INSTAGRAM_API_VERSION": pl.INSTAGRAM_API_VERSION,
+            "ASSISTANT": pl.ASSISTANT, "ASSISTANT_MODEL": pl.ASSISTANT_MODEL, "ASSISTANT_EFFORT": pl.ASSISTANT_EFFORT,
+            "ASSISTANT_MAX_STEPS": pl.ASSISTANT_MAX_STEPS, "ASSISTANT_FRAMES": pl.ASSISTANT_FRAMES,
+            "ASSISTANT_FALLBACK": pl.ASSISTANT_FALLBACK, "ASSISTANT_DIR": rel_to_app(Path(pl.ASSISTANT_DIR))}
 
 
 def write_env(updates: dict[str, str]) -> None:
@@ -2982,6 +3120,7 @@ def api_status():
         "channels": {"default": (ch := pl.load_channels())["default"],
                      "list": [{"id": c["id"], "name": c["name"], "minutes": c["minutes"]} for c in ch["channels"]]},
         "languages": pl.LANGUAGES,
+        "assistant": {"on": pl.ASSISTANT == "on", "model": pl.ASSISTANT_MODEL},
     })
 
 
@@ -3019,7 +3158,7 @@ def api_save_settings():
                 raise ValueError(f"Unknown visual provider(s): {', '.join(unknown)}")
             updates[key] = ",".join(names) or "none"
         elif kind == "folder":   # a folder inside the MyVideoGen folder, made when it is missing (empty = the default)
-            value = str(value or "").strip().replace("\\", "/").rstrip("/") or "library"
+            value = str(value or "").strip().replace("\\", "/").rstrip("/") or FOLDER_DEFAULTS[key]
             if value != current_settings().get(key):   # what .env holds (perhaps a folder elsewhere) may stay
                 path = (pl.SCRIPT_DIR / value).resolve()
                 if Path(value).is_absolute() or pl.SCRIPT_DIR.resolve() not in path.parents \

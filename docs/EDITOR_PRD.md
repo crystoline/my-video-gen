@@ -109,7 +109,7 @@ The copy below is the design's. Measurements and colours come from the design fi
 
 ## Functional requirements
 
-FR-E1 to FR-E63 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 captions, FR-23 upload), the Editor reuses the implementation behind it.
+FR-E1 to FR-E64 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 captions, FR-23 upload), the Editor reuses the implementation behind it.
 
 ### Timeline document
 
@@ -215,6 +215,7 @@ FR-E1 to FR-E63 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 c
 - **FR-E61** A picture clip's **Layer order** lists the layers of its track at the playhead front to back and moves the clip past the next one with **Bring forward** or **Send back**, in the preview and the export alike; **Dim the other layers** fades every other character and title in the preview while one is edited, and is never saved.
 - **FR-E62** With a picture clip selected, the line through its keyframe positions is drawn over the canvas with a dot at each keyframe: a dot dragged moves that keyframe (one undo step), a dot clicked moves the playhead to it. **Draw a path…** takes points on the canvas, a click each or a freehand stroke reduced to its corners (at most 24), and **Finish** writes them as the clip's keyframes spread evenly over its length at its current scale, rotation and opacity, replacing the ones it had; **Cancel**, Esc or choosing another clip drops them.
 - **FR-E63** **Walk across** (a motion preset) sends a layer from off the canvas on the side it is nearer to across to the other over the whole clip and, on a character or a background, ticks **Face the way it moves**: the layer is mirrored while its keyframes carry it to the left. **Turn along the path** turns a layer to its direction of travel; with **Face the way it moves** the turn is measured from the way it faces, so a walker leans into a slope. The preview and the export agree through shared vectors.
+- **FR-E64** A picture uploaded to fal.ai to animate is fitted to the video model first: transparency on white, enlarged to at least 300 px a side, white margins when it is more than 2.5 times as tall as wide or the reverse, at most 1920 wide otherwise; the Animate dialog says so before the paid request.
 
 ## Non-functional requirements
 

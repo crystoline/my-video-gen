@@ -312,6 +312,37 @@ def test_ai_settings_are_validated(client):
     assert st["AI_REMOVE_BG_MODEL"] == "fal-ai/imageutils/rembg" and st["AI_REMOVE_BG_COST"] == 0.005
 
 
+def test_a_picture_is_fitted_to_the_video_model_before_the_upload(tmp_path):
+    """TASK-065: fal.ai refused a small cut-out character ("Image dimensions are too small. Minimum dimensions are
+    300x300 pixels"). The JPEG that goes up is at least 300 px a side, with transparency on white (not black), white
+    margins past 2.5:1, at most 1920 wide unless the minimum needs more; a picture that fits is left alone."""
+    import io
+    from PIL import Image
+    size_of = lambda data: Image.open(io.BytesIO(data)).size   # noqa: E731
+    small = tmp_path / "small.png"   # a 120 × 200 transparent cut-out with a red character in the middle
+    cut = Image.new("RGBA", (120, 200), (0, 0, 0, 0))
+    cut.paste((200, 30, 30, 255), (30, 50, 90, 150))
+    cut.save(small)
+    data = pl.image_jpeg(small)
+    out = Image.open(io.BytesIO(data))
+    assert data[:2] == b"\xff\xd8" and out.size == (300, 500), "enlarged two and a half times to the 300 px minimum"
+    assert all(v >= 240 for v in out.getpixel((5, 5))), "the transparent margin is white"
+    r, g, b = out.getpixel((150, 250))
+    assert r > 150 and g < 90 and b < 90, "the character, enlarged with it"
+    tall = tmp_path / "tall.png"
+    Image.new("RGB", (100, 900), (0, 0, 255)).save(tall)
+    assert size_of(pl.image_jpeg(tall)) == (1080, 2700), "300 × 2700, then widened with margins to 1:2.5"
+    wide = tmp_path / "wide.png"
+    Image.new("RGB", (4000, 500), (0, 255, 0)).save(wide)
+    assert size_of(pl.image_jpeg(wide)) == (2400, 960), "1920 × 240 would be under the minimum: 2400 × 300, then margins"
+    fine = tmp_path / "fine.png"
+    Image.new("RGB", (1280, 720), (0, 255, 0)).save(fine)
+    assert size_of(pl.image_jpeg(fine)) == (1280, 720), "a picture that fits is left as it is"
+    big = tmp_path / "big.jpg"
+    Image.new("RGB", (3840, 2160), (0, 255, 0)).save(big)
+    assert size_of(pl.image_jpeg(big)) == (1920, 1080), "a big one is shrunk to 1920 wide"
+
+
 @needs_ffmpeg
 def test_a_picture_from_any_source_can_be_animated(client, fakes, fal, monkeypatch, tmp_path):
     monkeypatch.setattr(pl, "AI_VISUALS", "images_and_video")

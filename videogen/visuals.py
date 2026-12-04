@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import html
 import io
+import math
 import itertools
 import os
 import re
@@ -1115,15 +1116,46 @@ def fal_video_request(model: str, prompt: str, image: str | None = None) -> dict
     return args
 
 
+FAL_MIN_SIDE = 300    # fal.ai's image-to-video models refuse a picture under 300 × 300 px (error image_too_small)
+FAL_MAX_RATIO = 2.5   # ... and one more than 2.5 times as wide as tall, or as tall as wide (Kling's limit)
+
+
+def fit_for_video(img, max_width: int = 1920):
+    """A Pillow image fitted to what fal.ai's video models take: RGB with any transparency laid on white (a cut-out
+    character on a plain background, not on black), at most max_width wide (smaller to upload, still sharp enough
+    to animate), at least FAL_MIN_SIDE on each side (a small cut-out is enlarged; this outranks the width cap),
+    and no more than FAL_MAX_RATIO as wide as tall or as tall as wide (a narrow one gets white margins)."""
+    from PIL import Image
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        rgba = img.convert("RGBA")
+        flat = Image.new("RGB", rgba.size, (255, 255, 255))
+        flat.paste(rgba, mask=rgba.getchannel("A"))
+        img = flat
+    else:
+        img = img.convert("RGB")
+    w, h = img.size
+    if w > max_width:
+        w, h = max_width, max(1, round(h * max_width / w))
+    if min(w, h) < FAL_MIN_SIDE:
+        f = FAL_MIN_SIDE / min(w, h)
+        w, h = math.ceil(w * f), math.ceil(h * f)
+    if (w, h) != img.size:
+        img = img.resize((w, h), Image.LANCZOS)
+    if w > FAL_MAX_RATIO * h or h > FAL_MAX_RATIO * w:
+        bw, bh = (w, math.ceil(w / FAL_MAX_RATIO)) if w > FAL_MAX_RATIO * h else (math.ceil(h / FAL_MAX_RATIO), h)
+        board = Image.new("RGB", (bw, bh), (255, 255, 255))
+        board.paste(img, ((bw - w) // 2, (bh - h) // 2))
+        img = board
+    return img
+
+
 def image_jpeg(path: Path, max_width: int = 1920, quality: int = 85) -> bytes:
-    """A picture as JPEG bytes, at most max_width wide (smaller to upload, still sharp enough to animate)."""
+    """A picture as JPEG bytes fitted for fal.ai's video models (fit_for_video)."""
     from PIL import Image
     with Image.open(path) as img:
-        img = img.convert("RGB")
-        if img.width > max_width:
-            img = img.resize((max_width, round(img.height * max_width / img.width)))
+        fitted = fit_for_video(img, max_width)
         buf = io.BytesIO()
-        img.save(buf, "JPEG", quality=quality)
+        fitted.save(buf, "JPEG", quality=quality)
     return buf.getvalue()
 
 

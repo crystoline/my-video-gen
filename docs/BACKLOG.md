@@ -68,6 +68,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-062 | Layer order: Bring forward, Send back, the stack at the playhead, Dim the other layers | Editor | P1 | 1 | DONE |
 | TASK-063 | Motion path: the keyframes traced on the canvas with a dot each, Draw a path… | Editor | P1 | 2 | DONE |
 | TASK-064 | Walk across, Face the way it moves, Turn along the path | Editor | P1 | 2 | DONE |
+| TASK-065 | A picture fitted to the video model before it is animated (small cut-outs were refused) | Visuals, Editor | P0 | 1 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -752,3 +753,12 @@ A character sent along a path kept facing one way and standing upright whatever 
 - [x] `heading_at` and `facing_at` in `videogen/compose.py` and `webui/pose.js`, checked against shared vectors; the export (`draw_clip`, `rig_layouts`) and the preview (`drawClip`, `rigLayouts`, the hit boxes) draw with the effective flip and turn, a rig's parts with it. The chunk key changes with the flags.
 
 Verification: VERIFIED by `tests/test_compose.py` (the heading and facing vectors; a picture mirrored while heading left and as drawn heading right; a wide picture standing tall when it heads down with Turn along the path; a rig's parts mirrored across its box; the chunk key; Walk across from the nearer side; only pictures face) and `webui/tests/editor.test.mjs` (Walk across writing the keys and ticking Face the way it moves, the checkboxes, the preview mirrored while heading left, the lean with Turn along the path on the picture and its hit box, undo, Walk across from the right, a title with no face), and in a browser (the character walking across facing its way, leaning on a drawn slope).
+
+## TASK-065: A picture fitted to the video model before it is animated
+
+Animating a cut-out character failed with fal.ai's 422 `image_too_small` ("Minimum dimensions are 300x300 pixels"): the upload shrank big pictures to 1920 px wide but never enlarged small ones, and a transparent cut-out went up on black, since the JPEG conversion dropped its alpha.
+
+- [x] `visuals.fit_for_video`: transparency laid on white; a picture under 300 px a side enlarged to it (this outranks the 1920 px width cap); white margins when it is more than 2.5 times as tall as wide or the reverse (Kling's limit); a big one shrunk to 1920 wide as before; one that fits left alone. `image_jpeg` uses it for every upload (a scene's Animate…, the Editor's Animate with AI).
+- [x] The Editor's Animate dialog says so among the facts before the paid request.
+
+Verification: VERIFIED by `tests/test_ai.py` (a 120 × 200 cut-out enlarged to 300 × 500 on white with the character in it, 100 × 900 widened to 1080 × 2700, 4000 × 500 to 2400 × 960, 1280 × 720 untouched, 3840 × 2160 shrunk to 1920 × 1080).

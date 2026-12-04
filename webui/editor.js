@@ -854,6 +854,7 @@ class Editor {
         h("div", { class: "ed-facts ed-gen-facts" },
           fact("Provider", `fal.ai · ${model || "the model set in Settings"}`),
           fact("Source", m.source ? `${m.sourceName} (still)` : "Text prompt"),
+          m.source ? h("div", { class: "muted small" }, "The picture is fitted to the model first: transparency on white, enlarged to at least 300 px a side, white margins past 2.5:1, at most 1920 wide.") : null,
           fact("Expected output", kind === "still" ? `${plural(m.takes, "still")} · 16:9` : `${plural(m.takes, "take")} · 5 s each · silent`),
           h("div", { class: "ed-fact" }, h("span", { class: "muted" }, "Estimated cost"), h("strong", { class: "ed-cost" }, cost),
             h("span", { class: "muted small" }, est && !est.error && est.spent != null ? `Spent in this project: $${est.spent.toFixed(2)}` : ""))),

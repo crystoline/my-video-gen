@@ -2060,8 +2060,8 @@ def api_save_editor(slug):
         raise ValueError("Expected the timeline document")
     if not isinstance(rev, int) or isinstance(rev, bool):
         raise ValueError("Expected the revision the document was based on")
-    if keep not in ("autosave", "leave"):
-        raise ValueError("keep must be autosave or leave")
+    if keep not in ("autosave", "leave", "assistant"):
+        raise ValueError("keep must be autosave, leave or assistant")
     try:
         saved = pl.save_document(p, doc, rev, keep=keep)
     except pl.StaleRevision as e:
@@ -2687,7 +2687,9 @@ class AssistantHost:
         r = app.test_client().open(path, method=method, json=data, headers={"X-Requested-By": "myvideogen"})
         out = r.get_json(silent=True)
         if r.status_code >= 400:
-            raise pl.AssistantError((out or {}).get("error") or f"{method} {path} answered {r.status_code}")
+            e = pl.AssistantError((out or {}).get("error") or f"{method} {path} answered {r.status_code}")
+            e.status = r.status_code   # (409: a stale Editor revision, or a job running)
+            raise e
         return out
 
 
@@ -2784,6 +2786,27 @@ def api_assistant_message(tid):
     ASSISTANT_TURNS[f"{slug or ''}/{tid}"] = job
     threading.Thread(target=run_job, args=(job,), daemon=True, name=f"assistant-{job.id}").start()
     return jsonify({"job": job.to_dict()})
+
+
+@app.post("/api/assistant/threads/<tid>/undo")
+def api_assistant_undo(tid):
+    """A change card's Undo: the change reverted through the same save path, and the thread told."""
+    slug = assistant_scope()
+    t = assistant_call(pl.thread_load, slug, tid)
+    data = body()
+    project, change = str(data.get("project") or ""), str(data.get("change") or "")
+    if assistant_turn(slug, tid):
+        abort(409, "The Assistant is answering in this thread: wait for it to finish, or press Stop")
+    if change in (t.get("undone") or []):
+        abort(409, "That change was already undone")
+    try:
+        path = pl.change_path(project, change)
+        what = pl.load_json(path)["what"] if path.exists() else ""
+        out = pl.undo_change(ASSISTANT_HOST, project, change, context=data.get("context") or {})
+    except pl.AssistantError as e:
+        abort(409 if getattr(e, "status", 409) == 409 else 400, str(e))
+    pl.mark_undone(slug, tid, change, what or change)
+    return jsonify(dict(out, thread=assistant_view(slug, tid)))
 
 
 @app.post("/api/assistant/threads/<tid>/stop")

@@ -29,6 +29,10 @@ body.assistant-open { padding-right: var(--dock-w, 400px); }
 .as-answer code { background: var(--code); padding: 0 .25rem; border-radius: 4px; font-size: .85em; }
 .as-tool { font-size: .8rem; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: .1rem .4rem; }
 .as-tool.bad { color: var(--bad); }
+.as-change { font-size: .85rem; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 7px;
+  padding: .45rem .6rem; display: flex; flex-direction: column; align-items: flex-start; gap: .3rem; }
+.as-change.undone { border-left-color: var(--line); color: var(--muted); }
+.as-change-what::first-letter { text-transform: uppercase; }
 .as-chip { font-size: .78rem; padding: .1rem .55rem; border-radius: 999px; background: var(--chip); color: var(--accent); }
 .as-notice { font-size: .8rem; color: var(--warn); }
 .as-turn { font-size: .75rem; color: var(--muted); border-top: 1px dashed var(--line); padding-top: .3rem; display: flex; flex-direction: column; align-items: flex-start; gap: .25rem; }

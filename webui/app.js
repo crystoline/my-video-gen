@@ -215,6 +215,13 @@ function assistantWhere() {
   const where = S.view === "queue" ? "the topic queue" : S.view === "settings" ? "the Settings page" : "the Videos page";
   return { slug: null, route: location.hash || "#/", where };
 }
+// A change the Assistant made (or undid): the page showing that video takes the saved copy. The Script tab keeps
+// unsaved edits (an edit is refused while there are some); the Editor reloads unless it has unsaved changes.
+async function assistantReload(what, slug) {
+  if (S.view !== "project" || S.slug !== slug) return;
+  if (what === "editor") { if (S.editor && S.editor.reload) await S.editor.reload(); return; }
+  try { await loadProject(true); } catch (e) { toast(e.message, true); }
+}
 function assistantStore() {
   return {
     get: k => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } },
@@ -230,7 +237,7 @@ async function syncAssistant() {
       if (!assistant && S.status.assistant.on) {
         assistant = m.mountAssistant({ dock: document.getElementById("assistant"), button: document.getElementById("assistant-toggle"),
           body: document.body, api, h, toast, store: assistantStore(), where: assistantWhere,
-          navigate: route => { location.hash = route; } });
+          navigate: route => { location.hash = route; }, reload: assistantReload });
       }
     } catch (e) { assistantLoading = null; toast(`The Assistant could not load (${e.message})`, true); return; }
   }

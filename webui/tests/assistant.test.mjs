@@ -96,6 +96,11 @@ function server() {
       return s.views[id];
     }
     if ((m = /^\/api\/assistant\/threads\/(t\w+)$/.exec(u.pathname)) && method === "GET") return JSON.parse(JSON.stringify(s.views[m[1]]));
+    if ((m = /^\/api\/assistant\/threads\/(t\w+)\/undo$/.exec(u.pathname)) && method === "POST") {
+      const view = s.views[m[1]];
+      for (const i of view.items) if (i.change && i.change.id === body.change) i.change.undone = true;
+      return { undone: body.change, project_changed: body.project, thread: JSON.parse(JSON.stringify(view)) };
+    }
     if ((m = /^\/api\/assistant\/threads\/(t\w+)\/messages$/.exec(u.pathname))) {
       const job = { id: `j${s.next++}`, status: "running", lines: ["[10:00:00] Reading the brief of this video"] };
       s.jobs[job.id] = job;
@@ -126,9 +131,10 @@ function mount(s, where = { slug: null, where: "the Videos page", route: "#/" },
   const store = { data: { "mvg-assistant": stored }, get(k) { return this.data[k]; }, set(k, v) { this.data[k] = v; } };
   const navigated = [];
   const toasts = [];
+  const reloads = [];
   const dockApi = mountAssistant({ dock, button, body, api: s.api, h, toast: (m, bad) => toasts.push([m, bad]), store,
-    where: () => where, navigate: r => navigated.push(r), pollMs: 2 });
-  return { app, dock, button, body, store, navigated, toasts, dockApi, where };
+    where: () => where, navigate: r => navigated.push(r), reload: async (what, slug) => { reloads.push([what, slug]); }, pollMs: 2 });
+  return { app, dock, button, body, store, navigated, toasts, reloads, dockApi, where };
 }
 
 // ---------------------------------------------------------------- tests
@@ -261,5 +267,36 @@ test("a running turn keeps its thread while the creator moves to another video",
   assert.equal(t.dock.querySelector(".as-answer").textContent, "Done.");
   await t.dockApi.follow("other");   // the next move follows the page again
   assert.equal(t.dockApi.state.tid, "t0000000000dd");
+  t.dockApi.unmount();
+});
+
+test("a change card reloads the page it changed, and its Undo posts the decision", async () => {
+  const s = server();
+  const t = mount(s, { slug: "why", where: "the Script tab of “Why?”", route: "#/p/why/script" }, { open: true });
+  await t.dockApi.follow("why");
+  t.dockApi.send("Shorten scene 2");
+  await tick(10);
+  const change = { id: "c000000000001", what: "scene 2's narration changed", kind: "script", project: "why", undone: false, to_voice: [2] };
+  s.finish([
+    { type: "tool", name: "set_narration", says: "Changing scene 2's narration", done: true, error: null, change },
+    { type: "assistant", text: "Scene 2 is one sentence now." },
+    { type: "turn", status: "done", usd: 0.01, priced: true, model: "claude-opus-5-5" },
+  ]);
+  await tick(30);
+  assert.deepEqual(t.reloads, [["script", "why"]], "the page showing the video takes the saved copy");
+  const card = t.dock.querySelector(".as-change");
+  assert.ok(card.textContent.startsWith("scene 2's narration changed"));
+  assert.ok(card.textContent.includes("Narration to voice (paid, from the Script tab): scene 2"));
+  card.querySelector(".as-chip").click();
+  await tick(10);
+  const post = s.calls.find(c => c[1].includes("/undo"));
+  assert.equal(post[0], "POST");
+  assert.ok(post[1].endsWith("/undo?project=why"));
+  assert.deepEqual(post[2], { project: "why", change: "c000000000001", context: t.where });
+  const undone = t.dock.querySelector(".as-change");
+  assert.ok(undone.classList.contains("undone") && undone.textContent.startsWith("Undone: "));
+  assert.equal(undone.querySelector(".as-chip"), null, "an undone change has no Undo");
+  assert.deepEqual(t.reloads, [["script", "why"], ["script", "why"]]);
+  assert.deepEqual(t.toasts.at(-1), ["Undone: scene 2's narration changed", undefined]);
   t.dockApi.unmount();
 });

@@ -276,6 +276,15 @@ class Editor {
     return !this.saveError && !this.conflict;
   }
 
+  // The document was changed from outside (the Assistant): take the server's copy, unless there are unsaved edits
+  // (their autosave then meets the newer revision and the conflict bar offers both)
+  async reload() {
+    if (!this.doc || this.dirty || this.saving || this.conflict) return false;
+    try { this.setPayload(await this.ctx.api("GET", this.base)); } catch (e) { return false; }
+    this.render();
+    return true;
+  }
+
   async resolveConflict(overwrite) {
     const current = this.conflict;
     this.conflict = null;

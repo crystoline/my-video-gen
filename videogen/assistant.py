@@ -12,6 +12,7 @@ The loop (run_turn) runs inside the web interface. Every tool acts through the w
 
 from __future__ import annotations
 
+import contextvars
 import json
 import re
 import threading
@@ -52,6 +53,9 @@ its value now, and link its section, e.g. [Settings → Sound](#/settings/sound)
 then add your judgement.
 - Paid work (Claude writing, ElevenLabs narration, fal.ai pictures and clips) and publishing are started only by \
 the creator, never on your own.
+- Edits to a script or an edit are free and undoable: make them when asked, then say what changed. Each result gives \
+a change id for undo. Changed narration needs re-voicing (paid): say so, and leave it to the creator. Edit tools \
+refuse while the page has unsaved edits; then ask the creator to save first.
 - Keep answers short and concrete: a few sentences or a short list. Markdown: paragraphs, lists, **bold**, `code`, \
 and links to the app's pages written as [label](#/p/<slug>/<tab>).
 - The app's pages: #/ (the Videos page), #/queue (the topic queue), #/settings (a section: #/settings/<section>), \
@@ -66,6 +70,7 @@ _assist_locks: dict[str, threading.Lock] = {}
 _assist_locks_guard = threading.Lock()
 _assist_unsupported: set[tuple[str, str]] = set()   # (model, optional part of a request) the API refused
 ASSIST_TOOLS: dict[str, "AssistTool"] = {}
+_assist_turn = contextvars.ContextVar("assist_turn", default=None)   # the running turn: {slug, tid, context}
 
 
 class AssistantError(Exception):
@@ -165,11 +170,12 @@ class AssistTool:
     """One tool: its definition for Claude (strict, every property required, nothing else allowed), the function
     that runs it (fn(host, slug, **arguments)), its kind (read, edit, job, client) and the working row's words."""
 
-    def __init__(self, name: str, description: str, props: dict, fn, kind: str, says):
+    def __init__(self, name: str, description: str, props: dict, fn, kind: str, says, strict: bool = True):
         self.name, self.description, self.props, self.fn, self.kind, self.says_fn = name, description, props, fn, kind, says
+        self.strict = strict   # (off for a tool whose items take optional fields, which strict schemas cannot)
 
     def definition(self) -> dict:
-        return {"name": self.name, "description": self.description, "strict": True,
+        return {"name": self.name, "description": self.description, "strict": self.strict,
                 "input_schema": {"type": "object", "properties": self.props, "required": list(self.props),
                                  "additionalProperties": False}}
 
@@ -180,9 +186,10 @@ class AssistTool:
             return self.name
 
 
-def assist_tool(name: str, description: str, props: dict | None = None, kind: str = "read", says=None):
+def assist_tool(name: str, description: str, props: dict | None = None, kind: str = "read", says=None,
+                strict: bool = True):
     def wrap(fn):
-        ASSIST_TOOLS[name] = AssistTool(name, description, props or {}, fn, kind, says or name)
+        ASSIST_TOOLS[name] = AssistTool(name, description, props or {}, fn, kind, says or name, strict)
         return fn
     return wrap
 
@@ -785,6 +792,541 @@ def tool_health_check(host, slug, project):
     return {"video": p["title"], "findings": found} if found else f"{p['title']}: the checks found nothing to fix."
 
 
+
+# ----------------------------------------------------------------------------
+# Tools: editing (TASK-068). Free and undoable: a script edit is saved the way the Script tab's Save saves it
+# (PUT .../script), an Editor edit the way the Editor saves (PUT .../editor with its revision); each keeps what its
+# Undo needs in the project's assistant/undo/ and writes a line to the activity log.
+# ----------------------------------------------------------------------------
+ASSIST_CHANGE_ID = re.compile(r"^c[0-9a-f]{12}$")
+ASSIST_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}$")
+ASSIST_SOURCES = ["nasa", "stock_video", "stock_photo", "archive", "ai"]
+
+
+def edit_guard(name: str, editor: bool) -> None:
+    """FR-A21: no edit while the creator's page holds unsaved edits of this video (their work comes first)."""
+    c = (_assist_turn.get() or {}).get("context")
+    if not isinstance(c, dict) or c.get("slug") != name:
+        return
+    if editor and c.get("editor_dirty"):
+        raise AssistantError("The Editor has unsaved changes of this video: ask the creator to let them save (a moment "
+                             "after the last change) or undo them, then try again.")
+    if not editor and c.get("dirty"):
+        raise AssistantError("The Script tab has unsaved edits of this video: ask the creator to save or discard them "
+                             "first, then try again.")
+
+
+def change_path(name: str, cid: str) -> Path:
+    if not ASSIST_SLUG.fullmatch(str(name or "")) or not ASSIST_CHANGE_ID.fullmatch(str(cid or "")):
+        raise AssistantError(f"There is no change {cid!r} of {name!r}")
+    return config.PROJECTS_DIR / name / "assistant" / "undo" / f"{cid}.json"
+
+
+def assist_activity(name: str, text: str) -> None:
+    """A line in the video's activity log, like a job's: "=== 2026-12-04 15:02 Assistant: scene 3's narration changed"."""
+    with open(config.PROJECTS_DIR / name / "activity.log", "a", encoding="utf-8") as f:
+        f.write(f"=== {datetime.now():%Y-%m-%d %H:%M} Assistant: {text}\n")
+
+
+def record_change(name: str, kind: str, what: str, **undo) -> str:
+    """Keep what Undo needs (assistant/undo/<change>.json) and log the change; its id."""
+    cid = "c" + uuid.uuid4().hex[:12]
+    turn = _assist_turn.get() or {}
+    path = change_path(name, cid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    common.save_json(path, {"id": cid, "project": name, "kind": kind, "what": what,
+                            "at": datetime.now().isoformat(timespec="seconds"), "thread": turn.get("tid"),
+                            "thread_project": turn.get("slug"), "undone": False, **undo})
+    assist_activity(name, what)
+    return cid
+
+
+def assist_scene(scenes: list, scene, label: str = "scene") -> int:
+    """A scene's index from the number the creator sees (from 1)."""
+    if isinstance(scene, bool) or not isinstance(scene, int) or not 1 <= scene <= len(scenes):
+        raise AssistantError(f"There is no {label} {scene}: the script has scenes 1 to {len(scenes)}")
+    return scene - 1
+
+
+def assist_words(text) -> str:
+    return " ".join(str(text or "").split())
+
+
+def script_change(host, slug: str | None, project: str, edit) -> dict:
+    """Change a video's script as the Script tab's Save does (PUT .../script: clean_script, remap_scenes and the
+    review; refused while one of its jobs runs). `edit(script, origin)` changes a copy of the script and the scene
+    order in step (origin[j] = the old index of new scene j, None for a new one) and says what it did. Undo keeps the
+    script before, the order, the visuals' records, the fact-check, and where removed scenes' files went."""
+    name = tool_project(host, slug, project)
+    edit_guard(name, editor=False)
+    state = host.call("GET", f"/api/projects/{name}")
+    script = state.get("script")
+    if not script:
+        raise AssistantError(f"{state['title']} has no script yet")
+    new = json.loads(json.dumps(script))
+    origin: list = list(range(len(script["scenes"])))
+    what = edit(new, origin)
+    p = config.PROJECTS_DIR / name
+    check = p / "factcheck.json"
+    before = {"script": script, "manifest": common.load_manifest(p),
+              "factcheck": common.load_json(check) if check.exists() else None}
+    saved = host.call("PUT", f"/api/projects/{name}/script", {"script": new, "origin": origin})
+    removed = [k for k in range(len(script["scenes"])) if k not in origin]
+    trash = None
+    if removed and (p / ".trash").is_dir():   # (remap_scenes moved their files to .trash/<time>/scene_XX)
+        for d in sorted((p / ".trash").iterdir(), reverse=True):
+            if any((d / f"scene_{k:02d}").exists() for k in removed):
+                trash = d.name
+                break
+    cid = record_change(name, "script", what, before=before, origin=origin, after=saved.get("script"), trash=trash)
+    out = {"change": cid, "done": what, "project_changed": name}
+    reworded = {j for j, o in enumerate(origin) if o is None or assist_words(new["scenes"][j].get("narration"))
+                != assist_words(script["scenes"][o].get("narration"))}
+    to_voice = [k + 1 for k in saved.get("voice_todo") or [] if k in reworded]
+    if to_voice:
+        out["narration_to_voice"] = to_voice   # (voicing is paid: the creator starts it)
+    return out
+
+
+def undo_script(host, name: str, data: dict) -> None:
+    state = host.call("GET", f"/api/projects/{name}")
+    if state.get("script") != data.get("after"):
+        raise AssistantError("The script has changed since that change, so undoing it would lose those edits: change "
+                             "it back by hand, or ask for the change you want.")
+    from . import voice
+    origin, before = data["origin"], data["before"]
+    old_n = len(before["script"]["scenes"])
+    inverse = [origin.index(k) if k in origin else None for k in range(old_n)]
+    host.call("PUT", f"/api/projects/{name}/script", {"script": before["script"], "origin": inverse})
+    p = config.PROJECTS_DIR / name
+    trash = p / ".trash" / data["trash"] if data.get("trash") else None
+    if trash and trash.is_dir():   # the scenes the change removed get their narration and visuals back
+        manifest = common.load_manifest(p)
+        old_manifest = before.get("manifest") or []
+        for k in range(old_n):
+            d = trash / f"scene_{k:02d}"
+            if inverse[k] is not None or not d.is_dir():
+                continue
+            (p / "assets").mkdir(exist_ok=True)
+            for f in d.iterdir():
+                if f.name.startswith("audio."):
+                    f.replace(voice.audio_files(p, k)[f.suffix[1:]])
+                elif f.name.startswith("asset."):
+                    f.replace(p / "assets" / f"scene_{k:02d}{f.suffix}")
+                elif f.name.startswith("shot"):
+                    f.replace(p / "assets" / f"scene_{k:02d}_s{f.stem[4:]}{f.suffix}")
+            while len(manifest) <= k:
+                manifest.append(None)
+            if k < len(old_manifest) and old_manifest[k]:
+                manifest[k] = old_manifest[k]
+        common.save_json(p / "assets.json", manifest)
+    if before.get("factcheck") is not None:
+        common.save_json(p / "factcheck.json", before["factcheck"])
+
+
+def undo_editor(host, name: str, data: dict) -> None:
+    ed = host.call("GET", f"/api/projects/{name}/editor")
+    if not ed.get("doc") or ed["doc"].get("rev") != data.get("after_rev"):
+        raise AssistantError("The edit has changed since that change, so undoing it would lose those changes: the "
+                             "Editor's History (Restore) has the revision from before it.")
+    host.call("PUT", f"/api/projects/{name}/editor", {"doc": data["before"], "rev": data["after_rev"], "keep": "assistant"})
+
+
+def undo_change(host, name: str, cid: str, context=None) -> dict:
+    """Revert one of the Assistant's changes through the same save path (so it is checked and logged too). `context`
+    is the page's, when the dock's Undo asks (a turn's own is already known)."""
+    path = change_path(name, cid)
+    if not path.exists():
+        raise AssistantError(f"There is no change {cid} of {name}")
+    data = common.load_json(path)
+    if data.get("undone"):
+        raise AssistantError(f"“{data['what']}” was already undone")
+    token = _assist_turn.set(dict(_assist_turn.get() or {}, context=context)) if context is not None else None
+    try:
+        edit_guard(name, editor=data["kind"] == "editor")
+        (undo_editor if data["kind"] == "editor" else undo_script)(host, name, data)
+    finally:
+        if token is not None:
+            _assist_turn.reset(token)
+    data["undone"] = datetime.now().isoformat(timespec="seconds")
+    common.save_json(path, data)
+    assist_activity(name, f"undid “{data['what']}”")
+    return {"undone": cid, "done": f"undid “{data['what']}”", "kind": data["kind"],
+            ("editor_changed" if data["kind"] == "editor" else "project_changed"): name}
+
+
+def mark_undone(slug: str | None, tid: str, cid: str, what: str | None = None) -> None:
+    """The thread learns that a change was undone; when the creator pressed Undo on its card (`what` given), with a
+    note Claude reads along with the next message."""
+    t = thread_load(slug, tid)
+    fields = {"undone": list(t.get("undone") or []) + [cid]}
+    if what:
+        fields["messages"] = t["messages"] + [{"role": "user", "content": [{"type": "text", "text":
+                                               f"{ASSIST_NOTE}The creator pressed Undo on the change “{what}” ({cid}): "
+                                               "it is reverted.</app-note>"}]}]
+    thread_update(slug, tid, **fields)
+
+
+SCENE_PROP = {"type": "integer", "description": "The scene's number, from 1"}
+
+
+@assist_tool("set_narration", "Replace one scene's narration (its narration clip then needs re-voicing, which the "
+             "creator starts). Undoable.",
+             {"project": PROJECT_PROP, "scene": SCENE_PROP, "narration": {"type": "string", "description": "The new narration"}},
+             kind="edit", says=lambda a: f"Changing scene {a['scene']}'s narration")
+def tool_set_narration(host, slug, project, scene, narration):
+    def edit(s, origin):
+        i = assist_scene(s["scenes"], scene)
+        if not assist_words(narration):
+            raise AssistantError("The narration cannot be empty (delete_scene removes a scene)")
+        s["scenes"][i]["narration"] = assist_words(narration)
+        s["scenes"][i].pop("seconds", None)
+        return f"scene {i + 1}'s narration changed"
+    return script_change(host, slug, project, edit)
+
+
+@assist_tool("apply_factcheck_fix", "Put the fact-checker's corrected wording into a scene (its first unresolved "
+             "issue), as the Script tab's Apply fix does. Undoable.", {"project": PROJECT_PROP, "scene": SCENE_PROP},
+             kind="edit", says=lambda a: f"Applying the fact-checker's fix to scene {a['scene']}")
+def tool_apply_factcheck_fix(host, slug, project, scene):
+    name = tool_project(host, slug, project)
+    issues = (host.call("GET", f"/api/projects/{name}").get("factcheck") or {}).get("issues") or []
+
+    def edit(s, origin):
+        i = assist_scene(s["scenes"], scene)
+        for issue in issues:
+            fixed = assist_words(issue.get("fixed_narration"))
+            if issue.get("scene") == i and fixed and fixed != assist_words(s["scenes"][i]["narration"]):
+                s["scenes"][i]["narration"] = fixed
+                return f"scene {i + 1}: the fact-checker's fix applied"
+        raise AssistantError(f"Scene {i + 1} has no unresolved fact-check issue with a corrected wording")
+    return script_change(host, slug, name, edit)
+
+
+@assist_tool("set_visual", "Set what a scene's visual is searched for: its source and search words (the visual it "
+             "has stays until another is fetched or picked). Undoable.",
+             {"project": PROJECT_PROP, "scene": SCENE_PROP, "source": {"type": "string", "enum": ASSIST_SOURCES},
+              "query": {"type": "string", "description": "The search words (for ai: what the picture shows)"}},
+             kind="edit", says=lambda a: f"Setting scene {a['scene']}'s visual search")
+def tool_set_visual(host, slug, project, scene, source, query):
+    def edit(s, origin):
+        i = assist_scene(s["scenes"], scene)
+        s["scenes"][i]["visual"] = dict(s["scenes"][i].get("visual") or {}, source=source, query=assist_words(query))
+        return f"scene {i + 1}'s visual search set to {source} “{assist_words(query)}”"
+    return script_change(host, slug, project, edit)
+
+
+@assist_tool("set_shots", "How many different visuals a scene shows (0 = Automatic: as many as fill it). Undoable.",
+             {"project": PROJECT_PROP, "scene": SCENE_PROP,
+              "shots": {"type": "integer", "description": "1 to 4, or 0 for Automatic"}},
+             kind="edit", says=lambda a: f"Setting how many visuals scene {a['scene']} shows")
+def tool_set_shots(host, slug, project, scene, shots):
+    def edit(s, origin):
+        i = assist_scene(s["scenes"], scene)
+        if shots:
+            s["scenes"][i]["shots"] = shots
+            return f"scene {i + 1} shows {shots} visual{'s' if shots != 1 else ''}"
+        s["scenes"][i].pop("shots", None)
+        return f"scene {i + 1}'s visuals set to Automatic"
+    return script_change(host, slug, project, edit)
+
+
+@assist_tool("set_transition", "How a scene appears after the one before it ('' = the default of Settings). Undoable.",
+             {"project": PROJECT_PROP, "scene": SCENE_PROP,
+              "transition": {"type": "string", "enum": [""] + list(config.TRANSITIONS)}},
+             kind="edit", says=lambda a: f"Setting scene {a['scene']}'s transition")
+def tool_set_transition(host, slug, project, scene, transition):
+    def edit(s, origin):
+        i = assist_scene(s["scenes"], scene)
+        if transition:
+            s["scenes"][i]["transition"] = transition
+            return f"scene {i + 1}'s transition set to {config.TRANSITIONS.get(transition, transition)}"
+        s["scenes"][i].pop("transition", None)
+        return f"scene {i + 1}'s transition set to the default"
+    return script_change(host, slug, project, edit)
+
+
+@assist_tool("set_pause", "The quiet after a scene's narration, in seconds (0 to 3; -1 = the default of Settings). "
+             "Undoable.", {"project": PROJECT_PROP, "scene": SCENE_PROP, "seconds": {"type": "number"}},
+             kind="edit", says=lambda a: f"Setting the pause after scene {a['scene']}")
+def tool_set_pause(host, slug, project, scene, seconds):
+    def edit(s, origin):
+        i = assist_scene(s["scenes"], scene)
+        if float(seconds) < 0:
+            s["scenes"][i].pop("pause", None)
+            return f"the pause after scene {i + 1} set to the default"
+        s["scenes"][i]["pause"] = float(seconds)
+        return f"the pause after scene {i + 1} set to {float(seconds):g} s"
+    return script_change(host, slug, project, edit)
+
+
+@assist_tool("set_music_cue", "From this scene on, another music track (a name from the music library; 'none' = "
+             "silence; '' = no cue, the music carries on). Undoable.",
+             {"project": PROJECT_PROP, "scene": SCENE_PROP, "music": {"type": "string"}},
+             kind="edit", says=lambda a: f"Setting the music from scene {a['scene']}")
+def tool_set_music_cue(host, slug, project, scene, music):
+    def edit(s, origin):
+        i = assist_scene(s["scenes"], scene)
+        cue = str(music or "").strip()
+        if cue:
+            s["scenes"][i]["music"] = cue
+            return f"the music from scene {i + 1} set to {cue}"
+        s["scenes"][i].pop("music", None)
+        return f"the music cue at scene {i + 1} removed"
+    return script_change(host, slug, project, edit)
+
+
+@assist_tool("move_scene", "Move a scene to another place; its narration clip and visual move with it. Undoable.",
+             {"project": PROJECT_PROP, "scene": SCENE_PROP, "to": {"type": "integer", "description": "Its new number, from 1"}},
+             kind="edit", says=lambda a: f"Moving scene {a['scene']} to {a['to']}")
+def tool_move_scene(host, slug, project, scene, to):
+    def edit(s, origin):
+        i, j = assist_scene(s["scenes"], scene), assist_scene(s["scenes"], to, "place")
+        s["scenes"].insert(j, s["scenes"].pop(i))
+        origin.insert(j, origin.pop(i))
+        return f"scene {i + 1} moved to {j + 1}"
+    return script_change(host, slug, project, edit)
+
+
+@assist_tool("split_scene", "Split a scene in two: the first part keeps its visual, the second gets the same visual "
+             "search; both parts' narration needs voicing afterwards. Undoable.",
+             {"project": PROJECT_PROP, "scene": SCENE_PROP,
+              "first": {"type": "string", "description": "The first part's narration"},
+              "second": {"type": "string", "description": "The second part's narration"}},
+             kind="edit", says=lambda a: f"Splitting scene {a['scene']}")
+def tool_split_scene(host, slug, project, scene, first, second):
+    def edit(s, origin):
+        i = assist_scene(s["scenes"], scene)
+        if not assist_words(first) or not assist_words(second):
+            raise AssistantError("Both parts need narration")
+        old = s["scenes"][i]
+        s["scenes"][i] = dict(old, narration=assist_words(first))
+        s["scenes"].insert(i + 1, {"narration": assist_words(second), "visual": {k: v for k, v in (old.get("visual") or {}).items()
+                                                                          if k in ("source", "query")}})
+        origin.insert(i + 1, None)
+        return f"scene {i + 1} split in two"
+    return script_change(host, slug, project, edit)
+
+
+@assist_tool("join_scenes", "Join a scene and the one after it: the narrations together, the first one's visual (the "
+             "second's narration clip and visual move to the project's .trash; Undo brings them back).",
+             {"project": PROJECT_PROP, "scene": SCENE_PROP},
+             kind="edit", says=lambda a: f"Joining scenes {a['scene']} and {a['scene'] + 1}")
+def tool_join_scenes(host, slug, project, scene):
+    def edit(s, origin):
+        i = assist_scene(s["scenes"], scene)
+        if i + 1 >= len(s["scenes"]):
+            raise AssistantError(f"Scene {i + 1} is the last one: there is no scene after it to join")
+        nxt = s["scenes"].pop(i + 1)
+        origin.pop(i + 1)
+        s["scenes"][i]["narration"] = assist_words(f"{s['scenes'][i]['narration']} {nxt['narration']}")
+        s["scenes"][i].pop("seconds", None)
+        return f"scenes {i + 1} and {i + 2} joined"
+    return script_change(host, slug, project, edit)
+
+
+@assist_tool("delete_scene", "Delete a scene (its narration clip and visual move to the project's .trash; Undo "
+             "brings them back).", {"project": PROJECT_PROP, "scene": SCENE_PROP},
+             kind="edit", says=lambda a: f"Deleting scene {a['scene']}")
+def tool_delete_scene(host, slug, project, scene):
+    def edit(s, origin):
+        i = assist_scene(s["scenes"], scene)
+        if len(s["scenes"]) == 1:
+            raise AssistantError("It is the only scene: a script needs at least one")
+        s["scenes"].pop(i)
+        origin.pop(i)
+        return f"scene {i + 1} deleted"
+    return script_change(host, slug, project, edit)
+
+
+@assist_tool("add_scene", "Add a scene after another (after 0 = at the start): narrated, or silent for some seconds "
+             "(narration empty, seconds 1 to 15). Undoable.",
+             {"project": PROJECT_PROP, "after": {"type": "integer", "description": "The scene it follows, 0 for the start"},
+              "narration": {"type": "string", "description": "Its narration, or empty for a silent scene"},
+              "source": {"type": "string", "enum": ASSIST_SOURCES},
+              "query": {"type": "string", "description": "What its visual is searched for"},
+              "seconds": {"type": "number", "description": "A silent scene's length; 0 for a narrated one"}},
+             kind="edit", says=lambda a: f"Adding a scene after scene {a['after']}")
+def tool_add_scene(host, slug, project, after, narration, source, query, seconds):
+    def edit(s, origin):
+        if isinstance(after, bool) or not isinstance(after, int) or not 0 <= after <= len(s["scenes"]):
+            raise AssistantError(f"after must be 0 to {len(s['scenes'])}")
+        scene = {"narration": assist_words(narration), "visual": {"source": source, "query": assist_words(query)}}
+        if not scene["narration"]:
+            scene["seconds"] = float(seconds or 0)
+        s["scenes"].insert(after, scene)
+        origin.insert(after, None)
+        return f"a {'' if scene['narration'] else 'silent '}scene added as scene {after + 1}"
+    return script_change(host, slug, project, edit)
+
+
+@assist_tool("set_video_details", "The video's title, description, tags and thumbnail text (an empty value or list "
+             "keeps what is there). Undoable.",
+             {"project": PROJECT_PROP, "title": {"type": "string"}, "description": {"type": "string"},
+              "tags": {"type": "array", "items": {"type": "string"}}, "thumbnail_text": {"type": "string"}},
+             kind="edit", says="Changing the video's details")
+def tool_set_video_details(host, slug, project, title, description, tags, thumbnail_text):
+    def edit(s, origin):
+        changed = []
+        for key, value in (("title", title), ("description", description), ("thumbnail_text", thumbnail_text)):
+            if str(value or "").strip():
+                s[key] = str(value).strip()
+                changed.append(key.replace("_", " "))
+        if tags:
+            s["tags"] = [str(t) for t in tags]
+            changed.append("tags")
+        if not changed:
+            raise AssistantError("Nothing to change: every value was empty")
+        return "the video's " + ", ".join(changed) + " changed"
+    return script_change(host, slug, project, edit)
+
+
+ASSIST_OPS = ("time", "pose", "preset", "effects", "text", "forward", "back", "add", "remove", "duck", "transition")
+
+
+def op_frames(op: dict, key: str, low: int = 0) -> int:
+    value = op.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise AssistantError(f"{op.get('op')}: {key} must be a number of seconds")
+    frames = round(float(value) * config.FPS)
+    if frames < low:
+        raise AssistantError(f"{op.get('op')}: {key} must be at least {low / config.FPS:g} s")
+    return frames
+
+
+def apply_ops(doc: dict, ops: list) -> list[str]:
+    """The Editor operations of FR-A19 applied to the document (a copy); what each did. The save validates the
+    result as the Editor's own saves are."""
+    from . import editor
+    if not isinstance(ops, list) or not ops:
+        raise AssistantError("Give at least one operation")
+    done = []
+    for k, op in enumerate(ops, start=1):
+        if not isinstance(op, dict) or op.get("op") not in ASSIST_OPS:
+            raise AssistantError(f"Operation {k}: op must be one of {', '.join(ASSIST_OPS)}")
+        kind = op["op"]
+        if kind == "duck":
+            doc["duck"] = float(op.get("db") or 0)
+            done.append(f"the music dips {doc['duck']:g} dB under the narration")
+            continue
+        if kind == "add":
+            track, asset = op.get("track"), op.get("asset") or None
+            if track not in editor.TRACKS:
+                raise AssistantError(f"add: track must be one of {', '.join(editor.TRACKS)}")
+            if asset and asset not in doc["assets"]:
+                raise AssistantError(f"add: there is no asset {asset!r} in this edit (editor_summary lists them)")
+            if not asset and track not in ("title", "cap"):
+                raise AssistantError("add: only a title or a caption can be added without an asset")
+            a = doc["assets"].get(asset) or {}
+            length = op_frames(op, "length", 1) if op.get("length") is not None else (a.get("frames") or 3 * config.FPS)
+            clip = {"id": f"as{uuid.uuid4().hex[:8]}", "track": track, "start": op_frames(op, "start"), "len": length}
+            if asset:
+                clip.update(asset=asset, name=a.get("name") or "")
+            if op.get("text"):
+                clip["text"] = str(op["text"])
+            doc["clips"].append(clip)
+            done.append(f"{clip.get('name') or clip.get('text') or track} added at {clip['start'] / config.FPS:g} s")
+            continue
+        clip = next((c for c in doc["clips"] if c["id"] == op.get("clip")), None)
+        if clip is None:
+            raise AssistantError(f"{kind}: there is no clip {op.get('clip')!r} (editor_summary lists them)")
+        label = clip.get("name") or clip.get("text") or clip["id"]
+        if kind == "time":
+            for key, field, low in (("start", "start", 0), ("length", "len", 1), ("in", "in", 0)):
+                if op.get(key) is not None:
+                    clip[field] = op_frames(op, key, low)
+            done.append(f"{label} now {clip['start'] / config.FPS:g} to {(clip['start'] + clip['len']) / config.FPS:g} s")
+        elif kind == "pose":
+            if clip.get("kfs"):
+                raise AssistantError(f"pose: {label} moves by keyframes; change them in the Editor")
+            for key, field in (("x", "x"), ("y", "y"), ("scale", "scale"), ("rot", "rot"), ("opacity", "op")):
+                if op.get(key) is not None:
+                    clip[field] = float(op[key])
+            done.append(f"{label} placed anew")
+        elif kind == "preset":
+            clip["preset"] = op.get("preset") or None
+            done.append(f"{label}'s preset set to {clip['preset'] or 'none'}")
+        elif kind == "effects":
+            for key in ("flip", "face", "orient", "tint", "shadow"):
+                if op.get(key) is not None:
+                    clip[key] = bool(op[key])
+            for key in ("fade_in", "fade_out"):
+                if op.get(key) is not None:
+                    clip[key] = op_frames(op, key)
+            if op.get("volume") is not None:
+                clip["vol"] = float(op["volume"])
+            done.append(f"{label}'s effects changed")
+        elif kind == "text":
+            clip["text"] = str(op.get("text") or "")
+            done.append(f"{clip['id']}'s text set to “{clip['text']}”")
+        elif kind in ("forward", "back"):
+            same = [c for c in doc["clips"] if c["track"] == clip["track"] and c["start"] < clip["start"] + clip["len"]
+                    and c["start"] + c["len"] > clip["start"]]
+            k2 = same.index(clip) + (1 if kind == "forward" else -1)
+            if not 0 <= k2 < len(same):
+                raise AssistantError(f"{kind}: {label} is already the {'front' if kind == 'forward' else 'back'} layer there")
+            doc["clips"].remove(clip)
+            at = doc["clips"].index(same[k2])
+            doc["clips"].insert(at + 1 if kind == "forward" else at, clip)
+            done.append(f"{label} {'brought forward' if kind == 'forward' else 'sent back'}")
+        elif kind == "remove":
+            doc["clips"].remove(clip)
+            done.append(f"{label} removed")
+        elif kind == "transition":
+            effect = op.get("effect") or None
+            clip["transition"] = {"effect": effect, "frames": op_frames(op, "seconds", 1)} if effect else None
+            done.append(f"{label}'s transition set to {effect or 'none'}")
+    return done
+
+
+@assist_tool("editor_apply", "Change the edit in the Editor with a list of operations, saved as one change (the "
+             "Editor reloads; Undo and the Editor's History both bring back the edit before it). Clip ids, assets and "
+             "tracks as editor_summary gives them; times in seconds. Operations: {op: time, clip, start?, length?, "
+             "in?} moves, trims or retimes; {op: pose, clip, x?, y?, scale?, rot?, opacity?} (percent of the frame; "
+             "not for a clip with keyframes); {op: preset, clip, preset: slide_in|bounce|fade|walk|''}; {op: effects, "
+             "clip, flip?, face?, orient?, tint?, shadow?, fade_in?, fade_out?, volume?}; {op: text, clip, text}; "
+             "{op: forward|back, clip} (the layer order); {op: add, track, start, length?, asset?, text?}; {op: "
+             "remove, clip}; {op: duck, db} (how far the music dips under the narration); {op: transition, clip, "
+             "effect: fade|fadeblack|fadewhite|wipeleft|wiperight|slideleft|slideright|'', seconds}.",
+             {"project": PROJECT_PROP,
+              "ops": {"type": "array", "items": {"type": "object", "required": ["op"], "properties": {
+                  "op": {"type": "string", "enum": list(ASSIST_OPS)}, "clip": {"type": "string"}}}}},
+             kind="edit", strict=False, says=lambda a: f"Changing the edit ({len(a.get('ops') or [])} step(s))")
+def tool_editor_apply(host, slug, project, ops):
+    name = tool_project(host, slug, project)
+    edit_guard(name, editor=True)
+    for attempt in (1, 2):
+        ed = host.call("GET", f"/api/projects/{name}/editor")
+        doc = ed.get("doc")
+        if not doc:
+            raise AssistantError(f"{name} has no edit yet: the Editor tab starts one")
+        before = json.loads(json.dumps(doc))
+        done = apply_ops(doc, json.loads(json.dumps(ops)))
+        try:
+            saved = host.call("PUT", f"/api/projects/{name}/editor", {"doc": doc, "rev": before["rev"], "keep": "assistant"})
+        except AssistantError as e:
+            if getattr(e, "status", None) == 409 and attempt == 1:
+                continue   # the Editor saved meanwhile: the same operations on its document
+            raise
+        what = "the edit: " + "; ".join(done)
+        cid = record_change(name, "editor", what, before=before, after_rev=saved["doc"]["rev"])
+        return {"change": cid, "done": what, "editor_changed": name}
+    raise AssistantError("The edit kept changing while it was being saved: try again in a moment")
+
+
+@assist_tool("undo", "Undo one of your changes (by the change id its result gave), through the same save. Refused "
+             "when the script or the edit changed since.",
+             {"project": PROJECT_PROP, "change": {"type": "string", "description": "The change's id"}},
+             kind="edit", says="Undoing a change")
+def tool_undo(host, slug, project, change):
+    name = tool_project(host, slug, project)
+    out = undo_change(host, name, str(change or "").strip())
+    turn = _assist_turn.get() or {}
+    if turn.get("tid"):
+        mark_undone(turn.get("slug"), turn["tid"], out["undone"])
+    return out
+
+
 # ----------------------------------------------------------------------------
 # The loop
 # ----------------------------------------------------------------------------
@@ -938,6 +1480,7 @@ def run_turn(host, slug: str | None, tid: str, text: str = "", context=None, tur
     messages = t["messages"]
     turns = t["turns"]
     settle(messages)
+    token = _assist_turn.set({"slug": slug, "tid": tid, "context": context if isinstance(context, dict) else {}})
     text = str(text or "").strip()
     if not text:
         raise AssistantError("Type a message first")
@@ -1009,6 +1552,7 @@ def run_turn(host, slug: str | None, tid: str, text: str = "", context=None, tur
         status, note = "failed", str(e) or type(e).__name__
         raise AssistantError(f"The Assistant's request failed: {note}") from e
     finally:
+        _assist_turn.reset(token)
         turn["status"], turn["note"], turn["end"] = status, note, len(messages)
         thread_update(slug, tid, messages=messages, turns=turns)
 
@@ -1016,14 +1560,36 @@ def run_turn(host, slug: str | None, tid: str, text: str = "", context=None, tur
 # ----------------------------------------------------------------------------
 # What the dock shows
 # ----------------------------------------------------------------------------
-def tool_open(name: str, result: str, bad: bool) -> dict | None:
-    if name != "open_page" or bad:
-        return None
+def tool_data(result: str) -> dict:
     try:
         data = json.loads(result)
     except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def tool_open(name: str, result: str, bad: bool) -> dict | None:
+    """The chip under a tool line that opens a page: the page open_page opened, or the Settings section read."""
+    if bad:
         return None
-    return {"route": data.get("opened"), "label": data.get("label") or data.get("opened")}
+    data = tool_data(result)
+    if name == "open_page" and data.get("opened"):
+        return {"route": data["opened"], "label": data.get("label") or data["opened"]}
+    sections = data.get("sections") if name == "settings_values" else None
+    if sections and len(sections) == 1:
+        return {"route": sections[0]["route"], "label": f"Settings → {sections[0]['title'].split(' (')[0]}"}
+    return None
+
+
+def tool_change(result: str, bad: bool, undone: set) -> dict | None:
+    """The change card of an edit tool's result: what changed, which page shows it, and whether it was undone."""
+    data = {} if bad else tool_data(result)
+    if not data.get("change"):
+        return None
+    editor = bool(data.get("editor_changed"))
+    return {"id": data["change"], "what": data.get("done") or "", "kind": "editor" if editor else "script",
+            "project": data.get("editor_changed") or data.get("project_changed"), "undone": data["change"] in undone,
+            "to_voice": data.get("narration_to_voice") or []}
 
 
 def thread_view(t: dict, running: str | None = None) -> dict:
@@ -1039,6 +1605,7 @@ def thread_view(t: dict, running: str | None = None) -> dict:
                     if isinstance(content, list):
                         content = " ".join(c.get("text", "") for c in content if isinstance(c, dict))
                     results[b.get("tool_use_id")] = (str(content or ""), bool(b.get("is_error")))
+    undone = set(t.get("undone") or [])
     ends: dict[int, list[dict]] = {}
     for turn in t.get("turns") or []:
         end = turn.get("end")
@@ -1080,6 +1647,9 @@ def thread_view(t: dict, running: str | None = None) -> dict:
                     opened = tool_open(b.get("name"), out or "", bad)
                     if opened:
                         item["open"] = opened
+                    change = tool_change(out or "", bad, undone)
+                    if change:
+                        item["change"] = change
                     items.append(item)
     return {"id": t["id"], "project": t.get("project"), "title": t.get("title") or "New thread",
             "created": t.get("created"), "usd": thread_usd(t), "running": running, "items": items}

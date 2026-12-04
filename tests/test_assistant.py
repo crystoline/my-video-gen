@@ -578,3 +578,231 @@ def test_an_upload_records_the_disclosure(client, fakes, on, monkeypatch):
     pl.configure()
     wu.job_upload(slug, "private", None, False)
     assert pl.load_json(p / "youtube.json")["synthetic"] is False
+
+
+# ----------------------------------------------------------------------------
+# TASK-068: edit tools, undo and the refresh
+# ----------------------------------------------------------------------------
+def voiced_project(client, topic: str):
+    """A video whose four scenes have a narration clip and a picture (planted files, nothing generated)."""
+    slug, p = new_project(client, topic)
+    script = pl.load_json(p / "script.json")
+    (p / "audio").mkdir(exist_ok=True)
+    (p / "assets").mkdir(exist_ok=True)
+    manifest = []
+    for i, scene in enumerate(script["scenes"]):
+        f = pl.audio_files(p, i)
+        f["mp3"].write_bytes(f"clip of scene {i}".encode())
+        f["txt"].write_text(scene["narration"].strip(), encoding="utf-8")
+        (p / "assets" / f"scene_{i:02d}.jpg").write_bytes(f"picture of scene {i}".encode())
+        manifest.append({"kind": "image", "path": str(p / "assets" / f"scene_{i:02d}.jpg"), "source": "nasa",
+                         "provider": "NASA", "chosen": "auto", "id": f"nasa-{i}", "query": f"query {i}"})
+    pl.save_json(p / "assets.json", manifest)
+    return slug, p
+
+
+def clip_of(p, i) -> str:
+    return pl.audio_files(p, i)["mp3"].read_bytes().decode()
+
+
+def test_script_edits_change_the_script_and_undo_puts_scenes_and_files_back(client, fakes, on):
+    slug, p = voiced_project(client, "Script edit topic")
+    narration = [s["narration"] for s in pl.load_json(p / "script.json")["scenes"]]
+    out = tool(slug, "set_narration", project="", scene=2, narration="  A  shorter line. ")
+    assert out["done"] == "scene 2's narration changed" and out["project_changed"] == slug
+    assert out["narration_to_voice"] == [2]
+    assert pl.load_json(p / "script.json")["scenes"][1]["narration"] == "A shorter line."
+    assert (p / "assistant" / "undo" / f"{out['change']}.json").exists()
+    assert "Assistant: scene 2's narration changed" in (p / "activity.log").read_text(encoding="utf-8")
+    narrated = out["change"]
+    # Moving a scene moves its narration clip and picture with it
+    moved = tool(slug, "move_scene", project="", scene=1, to=3)["change"]
+    assert [s["narration"] for s in pl.load_json(p / "script.json")["scenes"]] == \
+        ["A shorter line.", narration[2], narration[0], narration[3]]
+    assert clip_of(p, 2) == "clip of scene 0" and pl.load_manifest(p)[2]["id"] == "nasa-0"
+    # Deleting one sends its files to .trash; Undo brings them back with its visual's record
+    deleted = tool(slug, "delete_scene", project="", scene=4)["change"]
+    assert len(pl.load_json(p / "script.json")["scenes"]) == 3 and not pl.audio_files(p, 3)["mp3"].exists()
+    assert tool(slug, "undo", project="", change=deleted)["undone"] == deleted
+    assert pl.load_json(p / "script.json")["scenes"][3]["narration"] == narration[3]
+    assert clip_of(p, 3) == "clip of scene 3" and (p / "assets" / "scene_03.jpg").read_bytes() == b"picture of scene 3"
+    assert pl.load_manifest(p)[3]["id"] == "nasa-3"
+    assert "already undone" in tool_error(slug, "undo", project="", change=deleted)
+    # Undo in reverse order: the move, then the narration
+    tool(slug, "undo", project="", change=moved)
+    assert clip_of(p, 0) == "clip of scene 0" and pl.load_manifest(p)[0]["id"] == "nasa-0"
+    tool(slug, "undo", project="", change=narrated)
+    assert [s["narration"] for s in pl.load_json(p / "script.json")["scenes"]] == narration
+    assert client.get(f"/api/projects/{slug}").get_json()["voice_todo"] == []   # the clips match their narration again
+    assert "undid “scene 2's narration changed”" in (p / "activity.log").read_text(encoding="utf-8")
+    # A change the creator edited over is not undone
+    again = tool(slug, "set_narration", project="", scene=1, narration="Changed by the Assistant.")["change"]
+    script = pl.load_json(p / "script.json")
+    script["scenes"][0]["narration"] = "Changed by the creator."
+    assert client.put(f"/api/projects/{slug}/script", json={"script": script}, headers=H).status_code == 200
+    assert "has changed since" in tool_error(slug, "undo", project="", change=again)
+    assert "There is no change" in tool_error(slug, "undo", project="", change="../../etc/passwd")
+
+
+def test_each_script_tool_does_what_the_script_tab_does(client, fakes, on):
+    slug, p = new_project(client, "Each script tool topic")
+    scenes = lambda: pl.load_json(p / "script.json")["scenes"]
+    first = scenes()[0]["narration"]
+    tool(slug, "split_scene", project="", scene=1, first="Part one.", second="Part two.")
+    assert [s["narration"] for s in scenes()[:2]] == ["Part one.", "Part two."] and len(scenes()) == 5
+    assert scenes()[1]["visual"] == {"source": "nasa", "query": "query 0"}
+    assert tool(slug, "join_scenes", project="", scene=1)["done"] == "scenes 1 and 2 joined"
+    assert scenes()[0]["narration"] == "Part one. Part two." and len(scenes()) == 4
+    tool(slug, "add_scene", project="", after=0, narration="", source="nasa", query="earth", seconds=3)
+    assert scenes()[0] == {"narration": "", "visual": {"source": "nasa", "query": "earth"}, "seconds": 3.0}
+    assert "a silent scene lasts" in tool_error(slug, "add_scene", project="", after=0, narration="", source="nasa",
+                                                query="earth", seconds=0)   # the Script tab's own check
+    tool(slug, "set_visual", project="", scene=2, source="stock_video", query=" rocket  launch ")
+    tool(slug, "set_shots", project="", scene=2, shots=2)
+    tool(slug, "set_transition", project="", scene=2, transition="fadeblack")
+    tool(slug, "set_pause", project="", scene=2, seconds=1.5)
+    assert scenes()[1]["visual"]["query"] == "rocket launch" and scenes()[1]["shots"] == 2
+    assert scenes()[1]["transition"] == "fadeblack" and scenes()[1]["pause"] == 1.5
+    tool(slug, "set_shots", project="", scene=2, shots=0)
+    tool(slug, "set_transition", project="", scene=2, transition="")
+    tool(slug, "set_pause", project="", scene=2, seconds=-1)
+    assert not {"shots", "transition", "pause"} & set(scenes()[1])
+    assert "is not in the music library" in tool_error(slug, "set_music_cue", project="", scene=2, music="nope.mp3")
+    tool(slug, "set_music_cue", project="", scene=2, music="none")
+    assert scenes()[1]["music"] == "none"
+    out = tool(slug, "set_video_details", project="", title="A better title", description="", tags=["x", "y"],
+               thumbnail_text="")
+    assert out["done"] == "the video's title, tags changed"
+    script = pl.load_json(p / "script.json")
+    assert script["title"] == "A better title" and script["tags"] == ["x", "y"] and script["description"] == "Desc"
+    # The fact-checker's fix (the fake one names scene 3 of the original order, now scene 4)
+    issue_scene = pl.load_json(p / "factcheck.json")["issues"][0]["scene"] + 1
+    assert tool(slug, "apply_factcheck_fix", project="", scene=issue_scene)["done"].endswith("fix applied")
+    assert scenes()[issue_scene - 1]["narration"] == "Corrected scene two."
+    assert "no unresolved fact-check issue" in tool_error(slug, "apply_factcheck_fix", project="", scene=issue_scene)
+    assert "scenes 1 to 5" in tool_error(slug, "delete_scene", project="", scene=9)
+    assert first not in [s["narration"] for s in scenes()]
+
+
+def test_an_editor_edit_is_one_saved_revision_and_undo_restores_the_document(client, fakes, on):
+    r = client.post("/api/projects", json={"kind": "animation", "title": "Editor edit cartoon", "canvas": "9:16"}, headers=H)
+    ani = r.get_json()["slug"]
+    doc = client.get(f"/api/projects/{ani}/editor").get_json()["doc"]
+    doc["clips"] += [{"id": "t1", "track": "title", "text": "Mars", "start": 0, "len": 60},
+                     {"id": "t2", "track": "title", "text": "Moon", "start": 30, "len": 60}]
+    doc = client.put(f"/api/projects/{ani}/editor", json={"rev": doc["rev"], "doc": doc}, headers=H).get_json()["doc"]
+
+    class Racing:   # the open Editor saves once while the Assistant's change is on its way
+        raced = False
+
+        def call(self, method, path, data=None):
+            if method == "PUT" and path.endswith("/editor") and not self.raced:
+                self.raced = True
+                mine = client.get(f"/api/projects/{ani}/editor").get_json()["doc"]
+                mine["clips"].append({"id": "t9", "track": "title", "text": "The creator's", "start": 200, "len": 30})
+                assert client.put(f"/api/projects/{ani}/editor", json={"rev": mine["rev"], "doc": mine}, headers=H).status_code == 200
+            return wu.ASSISTANT_HOST.call(method, path, data)
+
+    ops = [{"op": "time", "clip": "t1", "start": 1, "length": 3}, {"op": "text", "clip": "t2", "text": "Hello"},
+           {"op": "forward", "clip": "t1"}, {"op": "preset", "clip": "t1", "preset": "fade"},
+           {"op": "effects", "clip": "t1", "shadow": True},
+           {"op": "add", "track": "title", "start": 4, "length": 1, "text": "New"}, {"op": "duck", "db": 9}]
+    text, bad = pl.run_tool(Racing(), ani, "editor_apply", {"project": "", "ops": ops})
+    assert not bad, text
+    out = json.loads(text)
+    assert out["editor_changed"] == ani and out["done"].startswith("the edit: Mars now 1 to 4 s; t2's text set to “Hello”")
+    got = client.get(f"/api/projects/{ani}/editor").get_json()["doc"]
+    clips = {c["id"]: c for c in got["clips"]}
+    assert "t9" in clips, "the creator's save meanwhile is kept: the operations ran again on it"
+    assert clips["t1"]["start"] == 30 and clips["t1"]["len"] == 90 and clips["t1"]["preset"] == "fade" and clips["t1"]["shadow"]
+    assert clips["t2"]["text"] == "Hello"
+    order = [c["id"] for c in got["clips"] if c["id"] in ("t1", "t2")]
+    assert order == ["t2", "t1"] and got["duck"] == 9 and any(c.get("text") == "New" for c in got["clips"])
+    reasons = [r["reason"] for r in client.get(f"/api/projects/{ani}/editor/revisions").get_json()]
+    assert reasons[:2] == ["assistant", "before the Assistant's change"]
+    # A bad operation saves nothing
+    rev = got["rev"]
+    assert "there is no clip 'nope'" in tool_error(ani, "editor_apply", project="", ops=[{"op": "remove", "clip": "nope"}])
+    assert "must be at least" in tool_error(ani, "editor_apply", project="", ops=[{"op": "time", "clip": "t1", "length": 0}])
+    assert "only Background clips have a transition" in tool_error(   # the Editor's own check of the document
+        ani, "editor_apply", project="", ops=[{"op": "transition", "clip": "t1", "effect": "fade", "seconds": 0.5}])
+    assert client.get(f"/api/projects/{ani}/editor").get_json()["doc"]["rev"] == rev
+    # Undo: the document before the change, as a new revision
+    tool(ani, "undo", project="", change=out["change"])
+    back = client.get(f"/api/projects/{ani}/editor").get_json()["doc"]
+    assert back["rev"] == rev + 1 and {c["id"] for c in back["clips"]} == {"t1", "t2", "t9"}
+    assert next(c for c in back["clips"] if c["id"] == "t1")["start"] == 0 and back["duck"] == doc["duck"] != 9
+    second = tool(ani, "editor_apply", project="", ops=[{"op": "remove", "clip": "t2"}])["change"]
+    client.put(f"/api/projects/{ani}/editor", json={"rev": rev + 2, "doc": back}, headers=H)   # the creator edits on
+    assert "has changed since" in tool_error(ani, "undo", project="", change=second)
+
+
+def test_edits_wait_for_the_creators_unsaved_work(client, fakes, on, monkeypatch):
+    slug, p = new_project(client, "Unsaved work topic")
+    fake = claude_answers(monkeypatch,
+                          FakeResponse(use("set_narration", "toolu_1", project="", scene=1, narration="New words."), stop="tool_use"),
+                          FakeResponse(say("The page has unsaved edits: save them first.")),
+                          FakeResponse(use("set_narration", "toolu_2", project="", scene=1, narration="New words."), stop="tool_use"),
+                          FakeResponse(say("Done.")))
+    tid = new_thread(client, slug)
+    before = pl.load_json(p / "script.json")["scenes"][0]["narration"]
+    ask(client, tid, "Shorten scene 1", slug=slug, context={"slug": slug, "route": f"#/p/{slug}/script", "dirty": True})
+    result = fake.requests[1]["messages"][-1]["content"][0]
+    assert result["is_error"] and "unsaved edits" in result["content"]
+    assert pl.load_json(p / "script.json")["scenes"][0]["narration"] == before
+    # Unsaved work on another video's page does not hold this one back
+    view = ask(client, tid, "Again", slug=slug, context={"slug": "another-video", "dirty": True, "editor_dirty": True})
+    assert pl.load_json(p / "script.json")["scenes"][0]["narration"] == "New words."
+    card = next(i for i in view["items"] if i["type"] == "tool" and i.get("change"))
+    assert card["change"]["what"] == "scene 1's narration changed" and card["change"]["kind"] == "script"
+    assert card["change"]["project"] == slug and card["change"]["undone"] is False and card["change"]["to_voice"] == [1]
+    # The Editor's unsaved changes hold back an Editor edit (checked before anything is read)
+    pl.assistant._assist_turn.set({"slug": slug, "tid": tid, "context": {"slug": slug, "editor_dirty": True}})
+    try:
+        assert "The Editor has unsaved changes" in tool_error(slug, "editor_apply", project="", ops=[{"op": "duck", "db": 3}])
+    finally:
+        pl.assistant._assist_turn.set(None)
+
+
+def test_a_change_cards_undo_reverts_it_and_tells_the_thread(client, fakes, on, monkeypatch):
+    slug, p = new_project(client, "Change card topic")
+    before = pl.load_json(p / "script.json")["scenes"][1]["narration"]
+    claude_answers(monkeypatch,
+                   FakeResponse(use("set_narration", "toolu_1", project="", scene=2, narration="Short."), stop="tool_use"),
+                   FakeResponse(say("Scene 2 now says: Short.")))
+    tid = new_thread(client, slug)
+    view = ask(client, tid, "Shorten scene 2", slug=slug)
+    change = next(i for i in view["items"] if i.get("change"))["change"]
+    url = f"/api/assistant/threads/{tid}/undo?project={slug}"
+    refused = client.post(url, json={"project": slug, "change": change["id"], "context": {"slug": slug, "dirty": True}}, headers=H)
+    assert refused.status_code == 409 and "unsaved edits" in refused.get_json()["error"]
+    r = client.post(url, json={"project": slug, "change": change["id"], "context": {"slug": slug}}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json()["project_changed"] == slug
+    assert pl.load_json(p / "script.json")["scenes"][1]["narration"] == before
+    card = next(i for i in r.get_json()["thread"]["items"] if i.get("change"))
+    assert card["change"]["undone"] is True
+    assert [i["type"] for i in r.get_json()["thread"]["items"]] == ["user", "tool", "assistant", "turn"]   # the note is hidden
+    note = pl.thread_load(slug, tid)["messages"][-1]
+    assert note["role"] == "user" and "pressed Undo" in note["content"][0]["text"]
+    again = client.post(url, json={"project": slug, "change": change["id"]}, headers=H)
+    assert again.status_code == 409 and "already undone" in again.get_json()["error"]
+
+
+def test_a_request_to_change_a_setting_is_answered_with_its_section(client, on, monkeypatch):
+    env_before = wu.ENV_PATH.read_text(encoding="utf-8")
+    fake = claude_answers(monkeypatch,
+                          FakeResponse(use("settings_values", "toolu_1", section="sound"), stop="tool_use"),
+                          FakeResponse(say("I can't change settings. The music level is MUSIC_VOLUME (0.1 now) in "
+                                           "[Settings → Sound](#/settings/sound).")))
+    tid = new_thread(client)
+    view = ask(client, tid, "Turn the music down")
+    tool_item = next(i for i in view["items"] if i["type"] == "tool")
+    assert tool_item["open"] == {"route": "#/settings/sound", "label": "Settings → Sound"}
+    result = json.loads(fake.requests[1]["messages"][-1]["content"][0]["content"])
+    volume = next(s for s in result["sections"][0]["settings"] if s["name"] == "MUSIC_VOLUME")
+    assert volume["value"] == 0.1 and volume["does"]
+    assert wu.ENV_PATH.read_text(encoding="utf-8") == env_before
+    assert "You never change Settings" in fake.requests[0]["system"][0]["text"]
+    edits = [d["name"] for d in pl.assist_definitions() if pl.ASSIST_TOOLS[d["name"]].kind == "edit"]
+    assert not [n for n in edits if "setting" in n]   # no tool writes Settings

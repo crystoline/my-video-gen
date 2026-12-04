@@ -432,12 +432,15 @@ def save_document(project: Path, doc: dict, base_rev: int | None, keep: str | No
     """Save `doc` as the next revision and return it. `base_rev` is the revision the caller started from: when
     the file has moved past it the save is refused (StaleRevision carries the live document); None skips the
     check (the import, jobs). `keep` says why a revision file is kept as well: "autosave" keeps one at most
-    every REVISION_EVERY seconds, anything else ("leave", "import", "export", "restore") always."""
+    every REVISION_EVERY seconds, anything else ("leave", "import", "export", "restore") always; "assistant" (a
+    change the Assistant made) also keeps the document before it, so History's Restore can bring that back."""
     clean = validate_document(doc)
     with editor_lock(project):
         current = load_document(project)
         if current is not None and base_rev is not None and current["rev"] != base_rev:
             raise StaleRevision(current, base_rev)
+        if keep == "assistant" and current is not None:
+            keep_revision(project, current, "before the Assistant's change")
         clean["rev"] = (current["rev"] if current else 0) + 1
         clean["saved"] = datetime.now().isoformat(timespec="seconds")
         path = document_path(project)

@@ -3,7 +3,8 @@
 // once when /api/status says the Assistant is on, with a small ctx:
 //   dock (the <aside>), button (the top-bar button), body (document.body), api, h, toast,
 //   store ({get(key), set(key, value)}, localStorage in the browser), where() (what the creator is looking at:
-//   {slug, route, where, scene, dirty, editor_dirty}), navigate(route), pollMs (1000 unless a test says otherwise).
+//   {slug, route, where, scene, dirty, editor_dirty}), navigate(route), reload(what, slug) (a change was made to
+//   that video: what is "script" or "editor"), pollMs (1000 unless a test says otherwise).
 // The thread shown follows the page (a video's thread on its pages, the general thread elsewhere) unless it is
 // pinned, a turn is running in it, or the dock itself opened the page.
 const KEY = "mvg-assistant";
@@ -277,8 +278,30 @@ export function mountAssistant(ctx) {
     await loadThreads();
     if (!st.open) { st.unread += 1; layout(); }
     const fresh = (st.view && st.view.items || []).slice(Math.max(0, before - 1));
+    await reloadFor(fresh.filter(i => i.type === "tool" && i.change).map(i => i.change));
     const opened = fresh.filter(i => i.type === "tool" && i.open).pop();
     if (opened) go(opened.open.route);
+  }
+  // The pages showing what changed take the saved copy (once per video and kind)
+  async function reloadFor(changes) {
+    const seen = new Set();
+    for (const c of changes) {
+      const k = `${c.kind}/${c.project}`;
+      if (seen.has(k) || !ctx.reload) continue;
+      seen.add(k);
+      await ctx.reload(c.kind, c.project);
+    }
+  }
+  async function undo(change) {
+    if (!st.tid) return;
+    try {
+      const r = await api("POST", `/api/assistant/threads/${st.tid}/undo${q(st.scope)}`,
+        { project: change.project, change: change.id, context: ctx.where() });
+      st.view = r.thread;
+      render();
+      await reloadFor([change]);
+      ctx.toast(`Undone: ${change.what}`);
+    } catch (e) { ctx.toast(e.message, true); }
   }
   async function stopTurn() {
     const w = st.watch;
@@ -319,10 +342,19 @@ export function mountAssistant(ctx) {
       });
       return el;
     }
+    if (item.type === "tool" && item.change) {
+      const c = item.change, busy = st.watch && st.watch.tid === st.tid;
+      return h("div", { class: "as-change" + (c.undone ? " undone" : "") },
+        h("div", { class: "as-change-what" }, c.undone ? h("strong", {}, "Undone: ") : null, c.what),
+        c.to_voice && c.to_voice.length && !c.undone
+          ? h("div", { class: "muted small" }, `Narration to voice (paid, from the Script tab): scene ${c.to_voice.join(", ")}`) : null,
+        c.undone ? null : h("button", { type: "button", class: "as-chip", disabled: busy ? true : null,
+          title: "Put it back as it was before this change", onclick: () => undo(c) }, "Undo"));
+    }
     if (item.type === "tool") {
       return h("div", { class: "as-tool" + (item.error ? " bad" : "") },
-        h("span", {}, `${item.error ? "✗" : item.done ? "✓" : "…"} ${item.says}`),
-        item.error ? h("span", { class: "as-tool-error" }, `: ${item.error}`) : null,
+        h("span", {}, `${item.error ? "✗" : item.done ? "✓" : "…"} ${item.says}`,
+          item.error ? h("span", { class: "as-tool-error" }, `: ${item.error}`) : null),
         item.open ? h("button", { type: "button", class: "as-chip", onclick: () => go(item.open.route) }, `Open ${item.open.label}`) : null);
     }
     if (item.type === "notice") return h("div", { class: "as-notice" }, item.text);
@@ -349,5 +381,5 @@ export function mountAssistant(ctx) {
   }
 
   layout();
-  return { follow, toggle, send, unmount, state: st, showContext };
+  return { follow, toggle, send, unmount, undo, state: st, showContext };
 }

@@ -1,6 +1,6 @@
 # Assistant implementation plan
 
-Last updated: 2026-12-04 · Status: approved 2026-12-04; TASK-066 and TASK-067 done · For [ASSISTANT_PRD.md](ASSISTANT_PRD.md) · Tasks TASK-066 to TASK-073 for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-04 · Status: approved 2026-12-04; TASK-066 to TASK-068 done · For [ASSISTANT_PRD.md](ASSISTANT_PRD.md) · Tasks TASK-066 to TASK-073 for [BACKLOG.md](BACKLOG.md)
 
 This plan turns the Assistant PRD into tasks the way the Editor's plan did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -94,13 +94,13 @@ Verification: VERIFIED by `tests/test_assistant.py`.
 
 ### TASK-068: Edit tools, undo and the refresh (4 points)
 
-- [ ] Script edit tools of FR-A18 through `clean_script`/`remap_scenes`/`write_review`, snapshot to `assistant/undo/`, activity log line "Assistant: scene 3's narration changed".
-- [ ] `editor_apply(ops)` with the typed operations of FR-A19, validated by the pydantic document, saved with `keep="assistant"`; the result lists `editor_changed`.
-- [ ] No tool changes Settings: the system prompt says so, and a request to change one is answered from `settings_values` with what it does, its section, and a chip that opens it.
-- [ ] `undo(change)`; the dock's change cards with Undo; the dock reloads the project view or the Editor when a turn's result says so (D7); the context's `dirty` and `editor_dirty` refuse edits (FR-A21).
-- [ ] Tests: each script tool's effect on `script.json` and the narration files' remap; an Editor op saved with a new `rev` and the previous document as a revision; a stale `rev` (the Editor saved meanwhile) refused and retried on the fresh document; a request to change a setting answered with its section and `.env` untouched; an edit refused while `dirty`; the activity log lines. Node: a change card's Undo posts the decision; the dock calls `ctx.reload` on `project_changed`.
+- [x] Script edit tools of FR-A18 through `clean_script`/`remap_scenes`/`write_review`, snapshot to `assistant/undo/`, activity log line "Assistant: scene 3's narration changed".
+- [x] `editor_apply(ops)` with the typed operations of FR-A19, validated by the pydantic document, saved with `keep="assistant"`; the result lists `editor_changed`.
+- [x] No tool changes Settings: the system prompt says so, and a request to change one is answered from `settings_values` with what it does, its section, and a chip that opens it.
+- [x] `undo(change)`; the dock's change cards with Undo; the dock reloads the project view or the Editor when a turn's result says so (D7); the context's `dirty` and `editor_dirty` refuse edits (FR-A21).
+- [x] Tests: each script tool's effect on `script.json` and the narration files' remap; an Editor op saved with a new `rev` and the previous document as a revision; a stale `rev` (the Editor saved meanwhile) refused and retried on the fresh document; a request to change a setting answered with its section and `.env` untouched; an edit refused while `dirty`; the activity log lines. Node: a change card's Undo posts the decision; the dock calls `ctx.reload` on `project_changed`.
 
-Verification: a browser walkthrough asks "shorten scene 2's narration to one sentence" on a copy (the fake Claude is not available in the browser: the walkthrough drives the change card and Undo from a scripted thread file) and sees the Script tab update and Undo restore it.
+Verification: a browser walkthrough asks "shorten scene 2's narration to one sentence" on a copy (against a local fake Claude endpoint, as TASK-066's walkthroughs do) and sees the Script tab update and Undo restore it. Done: see BACKLOG.md.
 
 ### TASK-069: Job tools and the cards (5 points)
 

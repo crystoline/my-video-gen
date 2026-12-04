@@ -154,6 +154,44 @@ def new_project(client, topic: str | None = None) -> tuple[str, Path]:
     return slug, pl.PROJECTS_DIR / slug
 
 
+STRICT_LIMITS = {"tools": 20, "optional": 24, "unions": 16}   # structured outputs' documented limits
+STRICT_UNSUPPORTED = ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength",
+                      "maxLength", "maxItems", "oneOf", "not")
+
+
+def strict_problems(tools: list[dict]) -> list[str]:
+    """What the API would refuse in a request's strict tools: more than 20 of them, more than 24 optional or 16
+    union-typed properties across them, an object left open, or a constraint strict schemas do not support."""
+    strict = [t for t in tools if t.get("strict")]
+    problems = [f"{len(strict)} strict tools (at most {STRICT_LIMITS['tools']})"] if len(strict) > STRICT_LIMITS["tools"] else []
+    counts = {"optional": 0, "unions": 0}
+
+    def walk(name, s, where):
+        if not isinstance(s, dict):
+            return
+        problems.extend(f"{name}: {where} uses {k}" for k in STRICT_UNSUPPORTED if k in s)
+        if (s.get("minItems") or 0) > 1:
+            problems.append(f"{name}: {where} has minItems above 1")
+        if "anyOf" in s or isinstance(s.get("type"), list):
+            counts["unions"] += 1
+        if s.get("type") == "object" or "properties" in s:
+            if s.get("additionalProperties") is not False:
+                problems.append(f"{name}: {where} is an object without additionalProperties false")
+            props = s.get("properties") or {}
+            counts["optional"] += len([k for k in props if k not in (s.get("required") or [])])
+            for k, v in props.items():
+                walk(name, v, f"{where}.{k}")
+        walk(name, s.get("items"), f"{where}[]")
+        for v in s.get("anyOf") or []:
+            walk(name, v, where)
+
+    for t in strict:
+        walk(t["name"], t.get("input_schema"), "input")
+    problems += [f"{counts[k]} {k} properties across the strict tools (at most {STRICT_LIMITS[k]})"
+                 for k in ("optional", "unions") if counts[k] > STRICT_LIMITS[k]]
+    return problems
+
+
 class FakeAnthropic:
     """A stand-in for the Anthropic client's beta.messages.create: answers the scripted responses in order (an
     exception is raised instead; a function is called with the request) and records a copy of every request."""
@@ -168,6 +206,9 @@ class FakeAnthropic:
 
     def create(self, **request):
         self.requests.append(self._copy(request))
+        problems = strict_problems(request.get("tools") or [])
+        if problems:   # (the API answers 400, as it did with 33 strict tools on 2026-12-04)
+            raise AssertionError("FakeAnthropic: the API would refuse these tools: " + "; ".join(problems))
         if not self.responses:
             raise AssertionError("FakeAnthropic: no response left for this request")
         r = self.responses.pop(0)

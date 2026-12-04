@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import contextvars
+import inspect
 import io
 import json
 import re
@@ -202,13 +203,33 @@ def thread_list(slug: str | None) -> list[dict]:
 # ----------------------------------------------------------------------------
 # Tools
 # ----------------------------------------------------------------------------
-class AssistTool:
-    """One tool: its definition for Claude (strict, every property required, nothing else allowed), the function
-    that runs it (fn(host, slug, **arguments)), its kind (read, edit, job, client) and the working row's words."""
+ASSIST_STRICT_MAX = 20                # the API refuses a request with more strict tools than this
+ASSIST_STRICT_KINDS = ("edit", "job")   # the tools strict unless they say otherwise: those that change something
 
-    def __init__(self, name: str, description: str, props: dict, fn, kind: str, says, strict: bool = True):
+
+class AssistTool:
+    """One tool: its definition for Claude (every property required, nothing else allowed; strict, so Claude's call
+    always fits the schema, for the tools that change something), the function that runs it
+    (fn(host, slug, **arguments)), its kind (read, edit, job, client) and the working row's words."""
+
+    def __init__(self, name: str, description: str, props: dict, fn, kind: str, says, strict: bool | None = None):
         self.name, self.description, self.props, self.fn, self.kind, self.says_fn = name, description, props, fn, kind, says
-        self.strict = strict   # (off for a tool whose items take optional fields, which strict schemas cannot)
+        # (off for the reads, whose wrong call only answers an error, and for a tool whose items take optional fields,
+        # which strict schemas cannot; the API takes at most ASSIST_STRICT_MAX strict tools)
+        self.strict = kind in ASSIST_STRICT_KINDS if strict is None else strict
+
+    def misfit(self, args: dict) -> str | None:
+        """What does not fit in a call (a strict tool's calls always fit): inputs it does not take, or ones it needs."""
+        params = list(inspect.signature(self.fn).parameters.values())[2:]   # (after host and slug)
+        names = {p.name for p in params}
+        unknown = [k for k in args if k not in names]
+        if unknown:
+            return f"{self.name} takes no {', '.join(unknown)}: its inputs are {', '.join(self.props) or 'none'}."
+        missing = [p.name for p in params if p.name not in args and p.default is inspect.Parameter.empty]
+        if missing:
+            return (f"{self.name} needs {', '.join(missing)}: call it again with every input (\"\" or 0 where one "
+                    "does not apply).")
+        return None
 
     def definition(self) -> dict:
         return {"name": self.name, "description": self.description, "strict": self.strict,
@@ -223,7 +244,7 @@ class AssistTool:
 
 
 def assist_tool(name: str, description: str, props: dict | None = None, kind: str = "read", says=None,
-                strict: bool = True):
+                strict: bool | None = None):
     def wrap(fn):
         ASSIST_TOOLS[name] = AssistTool(name, description, props or {}, fn, kind, says or name, strict)
         return fn
@@ -242,7 +263,12 @@ def tool_project(host, slug: str | None, project: str) -> str:
 
 
 def assist_definitions() -> list[dict]:
-    return [t.definition() for t in ASSIST_TOOLS.values()]
+    """The tools as sent to Claude: at most ASSIST_STRICT_MAX of them strict, in the order they were registered (the
+    registry stays under it; this keeps a request from being refused if it ever grows past)."""
+    defs = [t.definition() for t in ASSIST_TOOLS.values()]
+    for d in [d for d in defs if d["strict"]][ASSIST_STRICT_MAX:]:
+        d["strict"] = False
+    return defs
 
 
 def run_tool(host, slug: str | None, name: str, args) -> tuple[str | list, bool]:
@@ -253,6 +279,9 @@ def run_tool(host, slug: str | None, name: str, args) -> tuple[str | list, bool]
         return f"There is no tool called {name}.", True
     if not isinstance(args, dict):
         return "The tool's input must be an object.", True
+    misfit = tool.misfit(args)
+    if misfit:
+        return misfit, True
     common.log(tool.says(args))
     try:
         out = tool.fn(host, slug, **args)

@@ -95,7 +95,7 @@ def test_a_turn_reads_the_brief_and_answers(client, fakes, on, monkeypatch):
     assert "thinking" not in first and "tool_choice" not in first and first["cache_control"] == {"type": "ephemeral"}
     tools = {t["name"]: t for t in first["tools"]}
     assert {"list_projects", "project_brief", "scene_details", "open_page"} <= set(tools)
-    assert tools["project_brief"]["strict"] is True
+    assert tools["project_brief"]["strict"] is False and tools["set_narration"]["strict"] is True
     assert tools["project_brief"]["input_schema"]["additionalProperties"] is False
     assert slug in first["system"][-1]["text"]
     user, note = first["messages"]
@@ -561,13 +561,27 @@ def test_settings_values_names_each_section_and_never_a_key(client, on):
         assert (f'id: "set-{sid}"' if sid != "setup" else 'id: "setup"') in app_js, sid
 
 
-def test_the_read_tools_are_offered_to_claude_strict():
+def test_the_tools_keep_within_the_apis_limits_on_strict_tools(monkeypatch):
+    from helpers import strict_problems
     defs = {d["name"]: d for d in pl.assist_definitions()}
-    for name in ("editor_summary", "costs_summary", "setup_status", "job_status", "activity_tail", "settings_values",
-                 "retention", "search_visuals", "health_check"):
-        schema = defs[name]["input_schema"]
-        assert defs[name]["strict"] is True and schema["additionalProperties"] is False
-        assert schema["required"] == list(schema["properties"])
+    assert strict_problems(list(defs.values())) == []
+    free_form = {"run_action", "plan", "storyboard", "editor_apply"}   # (their items take optional fields)
+    changing = {n for n, t in pl.ASSIST_TOOLS.items() if t.kind in ("edit", "job")}
+    assert {n for n, d in defs.items() if d["strict"]} == changing - free_form, "strict: the tools that change something"
+    assert len(changing - free_form) <= pl.ASSIST_STRICT_MAX
+    for d in defs.values():   # every schema still names each input and nothing else
+        schema = d["input_schema"]
+        assert schema["additionalProperties"] is False and schema["required"] == list(schema["properties"])
+    # A registry grown past the API's limit is still sent with 20 strict tools, the first registered
+    for k in range(5):
+        monkeypatch.setitem(pl.ASSIST_TOOLS, f"extra_{k}", pl.AssistTool(f"extra_{k}", "x", {}, lambda host, slug: {}, "edit", "x"))
+    sent = pl.assist_definitions()
+    assert len([d for d in sent if d["strict"]]) == 20 and not any(d["strict"] for d in sent[-3:])
+    assert strict_problems([dict(d, strict=True) for d in sent])[0].endswith("strict tools (at most 20)")
+    # A call that does not fit a tool that is not strict is answered with what it takes
+    assert tool_error(None, "list_projects", page=2) == "list_projects takes no page: its inputs are none."
+    assert tool_error(None, "scene_details", project="") == ("scene_details needs scene: call it again with every "
+                                                              'input ("" or 0 where one does not apply).')
     assert defs["search_visuals"]["input_schema"]["properties"]["source"]["enum"][0] == ""
 
 

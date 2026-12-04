@@ -109,7 +109,7 @@ The copy below is the design's. Measurements and colours come from the design fi
 
 ## Functional requirements
 
-FR-E1 to FR-E60 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 captions, FR-23 upload), the Editor reuses the implementation behind it.
+FR-E1 to FR-E61 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 captions, FR-23 upload), the Editor reuses the implementation behind it.
 
 ### Timeline document
 
@@ -212,6 +212,7 @@ FR-E1 to FR-E60 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 c
 - **FR-E58** Each sound track has **Solo** beside Mute: pressed, that track is heard alone and the other sound tracks are muted; pressed on the track already alone, every track is heard again. It is one undo step and part of the document, so the export plays what the preview played.
 - **FR-E59** A Character or Background clip has **Flip horizontal**: the picture is mirrored about its centre before the clip's rotation; a character rig's parts are mirrored across its box, their poses turning and moving the other way; the preview and the export agree.
 - **FR-E60** Clips that overlap in time are told apart: a track grows into lanes that read front to back from the top; every clip with a file carries a strip in a colour stable for its asset, a picture clip a thumbnail; a layer on the canvas shows its name in that colour on hover and when selected; a click on the layer already selected reaches the one beneath it.
+- **FR-E61** A picture clip's **Layer order** lists the layers of its track at the playhead front to back and moves the clip past the next one with **Bring forward** or **Send back**, in the preview and the export alike; **Dim the other layers** fades every other character and title in the preview while one is edited, and is never saved.
 
 ## Non-functional requirements
 

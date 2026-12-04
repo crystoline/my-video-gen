@@ -385,6 +385,13 @@ Depends on: TASK-033, TASK-042. Verification: `tests/test_compose.py`, `tests/ve
 
 Depends on: TASK-032, TASK-034. Verification: `webui/tests/editor.test.mjs`.
 
+### TASK-062: Layer order (1)
+
+- [x] **Bring forward** / **Send back** past the layers at the playhead, the stack listed front to back, **Dim the other layers** in the preview.
+- [x] `chunk_key` in draw order.
+
+Depends on: TASK-061. Verification: `tests/test_compose.py`, `webui/tests/editor.test.mjs`.
+
 ## Milestone acceptance checks
 
 | Check (from the proposal) | Done by |

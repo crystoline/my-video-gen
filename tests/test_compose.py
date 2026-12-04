@@ -454,6 +454,19 @@ def test_mouth_shapes_match_the_vectors():
         assert pl.mouth_shape_at(c["clips"], c["clip"], c["frame"], c["tracks"], c["muted"]) == c["want"], c["name"]
 
 
+def test_the_draw_order_is_the_document_order_and_the_chunk_key_follows_it(tmp_path):
+    """Layer order (TASK-062): the later clip of a track is drawn in front; moving it in the document moves it in
+    the picture, and the chunk key changes with it (it used to sort the clips by id)."""
+    p, doc = project_with(tmp_path, {"red": ((255, 0, 0), (100, 100)), "blue": ((0, 0, 255), (100, 100))})
+    doc["clips"] = [{"id": "r", "track": "char", "asset": "red", "start": 0, "len": 10},
+                    {"id": "b", "track": "char", "asset": "blue", "start": 0, "len": 10}]
+    assert px(frame(p, doc, 5), 960, 540) == (0, 0, 255), "the later clip is in front"
+    swapped = dict(doc, clips=list(reversed(doc["clips"])))
+    assert px(frame(p, swapped, 5), 960, 540) == (255, 0, 0), "brought forward: the other one"
+    key = lambda d: pl.chunk_key(p, d, (640, 360), 0, 10, False)   # noqa: E731
+    assert key(doc) != key(swapped), "the chunk re-renders when the order changes"
+
+
 def test_a_flipped_clip_mirrors_the_picture_and_a_rig_s_parts(tmp_path):
     """Flip horizontal (TASK-060): a picture is mirrored about its centre, a rig's parts are mirrored across its box,
     the chunk re-renders, and only pictures (Characters, Background) can be flipped."""

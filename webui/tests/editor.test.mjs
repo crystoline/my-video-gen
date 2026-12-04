@@ -1578,3 +1578,43 @@ test("overlapping clips told apart: lanes front to back, a strip colour and a th
   assert.equal(ed.selectBeneath("c2", 10, 10), false, "nothing to reach outside the stack");
   await ed.unmount();
 });
+
+test("layer order: Bring forward and Send back past the layers at the playhead, the stack listed front to back, and the other layers dimmed while editing", async () => {
+  const second = { id: "c2", track: "char", asset: "rover", name: "Second rover", start: 100, len: 100, in: 0, x: 50, y: 66, scale: 100, rot: 0, op: 100, kfs: [] };
+  server.rev = 1; server.doc = { version: 1, rev: 1, saved: "", canvas: "9:16", style: { preset: "cartoon", custom: "" }, muted: {}, assets: structuredClone(assets), clips: [...structuredClone(clips), second] };
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  const insp = () => root.querySelector("#ed-inspector");
+  const buttons = () => Object.fromEntries(["Bring forward", "Send back"].map(t => [t, insp().querySelectorAll("button").find(b => b.textContent === t)]));
+  ed.sel = "c1"; ed.frame = 150; ed.update();
+  assert.deepEqual(ed.stackAt(ed.clip("c1")).map(c => c.id), ["c2", "c1"], "front to back");
+  assert.deepEqual(insp().querySelectorAll(".ed-layer").map(b => [b.textContent, b.className.includes("on")]), [["Second rover", false], ["Rover drawing.png", true]]);
+  assert.ok(!buttons()["Bring forward"].hasAttribute("disabled") && buttons()["Send back"].hasAttribute("disabled"), "at the back: only forward");
+  assert.equal(ed.reorder("c1", -1), false);
+  assert.equal(ed.reorder("c1", 1), true);
+  assert.deepEqual(ed.doc.clips.filter(c => c.track === "char").map(c => c.id), ["c2", "c1"], "c1 now follows c2 in the document");
+  assert.deepEqual(ed.stackAt(ed.clip("c1")).map(c => c.id), ["c1", "c2"], "so it is in front");
+  assert.ok(buttons()["Bring forward"].hasAttribute("disabled") && !buttons()["Send back"].hasAttribute("disabled"), "at the front: only back");
+  assert.equal(laneLayout(ed.doc.clips.filter(c => c.track === "char")).lanes.c1, 0, "and takes the top lane");
+  ed.undo();
+  assert.deepEqual(ed.doc.clips.filter(c => c.track === "char").map(c => c.id), ["c1", "c2"], "one undo step");
+  assert.deepEqual(ed.doc.clips.map(c => c.id).filter(id => !["c1", "c2"].includes(id)), clips.map(c => c.id).filter(id => id !== "c1"), "the other tracks' clips keep their places");
+  // the stack list selects; off the clip the buttons rest
+  insp().querySelectorAll(".ed-layer")[0].click();
+  assert.equal(ed.sel, "c2");
+  ed.sel = "c1"; ed.frame = 20; ed.update();
+  assert.ok(insp().textContent.includes("Move the playhead onto the clip") && buttons()["Bring forward"].hasAttribute("disabled"));
+  assert.equal(ed.canReorder("t1", 1), false, "a title alone cannot move");
+  assert.equal(ed.canReorder("n1", 1), false, "a sound has no layer order");
+  // Dim the other layers: preview only, never saved
+  ed.frame = 150; ed.update();
+  const dim = insp().querySelectorAll("label").find(l => l.textContent.includes("Dim the other layers")).querySelector("input");
+  dim.checked = true; dim.fire("change");
+  assert.equal(ed.isolate, true);
+  assert.deepEqual([ed.layerAlpha(ed.clip("c2")), ed.layerAlpha(ed.clip("c1")), ed.layerAlpha(ed.clip("b1"))], [0.25, 1, 1]);
+  assert.ok(!("isolate" in ed.doc));
+  ed.isolate = false;
+  assert.equal(ed.layerAlpha(ed.clip("c2")), 1);
+  await ed.unmount();
+});

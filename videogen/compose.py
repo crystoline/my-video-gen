@@ -813,10 +813,11 @@ def chunk_ranges(first: int, last: int) -> list[tuple[int, int]]:
 
 
 def chunk_key(project: Path, doc: dict, size: tuple[int, int], first: int, last: int, captions: bool) -> str:
-    """What frames first..last-1 are made of: the clips that shape them, their files' signatures, the canvas
-    size and the compositor version. The same key means the same picture."""
+    """What frames first..last-1 are made of: the clips that shape them in their draw order (the document's
+    order: a clip brought forward changes the picture), their files' signatures, the canvas size and the
+    compositor version. The same key means the same picture."""
     ids = chunk_clip_ids(doc, first, last, captions)
-    clips = sorted((c for c in doc["clips"] if c["id"] in ids), key=lambda c: c["id"])
+    clips = [c for c in doc["clips"] if c["id"] in ids]
     if any(c.get("mouth") for c in clips):   # a speaking rig: the narration playing shapes the picture too
         clips += sorted((c for c in doc["clips"] if c["track"] == "nar" and c["start"] < last and c["start"] + c["len"] > first),
                         key=lambda c: c["id"])

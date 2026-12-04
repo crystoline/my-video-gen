@@ -65,6 +65,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-059 | Live check of the services from a terminal (`--smoke`) | Setup | P2 | 1 | DONE |
 | TASK-060 | Solo on the sound tracks, and Flip horizontal for pictures and characters | Editor | P2 | 1 | DONE |
 | TASK-061 | Overlapping clips told apart: lanes, colours, thumbnails, name tags, click-through | Editor | P1 | 2 | DONE |
+| TASK-062 | Layer order: Bring forward, Send back, the stack at the playhead, Dim the other layers | Editor | P1 | 1 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -717,3 +718,14 @@ Several characters on screen at once were hard to tell apart: the Characters tra
 - [x] **Click-through.** A click (no drag) on the layer already selected selects the next layer under the pointer, round and round, so every character of a stack can be reached from the canvas; boxes turned by rotation are hit-tested turned.
 
 Verification: VERIFIED by `webui/tests/editor.test.mjs` (two overlapping characters: the lanes front to back, the row and head growing, clips that merely meet, the strip colour and the thumbnail on a picture clip and neither on a title, the strip only on a sound, the name tags, the layer's colour, the stack under a point front to back, nothing in a corner, the click reaching beneath and round again) and in headless Edge (two characters stacked on the timeline, the hover tag).
+
+## TASK-062: Layer order
+
+Which character stood in front was fixed by the order the clips were added in, with no way to change it; and the chunk cache sorted the clips by id, so a changed order would not even have re-rendered.
+
+- [x] **Bring forward** and **Send back** in the Inspector's **Layer order** section of a picture clip: the clip moves past the next layer of its track at the playhead, in front of it or behind it, by moving in the document (whose order is the draw order for the preview and the export alike); one undo step; the clips of other tracks keep their places. The buttons rest at the front, at the back, and while the playhead is off the clip.
+- [x] **The stack at the playhead**, front to back, each layer with its colour and name, the selected one marked; a click selects it.
+- [x] **Dim the other layers while editing this one**: every character and title but the selected one painted at a quarter of its opacity in the preview only; never saved, never exported.
+- [x] `chunk_key` keeps the clips in their draw order instead of sorting them by id, so a reorder re-renders the chunk.
+
+Verification: VERIFIED by `tests/test_compose.py` (the later clip in front, the swapped order in front, the chunk key changing) and `webui/tests/editor.test.mjs` (the stack front to back, the buttons resting at the back and the front, the move in the document and the lane it takes, one undo step, the other tracks untouched, the list selecting, the playhead off the clip, titles alone and sounds, the dimming factor and that it is never saved).

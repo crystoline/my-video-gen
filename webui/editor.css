@@ -54,6 +54,9 @@
 .ed-hit.on { outline: 2px solid var(--tone, var(--accent)); outline-offset: 3px; border-radius: 4px; }
 .ed-tag { display: none; position: absolute; left: 0; bottom: 100%; margin-bottom: 4px; padding: 1px 6px; font-size: max(10px, 2.2cqmin); font-weight: 600; color: #fff; background: var(--tone, var(--accent)); border-radius: 4px; white-space: nowrap; pointer-events: none; }
 .ed-hit:hover .ed-tag, .ed-hit.on .ed-tag { display: block; }
+.ed-stack { display: flex; flex-direction: column; gap: 2px; }
+.ed-layer { display: flex; align-items: center; gap: .45rem; text-align: left; background: none; border: 1px solid transparent; padding: 2px 6px; border-radius: 6px; font: inherit; color: inherit; }
+.ed-layer.on { border-color: var(--line); background: var(--chip); font-weight: 600; }
 .ed-canvas-empty { position: absolute; inset: 0; padding: 3cqmin; color: #c9cbd1; pointer-events: none; }
 .ed-canvas-empty .ed-mono { font-family: ui-monospace, Menlo, monospace; font-size: max(10px, 2.6cqmin); background: #0f1012; padding: 2px 6px; border-radius: 4px; }
 .ed-media { position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }

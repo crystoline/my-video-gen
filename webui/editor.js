@@ -21,6 +21,7 @@ const SHEET_MAX = 24;       // the most pictures a sheet of characters is cut in
 const SNAP_PX = 6;
 const AUTOSAVE_MS = 1500;
 const COALESCE_MS = 700;    // slider nudges this close together are one undo step
+const ISOLATE_DIM = 0.25;   // how much of its opacity a layer keeps while another is edited with the others dimmed
 const DEFAULT_LEN = { image: 90, title: 75 };
 const FLIP_RATE = 8;   // pictures a second a new flip-book plays at (editor.FLIP_RATE)
 
@@ -2215,7 +2216,7 @@ class Editor {
     if (c.tint) filters.push("sepia(1) saturate(2.2) hue-rotate(-18deg)");
     if (c.shadow) { const px = SHADOW * Math.min(W, H); filters.push(`drop-shadow(0 ${px}px ${px}px rgba(0,0,0,${SHADOW_OPACITY}))`); }
     if ("filter" in ctx) ctx.filter = filters.join(" ") || "none";
-    ctx.globalAlpha = pose.op / 100;
+    ctx.globalAlpha = pose.op / 100 * this.layerAlpha(c);
     if (c.track === "title") {
       const lay = layout("title", pose, W, H);
       ctx.translate(lay.cx, lay.cy);
@@ -2585,6 +2586,7 @@ class Editor {
         h("label", { class: "row" }, h("input", { type: "checkbox", checked: !!c.shadow, onchange: e => this.setField(c.id, "shadow", e.target.checked) }), "Drop shadow"),
         c.track !== "title" ? h("label", { class: "row", title: "Mirrored left to right: a character faces the other way, its parts and poses with it" },
           h("input", { type: "checkbox", checked: !!c.flip, onchange: e => this.setField(c.id, "flip", e.target.checked) }), "Flip horizontal") : null));
+      out.push(this.layerSection(c, section));
       if (a && a.kind === "rig") out.push(...this.rigSections(c, a, section, slider));
       if (a && (a.pictures || []).length) out.push(this.flipSection(c, a, section, slider));
       if (c.track === "bg") {
@@ -2645,6 +2647,44 @@ class Editor {
   }
   setField(id, key, value, coalesce = false) {
     this.commit(d => { d.clips.find(x => x.id === id)[key] = value; }, coalesce, ["preview", "timeline"]);
+  }
+
+  // ---------------------------------------------------------------- layer order: the document's order is the draw order
+  // The layers of a clip's track at the playhead, front to back
+  stackAt(c, n = this.frame) { return this.activeAt(c.track, n).reverse(); }
+  // Whether the clip can move past the next layer of its stack in front (dir 1) or behind (dir -1)
+  canReorder(id, dir) {
+    const c = this.clip(id);
+    if (!c || !isPicture(c)) return false;
+    const stack = this.activeAt(c.track), i = stack.findIndex(x => x.id === id);
+    return i >= 0 && !!stack[i + dir];
+  }
+  // Move the clip just past that layer in the document (so the preview and the export both draw it there); one undo step
+  reorder(id, dir) {
+    if (!this.canReorder(id, dir)) return false;
+    const c = this.clip(id), stack = this.activeAt(c.track), target = stack[stack.findIndex(x => x.id === id) + dir];
+    this.commit(d => {
+      const [moved] = d.clips.splice(d.clips.findIndex(x => x.id === id), 1);
+      const at = d.clips.findIndex(x => x.id === target.id);
+      d.clips.splice(dir > 0 ? at + 1 : at, 0, moved);
+    }, false, ["preview", "timeline", "inspector"]);
+    return true;
+  }
+  // While "Dim the other layers" is on, every character and title but the selected one is painted faint (preview only)
+  layerAlpha(c) { return this.isolate && this.sel && c.id !== this.sel && c.track !== "bg" ? ISOLATE_DIM : 1; }
+  layerSection(c, section) {
+    const h = this.h, stack = this.stackAt(c), onClip = stack.some(x => x.id === c.id);
+    return section("Layer order",
+      h("div", { class: "row" },
+        h("button", { class: "small", disabled: !this.canReorder(c.id, 1), onclick: () => this.reorder(c.id, 1) }, "Bring forward"),
+        h("button", { class: "small", disabled: !this.canReorder(c.id, -1), onclick: () => this.reorder(c.id, -1) }, "Send back")),
+      !onClip ? h("p", { class: "muted small" }, "Move the playhead onto the clip to order it among the layers there.")
+        : stack.length > 1 ? h("div", { class: "ed-stack" }, stack.map(x => h("button", { class: "ed-layer" + (x.id === c.id ? " on" : ""), type: "button",
+          onclick: () => { this.sel = x.id; this.update(["inspector", "timeline", "preview"]); } },
+          h("span", { class: "ed-dot", style: `background:${x.asset ? assetColor(x.asset) : "var(--ed-title)"}` }), x.name || x.text || x.id)))
+        : h("p", { class: "muted small" }, "Alone on its track at the playhead."),
+      h("label", { class: "row" }, h("input", { type: "checkbox", checked: !!this.isolate, onchange: e => { this.isolate = e.target.checked; this.update(["preview"]); } }),
+        "Dim the other layers while editing this one (preview only)"));
   }
   // Solo: a sound track heard alone, every other sound track muted (one undo step). Pressed on the track already alone,
   // every track is heard again. The export reads the same `muted`, so what plays alone exports alone.

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 import pipeline as pl
-from helpers import FakeResponse, say
+from helpers import FakeResponse, FakeStream, say
 from videogen import config, costs, smoke
 
 
@@ -25,7 +25,8 @@ class Calls:
         for name in ("claude_json", "fal_upload", "fal_run", "tts", "stt", "youtube_channel", "ig_account"):
             monkeypatch.setattr(pl, name, getattr(self, name))
         self.requests: list[dict] = []
-        client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=self.assistant)))
+        client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(
+            create=self.assistant, stream=lambda **request: FakeStream(self.assistant(**request)))))
         monkeypatch.setattr(pl, "anthropic_client", lambda: client)
 
     def _hit(self, name):
@@ -162,7 +163,7 @@ def test_with_yes_each_service_is_called_once_and_the_spend_is_recorded(monkeypa
     assert request["model"] == "claude-opus-5-5" and request["tool_choice"] == {"type": "none"}
     assert len(request["tools"]) == len(pl.ASSIST_TOOLS) and request["system"][0]["text"] == pl.ASSIST_SYSTEM
     assert request["messages"][0]["content"].startswith("This is a connection check")
-    assert "✓ Assistant: claude-opus-5-5 took the request with" in out and "answered “ok”" in out
+    assert "✓ Assistant: claude-opus-5-5 took the request with" in out and "streamed its answer “ok”" in out
     assert "✓ Claude: claude-sonnet-5-5 answered" in out
     assert "✓ fal.ai: fal-ai/birefnet answered with a picture" in out
     assert "303 bytes of sound, 0.9 s with word timings" in out and "heard “Hello.”" in out

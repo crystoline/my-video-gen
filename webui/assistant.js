@@ -6,11 +6,14 @@
 //   {slug, route, page, tab, where, scene, clip, frame, dirty, editor_dirty}), navigate(route), reload(what, slug)
 //   (a change was made to that video: what is "script", "editor" or "project"; "job": a job of that video started,
 //   for its page to follow), chips() (whether the quick-action chips are on), readFile(file) (a file's base64; a
-//   FileReader unless a test says otherwise), pollMs (1000 unless a test says otherwise).
+//   FileReader unless a test says otherwise), pollMs (1000 unless a test says otherwise), liveMs and revealMs (while an
+//   answer streams: the poll, 250, and the pace of its word-by-word reveal, 40; a revealMs of 0 shows it at once).
 // A picture dropped or pasted into the dock (or chosen with 📎) goes with the next message; Notes shows what the
 // Assistant keeps in mind for this video (or, in a general thread, for all of them) and lets the creator edit it.
 // Paid work and publishing wait on a card in the thread (the estimate, and for publishing the channel, privacy and
 // disclosure) until the creator clicks Confirm or Not now; a search's candidates show as a picker.
+// An answer that streams (ASSISTANT_STREAM) shows word by word as Claude writes it, in a bubble under the thread that
+// the thread's own answer replaces when the turn ends.
 // The thread shown follows the page (a video's thread on its pages, the general thread elsewhere) unless it is
 // pinned, a turn is running in it, or the dock itself opened the page.
 const KEY = "mvg-assistant";
@@ -34,6 +37,27 @@ const CHIPS = {   // the quick questions of each page (FR-A36)
   editor: ["Describe this edit", "What is at the playhead?"],
 };
 const clockText = frames => { const s = Math.floor((Number(frames) || 0) / 30); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+
+// How far a streamed answer is shown after one tick of its reveal: the next few words, enough to catch up with the
+// text received within `ticks` ticks (the reveal's ticks in one poll), and at least one word.
+export function revealTo(text, shown, ticks) {
+  text = String(text || "");
+  const rest = text.slice(shown);
+  const step = Math.max(1, Math.ceil((rest.match(/\S+/g) || []).length / Math.max(1, ticks)));
+  const re = /\s*\S+/g;
+  let n = 0, end = shown;
+  while (n < step && re.exec(rest)) { n += 1; end = shown + re.lastIndex; }
+  return n < step ? text.length : end;
+}
+
+// The streamed text as it is shown: a link, a bold or a code mark not yet closed is held back (the link as its words),
+// so no stray ** or half link shows while the answer is written.
+export function settled(text) {
+  let out = String(text || "").replace(/\[([^\]]*)(\]\([^)\s]*)?$/, "$1");
+  if ((out.match(/\*\*/g) || []).length % 2) { const k = out.lastIndexOf("**"); out = out.slice(0, k) + out.slice(k + 2); }
+  if ((out.replace(/\*\*/g, "").match(/`/g) || []).length % 2) { const k = out.lastIndexOf("`"); out = out.slice(0, k) + out.slice(k + 1); }
+  return out;
+}
 
 export function usdText(usd) {
   if (!usd) return "$0.00";
@@ -85,11 +109,13 @@ function inline(h, text) {
 export function mountAssistant(ctx) {
   const { api, h } = ctx;
   const pollMs = ctx.pollMs || 1000;
+  const liveMs = ctx.liveMs || Math.min(pollMs, 250);   // the poll while an answer streams
+  const revealMs = ctx.revealMs ?? 40;   // the reveal's tick (0: the streamed text at once)
   const saved = (ctx.store && ctx.store.get(KEY)) || {};
   const st = {
     open: !!saved.open, width: clampW(saved.width), active: saved.active || {}, pinned: null,
     scope: undefined, threads: [], tid: null, view: null, watch: null, timer: null, unread: 0, hold: false, gone: false,
-    working: "", files: [], notes: null,
+    working: "", files: [], notes: null, live: null, revealTimer: null, liveIn: false,
   };
   const q = scope => (scope ? `?project=${encodeURIComponent(scope)}` : "");
   const key = scope => scope || "";
@@ -115,6 +141,11 @@ export function mountAssistant(ctx) {
   const workingText = h("span", { class: "as-working-text" });
   const working = h("div", { class: "as-working", hidden: true }, h("span", { class: "spinner" }), workingText,
     h("button", { type: "button", class: "as-stop", onclick: () => stopTurn() }, "Stop"));
+  const liveEl = h("div", { class: "as-msg as-answer as-live" });   // the answer as it streams in
+  liveEl.addEventListener("click", e => {
+    const route = e.target && e.target.getAttribute && e.target.getAttribute("data-route");
+    if (route) { e.preventDefault(); go(route); }
+  });
   const input = h("textarea", { rows: 2, "aria-label": "Message to the Assistant", placeholder: "Ask about this video, or for anything the app can do…" });
   const sendButton = h("button", { type: "submit", class: "primary" }, "Send");
   const fileInput = h("input", { type: "file", accept: PICTURE_TYPES.join(","), multiple: true, hidden: true,
@@ -371,11 +402,12 @@ export function mountAssistant(ctx) {
     }
   }
   function watch(job, scope, tid) {
-    st.watch = { job, scope, tid, lines: 0, user: (st.view && st.view.items || []).length };
+    st.watch = { job, scope, tid, lines: 0, user: (st.view && st.view.items || []).length, request: 0 };
     st.working = "Thinking…";
+    endLive();
     render();
     clearTimeout(st.timer);
-    st.timer = setTimeout(poll, pollMs);
+    st.timer = setTimeout(poll, job && job.live ? liveMs : pollMs);
   }
   async function poll() {
     const w = st.watch;
@@ -391,15 +423,63 @@ export function mountAssistant(ctx) {
         if (ctx.reload) ctx.reload("job", j.waiting.project);
       }
       if (j.status === "queued" || j.status === "running") {
+        if (j.live) await streamed(w, j.live);
+        if (st.gone || st.watch !== w) return;
         if (w.tid === st.tid) workingText.textContent = st.working;
-        st.timer = setTimeout(poll, pollMs);
+        st.timer = setTimeout(poll, j.live ? liveMs : pollMs);
         return;
       }
     } catch (e) {
       if (!/Unknown job/.test(e.message)) { st.timer = setTimeout(poll, pollMs * 2.5); return; }
     }
     st.watch = null;
+    endLive();
     finished(w);
+  }
+  // An answer that streams: the text so far of the turn's current request. Once the next request starts, the last
+  // one's text and tool calls are in the thread, so the thread is fetched again and the new text grows below it.
+  async function streamed(w, live) {
+    const text = String(live.text || ""), request = Number(live.request) || 0;
+    if (request !== w.request) {
+      w.request = request;
+      endLive();
+      if (request > 1 && w.tid === st.tid && w.scope === st.scope) {
+        try {
+          const view = await api("GET", `/api/assistant/threads/${w.tid}${q(w.scope)}`);
+          if (st.watch === w && w.tid === st.tid && w.scope === st.scope) { st.view = view; render(); }
+        } catch (e) { /* the turn's end shows the thread */ }
+      }
+    }
+    if (text && text !== w.text) st.working = "Writing the answer…";   // (until a tool's line says otherwise)
+    w.text = text;
+    if (!text) { if (st.live) { endLive(); drawLive(); } return; }
+    const cur = st.live && st.live.w === w ? st.live : (st.live = { w, text: "", shown: 0 });
+    if (!text.startsWith(cur.text.slice(0, cur.shown))) cur.shown = 0;   // (a fallback model began again)
+    cur.text = text;
+    reveal();
+  }
+  function reveal() {
+    clearTimeout(st.revealTimer);
+    const live = st.live;
+    if (!live) return;
+    live.shown = revealMs ? revealTo(live.text, live.shown, liveMs / revealMs) : live.text.length;
+    drawLive();
+    if (live.shown < live.text.length) st.revealTimer = setTimeout(reveal, revealMs);
+  }
+  function liveShows() {
+    const live = st.live, w = st.watch;
+    return !!(live && live.shown && w && live.w === w && w.tid === st.tid && w.scope === st.scope);
+  }
+  function drawLive() {
+    if (liveShows() !== st.liveIn) { render(); return; }
+    if (!st.liveIn) return;
+    const gap = (messages.scrollHeight || 0) - (messages.scrollTop || 0) - (messages.clientHeight || 0);
+    liveEl.replaceChildren(...markdown(h, settled(st.live.text.slice(0, st.live.shown))));
+    if (!(gap > 80) && messages.scrollTo) messages.scrollTo(0, messages.scrollHeight || 0);   // (unless scrolled up)
+  }
+  function endLive() {
+    clearTimeout(st.revealTimer);
+    st.live = null;
   }
   async function finished(w) {
     if (w.scope !== st.scope || w.tid !== st.tid) {   // the dock shows another thread now
@@ -492,7 +572,13 @@ export function mountAssistant(ctx) {
           : "Ask about your videos, or for anything the app can do."),
         h("p", { class: "muted small" }, "Paid work and publishing always wait for your click. Each answer is a Claude call, recorded in the video's costs.")));
     }
+    st.liveIn = liveShows();
+    if (st.liveIn) {
+      liveEl.replaceChildren(...markdown(h, settled(st.live.text.slice(0, st.live.shown))));
+      nodes.push(liveEl);
+    }
     messages.replaceChildren(...nodes);
+    messages.setAttribute("aria-busy", st.liveIn ? "true" : "false");   // (read out once the answer is whole)
     const running = st.watch && st.watch.tid === st.tid && st.watch.scope === st.scope;
     working.hidden = !running;
     workingText.textContent = running ? st.working : "";
@@ -631,6 +717,7 @@ export function mountAssistant(ctx) {
   function unmount() {
     st.gone = true;
     clearTimeout(st.timer);
+    clearTimeout(st.revealTimer);
     ctx.button.removeEventListener("click", onButton);
     ctx.button.hidden = true;
     st.open = false;

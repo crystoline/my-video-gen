@@ -24,6 +24,7 @@ import time
 import uuid
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 from . import config, common, claude
 
@@ -522,7 +523,8 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
                           "EDITOR_DUCK_DB", "AI_STYLE_CARTOON", "AI_STYLE_ANIME", "AI_STYLE_REALISTIC")),
     ("instagram", "Instagram Reels (Editor)", ("INSTAGRAM_API", "INSTAGRAM_UPLOAD", "INSTAGRAM_API_VERSION")),
     ("assistant", "Assistant", ("ASSISTANT", "ASSISTANT_MODEL", "ASSISTANT_EFFORT", "ASSISTANT_MAX_STEPS",
-                                "ASSISTANT_FRAMES", "ASSISTANT_CHIPS", "ASSISTANT_FALLBACK", "ASSISTANT_DIR")),
+                                "ASSISTANT_FRAMES", "ASSISTANT_CHIPS", "ASSISTANT_FALLBACK", "ASSISTANT_STREAM",
+                                "ASSISTANT_DIR")),
     ("captions", "Caption languages", ("CAPTION_LANGUAGES",)),
     ("setup", "Setup (keys, sign-ins, FFmpeg; the models below are set in .env)", ("ELEVENLABS_MODEL", "ELEVENLABS_STT_MODEL")),
 )
@@ -2471,9 +2473,10 @@ def system_blocks(slug: str | None, host) -> list[dict]:
 
 
 def assist_request(host, slug: str | None, messages: list[dict], last_input: int, final: bool):
-    """One request to Claude for this thread (see docs/ASSISTANT_PLAN.md, D4). An optional part of the request the
-    API refuses with a 400 (the server-side fallback, automatic caching, compaction, the mid-conversation system
-    note) is left out from then on for this model, and the request is sent again without it."""
+    """One request to Claude for this thread (see docs/ASSISTANT_PLAN.md, D4), streamed when ASSISTANT_STREAM is on
+    (streamed()). An optional part of the request the API refuses with a 400 (the server-side fallback, automatic
+    caching, compaction, the mid-conversation system note) is left out from then on for this model, and the request
+    is sent again without it."""
     model = config.ASSISTANT_MODEL
     client = claude.anthropic_client()
     for _ in range(5):
@@ -2495,7 +2498,7 @@ def assist_request(host, slug: str | None, messages: list[dict], last_input: int
         if betas:
             call["betas"] = betas
         try:
-            return client.beta.messages.create(**call)
+            return streamed(client, call) if config.ASSISTANT_STREAM else client.beta.messages.create(**call)
         except Exception as e:   # noqa: BLE001 - only a refused optional part is retried; the rest is the turn's error
             feature = refused_feature(e, call)
             if feature is None:
@@ -2503,6 +2506,57 @@ def assist_request(host, slug: str | None, messages: list[dict], last_input: int
             common.log(f"Claude refused {feature} for {model}; asking again without it")
             _assist_unsupported.add((model, feature))
     raise AssistantError("Claude refused the request's shape")
+
+
+def streamed(client, call: dict):
+    """The request streamed: the answer's text goes to the turn's `live(text so far, request)` as it arrives (it
+    starts again when a fallback model takes over midway: what the declined model wrote does not count), and the
+    creator's Stop ends the request where it is (stopped_answer). Returns the message as the API sent it."""
+    turn = _assist_turn.get() or {}
+    live, stopped, request = turn.get("live"), turn.get("stopped") or (lambda: False), turn.get("request", 0)
+    show = (lambda text: live(text, request)) if live else (lambda text: None)
+    text, received = "", 0
+    show(text)
+    with client.beta.messages.stream(**call) as stream:
+        for event in stream:
+            kind = getattr(event, "type", None)
+            if kind == "content_block_start":
+                block = getattr(getattr(event, "content_block", None), "type", None)
+                if block == "fallback":
+                    text = ""
+                    show(text)
+                elif block == "text" and text:
+                    text += "\n\n"   # (each text block is an answer of its own in the thread)
+            elif kind == "content_block_delta":
+                delta = event.delta
+                piece = (getattr(delta, "text", None) or getattr(delta, "partial_json", None)
+                         or getattr(delta, "thinking", None) or "")
+                received += len(piece)
+                if getattr(delta, "type", None) == "text_delta" and piece:
+                    text += piece
+                    show(text)
+            if stopped():
+                return stopped_answer(stream, received)
+        return stream.get_final_message()
+
+
+def stopped_answer(stream, received: int):
+    """What had arrived when the creator pressed Stop, as the request's answer (stop_reason "stopped"): its text after
+    any fallback (a tool call or thinking cut off midway could not be sent back), and its usage, the output counted
+    as at least a token for every four characters received (thinking that is not shown cannot be counted)."""
+    try:
+        snap = stream.current_message_snapshot
+    except AssertionError:   # (Stop before the answer began: nothing to keep, and no usage was reported)
+        snap = None
+    if snap is None:
+        return SimpleNamespace(content=[], stop_reason="stopped", usage=None, model=config.ASSISTANT_MODEL)
+    content = [b if isinstance(b, dict) else b.to_dict() for b in snap.content]
+    usage = getattr(snap, "usage", None)
+    if usage is not None:
+        usage.output_tokens = max(int(getattr(usage, "output_tokens", 0) or 0), -(-received // 4))
+    kept = [b for b in live_blocks(content) if b.get("type") == "text" and str(b.get("text") or "").strip()]
+    return SimpleNamespace(content=kept, stop_reason="stopped", usage=usage,
+                           model=getattr(snap, "model", None) or config.ASSISTANT_MODEL)
 
 
 def refused_feature(error, call: dict) -> str | None:
@@ -2534,20 +2588,23 @@ def refusal_text(resp) -> str:
 
 
 def run_turn(host, slug: str | None, tid: str, text: str = "", context=None, turn_id: str | None = None,
-             stopped=lambda: False, decision: dict | None = None, waiting=None, attachments=None) -> None:
+             stopped=lambda: False, decision: dict | None = None, waiting=None, attachments=None,
+             live=None) -> None:
     """One turn of a thread: the creator's message (or their decision on the card the last turn ended with), then
     requests and tool calls until Claude answers, a paid action waits on its card, the turn reaches
     ASSISTANT_MAX_STEPS tool calls (then Claude is asked to say what it did and what is left), or the creator stops
     it. Everything is saved as it happens, so a restart loses at most the step that was running. `waiting` is told
     which job the turn waits for (and None when it stops waiting). `attachments`: the pictures sent with the
-    message (assist_attach), each given to Claude after a note naming it."""
+    message (assist_attach), each given to Claude after a note naming it. `live` is told the answer's text so far as
+    it streams (ASSISTANT_STREAM), with the number of the turn's request it belongs to."""
     t = thread_load(slug, tid)
     messages = t["messages"]
     turns = t["turns"]
     cards = dict(t.get("cards") or {})
     pending = t.get("pending") or None
-    token = _assist_turn.set({"slug": slug, "tid": tid, "context": context if isinstance(context, dict) else {},
-                              "stopped": stopped, "waiting": waiting})
+    state = {"slug": slug, "tid": tid, "context": context if isinstance(context, dict) else {}, "stopped": stopped,
+             "waiting": waiting, "live": live, "request": 0}
+    token = _assist_turn.set(state)
     text = str(text or "").strip()
     if decision is None and not text and not attachments:
         _assist_turn.reset(token)
@@ -2604,6 +2661,7 @@ def run_turn(host, slug: str | None, tid: str, text: str = "", context=None, tur
                 status = "stopped"
                 break
             requests += 1
+            state["request"] = requests
             final = turn["steps"] >= max_steps or requests > max_steps + 4   # (pause_turn answers count too)
             if final:
                 messages.append({"role": "system", "content": f"This turn has used its {max_steps} tool calls. "
@@ -2611,18 +2669,22 @@ def run_turn(host, slug: str | None, tid: str, text: str = "", context=None, tur
             resp = assist_request(host, slug, messages, last_input, final)
             usd = claude.record_usage(config.ASSISTANT_MODEL, "assistant", [resp])
             usage = getattr(resp, "usage", None)
-            last_input = sum(int(getattr(usage, k, 0) or 0) for k in
-                             ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
-            turn["input"] = last_input
+            if usage is not None:   # (none when Stop came before the answer began)
+                last_input = sum(int(getattr(usage, k, 0) or 0) for k in
+                                 ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+                turn["input"] = last_input
+                turn["priced"] = turn["priced"] and usd is not None
             turn["usd"] = round(turn["usd"] + (usd or 0), 6)
-            turn["priced"] = turn["priced"] and usd is not None
             turn["model"], fell_back = answered_by(resp)
             turn["fallback"] = turn["fallback"] or fell_back
-            content = [b.to_dict() for b in resp.content]
-            if content:   # (a refusal can come with no content, which could not be sent back)
+            reason = resp.stop_reason
+            content = [b if isinstance(b, dict) else b.to_dict() for b in resp.content]
+            if content and reason != "refusal":   # (what a declined answer had begun is neither kept nor sent back)
                 messages.append({"role": "assistant", "content": content})
             thread_update(slug, tid, messages=messages, turns=turns)
-            reason = resp.stop_reason
+            if reason == "stopped":   # (Stop while the answer streamed: what it had written is kept)
+                status = "stopped"
+                break
             if reason == "refusal":
                 status, note = "refusal", refusal_text(resp)
                 break

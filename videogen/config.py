@@ -68,7 +68,7 @@ def configure() -> None:
     global SCENE_PAUSE, END_PAUSE, EDITOR_REVISIONS, EDITOR_PROXY_HEIGHT, EDITOR_CHUNK_SECONDS, EDITOR_DUCK_DB, LIBRARY_DIR
     global AI_STYLE_CARTOON, AI_STYLE_ANIME, AI_STYLE_REALISTIC
     global ASSISTANT, ASSISTANT_MODEL, ASSISTANT_EFFORT, ASSISTANT_MAX_STEPS, ASSISTANT_FRAMES, ASSISTANT_FALLBACK, ASSISTANT_DIR
-    global ASSISTANT_CHIPS
+    global ASSISTANT_CHIPS, ASSISTANT_STREAM
     global RENDER_JOBS, SHOT_SECONDS, AUTO_CHAPTERS, CAPTION_LANGUAGES, CALLOUTS, YT_CLIENT_SECRETS, YT_TOKEN, THUMB_FONT, PROJECTS_DIR, MAX_ATTEMPTS
     ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
     FACTCHECK_MODEL = os.getenv("ANTHROPIC_FACTCHECK_MODEL", "claude-opus-5-5")
@@ -149,7 +149,8 @@ def configure() -> None:
     # The Assistant (docs/ASSISTANT_PRD.md): a chat dock beside every page that answers about the videos and works
     # with the app's own functions. on/off; the model and its effort (low, medium, high); the tool calls one turn may
     # make; whether a review may send stills of the render; whether a request the model declines is answered by
-    # the model Anthropic routes it to (server-side fallback); the folder of the threads not about one video
+    # the model Anthropic routes it to (server-side fallback); whether the answer shows word by word as it is
+    # written; the folder of the threads not about one video
     ASSISTANT = (os.getenv("ASSISTANT") or "off").strip().lower()
     ASSISTANT_MODEL = (os.getenv("ASSISTANT_MODEL") or "claude-opus-5-5").strip()
     ASSISTANT_EFFORT = (os.getenv("ASSISTANT_EFFORT") or "medium").strip().lower()
@@ -157,6 +158,7 @@ def configure() -> None:
     ASSISTANT_FRAMES = _flag("ASSISTANT_FRAMES", True)
     ASSISTANT_CHIPS = _flag("ASSISTANT_CHIPS", True)   # quick-action chips above the dock's input, by page
     ASSISTANT_FALLBACK = _flag("ASSISTANT_FALLBACK", True)
+    ASSISTANT_STREAM = _flag("ASSISTANT_STREAM", True)
     ASSISTANT_DIR = _path("ASSISTANT_DIR", "assistant")
     MUSIC_PATH = _path("MUSIC_PATH", "") if os.getenv("MUSIC_PATH") else None
     MUSIC_VOLUME = float(os.getenv("MUSIC_VOLUME", "0.10"))

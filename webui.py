@@ -56,6 +56,7 @@ class Job:
         self.charge = pl.PROJECTS_DIR / project if project else None   # whose costs.json its paid calls go to
         self.stage: dict | None = None   # a job with several steps reports {"name", "step", "of"}
         self.waiting: dict | None = None   # an Assistant turn: the job it waits for {"id", "label", "project"}
+        self.live: dict | None = None   # an Assistant turn whose answer streams: {"text" so far, "request" of the turn}
         self.status = "queued"
         self.lines: list[str] = []
         self.error: str | None = None
@@ -68,6 +69,8 @@ class Job:
              "last_line": self.lines[-1] if self.lines else ""}
         if self.waiting:
             d["waiting"] = self.waiting
+        if self.live is not None:
+            d["live"] = self.live
         if since is not None:
             d["lines"] = self.lines[since:]
         return d
@@ -2883,11 +2886,14 @@ def api_assistant_notes_save():
 
 
 def start_assistant_turn(slug: str | None, tid: str, label: str, **params) -> Job:
-    """A turn of a thread as a job in a thread of its own, charged to the thread's video."""
+    """A turn of a thread as a job in a thread of its own, charged to the thread's video. With ASSISTANT_STREAM on,
+    the job carries the answer's text so far (`live`), which the dock polls for while the turn runs."""
     job = Job(None, "assistant", label, pl.run_turn, {})
     job.charge = pl.PROJECTS_DIR / slug if slug else None
+    job.live = {"text": "", "request": 0} if pl.ASSISTANT_STREAM else None
     job.params = dict(params, host=ASSISTANT_HOST, slug=slug, tid=tid, turn_id=job.id,
-                      stopped=lambda: job.id in ASSISTANT_STOPS, waiting=lambda w: setattr(job, "waiting", w))
+                      stopped=lambda: job.id in ASSISTANT_STOPS, waiting=lambda w: setattr(job, "waiting", w),
+                      live=lambda text, request: setattr(job, "live", {"text": text, "request": request}))
     remember_job(job)
     ASSISTANT_TURNS[f"{slug or ''}/{tid}"] = job
     threading.Thread(target=run_job, args=(job,), daemon=True, name=f"assistant-{job.id}").start()
@@ -2973,7 +2979,8 @@ def api_assistant_undo(tid):
 
 @app.post("/api/assistant/threads/<tid>/stop")
 def api_assistant_stop(tid):
-    """Stop the running turn after the tool that is running (a request to Claude already sent finishes first)."""
+    """Stop the running turn: an answer that streams where it is (what it wrote is kept), otherwise after the request
+    or the tool that is running."""
     slug = assistant_scope()
     turn = assistant_turn(slug, tid)
     if turn:
@@ -3088,7 +3095,8 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "EDITOR_CHUNK_SECONDS": "float", "EDITOR_DUCK_DB": "float", "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text",
     "LIBRARY_DIR": "folder", "INSTAGRAM_API": "choice", "INSTAGRAM_UPLOAD": "choice", "INSTAGRAM_API_VERSION": "text",
     "ASSISTANT": "choice", "ASSISTANT_MODEL": "text", "ASSISTANT_EFFORT": "choice", "ASSISTANT_MAX_STEPS": "float",
-    "ASSISTANT_FRAMES": "bool", "ASSISTANT_CHIPS": "bool", "ASSISTANT_FALLBACK": "bool", "ASSISTANT_DIR": "folder",
+    "ASSISTANT_FRAMES": "bool", "ASSISTANT_CHIPS": "bool", "ASSISTANT_FALLBACK": "bool", "ASSISTANT_STREAM": "bool",
+    "ASSISTANT_DIR": "folder",
 }
 FOLDER_DEFAULTS = {"LIBRARY_DIR": "library", "ASSISTANT_DIR": "assistant"}
 
@@ -3137,7 +3145,8 @@ def current_settings() -> dict:
             "ASSISTANT": pl.ASSISTANT, "ASSISTANT_MODEL": pl.ASSISTANT_MODEL, "ASSISTANT_EFFORT": pl.ASSISTANT_EFFORT,
             "ASSISTANT_MAX_STEPS": pl.ASSISTANT_MAX_STEPS, "ASSISTANT_FRAMES": pl.ASSISTANT_FRAMES,
             "ASSISTANT_CHIPS": pl.ASSISTANT_CHIPS,
-            "ASSISTANT_FALLBACK": pl.ASSISTANT_FALLBACK, "ASSISTANT_DIR": rel_to_app(Path(pl.ASSISTANT_DIR))}
+            "ASSISTANT_FALLBACK": pl.ASSISTANT_FALLBACK,
+            "ASSISTANT_STREAM": pl.ASSISTANT_STREAM, "ASSISTANT_DIR": rel_to_app(Path(pl.ASSISTANT_DIR))}
 
 
 def write_env(updates: dict[str, str]) -> None:

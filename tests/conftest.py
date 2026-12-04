@@ -42,7 +42,7 @@ TEST_ENV = {
     "INSTAGRAM_ACCESS_TOKEN": "", "INSTAGRAM_USER_ID": "", "INSTAGRAM_API": "", "INSTAGRAM_UPLOAD": "", "INSTAGRAM_API_VERSION": "",
     "CHANNELS_FILE": str(TMP / "channels.json"),
     "ASSISTANT": "", "ASSISTANT_MODEL": "", "ASSISTANT_EFFORT": "", "ASSISTANT_MAX_STEPS": "", "ASSISTANT_FRAMES": "", "ASSISTANT_CHIPS": "",
-    "ASSISTANT_FALLBACK": "", "ASSISTANT_DIR": str(TMP / "assistant"),
+    "ASSISTANT_FALLBACK": "", "ASSISTANT_STREAM": "", "ASSISTANT_DIR": str(TMP / "assistant"),
 }
 os.environ.update(TEST_ENV)
 sys.path.insert(0, str(ROOT))

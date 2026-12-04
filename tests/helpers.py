@@ -193,8 +193,9 @@ def strict_problems(tools: list[dict]) -> list[str]:
 
 
 class FakeAnthropic:
-    """A stand-in for the Anthropic client's beta.messages.create: answers the scripted responses in order (an
-    exception is raised instead; a function is called with the request) and records a copy of every request."""
+    """A stand-in for the Anthropic client's beta.messages.create and .stream: answers the scripted responses in
+    order (an exception is raised instead; a function is called with the request), streamed as FakeStream when asked
+    so, and records a copy of every request, which of the two each was (`calls`) and each stream (`streams`)."""
 
     def __init__(self, *responses):
         import copy
@@ -202,9 +203,21 @@ class FakeAnthropic:
         self._copy = copy.deepcopy
         self.responses = list(responses)
         self.requests: list[dict] = []
-        self.beta = SimpleNamespace(messages=SimpleNamespace(create=self.create))
+        self.calls: list[str] = []
+        self.streams: list[FakeStream] = []
+        self.beta = SimpleNamespace(messages=SimpleNamespace(create=self.create, stream=self.stream))
+
+    def stream(self, **request):
+        self.calls.append("stream")
+        s = FakeStream(self._answer(request))
+        self.streams.append(s)
+        return s
 
     def create(self, **request):
+        self.calls.append("create")
+        return self._answer(request)
+
+    def _answer(self, request):
         self.requests.append(self._copy(request))
         problems = strict_problems(request.get("tools") or [])
         if problems:   # (the API answers 400, as it did with 33 strict tools on 2026-12-04)
@@ -217,6 +230,62 @@ class FakeAnthropic:
         if isinstance(r, BaseException):
             raise r
         return r
+
+
+class FakeStream:
+    """beta.messages.stream's stand-in for one scripted response: a context manager whose events are the SDK's (each
+    text block's text a word at a time, a tool call's input in one piece), with current_message_snapshot growing as
+    they go and get_final_message giving the response itself. `closed` once the `with` ends."""
+
+    def __init__(self, resp):
+        self.resp, self.closed, self.snapshot = resp, False, None
+        self._events = self._stream()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.closed = True
+
+    def __iter__(self):
+        return self._events
+
+    @property
+    def current_message_snapshot(self):
+        assert self.snapshot is not None   # (as the SDK's, before message_start)
+        return self.snapshot
+
+    def get_final_message(self):
+        for _ in self._events:
+            pass
+        return self.resp
+
+    def _stream(self):
+        import json
+        import re
+        from types import SimpleNamespace as NS
+        r = self.resp
+        usage = NS(**vars(r.usage)) if r.usage is not None else None
+        if usage is not None:
+            usage.output_tokens = 1   # (message_start reports the input; the output comes with message_delta)
+        self.snapshot = NS(model=r.model, content=[], usage=usage, stop_reason=None)
+        yield NS(type="message_start", message=self.snapshot)
+        for k, b in enumerate(r.content):
+            data = b.to_dict()
+            part = FakeBlock(dict(data, text="") if data.get("type") == "text" else data)
+            self.snapshot.content.append(part)
+            yield NS(type="content_block_start", index=k, content_block=NS(type=data.get("type")))
+            if data.get("type") == "text":
+                for word in re.findall(r"\S+\s*|\s+", data.get("text") or ""):
+                    part.data["text"] += word
+                    yield NS(type="content_block_delta", index=k, delta=NS(type="text_delta", text=word))
+            elif data.get("type") == "tool_use":
+                raw = json.dumps(data.get("input") or {})
+                yield NS(type="content_block_delta", index=k, delta=NS(type="input_json_delta", partial_json=raw))
+            yield NS(type="content_block_stop", index=k)
+        self.snapshot.stop_reason = r.stop_reason
+        yield NS(type="message_delta", delta=NS(stop_reason=r.stop_reason), usage=r.usage)
+        yield NS(type="message_stop")
 
 
 class FakeBlock:

@@ -244,6 +244,8 @@ def test_a_model_without_system_messages_gets_the_note_in_the_user_message(clien
 
 def test_a_busy_thread_refuses_a_second_message_and_stop_ends_the_turn(client, on, monkeypatch):
     import threading
+    monkeypatch.setenv("ASSISTANT_STREAM", "off")   # (a streamed answer stops where it is: see the streaming tests)
+    pl.configure()
     release, asked = threading.Event(), threading.Event()
 
     def slow(request):
@@ -1521,3 +1523,152 @@ def test_caption_cues_come_from_a_narrations_character_timings():
     assert [c[2] for c in cues] == ["One two.", "Three"]
     assert [c[:2] for c in cues] == [pytest.approx((0.0, 0.8)), pytest.approx((0.9, 1.4))]
     assert pl.align_cues({}) == []
+
+
+# ---------------------------------------------------------------- the answer streamed (TASK-074)
+def test_the_answer_streams_to_the_turns_job_request_by_request(client, on, monkeypatch):
+    fake = claude_answers(monkeypatch, FakeResponse(say("Let me look."), use("list_projects", "u1"), stop="tool_use"),
+                          FakeResponse(say("You have **no videos** yet."), say("Start one from the Videos page.")))
+    tid = new_thread(client)
+    seen = []
+    pl.run_turn(wu.ASSISTANT_HOST, None, tid, "What videos do I have?", live=lambda text, n: seen.append((n, text)))
+    assert fake.calls == ["stream", "stream"] and all(s.closed for s in fake.streams)
+    first = [t for n, t in seen if n == 1]
+    assert first == ["", "Let ", "Let me ", "Let me look."]   # word by word, each the text so far
+    second = [t for n, t in seen if n == 2]
+    assert second[0] == "" and second[-1] == "You have **no videos** yet.\n\nStart one from the Videos page."
+    assert all(b.startswith(a) for a, b in zip(second, second[1:]))
+    view = client.get(f"/api/assistant/threads/{tid}").get_json()
+    assert [i["type"] for i in view["items"]] == ["user", "assistant", "tool", "assistant", "assistant", "turn"]
+    assert turn_of(view)["status"] == "done"
+    # Through the web interface: the job carries the text so far, from the start, for the dock to poll
+    claude_answers(monkeypatch, FakeResponse(say("Two words.")))
+    r = client.post(f"/api/assistant/threads/{tid}/messages", json={"text": "And now?"}, headers=H)
+    assert r.get_json()["job"]["live"] in ({"text": "", "request": 0}, {"text": "", "request": 1},
+                                           {"text": "Two ", "request": 1}, {"text": "Two words.", "request": 1})
+    j = wait(client, r.get_json()["job"]["id"])
+    assert j["live"] == {"text": "Two words.", "request": 1}
+
+
+def test_streaming_off_sends_the_request_whole(client, on, monkeypatch):
+    monkeypatch.setenv("ASSISTANT_STREAM", "off")
+    pl.configure()
+    fake = claude_answers(monkeypatch, FakeResponse(say("Hello.")))
+    tid = new_thread(client)
+    r = client.post(f"/api/assistant/threads/{tid}/messages", json={"text": "Hi"}, headers=H)
+    assert "live" not in r.get_json()["job"]
+    j = wait(client, r.get_json()["job"]["id"])
+    assert "live" not in j and fake.calls == ["create"]
+    assert client.get("/api/status").get_json()["settings"]["ASSISTANT_STREAM"] is False
+    assert client.put("/api/settings", json={"ASSISTANT_STREAM": True}, headers=H).status_code == 200
+    assert pl.ASSISTANT_STREAM is True
+
+
+def test_a_fallback_midway_starts_the_streamed_text_again(client, on, monkeypatch):
+    fake = claude_answers(monkeypatch, FakeResponse(
+        say("I would rather not"), {"type": "fallback", "from": {"model": "claude-opus-5-5"},
+                                    "to": {"model": "claude-sonnet-5-5"}, "trigger": {"type": "refusal", "category": None}},
+        say("Stars twinkle because air moves."), model="claude-sonnet-5-5"))
+    tid = new_thread(client)
+    seen = []
+    pl.run_turn(wu.ASSISTANT_HOST, None, tid, "Why do stars twinkle?", live=lambda text, n: seen.append(text))
+    restart = seen.index("", 1)   # (after "I would rather not" the text starts again)
+    assert seen[restart - 1] == "I would rather not" and seen[-1] == "Stars twinkle because air moves."
+    assert all(b.startswith(a) for a, b in zip(seen[restart:], seen[restart + 1:]))
+    view = client.get(f"/api/assistant/threads/{tid}").get_json()
+    assert [i["type"] for i in view["items"]] == ["user", "notice", "assistant", "turn"]
+    assert fake.calls == ["stream"]
+
+
+def test_stop_ends_a_streamed_answer_where_it_is_and_keeps_its_text(client, on, monkeypatch):
+    long = "Once upon a time a small ball wanted to learn ping pong, and every morning it practised at the park."
+    fake = claude_answers(monkeypatch, FakeResponse(say(long), use("list_projects", "u1"), stop="tool_use",
+                                                    usage=fake_usage(1500, 300)))
+    tid = new_thread(client)
+    seen = []
+    pl.run_turn(wu.ASSISTANT_HOST, None, tid, "Tell me a story", live=lambda text, n: seen.append(text),
+                stopped=lambda: len(seen) >= 6)   # (Stop after five words)
+    assert fake.streams[0].closed and seen[-1] == "Once upon a time a "
+    t = pl.thread_load(None, tid)
+    assert t["messages"][-1] == {"role": "assistant", "content": [{"type": "text", "text": "Once upon a time a "}]}
+    view = client.get(f"/api/assistant/threads/{tid}").get_json()
+    assert [i["type"] for i in view["items"]] == ["user", "assistant", "turn"]   # the tool call was never made
+    assert turn_of(view)["status"] == "stopped" and turn_of(view)["priced"] is True
+    spent = [e for e in pl.load_costs(None) if e["task"] == "assistant"][-1]
+    assert spent["input_tokens"] == 1500 and spent["output_tokens"] == 5   # (19 characters received: at least 5)
+    # The thread goes on: the kept text is sent back as the answer it was
+    claude_answers(monkeypatch, FakeResponse(say("The end.")))
+    view = ask(client, tid, "Go on")
+    assert turn_of(view)["status"] == "done"
+    # Stop as the answer begins: nothing is kept, and the input it was sent still counts
+    fake = claude_answers(monkeypatch, FakeResponse(say("Never shown.")))
+    before = len(pl.thread_load(None, tid)["messages"])
+    pl.run_turn(wu.ASSISTANT_HOST, None, tid, "Again", stopped=lambda: bool(fake.streams))
+    t = pl.thread_load(None, tid)
+    assert [m["role"] for m in t["messages"][before:]] == ["user", "system"] and t["turns"][-1]["status"] == "stopped"
+    spent = [e for e in pl.load_costs(None) if e["task"] == "assistant"][-1]
+    assert spent["input_tokens"] == 1000 and spent["output_tokens"] == 1
+
+
+def test_a_declined_streamed_answer_keeps_nothing_it_wrote(client, on, monkeypatch):
+    claude_answers(monkeypatch, FakeResponse(say("Here is how to"), stop="refusal", explanation="A restricted topic."))
+    tid = new_thread(client)
+    view = ask(client, tid, "Something it declines")
+    assert [i["type"] for i in view["items"]] == ["user", "turn"]
+    assert turn_of(view)["status"] == "refusal" and turn_of(view)["note"] == "A restricted topic."
+    assert [m["role"] for m in pl.thread_load(None, tid)["messages"]] == ["user", "system"]
+
+
+def test_a_streamed_answer_through_the_sdk_is_kept_as_the_api_sent_it(client, on, monkeypatch):
+    """The SDK's own stream over a mocked connection: the events of a real answer (a decline midway, then the
+    fallback model's text), the request as it goes out, and the message the SDK assembles, saved unchanged."""
+    import anthropic
+    import httpx2
+    fallback = {"type": "fallback", "from": {"model": "claude-opus-5-5"}, "to": {"model": "claude-sonnet-5-5"},
+                "trigger": {"type": "refusal", "category": None}}
+    used = {"input_tokens": 1500, "output_tokens": 1, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
+    events = [
+        {"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "content": [],
+                                              "model": "claude-opus-5-5", "stop_reason": None, "stop_sequence": None,
+                                              "usage": used}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "I would rather"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "content_block_start", "index": 1, "content_block": fallback},
+        {"type": "content_block_stop", "index": 1},
+        {"type": "content_block_start", "index": 2, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 2, "delta": {"type": "text_delta", "text": "Stars twinkle "}},
+        {"type": "content_block_delta", "index": 2, "delta": {"type": "text_delta", "text": "because moving "}},
+        {"type": "content_block_delta", "index": 2, "delta": {"type": "text_delta", "text": "air bends their light."}},
+        {"type": "content_block_stop", "index": 2},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+         "usage": {"output_tokens": 40, "iterations": [
+             dict(used, type="message", model="claude-opus-5-5", output_tokens=10),
+             dict(used, type="fallback_message", model="claude-sonnet-5-5", output_tokens=30)]}},
+        {"type": "message_stop"},
+    ]
+    body = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+    sent = []
+
+    def answer(request):
+        sent.append((request.headers.get("anthropic-beta"), json.loads(request.content)))
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    sdk = anthropic.Anthropic(api_key="sk-test", base_url="http://claude.test", max_retries=0,
+                              http_client=httpx2.Client(transport=httpx2.MockTransport(answer)))
+    monkeypatch.setattr(pl, "anthropic_client", lambda: sdk)
+    tid = new_thread(client)
+    seen = []
+    pl.run_turn(wu.ASSISTANT_HOST, None, tid, "Why do stars twinkle?", live=lambda text, n: seen.append(text))
+    beta, request = sent[0]
+    assert request["stream"] is True and request["fallbacks"] == "default" and pl.ASSIST_FALLBACK_BETA in beta
+    assert seen == ["", "I would rather", "", "Stars twinkle ", "Stars twinkle because moving ",
+                    "Stars twinkle because moving air bends their light."]
+    kept = pl.thread_load(None, tid)["messages"][-1]
+    assert kept == {"role": "assistant", "content": [{"type": "text", "text": "I would rather"}, fallback,
+                                                     {"type": "text", "text": "Stars twinkle because moving air bends their light."}]}
+    view = client.get(f"/api/assistant/threads/{tid}").get_json()
+    assert [i["type"] for i in view["items"]] == ["user", "notice", "assistant", "turn"]
+    assert turn_of(view)["model"] == "claude-sonnet-5-5" and turn_of(view)["fallback"] is True
+    charged = {e["model"]: e["output_tokens"] for e in pl.load_costs(None) if e["task"] == "assistant"}
+    assert charged == {"claude-opus-5-5": 10, "claude-sonnet-5-5": 30}

@@ -77,7 +77,7 @@ globalThis.addEventListener = () => {};
 globalThis.removeEventListener = () => {};
 globalThis.confirm = () => true;
 
-const { mountAssistant, markdown, usdText } = await import("../assistant.js");
+const { mountAssistant, markdown, usdText, revealTo, settled } = await import("../assistant.js");
 const tick = (ms = 5) => new Promise(r => setTimeout(r, ms));
 
 // ---------------------------------------------------------------- a stand-in server
@@ -102,12 +102,13 @@ function server() {
       return { undone: body.change, project_changed: body.project, thread: JSON.parse(JSON.stringify(view)) };
     }
     if ((m = /^\/api\/assistant\/threads\/(t\w+)\/messages$/.exec(u.pathname))) {
-      const job = { id: `j${s.next++}`, status: "running", lines: ["[10:00:00] Reading the brief of this video"] };
+      const job = { id: `j${s.next++}`, status: "running", lines: ["[10:00:00] Reading the brief of this video"],
+        live: s.stream ? { text: "", request: 0 } : null };
       s.jobs[job.id] = job;
       s.views[m[1]].items.push({ type: "user", text: body.text,
         ...(body.images ? { attachments: body.images.map((im, k) => ({ id: `a00000000${k}`, name: im.name })) } : {}) });
       s.pending = { tid: m[1], job };
-      return { job: { id: job.id, status: "running" } };
+      return { job: { id: job.id, status: "running", live: job.live } };
     }
     if ((m = /^\/api\/assistant\/threads\/(t\w+)\/cards\/(k\w+)$/.exec(u.pathname)) && method === "POST") {
       const view = s.views[m[1]];
@@ -134,7 +135,7 @@ function server() {
     if ((m = /^\/api\/jobs\/(j\d+)$/.exec(u.pathname))) {
       const j = s.jobs[m[1]];
       const since = Number(u.searchParams.get("since") || 0);
-      return { status: j.status, lines: j.lines.slice(since), waiting: j.waiting || null };
+      return { status: j.status, lines: j.lines.slice(since), waiting: j.waiting || null, live: j.live || null };
     }
     if (u.pathname === "/api/assistant/notes" && method === "GET") return { project: scope || null, text: (s.notes || {})[scope] || "", max: 4000 };
     if (u.pathname === "/api/assistant/notes" && method === "PUT") {
@@ -647,5 +648,94 @@ test("a storyboard's cards say where each result goes, and the Editor takes the 
     { type: "turn", status: "waiting", usd: 0.01, priced: true }]);
   await tick(30);
   assert.ok(t.dock.querySelectorAll(".as-card").at(-1).textContent.includes("Then placed on Narration at 5 s"));
+  t.dockApi.unmount();
+});
+
+test("a streamed answer is revealed word by word, a few words a tick", () => {
+  const text = "Stars twinkle because moving air bends their light.";
+  assert.equal(revealTo(text, 0, 8), 5, "one word when the reveal has eight ticks for eight words");
+  assert.equal(text.slice(0, revealTo(text, 5, 8)), "Stars twinkle");
+  assert.equal(text.slice(0, revealTo(text, 0, 2)), "Stars twinkle because moving", "four words a tick to catch up in two");
+  assert.equal(revealTo(text, 13, 1), text.length, "the rest at once in one tick");
+  assert.equal(revealTo("Done. ", 5, 4), 6, "trailing space with no word left");
+  // What is not closed yet is held back
+  assert.equal(settled("From the brief: **Why Stars"), "From the brief: Why Stars");
+  assert.equal(settled("It is **bold** and `code"), "It is **bold** and code");
+  assert.equal(settled("See [the Visuals tab](#/p/wh"), "See the Visuals tab");
+  assert.equal(settled("See [the Vis"), "See the Vis");
+  assert.equal(settled("See [the tab](#/p/why/visuals) and **this**."), "See [the tab](#/p/why/visuals) and **this**.");
+});
+
+test("an answer that streams shows as it grows, the next request's text below the last, then the thread's own", async () => {
+  const s = server();
+  s.stream = true;
+  const t = mount(s, { slug: "why", where: "the Script tab", route: "#/p/why/script" }, { open: true }, { liveMs: 2, revealMs: 0 });
+  await t.dockApi.follow("why");
+  const input = t.dock.querySelector("textarea");
+  input.value = "What is this video about?";
+  input.fire("keydown", { key: "Enter", shiftKey: false });
+  await tick(10);
+  const job = s.pending.job;
+  assert.equal(t.dock.querySelector(".as-live"), null, "nothing shown before the first words");
+  job.live = { text: "Let me **look", request: 1 };
+  await tick(10);
+  assert.equal(t.dock.querySelector(".as-live").textContent, "Let me look", "no stray ** while bold is unclosed");
+  assert.equal(t.dock.querySelector(".as-working-text").textContent, "Writing the answer…");
+  job.live = { text: "Let me look", request: 1 };
+  await tick(10);
+  const messages = t.dock.querySelector(".as-messages");
+  assert.equal(t.dock.querySelector(".as-live").textContent, "Let me look");
+  assert.equal(messages.getAttribute("aria-busy"), "true", "read out once whole");
+  job.live = { text: "Let me look at the brief.", request: 1 };
+  await tick(10);
+  assert.equal(t.dock.querySelector(".as-live").textContent, "Let me look at the brief.");
+  // The next request: the thread is fetched again (the first text and the tool call), the new text grows below
+  const fetched = s.calls.filter(c => c[0] === "GET" && /threads\/t\w+\?/.test(c[1])).length;
+  s.views[s.pending.tid].items.push({ type: "assistant", text: "Let me look at the brief." },
+    { type: "tool", name: "project_brief", says: "Reading the brief of this video", done: true, error: null });
+  job.live = { text: "It is about **light**.", request: 2 };
+  await tick(10);
+  assert.equal(s.calls.filter(c => c[0] === "GET" && /threads\/t\w+\?/.test(c[1])).length, fetched + 1);
+  const answers = t.dock.querySelectorAll(".as-answer");
+  assert.equal(answers.length, 2);
+  assert.equal(answers[0].textContent, "Let me look at the brief.");
+  assert.equal(answers[1].classList.contains("as-live"), true);
+  assert.equal(answers[1].querySelector("strong").textContent, "light");
+  assert.equal(t.dock.querySelectorAll(".as-tool").length, 1);
+  assert.equal(t.dock.querySelector(".as-working").hidden, false, "the working row stays, with Stop");
+  job.lines.push("[10:00:01] Reading scene 2");   // a tool runs: its line takes over while the text stands still
+  await tick(10);
+  assert.equal(t.dock.querySelector(".as-working-text").textContent, "Reading scene 2");
+  // A fallback model starting again replaces what the declined one wrote
+  job.live = { text: "Stars", request: 2 };
+  await tick(10);
+  assert.equal(t.dock.querySelector(".as-live").textContent, "Stars");
+  // The turn ends: the thread's own answer replaces the bubble
+  s.finish([{ type: "assistant", text: "Stars twinkle because air moves." },
+    { type: "turn", status: "done", usd: 0.03, priced: true, model: "claude-opus-5-5", fallback: false }]);
+  job.live = { text: "Stars twinkle because air moves.", request: 2 };
+  await tick(30);
+  assert.equal(t.dock.querySelector(".as-live"), null);
+  assert.equal(messages.getAttribute("aria-busy"), "false");
+  assert.deepEqual(t.dock.querySelectorAll(".as-answer").map(a => a.textContent),
+    ["Let me look at the brief.", "Stars twinkle because air moves."]);
+  t.dockApi.unmount();
+});
+
+test("a streamed answer shows only in its own thread", async () => {
+  const s = server();
+  s.stream = true;
+  const t = mount(s, { slug: "why", where: "the Script tab", route: "#/p/why/script" }, { open: true }, { liveMs: 2, revealMs: 0 });
+  await t.dockApi.follow("why");
+  const input = t.dock.querySelector("textarea");
+  input.value = "Tell me a story";
+  input.fire("keydown", { key: "Enter", shiftKey: false });
+  await tick(10);
+  s.pending.job.live = { text: "Once upon a time", request: 1 };
+  await tick(10);
+  assert.equal(t.dock.querySelector(".as-live").textContent, "Once upon a time");
+  t.dock.querySelectorAll("button").find(b => b.textContent === "New").click();
+  await tick(10);
+  assert.equal(t.dock.querySelector(".as-live"), null, "a new thread does not show it");
   t.dockApi.unmount();
 });

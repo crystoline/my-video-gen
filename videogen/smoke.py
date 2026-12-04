@@ -105,7 +105,8 @@ def smoke_assistant(state: dict) -> str:
         raise RuntimeError("Claude declined the check")
     said = " ".join(d.get("text") or "" for d in (b.to_dict() for b in resp.content) if d.get("type") == "text").strip()
     model, fallback = assistant.answered_by(resp)
-    return (f"{model} took the request with {len(assistant.ASSIST_TOOLS)} tools and answered “{said[:40]}”"
+    answered = "streamed its answer" if config.ASSISTANT_STREAM else "answered"
+    return (f"{model} took the request with {len(assistant.ASSIST_TOOLS)} tools and {answered} “{said[:40]}”"
             + (" (a fallback model answered)" if fallback else ""))
 
 

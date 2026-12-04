@@ -1,6 +1,6 @@
 # MyVideoGen Assistant — Product Requirements Document
 
-Last updated: 2026-12-04 · Status: approved 2026-12-04 (decisions at the end); TASK-066 to TASK-072 done (the first release), TASK-073 done · Implementation: [ASSISTANT_PLAN.md](ASSISTANT_PLAN.md) · Builds on [PRD.md](PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)
+Last updated: 2026-12-04 · Status: approved 2026-12-04 (decisions at the end); TASK-066 to TASK-072 done (the first release), TASK-073 and TASK-074 done · Implementation: [ASSISTANT_PLAN.md](ASSISTANT_PLAN.md) · Builds on [PRD.md](PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)
 
 Where this document goes beyond what was asked for ("a chat that performs most tasks, stays open across pages, and talks about the current video") it says so with "(addition)".
 
@@ -12,7 +12,7 @@ The Assistant is a chat panel that stays open while the creator moves between th
 
 **What stays the same.** Every page and button keeps working as it does. The Assistant is a second way in, not a replacement: it is off until switched on in Settings, it never spends money or publishes without the creator's click, and it never changes Settings.
 
-**Status.** Approved; being built. TASK-066 (the dock, threads and the first answer: FR-A1 to FR-A8, FR-A10 to FR-A14, and of the tools `list_projects`, `project_brief`, `scene_details`, `open_page`), TASK-067 (the read tools of FR-A15 and FR-A17, `settings_values` for FR-A20, and the health check of FR-A16 and FR-A31), TASK-068 (the edit tools of FR-A18 and FR-A19, FR-A20 to FR-A22: undo, the change cards, the refresh, unsaved work first), TASK-069 (FR-A23 to FR-A27: `run_action`, the estimate and publishing cards, the wait for a job's outcome, the picker), TASK-070 (the review of FR-A29 and FR-A30: stills of the render, fix chips), TASK-071 (FR-A32 to FR-A35: plans, a new video from the chat with its brief, the Editor) and TASK-072 (FR-A9 and FR-A36 to FR-A38: the Editor's context, quick-action chips, pictures, notes) are done, which completes the first release. TASK-073 (FR-A39 and FR-A40: an animation composed from a brief) followed it.
+**Status.** Approved; being built. TASK-066 (the dock, threads and the first answer: FR-A1 to FR-A8, FR-A10 to FR-A14, and of the tools `list_projects`, `project_brief`, `scene_details`, `open_page`), TASK-067 (the read tools of FR-A15 and FR-A17, `settings_values` for FR-A20, and the health check of FR-A16 and FR-A31), TASK-068 (the edit tools of FR-A18 and FR-A19, FR-A20 to FR-A22: undo, the change cards, the refresh, unsaved work first), TASK-069 (FR-A23 to FR-A27: `run_action`, the estimate and publishing cards, the wait for a job's outcome, the picker), TASK-070 (the review of FR-A29 and FR-A30: stills of the render, fix chips), TASK-071 (FR-A32 to FR-A35: plans, a new video from the chat with its brief, the Editor) and TASK-072 (FR-A9 and FR-A36 to FR-A38: the Editor's context, quick-action chips, pictures, notes) are done, which completes the first release. TASK-073 (FR-A39 and FR-A40: an animation composed from a brief) followed it, and TASK-074 (FR-A41: the answer streamed word by word) the first real use.
 
 ## Goals and non-goals
 
@@ -84,7 +84,7 @@ The Assistant has no page of its own. It is a dock and a few cards.
 
 ## Functional requirements
 
-FR-A1 to FR-A40 are new.
+FR-A1 to FR-A41 are new.
 
 ### The dock
 
@@ -105,6 +105,7 @@ FR-A1 to FR-A40 are new.
 - **FR-A12** Each turn's Claude usage is recorded in the project's `costs.json` (task `assistant`) as every other Claude call is; the dock shows the turn's cost under the answer and the thread's total in its menu.
 - **FR-A13** Requests carry Anthropic's server-side fallback (`ASSISTANT_FALLBACK`, on): a request the model's safety classifiers decline is answered by the model Anthropic routes it to, and the answer says which model answered. A decline by the whole chain (`stop_reason` refusal) is shown as the Assistant declining, with the reason; an answer cut off by `max_tokens` says so and offers to continue.
 - **FR-A14** A turn stops after `ASSISTANT_MAX_STEPS` tool calls (default 12) and says what it did and what is left.
+- **FR-A41** The answer appears word by word as Claude writes it (`ASSISTANT_STREAM`, on): the request is streamed, the dock shows the text so far under the thread, and the thread's own answer replaces it when the turn ends. Text a declined model wrote before a fallback model took over is replaced by the new model's. Stop ends a streamed answer where it is and keeps what it wrote; a decline by the whole chain keeps nothing. Off, the answer appears when the turn ends. (Addition, TASK-074: the creator's request after the first real use, replacing decision 8.)
 
 ### Tools: reading
 
@@ -161,7 +162,7 @@ FR-A1 to FR-A40 are new.
 - **Safety of spend.** No tool makes a paid call directly. Paid work is started only through `start_job` after a confirmed card. The chat's own Claude calls are the only spend a turn makes on its own, and they are recorded.
 - **Least authority.** Tools receive a project slug and typed arguments; paths never come from the model; candidate ids must be ones the server found; settings go through the registry; there is no shell, file or code tool.
 - **Determinism where it matters.** Health findings are computed in Python, not asked of Claude; the review's judgement is clearly separated from them.
-- **Latency.** A read-only question answers in one Claude call (a few seconds). A turn's tool calls are shown as they happen. Threads are cached by prefix (the system prompt and the tool definitions first, the per-turn context after the last cache breakpoint) so a long thread's turns cost little more than the new text.
+- **Latency.** A read-only question answers in one Claude call (a few seconds). A turn's tool calls are shown as they happen, and its answer word by word as it is written (FR-A41). Threads are cached by prefix (the system prompt and the tool definitions first, the per-turn context after the last cache breakpoint) so a long thread's turns cost little more than the new text.
 - **Robustness.** A turn interrupted by a restart is marked interrupted in the thread, like a job in `jobs.json`; the thread continues from its last complete message.
 - **Tests.** No real Claude, fal.ai, ElevenLabs, YouTube or Meta call in any test: the Anthropic client is faked with scripted responses (text and `tool_use` blocks), and the tools' effects are checked on the project files.
 
@@ -172,7 +173,7 @@ FR-A1 to FR-A40 are new.
 - `webui/assistant.js` (an ES module like `editor.js`), `webui/assistant.css`: the dock, cards, chips, the safe Markdown renderer, polling of the turn job, refresh of the view under it when a tool changed the project.
 - `index.html`: the `<aside id="assistant">` beside `<main id="app">` and the top-bar button.
 - Storage: `projects/<slug>/assistant/<thread>.json` (messages in API form, cards, costs, undo snapshots' names) and `projects/<slug>/assistant/notes.md`; general threads in `assistant/` beside `projects/` (`ASSISTANT_DIR`).
-- Claude: the official `anthropic` SDK already in use (`videogen/claude.py`), through `client.beta.messages.create` with the `server-side-fallback-2026-07-01` beta and `fallbacks: "default"`; model `ASSISTANT_MODEL` (default `claude-opus-5-5`), adaptive thinking (the default on that model), `output_config.effort` from `ASSISTANT_EFFORT` (default `medium`), `max_tokens` 16000, tools without `strict` (the API refused the grammar of these tools' strict schemas as too large), each call checked by the app against its tool's schema before it runs and answered with what the tool takes when it does not fit, `tool_choice` left `auto` (forcing a tool is rejected on this model), prompt caching on the system block and the tools, the per-turn context as a mid-conversation `system` message, `response.content` stored unchanged (thinking and `fallback` blocks included), server-side compaction when a thread grows past the trigger. Usage is recorded with `record_usage`, per attempt from `usage.iterations`, at the rates of the model that ran it.
+- Claude: the official `anthropic` SDK already in use (`videogen/claude.py`), through `client.beta.messages.stream` (`.create` with `ASSISTANT_STREAM` off) with the `server-side-fallback-2026-07-01` beta and `fallbacks: "default"`; model `ASSISTANT_MODEL` (default `claude-opus-5-5`), adaptive thinking (the default on that model), `output_config.effort` from `ASSISTANT_EFFORT` (default `medium`), `max_tokens` 16000, tools without `strict` (the API refused the grammar of these tools' strict schemas as too large), each call checked by the app against its tool's schema before it runs and answered with what the tool takes when it does not fit, `tool_choice` left `auto` (forcing a tool is rejected on this model), prompt caching on the system block and the tools, the per-turn context as a mid-conversation `system` message, `response.content` stored unchanged (thinking and `fallback` blocks included), server-side compaction when a thread grows past the trigger. Usage is recorded with `record_usage`, per attempt from `usage.iterations`, at the rates of the model that ran it.
 
 ## Success measures
 
@@ -202,4 +203,4 @@ The creator answered the open questions of the first draft:
 5. General threads live in `assistant/` beside `projects/`.
 6. Settings: the Assistant never changes them. It says where each one is and offers a chip that opens the section.
 7. The dock sits on the right and pushes the page.
-8. Answers appear when the turn finishes, with the tool calls shown meanwhile. Word-by-word streaming of the answer may be a later task.
+8. Answers appear when the turn finishes, with the tool calls shown meanwhile. Word-by-word streaming of the answer may be a later task. *Revised the same day, after the first real use:* the creator asked for word-by-word streaming. It is FR-A41 (TASK-074), on by default and switchable in Settings → Assistant.

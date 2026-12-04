@@ -1,6 +1,6 @@
 # MyVideoGen Assistant — Product Requirements Document
 
-Last updated: 2026-12-04 · Status: approved 2026-12-04 (decisions at the end); TASK-066 to TASK-068 done · Implementation: [ASSISTANT_PLAN.md](ASSISTANT_PLAN.md) · Builds on [PRD.md](PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)
+Last updated: 2026-12-04 · Status: approved 2026-12-04 (decisions at the end); TASK-066 to TASK-069 done · Implementation: [ASSISTANT_PLAN.md](ASSISTANT_PLAN.md) · Builds on [PRD.md](PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)
 
 Where this document goes beyond what was asked for ("a chat that performs most tasks, stays open across pages, and talks about the current video") it says so with "(addition)".
 
@@ -12,7 +12,7 @@ The Assistant is a chat panel that stays open while the creator moves between th
 
 **What stays the same.** Every page and button keeps working as it does. The Assistant is a second way in, not a replacement: it is off until switched on in Settings, it never spends money or publishes without the creator's click, and it never changes Settings.
 
-**Status.** Approved; being built. TASK-066 (the dock, threads and the first answer: FR-A1 to FR-A8, FR-A10 to FR-A14, and of the tools `list_projects`, `project_brief`, `scene_details`, `open_page`), TASK-067 (the read tools of FR-A15 and FR-A17, `settings_values` for FR-A20, and the health check of FR-A16 and FR-A31) and TASK-068 (the edit tools of FR-A18 and FR-A19, FR-A20 to FR-A22: undo, the change cards, the refresh, unsaved work first) are done.
+**Status.** Approved; being built. TASK-066 (the dock, threads and the first answer: FR-A1 to FR-A8, FR-A10 to FR-A14, and of the tools `list_projects`, `project_brief`, `scene_details`, `open_page`), TASK-067 (the read tools of FR-A15 and FR-A17, `settings_values` for FR-A20, and the health check of FR-A16 and FR-A31), TASK-068 (the edit tools of FR-A18 and FR-A19, FR-A20 to FR-A22: undo, the change cards, the refresh, unsaved work first) and TASK-069 (FR-A23 to FR-A27: `run_action`, the estimate and publishing cards, the wait for a job's outcome, the picker) are done.
 
 ## Goals and non-goals
 

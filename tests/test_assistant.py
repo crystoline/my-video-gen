@@ -806,3 +806,202 @@ def test_a_request_to_change_a_setting_is_answered_with_its_section(client, on, 
     assert "You never change Settings" in fake.requests[0]["system"][0]["text"]
     edits = [d["name"] for d in pl.assist_definitions() if pl.ASSIST_TOOLS[d["name"]].kind == "edit"]
     assert not [n for n in edits if "setting" in n]   # no tool writes Settings
+
+
+# ---------------------------------------------------------------- TASK-069: job tools and the cards
+@pytest.fixture()
+def quick(monkeypatch):
+    monkeypatch.setattr("videogen.assistant.ASSIST_POLL", 0.02)   # (a turn looks at the job it waits for often)
+
+
+def decide(client, tid, card_id, decision, slug=None, want="done") -> dict:
+    q = f"?project={slug}" if slug else ""
+    r = client.post(f"/api/assistant/threads/{tid}/cards/{card_id}{q}", json={"decision": decision, "context": {}},
+                    headers=H)
+    assert r.status_code == 200, r.get_json()
+    out = r.get_json()
+    wait(client, out["job"]["id"], want)
+    out["view"] = client.get(f"/api/assistant/threads/{tid}{q}").get_json()
+    return out
+
+
+def card_of(view) -> dict:
+    return [i for i in view["items"] if i.get("card")][-1]["card"]
+
+
+def project_jobs(slug) -> list:
+    return [j for j in wu.all_jobs() if j.project == slug and j.action != "create"]   # (besides writing the script)
+
+
+def test_a_paid_action_waits_on_its_card_and_starts_on_confirm(client, fakes, on, quick, monkeypatch):
+    slug, p = new_project(client, "Card confirm topic")
+    fake = claude_answers(monkeypatch,
+                          FakeResponse(say("I'll narrate it."), use("run_action", "tu1", project="", action="voiceover",
+                                                                    scene=0, options={}), stop="tool_use"),
+                          FakeResponse(say("The narration is done: four scenes.")))
+    tid = new_thread(client, slug)
+    view = ask(client, tid, "Narrate the video", slug)
+    assert len(fake.requests) == 1 and not project_jobs(slug), "nothing starts before the creator decides"
+    card = card_of(view)
+    assert card["waiting"] and view["waiting"] == card["id"] and turn_of(view)["status"] == "waiting"
+    assert card["title"] == "Narrate the scenes that need it" and card["status"] == "waiting" and card["project"] == slug
+    item = card["estimate"]["items"][0]
+    assert item["service"] == "ElevenLabs" and item["what"] == "narrate 4 scenes" and item["chars"] > 0
+    assert "data" not in card and card["spent"] is not None and card["video"]
+    q = f"?project={slug}"
+    assert client.post(f"/api/assistant/threads/{tid}/cards/k0000000000{q}", json={"decision": "confirm"},
+                       headers=H).status_code == 409
+    assert client.post(f"/api/assistant/threads/{tid}/cards/{card['id']}{q}", json={"decision": "maybe"},
+                       headers=H).status_code == 400
+    out = decide(client, tid, card["id"], "confirm", slug)
+    assert out["started"]["label"] == "Generate the voiceover" and out["started"]["project"] == slug
+    wait(client, out["started"]["id"])
+    assert pl.voiceover_todo(p, pl.load_json(p / "script.json")) == []
+    result = fake.requests[1]["messages"][-1]["content"][0]
+    assert result["tool_use_id"] == "tu1" and not result.get("is_error")
+    outcome = json.loads(result["content"])
+    assert outcome["status"] == "done" and outcome["confirmed"] and outcome["label"] == "Generate the voiceover"
+    assert outcome["project_changed"] == slug and outcome["log"]
+    view = out["view"]
+    card = card_of(view)
+    assert card["status"] == "confirmed" and not card["waiting"] and card["job_label"] == "Generate the voiceover"
+    assert [i["status"] for i in view["items"] if i["type"] == "turn"] == ["card", "done"]
+    assert view["waiting"] is None and view["items"][-2]["text"] == "The narration is done: four scenes."
+    assert client.post(f"/api/assistant/threads/{tid}/cards/{card['id']}{q}", json={"decision": "confirm"},
+                       headers=H).status_code == 409   # decided once
+    history = json.loads((p / "jobs.json").read_text())
+    assert any(j["action"] == "voiceover" and j["status"] == "done" for j in history), "a job like the button's"
+
+
+def test_not_now_and_a_new_message_decline_the_card(client, fakes, on, quick, monkeypatch):
+    slug, p = new_project(client, "Card decline topic")
+    fake = claude_answers(monkeypatch,
+                          FakeResponse(use("run_action", "tu1", project="", action="revoice", scene=2, options={}),
+                                       stop="tool_use"),
+                          FakeResponse(say("All right, not now.")),
+                          FakeResponse(use("project_brief", "tu2", project=""),
+                                       use("run_action", "tu3", project="", action="write_prompt", scene=1, options={}),
+                                       use("run_action", "tu4", project="", action="voiceover", scene=0, options={}),
+                                       stop="tool_use"),
+                          FakeResponse(say("Fine: the video as it is.")))
+    tid = new_thread(client, slug)
+    view = ask(client, tid, "Voice scene 2 again", slug)
+    card = card_of(view)
+    assert card["title"] == "Narrate scene 2 again"
+    out = decide(client, tid, card["id"], "decline", slug)
+    assert out["started"] is None and not project_jobs(slug)
+    result = fake.requests[1]["messages"][-1]["content"][0]
+    assert result["is_error"] and result["content"].startswith("Declined (the creator chose Not now)")
+    assert card_of(out["view"])["status"] == "declined"
+    # A tiny Claude cost is still carded; a second card in the same answer waits for the first; then a new message
+    monkeypatch.setitem(wu.CLAUDE_COST, "prompts", 0.001)
+    view = ask(client, tid, "Write scene 1's prompt and narrate", slug)
+    card = card_of(view)
+    assert card["title"] == "Write the image prompt for scene 1" and card["estimate"]["usd"] == 0
+    assert card["estimate"]["items"][0]["service"] == "Claude"
+    view = ask(client, tid, "Never mind", slug)
+    sent = fake.requests[3]["messages"]
+    results, text = sent[-3]["content"], sent[-2]["content"]
+    assert [r["tool_use_id"] for r in results] == ["tu2", "tu3", "tu4"]
+    assert not results[0].get("is_error") and "Title for Card decline topic" in results[0]["content"]
+    assert results[1]["is_error"] and "sent a new message" in results[1]["content"]
+    assert results[2]["is_error"] and "one card at a time" in results[2]["content"]
+    assert text == [{"type": "text", "text": "Never mind"}] and sent[-1]["role"] == "system"
+    assert not project_jobs(slug) and card_of(view)["status"] == "declined"
+
+
+def test_a_free_action_starts_at_once_and_its_outcome_returns(client, fakes, on, quick, monkeypatch):
+    monkeypatch.setattr(pl, "AUTO_PICK", "off")   # (no Claude pick: finding a visual is free)
+    slug, p = new_project(client, "Free action topic")
+    fake = claude_answers(monkeypatch,
+                          FakeResponse(use("run_action", "tu1", project="", action="find_visual", scene=2, options={}),
+                                       stop="tool_use"),
+                          FakeResponse(say("Scene 2 has another visual.")))
+    tid = new_thread(client, slug)
+    r = client.post(f"/api/assistant/threads/{tid}/messages?project={slug}", json={"text": "Another visual for 2"},
+                    headers=H)
+    turn = r.get_json()["job"]["id"]
+    wait(client, turn)
+    lines = client.get(f"/api/jobs/{turn}?since=0").get_json()["lines"]
+    assert any(line.endswith("Waiting for: Find another visual for scene 2") for line in lines)
+    result = json.loads(fake.requests[1]["messages"][-1]["content"][0]["content"])
+    assert result["status"] == "done" and result["label"] == "Find another visual for scene 2" and "confirmed" not in result
+    view = client.get(f"/api/assistant/threads/{tid}?project={slug}").get_json()
+    tool_item = next(i for i in view["items"] if i["type"] == "tool")
+    assert "card" not in tool_item and tool_item["job"]["status"] == "done" and tool_item["job"]["project"] == slug
+    assert tool_item["says"] == "Find another visual for scene 2"
+    history = json.loads((p / "jobs.json").read_text())
+    assert any(j["action"] == "find_visual" for j in history)
+    assert "scene" in tool_error(slug, "run_action", project="", action="find_visual", scene=0, options={})
+    assert "There is no action" in tool_error(slug, "run_action", project="", action="delete_everything", scene=0,
+                                              options={})
+
+
+def test_publishing_is_carded_even_when_free_and_confirm_keeps_the_buttons_checks(client, fakes, on, quick,
+                                                                                 monkeypatch, tmp_path):
+    monkeypatch.setenv("CAPTION_LANGUAGES", "")
+    pl.configure()
+    monkeypatch.setattr(pl, "YT_TOKEN", tmp_path / "no-token.json")   # not signed in, and not set up
+    monkeypatch.setattr(pl, "YT_CLIENT_SECRETS", tmp_path / "no-client-secret.json")
+    slug, p = new_project(client, "Publish card topic")
+    fake = claude_answers(monkeypatch,
+                          FakeResponse(use("run_action", "tu1", project="", action="upload", scene=0,
+                                           options={"privacy": "unlisted", "synthetic": False}), stop="tool_use"),
+                          FakeResponse(say("The upload could not start: sign in to YouTube first.")))
+    tid = new_thread(client, slug)
+    card = card_of(ask(client, tid, "Upload it unlisted", slug))
+    assert card["estimate"]["items"] == [] and card["title"] == "Upload to YouTube"
+    assert card["publish"] == {"service": "YouTube", "privacy": "unlisted", "publish_at": None, "what": "the video",
+                               "channel": "Science & space", "disclosure": False, "locked": False, "note": None}
+    out = decide(client, tid, card["id"], "confirm", slug)
+    assert out["started"] is None and "Uploading is not set up" in out["error"]   # the button's own refusal
+    result = fake.requests[1]["messages"][-1]["content"][0]
+    assert result["is_error"] and "the job could not start: Uploading is not set up" in result["content"]
+    assert card_of(out["view"])["status"] == "failed" and not project_jobs(slug)
+
+
+def test_the_picker_uses_one_of_its_searchs_candidates(client, fakes, on, quick, monkeypatch):
+    slug, p = new_project(client, "Picker topic")
+    found = [{"id": "pexels-91", "kind": "video", "provider": "pexels", "source": "stock_video", "title": "Clouds",
+              "thumb": "https://example.org/c.jpg", "url": "https://example.org/c.mp4", "duration": 8,
+              "width": 1920, "height": 1080, "credit": "Someone on Pexels"}]
+    monkeypatch.setattr(pl, "search_candidates", lambda source, query, page: (found, []))
+    claude_answers(monkeypatch,
+                   FakeResponse(use("search_visuals", "tu1", project="", scene=3, query="clouds", source="stock_video"),
+                                stop="tool_use"),
+                   FakeResponse(say("Here are some clouds: pick one.")))
+    tid = new_thread(client, slug)
+    view = ask(client, tid, "Find clouds for scene 3", slug)
+    picker = next(i for i in view["items"] if i.get("picker"))["picker"]
+    assert picker["tool"] == "tu1" and picker["scene"] == 3 and picker["picked"] is None
+    assert picker["results"] == [{"id": "pexels-91", "kind": "video", "provider": "pexels", "title": "Clouds",
+                                  "thumb": "https://example.org/c.jpg", "seconds": 8, "credit": "Someone on Pexels"}]
+    q = f"?project={slug}"
+    bad = client.post(f"/api/assistant/threads/{tid}/pick{q}", json={"tool": "tu1", "candidate": "https://evil/x.mp4"},
+                      headers=H)
+    assert bad.status_code == 400 and "not one of the search's results" in bad.get_json()["error"]
+    assert client.post(f"/api/assistant/threads/{tid}/pick{q}", json={"tool": "tu9", "candidate": "pexels-91"},
+                       headers=H).status_code == 400
+    r = client.post(f"/api/assistant/threads/{tid}/pick{q}", json={"tool": "tu1", "candidate": "pexels-91"}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    started = r.get_json()["started"]
+    assert started["label"] == "Use the picked visual for scene 3" and started["project"] == slug
+    wait(client, started["id"])
+    assert pl.load_manifest(p)[2]["provider"] == "pexels"
+    view = r.get_json()["thread"]
+    assert next(i for i in view["items"] if i.get("picker"))["picker"]["picked"] == "pexels-91"
+    note = pl.thread_load(slug, tid)["messages"][-1]["content"][0]["text"]
+    assert "picked “Clouds” (pexels-91) from the search for scene 3" in note
+    again = client.post(f"/api/assistant/threads/{tid}/pick{q}", json={"tool": "tu1", "candidate": "pexels-91"},
+                        headers=H)
+    assert again.status_code == 400 and "already picked" in again.get_json()["error"]
+
+
+def test_run_action_offers_every_action_of_the_buttons():
+    actions = set(pl.ASSIST_ACTIONS)
+    assert set(wu.ACTIONS) <= actions and set(wu.EDITOR_ACTIONS) <= actions
+    assert {"rewrite", "revoice", "find_visual", "pick_visual", "generate_visual", "animate_visual", "write_prompt",
+            "use_chart", "preview", "dub", "upload", "upload_short"} <= actions
+    d = pl.ASSIST_TOOLS["run_action"].definition()
+    assert d["strict"] is False and d["input_schema"]["properties"]["action"]["enum"] == list(pl.ASSIST_ACTIONS)
+    assert set(pl.ASSIST_PUBLISH) == {"upload", "upload_short", "editor_publish", "editor_instagram"}

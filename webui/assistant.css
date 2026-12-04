@@ -61,3 +61,21 @@ body.assistant-open { padding-right: var(--dock-w, 400px); }
   body.assistant-open .ed { width: calc(100vw - var(--dock-w, 400px) - 2rem); max-width: calc(100vw - var(--dock-w, 400px));
     margin-left: calc(50% - 50vw + var(--dock-w, 400px) / 2 + 1rem); }
 }
+.as-card { font-size: .85rem; border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: 7px;
+  padding: .5rem .65rem; display: flex; flex-direction: column; gap: .3rem; }
+.as-card.decided { border-left-color: var(--line); color: var(--muted); }
+.as-card-items { margin: 0; padding-left: 1.1rem; }
+.as-card-actions { display: flex; gap: .4rem; margin-top: .2rem; }
+.as-card-state { font-weight: 600; }
+.as-job { color: var(--muted); }
+.as-job.bad { color: var(--bad); }
+.as-picker { flex-basis: 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: .35rem;
+  margin-top: .25rem; }
+.as-pick { display: flex; flex-direction: column; padding: 0; border: 1px solid var(--line); border-radius: 6px;
+  overflow: hidden; background: var(--panel); text-align: left; cursor: pointer; }
+.as-pick:disabled { cursor: default; opacity: .75; }
+.as-pick.picked { outline: 2px solid var(--accent); opacity: 1; }
+.as-pick img, .as-pick-none { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; display: block; }
+.as-pick-none { display: grid; place-items: center; font-size: .7rem; color: var(--muted); background: var(--chip); }
+.as-pick-label { font-size: .7rem; padding: .15rem .3rem; color: var(--muted); white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }

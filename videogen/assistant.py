@@ -16,6 +16,7 @@ import contextvars
 import json
 import re
 import threading
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -51,10 +52,15 @@ may have changed. Say in a few words what you read ("From the brief: ...").
 its value now, and link its section, e.g. [Settings → Sound](#/settings/sound).
 - To check a video for problems, call health_check: its findings are the app's own checks. Report them as given, \
 then add your judgement.
-- Paid work (Claude writing, ElevenLabs narration, fal.ai pictures and clips) and publishing are started only by \
-the creator, never on your own.
+- Jobs: run_action starts one of the app's jobs, as its button does. Paid work (Claude writing, ElevenLabs \
+narration, fal.ai pictures and clips) and publishing show the creator a card with the estimate and wait for their \
+Confirm: call run_action when they ask for the work, and the card is the question (do not also ask in words). Never \
+start paid work they did not ask for; suggest it instead. You get the job's outcome when it finishes, or that they \
+declined: report it, and do not start a declined action again unless asked.
+- To find a scene's visual, call search_visuals: the creator sees the candidates and can pick one; pick yourself \
+(run_action pick_visual with a candidate's id) only when asked to.
 - Edits to a script or an edit are free and undoable: make them when asked, then say what changed. Each result gives \
-a change id for undo. Changed narration needs re-voicing (paid): say so, and leave it to the creator. Edit tools \
+a change id for undo. Changed narration needs voicing again (paid): say so, and offer it. Edit tools \
 refuse while the page has unsaved edits; then ask the creator to save first.
 - Keep answers short and concrete: a few sentences or a short list. Markdown: paragraphs, lists, **bold**, `code`, \
 and links to the app's pages written as [label](#/p/<slug>/<tab>).
@@ -70,7 +76,7 @@ _assist_locks: dict[str, threading.Lock] = {}
 _assist_locks_guard = threading.Lock()
 _assist_unsupported: set[tuple[str, str]] = set()   # (model, optional part of a request) the API refused
 ASSIST_TOOLS: dict[str, "AssistTool"] = {}
-_assist_turn = contextvars.ContextVar("assist_turn", default=None)   # the running turn: {slug, tid, context}
+_assist_turn = contextvars.ContextVar("assist_turn", default=None)   # the running turn: {slug, tid, context, ...}
 
 
 class AssistantError(Exception):
@@ -219,6 +225,8 @@ def run_tool(host, slug: str | None, name: str, args) -> tuple[str, bool]:
     common.log(tool.says(args))
     try:
         out = tool.fn(host, slug, **args)
+    except CardNeeded:
+        raise   # (the turn pauses for the creator's decision)
     except AssistantError as e:
         return str(e), True
     except (KeyError, TypeError, ValueError) as e:
@@ -1194,6 +1202,230 @@ def op_frames(op: dict, key: str, low: int = 0) -> int:
     return frames
 
 
+# ----------------------------------------------------------------------------
+# Job tools (FR-A23 to FR-A27): one tool starts any of the app's jobs through the same route as its button. Paid work
+# and publishing wait on a card for the creator's Confirm; a free action starts at once. Either way the turn waits
+# for the job and hands Claude its outcome.
+# ----------------------------------------------------------------------------
+# action -> (what the card calls it, what Claude is told it takes)
+ASSIST_ACTIONS = {
+    "factcheck": ("Fact-check the script again", "Claude, with web searches"),
+    "rewrite": ("Write a new script", "Claude; options.minutes (the length, default 6)"),
+    "prepare": ("Prepare the whole video", "Claude's suggestions and the visuals plan, up to the AI budget"),
+    "voiceover": ("Narrate the scenes that need it", "ElevenLabs"),
+    "revoice": ("Narrate scene {scene} again", "ElevenLabs; scene"),
+    "visuals": ("Fetch the missing visuals", "stock, NASA and archive searches; AI pictures for scenes set to ai"),
+    "find_visual": ("Find another visual for scene {scene}", "scene"),
+    "pick_visual": ("Use the picked visual for scene {scene}",
+                    "scene; options.candidate (an id search_visuals returned), options.query, options.shot (1 to 4)"),
+    "generate_visual": ("Generate AI visuals for scene {scene}",
+                        "fal.ai; scene; options.prompt, options.kind (image or video), options.count (1 to 4), "
+                        "options.source (an AI image's id to animate)"),
+    "animate_visual": ("Animate the picture of scene {scene}", "fal.ai; scene; options.prompt (how it moves), options.shot"),
+    "write_prompt": ("Write the image prompt for scene {scene}", "Claude; scene"),
+    "use_chart": ("Use the chart for scene {scene}", "scene"),
+    "extras": ("Suggest on-screen text and charts", "Claude"),
+    "direction": ("Suggest transitions, picture motion and pauses", "Claude"),
+    "render": ("Render the video", "fetches missing visuals first"),
+    "build": ("Build the video", "narrates, fetches visuals and renders what is missing"),
+    "thumbnail": ("Update the thumbnail", "free"),
+    "preview": ("Preview the sound", "options.seconds (5 to 300)"),
+    "chapters": ("Suggest chapters", "Claude"),
+    "short": ("Make the Short", "free"),
+    "translate": ("Translate the captions", "Claude"),
+    "dub": ("Make a dubbed version", "Claude; options.language (a code from Settings)"),
+    "upload": ("Upload to YouTube", "publishing; options.privacy (private, unlisted or public), options.publish_at "
+               "(ISO time with zone, or omitted), options.synthetic (AI disclosure)"),
+    "upload_short": ("Upload the Short to YouTube", "publishing; options as upload"),
+    "editor_export": ("Export the edit", "options.layout (9:16 or 16:9), options.captions"),
+    "editor_generate": ("Generate in the Editor", "fal.ai; options.kind (still, clip or animate), options.style, "
+                        "options.prompt, options.takes (1 to 3), options.source"),
+    "editor_remove_bg": ("Remove a picture's background", "fal.ai; options.source (an asset id), options.clip"),
+    "editor_cut_sheet": ("Cut a character sheet", "fal.ai; options.source, options.boxes"),
+    "editor_narrate": ("Narrate a text in the Editor", "ElevenLabs; options.text, options.name"),
+    "editor_align": ("Time the captions to a narration", "ElevenLabs; options.source (an audio asset), options.captions"),
+    "editor_publish": ("Publish an export to YouTube", "publishing; options.export (its id), options.privacy, "
+                       "options.publish_at, options.title, options.description, options.synthetic"),
+    "editor_instagram": ("Post an export to Instagram", "publishing; options.export, options.caption, "
+                         "options.share_to_feed, options.ai (the AI label)"),
+}
+ASSIST_PUBLISH = ("upload", "upload_short", "editor_publish", "editor_instagram")
+ASSIST_POLL = 1.0   # seconds between looks at a job the turn waits for
+ASSIST_JOB_LINES = 15
+
+
+class CardNeeded(Exception):
+    """A job tool's action waits for the creator: the turn pauses with this card."""
+
+    def __init__(self, card: dict):
+        super().__init__(card.get("title") or "a card")
+        self.card = card
+
+
+def assist_job_data(action: str, scene, options) -> dict:
+    """The request the button would send: scene numbers from 1 become the route's indexes."""
+    if action not in ASSIST_ACTIONS:
+        raise AssistantError(f"There is no action {action!r}")
+    if options is not None and not isinstance(options, dict):
+        raise AssistantError("options must be an object")
+    data = {k: v for k, v in (options or {}).items() if k not in ("action", "scene") and v is not None}
+    data["action"] = action
+    if "{scene}" in ASSIST_ACTIONS[action][0]:
+        if isinstance(scene, bool) or not isinstance(scene, int) or scene < 1:
+            raise AssistantError(f"{action} needs the scene's number (from 1)")
+        data["scene"] = scene - 1
+    return data
+
+
+def assist_title(action: str, data: dict) -> str:
+    return ASSIST_ACTIONS[action][0].replace("{scene}", str(int(data.get("scene", -1)) + 1))
+
+
+def publish_facts(action: str, data: dict, state: dict) -> dict:
+    """What the Upload panel (or the Editor's Publish dialog) shows before publishing: where, how visible, and the
+    disclosure. The YouTube account itself is looked up by the dock when it shows the card, as the panel does."""
+    if action == "editor_instagram":
+        return {"service": "Instagram", "what": f"the export {data.get('export') or '?'} as a Reel",
+                "feed": data.get("share_to_feed", True) is not False,
+                "disclosure": bool(data.get("ai")), "note": "The AI label is set anyway when the export uses AI media."}
+    uses_ai = bool(state.get("uses_ai")) and action in ("upload", "upload_short")
+    if uses_ai:
+        data["synthetic"] = True   # (the server sets it too: AI visuals are always disclosed)
+    privacy = str(data.get("privacy") or "private")
+    if action == "editor_publish" and (privacy == "public" or data.get("publish_at")):
+        data["confirm"] = True   # (the card's Confirm is the dialog's confirmation tick)
+    return {"service": "YouTube", "privacy": privacy, "publish_at": data.get("publish_at"),
+            "what": {"upload": "the video", "upload_short": "the Short"}.get(action, f"the export {data.get('export') or '?'}"),
+            "channel": (state.get("channel") or {}).get("name"), "disclosure": bool(data.get("synthetic")),
+            "locked": uses_ai, "note": "The disclosure is set anyway when the export uses AI media."
+            if action == "editor_publish" else None}
+
+
+def assist_wait(host, name: str, job: dict) -> dict:
+    """Wait for a job the turn started (FR-A25): its outcome and the last lines of its log, for Claude."""
+    turn = _assist_turn.get() or {}
+    waiting, stopped = turn.get("waiting") or (lambda w: None), turn.get("stopped") or (lambda: False)
+    waiting({"id": job["id"], "label": job["label"], "project": name})
+    common.log(f"Waiting for: {job['label']}")
+    since, stage, lines, j = 0, None, [], job
+    try:
+        while True:
+            j = host.call("GET", f"/api/jobs/{job['id']}?since={since}")
+            got = j.get("lines") or []
+            since += len(got)
+            lines = (lines + got)[-ASSIST_JOB_LINES:]
+            if j.get("stage") and j["stage"] != stage:
+                stage = j["stage"]
+                common.log(f"Waiting for: {job['label']} · {stage['name']}")
+            if j.get("status") in ("done", "failed"):
+                break
+            if stopped():
+                return {"job": job["id"], "label": job["label"], "status": "running", "project_changed": name,
+                        "note": "The creator pressed Stop while you waited: the job goes on (job_status follows it)."}
+            time.sleep(ASSIST_POLL)
+    finally:
+        waiting(None)
+    out = {"job": job["id"], "label": job["label"], "status": j["status"], "project_changed": name,
+           "log": [re.sub(r"^\[\d\d:\d\d:\d\d\] ", "", line) for line in lines]}
+    if j.get("error"):
+        out["error"] = j["error"]
+    return out
+
+
+@assist_tool("run_action", "Start one of the app's jobs for a video, as its button does (the same checks; a video "
+             "runs one job at a time). Paid work (Claude, ElevenLabs, fal.ai) and publishing are not started by "
+             "this call: the creator sees a card with the estimate (and for publishing the channel, privacy and "
+             "disclosure) and decides; you then get the job's outcome, or that they declined. A free action starts "
+             "at once. Either way you get the outcome when the job finishes. Actions: "
+             + "; ".join(f"{a} ({help_})" for a, (_, help_) in ASSIST_ACTIONS.items()) + ".",
+             {"project": PROJECT_PROP, "action": {"type": "string", "enum": list(ASSIST_ACTIONS)},
+              "scene": {"type": "integer", "description": "The scene's number from 1, for a scene's action; else 0"},
+              "options": {"type": "object", "description": "The action's other fields, as listed; {} when none"}},
+             kind="job", strict=False, says=lambda a: assist_says_action(a))
+def tool_run_action(host, slug, project, action, scene=0, options=None):
+    name = tool_project(host, slug, project)
+    data = assist_job_data(action, scene, options)
+    title = assist_title(action, data)
+    estimate = host.call("POST", f"/api/projects/{name}/estimate", data)
+    if estimate.get("items") or action in ASSIST_PUBLISH:
+        state = host.call("GET", f"/api/projects/{name}")
+        card = {"id": "k" + uuid.uuid4().hex[:10], "project": name, "action": action, "title": title, "data": data,
+                "estimate": {k: estimate.get(k) for k in ("items", "usd", "elevenlabs_chars", "text")},
+                "spent": ((state.get("costs") or {}).get("usd") if estimate.get("spent") is None else estimate["spent"]),
+                "video": state.get("title")}
+        if action in ASSIST_PUBLISH:
+            card["publish"] = publish_facts(action, data, state)
+        raise CardNeeded(card)
+    job = host.call("POST", f"/api/projects/{name}/jobs", data)
+    return assist_wait(host, name, job)
+
+
+def assist_says_action(args: dict) -> str:
+    action = str(args.get("action") or "")
+    if action not in ASSIST_ACTIONS:
+        return f"Starting {action}"
+    try:
+        return assist_title(action, assist_job_data(action, args.get("scene"), args.get("options")))
+    except AssistantError:
+        return ASSIST_ACTIONS[action][0].replace(" {scene}", "").replace("scene ", "a scene")
+
+
+def card_outcome(host, card: dict, decision: dict) -> tuple[str, bool]:
+    """The card's tool result once the creator decided: the job's outcome (waited for), why it could not start, or
+    that they declined."""
+    status = decision.get("status")
+    if status == "confirmed":
+        out = assist_wait(host, card["project"], decision["job"])
+        return json.dumps(dict(out, confirmed=True), ensure_ascii=False, separators=(",", ":")), out["status"] == "failed"
+    if status == "failed":
+        return f"The creator confirmed, but the job could not start: {decision.get('error')}", True
+    why = decision.get("why") or "the creator chose Not now"
+    return f"Declined ({why}): nothing was started. Do not start it again unless they ask.", True
+
+
+def card_results(t: dict, card_result: dict) -> list[dict]:
+    """The tool results of the response that asked for the card, in the order of its tool calls: the others (run
+    then) and the card's in its place."""
+    pending = t.get("pending") or {}
+    results = list(pending.get("results") or [])
+    at = pending.get("at")
+    results.insert(len(results) if at is None else int(at), card_result)
+    return results
+
+
+def assist_pick(host, slug: str | None, tid: str, tool_use: str, candidate: str) -> dict:
+    """The picker card's choice (FR-A23): one of the candidates that search's result listed, used through the same
+    route as the Visuals tab's picker; the thread is told."""
+    t = thread_load(slug, tid)
+    if t.get("pending"):
+        raise AssistantError("A card is waiting in this thread: decide on it first")
+    use = next((b for m in t["messages"] if m["role"] == "assistant" for b in m["content"]
+                if b.get("type") == "tool_use" and b.get("id") == tool_use and b.get("name") == "search_visuals"), None)
+    result = next((b for m in t["messages"] if m["role"] == "user" and isinstance(m["content"], list)
+                   for b in m["content"] if b.get("type") == "tool_result" and b.get("tool_use_id") == tool_use), None)
+    found = tool_data(str((result or {}).get("content") or "")) if result and not result.get("is_error") else {}
+    if not use or not found:
+        raise AssistantError("That search is not in this thread")
+    if tool_use in (t.get("picks") or {}):
+        raise AssistantError("A visual was already picked from that search")
+    pick = next((r for r in found.get("results") or [] if r.get("id") == candidate), None)
+    if not pick:
+        raise AssistantError("That is not one of the search's results")
+    name = tool_project(host, slug, (use.get("input") or {}).get("project"))
+    data = {"action": "pick_visual", "scene": int(found["scene"]) - 1, "candidate": candidate,
+            "query": found.get("query") or ""}
+    if host.call("POST", f"/api/projects/{name}/estimate", data).get("items"):   # (picking is free today)
+        raise AssistantError("Using that visual would cost something: ask the Assistant to start it")
+    job = host.call("POST", f"/api/projects/{name}/jobs", data)
+    title = pick.get("title") or pick.get("provider") or candidate
+    fields = {"picks": dict(t.get("picks") or {}, **{tool_use: candidate}),
+              "messages": t["messages"] + [{"role": "user", "content": [{"type": "text", "text":
+                          f"{ASSIST_NOTE}The creator picked “{title}” ({candidate}) from the search for scene "
+                          f"{found['scene']}: the job “{job['label']}” ({job['id']}) started.</app-note>"}]}]}
+    thread_update(slug, tid, **fields)
+    return dict(job, project=name)
+
+
 def apply_ops(doc: dict, ops: list) -> list[str]:
     """The Editor operations of FR-A19 applied to the document (a copy); what each did. The save validates the
     result as the Editor's own saves are."""
@@ -1472,33 +1704,58 @@ def refusal_text(resp) -> str:
 
 
 def run_turn(host, slug: str | None, tid: str, text: str = "", context=None, turn_id: str | None = None,
-             stopped=lambda: False) -> None:
-    """One turn of a thread: the creator's message, then requests and tool calls until Claude answers, the turn
-    reaches ASSISTANT_MAX_STEPS tool calls (then Claude is asked to say what it did and what is left), or the
-    creator stops it. Everything is saved as it happens, so a restart loses at most the step that was running."""
+             stopped=lambda: False, decision: dict | None = None, waiting=None) -> None:
+    """One turn of a thread: the creator's message (or their decision on the card the last turn ended with), then
+    requests and tool calls until Claude answers, a paid action waits on its card, the turn reaches
+    ASSISTANT_MAX_STEPS tool calls (then Claude is asked to say what it did and what is left), or the creator stops
+    it. Everything is saved as it happens, so a restart loses at most the step that was running. `waiting` is told
+    which job the turn waits for (and None when it stops waiting)."""
     t = thread_load(slug, tid)
     messages = t["messages"]
     turns = t["turns"]
-    settle(messages)
-    token = _assist_turn.set({"slug": slug, "tid": tid, "context": context if isinstance(context, dict) else {}})
+    cards = dict(t.get("cards") or {})
+    pending = t.get("pending") or None
+    token = _assist_turn.set({"slug": slug, "tid": tid, "context": context if isinstance(context, dict) else {},
+                              "stopped": stopped, "waiting": waiting})
     text = str(text or "").strip()
-    if not text:
+    if decision is None and not text:
+        _assist_turn.reset(token)
         raise AssistantError("Type a message first")
-    # (after the tool results settle() added, or a message whose turn failed, this is a second user message in a
-    # row: the API combines consecutive user turns, and the dock shows each with its own turn)
-    messages.append({"role": "user", "content": [{"type": "text", "text": text}]})
-    messages.append({"role": "system", "content": context_text(context, slug)})
-    turn = {"id": turn_id, "at": datetime.now().isoformat(timespec="seconds"), "start": len(messages) - 2,
+    if decision is not None and not pending:
+        _assist_turn.reset(token)
+        raise AssistantError("No card is waiting in this thread")
+    turn = {"id": turn_id, "at": datetime.now().isoformat(timespec="seconds"), "start": len(messages),
             "end": None, "usd": 0.0, "priced": True, "model": None, "fallback": False, "steps": 0,
             "status": "running", "note": None}
     turns.append(turn)
+    resumed = decision is not None   # (the turn goes on from the card, with no message of the creator's)
+    if pending and decision is None:   # a new message while a card waits declines the card first (FR-A24)
+        decision = {"status": "declined", "why": "the creator sent a new message instead of deciding"}
+    if pending:
+        cid = pending["tool_use_id"]
+        cards[cid] = dict(cards[cid], status=decision["status"], job=(decision.get("job") or {}).get("id"),
+                          job_label=(decision.get("job") or {}).get("label"), error=decision.get("error"))
     title = t.get("title") or " ".join(text.split()[:8])[:80]
-    thread_update(slug, tid, messages=messages, turns=turns, title=title)
+    thread_update(slug, tid, messages=messages, turns=turns, title=title, cards=cards, pending=None)
     last_input = int((turns[-2] if len(turns) > 1 else {}).get("input") or 0)
     max_steps = max(1, int(config.ASSISTANT_MAX_STEPS))
     status, note = "done", None
     requests = 0
     try:
+        if pending:   # the card's result: the job's outcome once it finishes, or why it did not start
+            try:
+                out, bad = card_outcome(host, cards[cid], decision)
+            except AssistantError as e:   # (the job vanished: the web interface restarted while it ran)
+                out, bad = f"The job's outcome is not known: {e}", True
+            messages.append({"role": "user", "content": card_results(t, {
+                "type": "tool_result", "tool_use_id": cid, "content": out, **({"is_error": True} if bad else {})})})
+        settle(messages)
+        if not resumed:
+            # (after the tool results settle() added, or a message whose turn failed, this is a second user message
+            # in a row: the API combines consecutive user turns, and the dock shows each with its own turn)
+            messages.append({"role": "user", "content": [{"type": "text", "text": text}]})
+            messages.append({"role": "system", "content": context_text(context, slug)})
+        thread_update(slug, tid, messages=messages, turns=turns)
         while True:
             if stopped():
                 status = "stopped"
@@ -1535,17 +1792,30 @@ def run_turn(host, slug: str | None, tid: str, text: str = "", context=None, tur
             if reason != "tool_use" or not uses or final:
                 status = "max_steps" if final else "done"
                 break
-            results = []
+            results, hold = [], None
             for b in uses:
                 if stopped():
                     out, bad = "Not run: the creator pressed Stop.", True
                 elif turn["steps"] >= max_steps:
                     out, bad = f"Not run: this turn has reached its limit of {max_steps} tool calls.", True
                 else:
-                    out, bad = run_tool(host, slug, b.get("name"), b.get("input"))
                     turn["steps"] += 1
+                    try:
+                        out, bad = run_tool(host, slug, b.get("name"), b.get("input"))
+                    except CardNeeded as c:
+                        if hold is None:
+                            hold = (b["id"], dict(c.card, status="waiting"), len(results))
+                            continue
+                        out, bad = "Not started: one card at a time. Ask for this again once the creator has " \
+                                   "decided on the first.", True
                 results.append({"type": "tool_result", "tool_use_id": b["id"], "content": out,
                                 **({"is_error": True} if bad else {})})
+            if hold:   # the turn ends with the card shown; the creator's decision resumes it (FR-A24)
+                cards[hold[0]] = hold[1]
+                thread_update(slug, tid, messages=messages, turns=turns, cards=cards,
+                              pending={"tool_use_id": hold[0], "results": results, "at": hold[2]})
+                status = "waiting"
+                break
             messages.append({"role": "user", "content": results})
             thread_update(slug, tid, messages=messages, turns=turns)
     except Exception as e:
@@ -1592,6 +1862,28 @@ def tool_change(result: str, bad: bool, undone: set) -> dict | None:
             "to_voice": data.get("narration_to_voice") or []}
 
 
+def tool_job(result: str, bad: bool) -> dict | None:
+    """The job a run_action result reports: which, its state, and the video."""
+    data = tool_data(result)
+    if not data.get("job") or not data.get("label"):
+        return None
+    return {"id": data["job"], "label": data["label"], "status": data.get("status"), "error": data.get("error"),
+            "project": data.get("project_changed")}
+
+
+def tool_picker(use: dict, result: str, bad: bool, picks: dict) -> dict | None:
+    """The picker card of a search_visuals result: its candidates, and the one the creator picked."""
+    if use.get("name") != "search_visuals" or bad:
+        return None
+    data = tool_data(result)
+    if not data.get("results"):
+        return None
+    keys = ("id", "kind", "provider", "title", "thumb", "seconds", "credit", "current")
+    return {"tool": use.get("id"), "scene": data.get("scene"), "query": data.get("query"),
+            "results": [{k: r[k] for k in keys if r.get(k) is not None} for r in data["results"][:12]],
+            "picked": picks.get(use.get("id"))}
+
+
 def thread_view(t: dict, running: str | None = None) -> dict:
     """The thread as the dock shows it: the creator's messages, Claude's texts, a line per tool call, notices, and a
     footer per turn with its cost and how it ended. `running` is the job id of the turn now running, if any."""
@@ -1606,6 +1898,8 @@ def thread_view(t: dict, running: str | None = None) -> dict:
                         content = " ".join(c.get("text", "") for c in content if isinstance(c, dict))
                     results[b.get("tool_use_id")] = (str(content or ""), bool(b.get("is_error")))
     undone = set(t.get("undone") or [])
+    cards, picks = t.get("cards") or {}, t.get("picks") or {}
+    waiting = (t.get("pending") or {}).get("tool_use_id")
     ends: dict[int, list[dict]] = {}
     for turn in t.get("turns") or []:
         end = turn.get("end")
@@ -1616,6 +1910,8 @@ def thread_view(t: dict, running: str | None = None) -> dict:
             status = turn.get("status")
             if status == "running" and turn.get("id") != running:
                 status = "interrupted"
+            if status == "waiting" and not waiting:
+                status = "card"   # (it ended on a card the creator has decided on since)
             if status == "running":
                 continue
             items.append({"type": "turn", "status": status, "note": turn.get("note"), "usd": turn.get("usd") or 0,
@@ -1650,6 +1946,18 @@ def thread_view(t: dict, running: str | None = None) -> dict:
                     change = tool_change(out or "", bad, undone)
                     if change:
                         item["change"] = change
+                    if b.get("id") in cards:
+                        card = dict(cards[b["id"]])
+                        card.pop("data", None)
+                        card["waiting"] = b["id"] == waiting
+                        item["card"] = card
+                    job = tool_job(out or "", bad)
+                    if job:
+                        item["job"] = job
+                    picker = tool_picker(b, out or "", bad, picks)
+                    if picker:
+                        item["picker"] = picker
                     items.append(item)
     return {"id": t["id"], "project": t.get("project"), "title": t.get("title") or "New thread",
-            "created": t.get("created"), "usd": thread_usd(t), "running": running, "items": items}
+            "created": t.get("created"), "usd": thread_usd(t), "running": running, "items": items,
+            "waiting": cards[waiting]["id"] if waiting in cards else None}

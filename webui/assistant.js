@@ -4,7 +4,10 @@
 //   dock (the <aside>), button (the top-bar button), body (document.body), api, h, toast,
 //   store ({get(key), set(key, value)}, localStorage in the browser), where() (what the creator is looking at:
 //   {slug, route, where, scene, dirty, editor_dirty}), navigate(route), reload(what, slug) (a change was made to
-//   that video: what is "script" or "editor"), pollMs (1000 unless a test says otherwise).
+//   that video: what is "script" or "editor"; "job": a job of that video started, for its page to follow),
+//   pollMs (1000 unless a test says otherwise).
+// Paid work and publishing wait on a card in the thread (the estimate, and for publishing the channel, privacy and
+// disclosure) until the creator clicks Confirm or Not now; a search's candidates show as a picker.
 // The thread shown follows the page (a video's thread on its pages, the general thread elsewhere) unless it is
 // pinned, a turn is running in it, or the dock itself opened the page.
 const KEY = "mvg-assistant";
@@ -15,6 +18,7 @@ const STOPPED = {
   max_tokens: () => "The answer was cut off (it reached its length limit).",
   max_steps: () => "This turn reached its limit of tool calls; ask to go on.",
   stopped: () => "Stopped.",
+  waiting: () => "Waiting for your decision on the card above.",
   failed: n => `This turn failed: ${n || "unknown error"}`,
   interrupted: () => "This turn was interrupted (the web interface restarted).",
 };
@@ -258,6 +262,10 @@ export function mountAssistant(ctx) {
         .filter(l => l && !/^(Spent on this job|Finished:|FAILED:)/.test(l));
       w.lines += (j.lines || []).length;
       if (lines.length) st.working = lines[lines.length - 1];
+      if (j.waiting && j.waiting.id !== w.waited) {
+        w.waited = j.waiting.id;
+        if (ctx.reload) ctx.reload("job", j.waiting.project);
+      }
       if (j.status === "queued" || j.status === "running") {
         if (w.tid === st.tid) workingText.textContent = st.working;
         st.timer = setTimeout(poll, pollMs);
@@ -303,6 +311,42 @@ export function mountAssistant(ctx) {
       ctx.toast(`Undone: ${change.what}`);
     } catch (e) { ctx.toast(e.message, true); }
   }
+  // A card's decision: Confirm starts the job through its button's route; either way the turn goes on
+  async function decide(card, decision) {
+    if (!st.tid || (st.watch && st.watch.tid === st.tid)) return;
+    const scope = st.scope, tid = st.tid;
+    try {
+      const r = await api("POST", `/api/assistant/threads/${tid}/cards/${card.id}${q(scope)}`, { decision, context: ctx.where() });
+      st.view = r.thread;
+      watch(r.job, scope, tid);
+      if (r.started) {
+        st.watch.waited = r.started.id;   // (the page follows it from now: once is enough)
+        ctx.toast(`Started: ${r.started.label}`);
+        if (ctx.reload) ctx.reload("job", r.started.project);
+      } else if (r.error) ctx.toast(r.error, true);
+    } catch (e) {
+      ctx.toast(e.message, true);
+      await openThread(scope, tid);
+    }
+  }
+  async function pick(picker, result) {
+    const scope = st.scope, tid = st.tid;
+    try {
+      const r = await api("POST", `/api/assistant/threads/${tid}/pick${q(scope)}`, { tool: picker.tool, candidate: result.id });
+      st.view = r.thread;
+      render();
+      ctx.toast(`Started: ${r.started.label}`);
+      if (ctx.reload) await ctx.reload("job", r.started.project);
+    } catch (e) { ctx.toast(e.message, true); }
+  }
+  // The YouTube channel uploads go to, looked up as the Upload panel does (once while the dock is open)
+  function channelLine() {
+    const el = h("div", {}, "YouTube channel: checking…");
+    const show = c => { el.textContent = c.status === "ok" ? `YouTube channel: ${c.title}` : `YouTube channel: could not be checked (${c.message})`; };
+    if (st.yt) show(st.yt);
+    else api("GET", "/api/youtube/channel").catch(e => ({ status: "error", message: e.message })).then(c => { st.yt = c; show(c); });
+    return el;
+  }
   async function stopTurn() {
     const w = st.watch;
     if (!w) return;
@@ -342,6 +386,7 @@ export function mountAssistant(ctx) {
       });
       return el;
     }
+    if (item.type === "tool" && item.card) return renderCard(item.card);
     if (item.type === "tool" && item.change) {
       const c = item.change, busy = st.watch && st.watch.tid === st.tid;
       return h("div", { class: "as-change" + (c.undone ? " undone" : "") },
@@ -355,7 +400,9 @@ export function mountAssistant(ctx) {
       return h("div", { class: "as-tool" + (item.error ? " bad" : "") },
         h("span", {}, `${item.error ? "✗" : item.done ? "✓" : "…"} ${item.says}`,
           item.error ? h("span", { class: "as-tool-error" }, `: ${item.error}`) : null),
-        item.open ? h("button", { type: "button", class: "as-chip", onclick: () => go(item.open.route) }, `Open ${item.open.label}`) : null);
+        item.open ? h("button", { type: "button", class: "as-chip", onclick: () => go(item.open.route) }, `Open ${item.open.label}`) : null,
+        item.job ? h("span", { class: "as-job" + (item.job.status === "failed" ? " bad" : "") }, jobText(item.job)) : null,
+        item.picker ? renderPicker(item.picker) : null);
     }
     if (item.type === "notice") return h("div", { class: "as-notice" }, item.text);
     if (item.type === "turn") {
@@ -368,6 +415,55 @@ export function mountAssistant(ctx) {
           ? h("button", { type: "button", class: "as-chip", onclick: () => send("Continue.") }, "Continue") : null);
     }
     return h("div", { class: "as-notice" }, item.text || "");
+  }
+  function jobText(j) {
+    const word = { done: "done", failed: "failed", running: "still running", queued: "waiting to start" }[j.status] || j.status;
+    return `· ${word}${j.error ? `: ${j.error}` : ""}`;
+  }
+  // An estimate card (FR-A24): what the job does and what it may cost, and for publishing where it goes
+  function renderCard(c) {
+    const est = c.estimate || {}, items = est.items || [], pub = c.publish;
+    const busy = st.watch && st.watch.tid === st.tid;
+    const amount = it => it.chars ? `${it.chars.toLocaleString()} characters${it.usd ? `, about $${it.usd.toFixed(2)}` : ""}`
+      : it.usd ? `about $${it.usd.toFixed(2)}` : "no price set";
+    const facts = [];
+    if (pub) {
+      facts.push(h("div", {}, `${pub.service}: ${pub.what}`));
+      if (pub.service === "YouTube") {
+        if (c.waiting) facts.push(channelLine());
+        facts.push(h("div", {}, `Privacy: ${pub.publish_at ? `private, then public on ${new Date(pub.publish_at).toLocaleString()}` : pub.privacy}`));
+        facts.push(h("div", {}, `AI disclosure: ${pub.disclosure ? "yes, marked as altered or synthetic content" : "no"}`
+          + (pub.locked ? " (this video uses AI-generated visuals)" : "")));
+      } else {
+        facts.push(h("div", {}, `Also in the Feed: ${pub.feed ? "yes" : "no"}`));
+        facts.push(h("div", {}, `AI label: ${pub.disclosure ? "yes" : "no"}`));
+      }
+      if (pub.note) facts.push(h("div", { class: "muted small" }, pub.note));
+    }
+    const decided = c.status === "confirmed" ? `Confirmed: ${c.job_label || "started"}`
+      : c.status === "failed" ? `Could not start: ${c.error || "refused"}` : "Not now: nothing was started";
+    return h("div", { class: "as-card" + (c.waiting ? "" : " decided") },
+      h("div", { class: "as-card-title" }, h("strong", {}, c.title), c.video ? h("span", { class: "muted small" }, ` · ${c.video}`) : null),
+      items.length ? h("ul", { class: "as-card-items" }, items.map(it => h("li", {}, `${it.service}: ${it.what} (${amount(it)})`))) : null,
+      est.usd ? h("div", {}, h("strong", {}, `Estimated: ${est.usd < 0.005 ? "under $0.01" : `about $${est.usd.toFixed(2)}`}`))
+        : items.length ? null : h("div", {}, "Nothing is paid for."),
+      facts,
+      c.spent != null ? h("div", { class: "muted small" }, `Spent on this video so far: ${usdText(c.spent)}`) : null,
+      c.waiting
+        ? h("div", { class: "as-card-actions" },
+          h("button", { type: "button", class: "primary", disabled: busy ? true : null, onclick: () => decide(c, "confirm") },
+            pub ? (pub.service === "YouTube" ? "Confirm and upload" : "Confirm and post") : "Confirm"),
+          h("button", { type: "button", disabled: busy ? true : null, onclick: () => decide(c, "decline") }, "Not now"))
+        : h("div", { class: "as-card-state" }, decided));
+  }
+  // A search's candidates: one click uses one, through the Visuals tab's own route
+  function renderPicker(p) {
+    const busy = (st.watch && st.watch.tid === st.tid) || (st.view && st.view.waiting);
+    return h("div", { class: "as-picker" }, p.results.map(r => h("button", {
+      type: "button", class: "as-pick" + (p.picked === r.id ? " picked" : ""), disabled: p.picked || busy ? true : null,
+      title: [r.title, r.provider, r.credit].filter(Boolean).join(" · "), onclick: () => pick(p, r) },
+    r.thumb ? h("img", { src: r.thumb, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }) : h("span", { class: "as-pick-none" }, r.kind || "?"),
+    h("span", { class: "as-pick-label" }, `${p.picked === r.id ? "✓ Picked · " : ""}${r.provider || r.kind || ""}${r.seconds ? ` · ${Math.round(r.seconds)} s` : ""}`))));
   }
 
   function unmount() {

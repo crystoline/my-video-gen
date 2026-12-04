@@ -108,10 +108,28 @@ function server() {
       s.pending = { tid: m[1], job };
       return { job: { id: job.id, status: "running" } };
     }
+    if ((m = /^\/api\/assistant\/threads\/(t\w+)\/cards\/(k\w+)$/.exec(u.pathname)) && method === "POST") {
+      const view = s.views[m[1]];
+      for (const i of view.items) {
+        if (i.card && i.card.id === m[2]) Object.assign(i.card, { waiting: false, status: body.decision === "confirm" ? "confirmed" : "declined", job_label: "Generate the voiceover" });
+      }
+      view.waiting = null;
+      const started = body.decision === "confirm" ? { id: "jv1", label: "Generate the voiceover", project: "why" } : null;
+      const job = { id: `j${s.next++}`, status: "running", lines: ["[10:00:05] Waiting for: Generate the voiceover"], waiting: started };
+      s.jobs[job.id] = job;
+      s.pending = { tid: m[1], job };
+      return { job: { id: job.id, status: "running" }, started, error: null, thread: JSON.parse(JSON.stringify(view)) };
+    }
+    if ((m = /^\/api\/assistant\/threads\/(t\w+)\/pick$/.exec(u.pathname)) && method === "POST") {
+      const view = s.views[m[1]];
+      for (const i of view.items) if (i.picker && i.picker.tool === body.tool) i.picker.picked = body.candidate;
+      return { started: { id: "jp1", label: "Use the picked visual for scene 3", project: "why" }, thread: JSON.parse(JSON.stringify(view)) };
+    }
+    if (method === "GET" && u.pathname === "/api/youtube/channel") return { status: "ok", title: "Stars Channel" };
     if ((m = /^\/api\/jobs\/(j\d+)$/.exec(u.pathname))) {
       const j = s.jobs[m[1]];
       const since = Number(u.searchParams.get("since") || 0);
-      return { status: j.status, lines: j.lines.slice(since) };
+      return { status: j.status, lines: j.lines.slice(since), waiting: j.waiting || null };
     }
     throw new Error(`unexpected ${method} ${url}`);
   };
@@ -298,5 +316,90 @@ test("a change card reloads the page it changed, and its Undo posts the decision
   assert.equal(undone.querySelector(".as-chip"), null, "an undone change has no Undo");
   assert.deepEqual(t.reloads, [["script", "why"], ["script", "why"]]);
   assert.deepEqual(t.toasts.at(-1), ["Undone: scene 2's narration changed", undefined]);
+  t.dockApi.unmount();
+});
+
+test("a card shows the estimate and takes the decision; the page follows the job; a picker starts a pick", async () => {
+  const s = server();
+  const t = mount(s, { slug: "why", where: "the Script tab of “Why?”", route: "#/p/why/script" }, { open: true });
+  await t.dockApi.follow("why");
+  t.dockApi.send("Narrate it");
+  await tick(10);
+  const tid = s.pending.tid;
+  const card = { id: "k000000001", project: "why", action: "voiceover", title: "Narrate the scenes that need it", video: "Why?",
+    estimate: { items: [{ service: "ElevenLabs", what: "narrate 4 scenes", usd: 0.12, chars: 1234 }], usd: 0.12, elevenlabs_chars: 1234 },
+    spent: 0.5, status: "waiting", waiting: true };
+  const picker = { tool: "tu7", scene: 3, query: "clouds", picked: null, results: [
+    { id: "pexels-91", kind: "video", provider: "pexels", title: "Clouds", thumb: "https://example.org/c.jpg", seconds: 8 },
+    { id: "nasa-1", kind: "image", provider: "nasa", title: "Earth" }] };
+  s.views[tid].waiting = card.id;
+  s.finish([
+    { type: "tool", name: "search_visuals", says: "Searching visuals for scene 3", done: true, error: null, picker },
+    { type: "tool", name: "run_action", says: "Narrate the scenes that need it", done: false, error: null, card },
+    { type: "turn", status: "waiting", usd: 0.01, priced: true, model: "claude-opus-5-5" },
+  ]);
+  await tick(30);
+  const el = t.dock.querySelector(".as-card");
+  assert.ok(el.textContent.includes("ElevenLabs: narrate 4 scenes (1,234 characters, about $0.12)"));
+  assert.ok(el.textContent.includes("Estimated: about $0.12") && el.textContent.includes("Spent on this video so far: $0.50"));
+  assert.ok(t.dock.textContent.includes("Waiting for your decision on the card above."));
+  const picks = t.dock.querySelectorAll(".as-pick");
+  assert.equal(picks.length, 2);
+  assert.equal(picks[0].getAttribute("disabled"), "", "no pick while a card waits");
+  assert.equal(picks[0].querySelector("img").getAttribute("src"), "https://example.org/c.jpg");
+  const [confirm, notNow] = el.querySelectorAll("button");
+  assert.equal(confirm.textContent, "Confirm");
+  assert.equal(notNow.textContent, "Not now");
+  confirm.click();
+  await tick(20);
+  const post = s.calls.find(c => c[1].includes("/cards/"));
+  assert.deepEqual(post, ["POST", `/api/assistant/threads/${tid}/cards/k000000001?project=why`, { decision: "confirm", context: t.where }]);
+  assert.deepEqual(t.toasts.at(-1), ["Started: Generate the voiceover", undefined]);
+  assert.deepEqual(t.reloads, [["job", "why"]], "the page shows the job and follows it (once)");
+  const decided = t.dock.querySelector(".as-card");
+  assert.ok(decided.classList.contains("decided") && decided.textContent.includes("Confirmed: Generate the voiceover"));
+  assert.equal(decided.querySelector("button"), null);
+  assert.ok(t.dock.querySelector(".as-working").textContent.includes("Waiting for: Generate the voiceover"));
+  s.finish([{ type: "assistant", text: "Narrated." }, { type: "turn", status: "done", usd: 0.01, priced: true }]);
+  await tick(30);
+  const pick = t.dock.querySelectorAll(".as-pick")[0];
+  assert.equal(pick.getAttribute("disabled"), null);
+  pick.click();
+  await tick(10);
+  assert.deepEqual(s.calls.find(c => c[1].includes("/pick"))[2], { tool: "tu7", candidate: "pexels-91" });
+  const picked = t.dock.querySelectorAll(".as-pick");
+  assert.ok(picked[0].classList.contains("picked") && picked[0].textContent.startsWith("✓ Picked · pexels"));
+  assert.equal(picked[1].getAttribute("disabled"), "", "one pick per search");
+  assert.deepEqual(t.reloads.at(-1), ["job", "why"]);
+  assert.deepEqual(t.toasts.at(-1), ["Started: Use the picked visual for scene 3", undefined]);
+  t.dockApi.unmount();
+});
+
+test("a publishing card names the channel, privacy and disclosure, and Not now declines it", async () => {
+  const s = server();
+  const t = mount(s, { slug: "why", where: "the Video tab of “Why?”", route: "#/p/why/video" }, { open: true });
+  await t.dockApi.follow("why");
+  t.dockApi.send("Upload it unlisted");
+  await tick(10);
+  const tid = s.pending.tid;
+  const card = { id: "k000000002", project: "why", action: "upload", title: "Upload to YouTube", video: "Why?",
+    estimate: { items: [], usd: 0, elevenlabs_chars: 0 }, spent: 1.2, status: "waiting", waiting: true,
+    publish: { service: "YouTube", what: "the video", privacy: "unlisted", publish_at: null, disclosure: true, locked: true, channel: "Science", note: null } };
+  s.views[tid].waiting = card.id;
+  s.finish([{ type: "tool", name: "run_action", says: "Upload to YouTube", done: false, error: null, card },
+    { type: "turn", status: "waiting", usd: 0.01, priced: true }]);
+  await tick(30);
+  const el = t.dock.querySelector(".as-card");
+  for (const line of ["Nothing is paid for.", "YouTube: the video", "YouTube channel: Stars Channel", "Privacy: unlisted",
+    "AI disclosure: yes, marked as altered or synthetic content (this video uses AI-generated visuals)"]) {
+    assert.ok(el.textContent.includes(line), line);
+  }
+  const [confirm, notNow] = el.querySelectorAll("button");
+  assert.equal(confirm.textContent, "Confirm and upload");
+  notNow.click();
+  await tick(20);
+  assert.deepEqual(s.calls.find(c => c[1].includes("/cards/"))[2], { decision: "decline", context: t.where });
+  assert.deepEqual(t.reloads, [], "nothing started");
+  assert.ok(t.dock.querySelector(".as-card").textContent.includes("Not now"));
   t.dockApi.unmount();
 });

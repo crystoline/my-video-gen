@@ -220,6 +220,7 @@ function assistantWhere() {
 async function assistantReload(what, slug) {
   if (S.view !== "project" || S.slug !== slug) return;
   if (what === "editor") { if (S.editor && S.editor.reload) await S.editor.reload(); return; }
+  if (what === "job" && S.tab === "editor") return;   // (the Editor follows its own jobs)
   try { await loadProject(true); } catch (e) { toast(e.message, true); }
 }
 function assistantStore() {

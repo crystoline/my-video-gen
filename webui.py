@@ -54,6 +54,7 @@ class Job:
         self.retry = retry   # the request that started it, so a failure can offer "Try again" (also after a restart)
         self.charge = pl.PROJECTS_DIR / project if project else None   # whose costs.json its paid calls go to
         self.stage: dict | None = None   # a job with several steps reports {"name", "step", "of"}
+        self.waiting: dict | None = None   # an Assistant turn: the job it waits for {"id", "label", "project"}
         self.status = "queued"
         self.lines: list[str] = []
         self.error: str | None = None
@@ -64,6 +65,8 @@ class Job:
              "status": self.status, "error": self.error, "created": self.created, "started": self.started,
              "finished": self.finished, "stage": self.stage, "line_count": len(self.lines),
              "last_line": self.lines[-1] if self.lines else ""}
+        if self.waiting:
+            d["waiting"] = self.waiting
         if since is not None:
             d["lines"] = self.lines[since:]
         return d
@@ -2778,14 +2781,66 @@ def api_assistant_message(tid):
     if assistant_turn(slug, tid):
         abort(409, "The Assistant is still answering in this thread")
     words = " ".join(text.split()[:6])
-    job = Job(None, "assistant", f"Assistant: {words[:48]}{'…' if len(words) > 48 else ''}", pl.run_turn, {})
+    job = start_assistant_turn(slug, tid, f"Assistant: {words[:48]}{'…' if len(words) > 48 else ''}",
+                               text=text, context=data.get("context"))
+    return jsonify({"job": job.to_dict()})
+
+
+def start_assistant_turn(slug: str | None, tid: str, label: str, **params) -> Job:
+    """A turn of a thread as a job in a thread of its own, charged to the thread's video."""
+    job = Job(None, "assistant", label, pl.run_turn, {})
     job.charge = pl.PROJECTS_DIR / slug if slug else None
-    job.params = {"host": ASSISTANT_HOST, "slug": slug, "tid": tid, "text": text, "context": data.get("context"),
-                  "turn_id": job.id, "stopped": lambda: job.id in ASSISTANT_STOPS}
+    job.params = dict(params, host=ASSISTANT_HOST, slug=slug, tid=tid, turn_id=job.id,
+                      stopped=lambda: job.id in ASSISTANT_STOPS, waiting=lambda w: setattr(job, "waiting", w))
     remember_job(job)
     ASSISTANT_TURNS[f"{slug or ''}/{tid}"] = job
     threading.Thread(target=run_job, args=(job,), daemon=True, name=f"assistant-{job.id}").start()
-    return jsonify({"job": job.to_dict()})
+    return job
+
+
+@app.post("/api/assistant/threads/<tid>/cards/<cid>")
+def api_assistant_card(tid, cid):
+    """The creator's decision on a card (FR-A24): Confirm starts the job through the button's own route (its checks,
+    its refusals), then a turn waits for it and tells Claude the outcome; Not now tells Claude they declined."""
+    slug = assistant_scope()
+    t = assistant_call(pl.thread_load, slug, tid)
+    data = body()
+    decision = data.get("decision")
+    if decision not in ("confirm", "decline"):
+        raise ValueError("The decision must be confirm or decline")
+    if assistant_turn(slug, tid):
+        abort(409, "The Assistant is answering in this thread: wait for it to finish, or press Stop")
+    use = (t.get("pending") or {}).get("tool_use_id")
+    card = (t.get("cards") or {}).get(use) if use else None
+    if not card or card.get("id") != cid:
+        abort(409, "That card was already decided")
+    outcome = {"status": "declined"}
+    if decision == "confirm":
+        try:
+            outcome = {"status": "confirmed", "job": ASSISTANT_HOST.call("POST", f"/api/projects/{card['project']}/jobs",
+                                                                       card["data"])}
+        except pl.AssistantError as e:
+            outcome = {"status": "failed", "error": str(e)}
+    job = start_assistant_turn(slug, tid, f"Assistant: {card['title'][:48]}", decision=outcome,
+                               context=data.get("context"))
+    started = outcome.get("job")
+    return jsonify({"job": job.to_dict(), "started": dict(started, project=card["project"]) if started else None,
+                    "error": outcome.get("error"), "thread": assistant_view(slug, tid)})
+
+
+@app.post("/api/assistant/threads/<tid>/pick")
+def api_assistant_pick(tid):
+    """A picker card's choice: one of that search's candidates, used as the Visuals tab's picker does."""
+    slug = assistant_scope()
+    assistant_call(pl.thread_load, slug, tid)
+    data = body()
+    if assistant_turn(slug, tid):
+        abort(409, "The Assistant is answering in this thread: wait for it to finish, or press Stop")
+    try:
+        job = pl.assist_pick(ASSISTANT_HOST, slug, tid, str(data.get("tool") or ""), str(data.get("candidate") or ""))
+    except pl.AssistantError as e:
+        abort(409 if getattr(e, "status", 400) == 409 else 400, str(e))
+    return jsonify({"started": job, "thread": assistant_view(slug, tid)})
 
 
 @app.post("/api/assistant/threads/<tid>/undo")

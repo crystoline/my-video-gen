@@ -39,7 +39,7 @@ TRACKS = {"title": "Titles", "char": "Characters", "bg": "Background", "cap": "C
           "sfx": "Sound effects", "mus": "Music"}
 PICTURE_TRACKS = ("bg", "char", "title")
 AUDIO_TRACKS = ("nar", "sfx", "mus")
-EDITOR_PRESETS = ("slide_in", "bounce", "fade")
+EDITOR_PRESETS = ("slide_in", "bounce", "fade", "walk")
 EASES = ("linear", "ease_in", "ease_out", "ease_in_out", "overshoot", "hold")   # how a key moves on to the next
 EDITOR_TRANSITIONS = ("fade", "fadeblack", "fadewhite", "wipeleft", "wiperight", "slideleft", "slideright")
 STYLES = ("cartoon", "anime", "realistic", "custom")
@@ -237,6 +237,8 @@ class Clip(BaseModel):
     tint: bool = False
     shadow: bool = False
     flip: bool = False          # mirrored left to right (a character facing the other way)
+    face: bool = False          # faces the way it moves: mirrored (the other way from `flip`) while its keyframes carry it left
+    orient: bool = False        # turns along its path: its rotation follows the direction of travel (compose.facing_at)
     transition: Transition | None = None
     link: str | None = None     # a caption's narration clip
     vol: float = Field(80.0, ge=0, le=100)
@@ -263,11 +265,13 @@ class Clip(BaseModel):
                 raise ValueError(f"{where}: pose keys must be in order, with no two at the same frame")
             if keys and keys[-1] > self.len:
                 raise ValueError(f"{where}: a pose key is past the clip's end")
-        elif self.kfs or self.poses or self.mouth or self.tint or self.shadow or self.preset \
+        elif self.kfs or self.poses or self.mouth or self.tint or self.shadow or self.preset or self.orient \
                 or any(getattr(self, k) is not None for k in POSE):
             raise ValueError(f"{where}: only picture clips (Titles, Characters, Background) have a pose")
         if self.flip and self.track not in ("bg", "char"):
             raise ValueError(f"{where}: only a picture (Characters, Background) can be flipped")
+        if self.face and self.track not in ("bg", "char"):
+            raise ValueError(f"{where}: only a picture (Characters, Background) can face the way it moves")
         if self.transition and self.track != "bg":
             raise ValueError(f"{where}: only Background clips have a transition")
         if self.link and self.track != "cap":

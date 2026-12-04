@@ -67,6 +67,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-061 | Overlapping clips told apart: lanes, colours, thumbnails, name tags, click-through | Editor | P1 | 2 | DONE |
 | TASK-062 | Layer order: Bring forward, Send back, the stack at the playhead, Dim the other layers | Editor | P1 | 1 | DONE |
 | TASK-063 | Motion path: the keyframes traced on the canvas with a dot each, Draw a path… | Editor | P1 | 2 | DONE |
+| TASK-064 | Walk across, Face the way it moves, Turn along the path | Editor | P1 | 2 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -740,3 +741,14 @@ Keyframes moved a layer, but the path between them was invisible: a creator set 
 - [x] The export needs no change: a path is keyframes, which `compose.py` already follows.
 
 Verification: VERIFIED by `webui/tests/editor.test.mjs` (no dots without keyframes; the preset's two keys as dots and a line in canvas pixels; a dot dragged 10 % each way, the preset mark dropped, one undo step; `moveKeyframe` clamped and the curve kept; a click on a dot going to its frame; Draw a path from two clicks and an L-shaped stroke collapsing to three corners, dashed while drawn, the hit boxes gone, Finish writing five keyframes spread over 240 frames, undo in one step; Esc, Enter, another clip chosen; `simplifyPath` on corners and an arc; `pathKeyframes` on a short clip) and in a browser (the path and dots over the flip-book character, a dot dragged, a path drawn from clicks and a stroke, finished and played).
+
+## TASK-064: Walk across, Face the way it moves, Turn along the path
+
+A character sent along a path kept facing one way and standing upright whatever the path did; sending one across the canvas took two keyframes set by hand.
+
+- [x] **Walk across** among the Motion presets: from off the canvas on the side the layer is nearer to (x −25 or 125) to off the other side over the whole clip, at its height; applied to a character or a background it also ticks **Face the way it moves**.
+- [x] **Face the way it moves** (`face`, Characters and Background): the layer is mirrored, the other way round from **Flip horizontal**, while the keyframe segment it is on carries it to the left; a segment that stands still keeps the heading of the last one that moved.
+- [x] **Turn along the path** (`orient`, any picture): the rotation gains the angle of the direction of travel in canvas pixels. With **Face the way it moves** the turn is measured from the way it faces, so a walker leans into a slope instead of standing on its head; alone, it follows the path round (an auto-orient).
+- [x] `heading_at` and `facing_at` in `videogen/compose.py` and `webui/pose.js`, checked against shared vectors; the export (`draw_clip`, `rig_layouts`) and the preview (`drawClip`, `rigLayouts`, the hit boxes) draw with the effective flip and turn, a rig's parts with it. The chunk key changes with the flags.
+
+Verification: VERIFIED by `tests/test_compose.py` (the heading and facing vectors; a picture mirrored while heading left and as drawn heading right; a wide picture standing tall when it heads down with Turn along the path; a rig's parts mirrored across its box; the chunk key; Walk across from the nearer side; only pictures face) and `webui/tests/editor.test.mjs` (Walk across writing the keys and ticking Face the way it moves, the checkboxes, the preview mirrored while heading left, the lean with Turn along the path on the picture and its hit box, undo, Walk across from the right, a title with no face), and in a browser (the character walking across facing its way, leaning on a drawn slope).

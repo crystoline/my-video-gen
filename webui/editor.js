@@ -2,7 +2,7 @@
 // the Inspector and the timeline, over the document webui.py keeps per video (GET/PUT /api/projects/<slug>/editor).
 // app.js loads this module when the tab opens and calls mountEditor(root, ctx); the instance's unmount() flushes
 // the last save. The pose maths comes from pose.js, the same functions the export uses.
-import { poseAt, layout, presetKeyframes, rigLayouts, mouthShapeAt, duckEnvelope, POSE, PART_POSE, REST_POSE, MOUTH_SHAPES, CANVASES, DUCK, EASES } from "./pose.js";
+import { poseAt, layout, presetKeyframes, rigLayouts, mouthShapeAt, duckEnvelope, facingAt, POSE, PART_POSE, REST_POSE, MOUTH_SHAPES, CANVASES, DUCK, EASES } from "./pose.js";
 
 const FPS = 30;
 const TRACKS = [
@@ -12,7 +12,7 @@ const TRACKS = [
   { id: "mus", name: "Music", audio: true },
 ];
 const PICTURE = ["title", "char", "bg"];
-const PRESETS = [["slide_in", "Slide in"], ["bounce", "Bounce"], ["fade", "Fade"]];
+const PRESETS = [["slide_in", "Slide in"], ["bounce", "Bounce"], ["fade", "Fade"], ["walk", "Walk across"]];
 const STYLES = [["cartoon", "Cartoon"], ["anime", "Anime"], ["realistic", "Realistic"], ["custom", "Custom"]];
 const TRANSITIONS = [["", "None"], ["fade", "Cross-fade"], ["fadeblack", "Dip to black"], ["fadewhite", "Dip to white"],
   ["wipeleft", "Wipe left"], ["wiperight", "Wipe right"], ["slideleft", "Slide left"], ["slideright", "Slide right"]];
@@ -2244,8 +2244,14 @@ class Editor {
     if (pc) this.drawPath(ctx, pc, W, H);
   }
 
+  // A clip's pose at a frame with the turn its heading adds, and whether to mirror it (face, orient: pose.js facingAt)
+  facingPose(c, n, W, H) {
+    const pose = poseAt(c, n), facing = facingAt(c, n, W, H);
+    return { pose: { ...pose, rot: facing.rot }, flip: facing.flip };
+  }
+
   drawClip(ctx, c, n, W, H) {
-    const pose = poseAt(c, n);
+    const { pose, flip } = this.facingPose(c, n, W, H);
     if (pose.op <= 0) return;
     ctx.save();
     const filters = [];
@@ -2273,7 +2279,7 @@ class Editor {
         ctx.save();
         ctx.translate(lay.cx, lay.cy);
         ctx.rotate(lay.rot * Math.PI / 180);
-        if (c.flip) ctx.scale(-1, 1);   // the part's picture mirrored (its place and turn were mirrored by rigLayouts)
+        if (flip) ctx.scale(-1, 1);   // the part's picture mirrored (its place and turn were mirrored by rigLayouts)
         ctx.drawImage(el, -lay.w / 2, -lay.h / 2, lay.w, lay.h);
         ctx.restore();
       }
@@ -2289,7 +2295,7 @@ class Editor {
           const lay = layout(c.track, pose, W, H, w0, h0);
           ctx.translate(lay.cx, lay.cy);
           ctx.rotate(lay.rot * Math.PI / 180);
-          if (c.flip) ctx.scale(-1, 1);   // mirrored about its centre, as compose.warp
+          if (flip) ctx.scale(-1, 1);   // mirrored about its centre, as compose.warp
           ctx.drawImage(el, -lay.w / 2, -lay.h / 2, lay.w, lay.h);
         }
       }
@@ -2379,11 +2385,11 @@ class Editor {
     for (const c of this.activeAt("char", n)) {
       const a = this.asset(c);
       if (!a) continue;
-      const lay = layout("char", poseAt(c, n), W, H, a.width || 4, a.height || 3);
+      const lay = layout("char", this.facingPose(c, n, W, H).pose, W, H, a.width || 4, a.height || 3);
       out.push([c, lay, lay.w, lay.h]);
     }
     for (const c of this.activeAt("title", n)) {
-      const lay = layout("title", poseAt(c, n), W, H);
+      const lay = layout("title", this.facingPose(c, n, W, H).pose, W, H);
       out.push([c, lay, this.measure(c.text, lay.font), lay.font * 1.1]);
     }
     return out;
@@ -2782,7 +2788,11 @@ class Editor {
       false, ["preview", "timeline", "inspector"]);
   }
   applyPreset(id, name) {
-    this.commit(d => { const c = d.clips.find(x => x.id === id); c.kfs = presetKeyframes(name, c); c.preset = name; }, false, ["preview", "timeline", "inspector"]);
+    this.commit(d => {
+      const c = d.clips.find(x => x.id === id);
+      c.kfs = presetKeyframes(name, c); c.preset = name;
+      if (name === "walk" && c.track !== "title") c.face = true;   // a walker faces the way it goes
+    }, false, ["preview", "timeline", "inspector"]);
   }
 
   // ---------------------------------------------------------------- the motion path: the keyframes of the selected layer on the canvas
@@ -2904,7 +2914,11 @@ class Editor {
       h("p", { class: "muted small" }, n >= 2 ? "The line on the canvas is the path the keyframes trace. Drag a dot to move its keyframe; click one to go to it."
         : n === 1 ? "One keyframe: drag its dot on the canvas to move it. A path needs two or more." : "No keyframes yet. Draw a path for the layer to travel along, or add keyframes."),
       h("button", { class: "small", onclick: () => this.startPath(c.id) }, "Draw a path…"),
-      n ? h("p", { class: "muted small" }, "Drawing a new path replaces the keyframes.") : null);
+      n ? h("p", { class: "muted small" }, "Drawing a new path replaces the keyframes.") : null,
+      c.track !== "title" ? h("label", { class: "row", title: "Mirrored while its keyframes carry it to the left, so it faces where it is going (the other way round from Flip horizontal)" },
+        h("input", { type: "checkbox", checked: !!c.face, onchange: e => this.setField(c.id, "face", e.target.checked) }), "Face the way it moves") : null,
+      h("label", { class: "row", title: "Its rotation follows the direction of travel: with Face the way it moves, it leans into a slope; alone, it follows the path round" },
+        h("input", { type: "checkbox", checked: !!c.orient, onchange: e => this.setField(c.id, "orient", e.target.checked) }), "Turn along the path"));
   }
 
   // ---------------------------------------------------------------- the timeline

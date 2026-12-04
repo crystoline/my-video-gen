@@ -78,7 +78,7 @@
 .ed-slider { display: grid; grid-template-columns: 60px minmax(0, 1fr) 44px; align-items: center; gap: .5rem; }
 .ed-slider input { width: 100%; margin: 0; }
 .ed-slider .ed-mono { text-align: right; }
-.ed-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .4rem; }
+.ed-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem; }
 .ed-link { background: transparent; border: none; color: var(--accent); padding: 0; align-self: flex-start; }
 .ed-dot { display: inline-block; width: 8px; height: 8px; border-radius: 3px; vertical-align: middle; }
 .ed-dot.title, .ed-clip.title { background: var(--ed-title); }

@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { poseAt, layout, presetKeyframes, partPoseAt, rigLayouts, mouthShapeAt, duckEnvelope } from "../pose.js";
+import { poseAt, layout, presetKeyframes, partPoseAt, rigLayouts, mouthShapeAt, duckEnvelope, headingAt, facingAt } from "../pose.js";
 
 const vectors = JSON.parse(fs.readFileSync(new URL("../../tests/vectors/pose.json", import.meta.url), "utf8"));
 
@@ -32,6 +32,15 @@ test("layout", () => {
 test("presets", () => {
   for (const c of vectors.presets) close(presetKeyframes(c.preset, c.clip), c.want, c.name);
   assert.throws(() => presetKeyframes("spin", { start: 0, len: 10 }), /Unknown motion preset/);
+});
+
+test("heading_at and facing_at", () => {
+  for (const c of vectors.heading_at) close(headingAt(c.clip, c.frame, c.W, c.H), c.want, c.name);
+  for (const c of vectors.facing_at) {
+    const got = facingAt(c.clip, c.frame, c.W, c.H);
+    close(got.rot, c.want.rot, c.name);
+    assert.equal(got.flip, c.want.flip, c.name);
+  }
 });
 
 test("part_pose_at", () => {

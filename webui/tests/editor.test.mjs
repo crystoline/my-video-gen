@@ -5,7 +5,7 @@
 // Run with: node --test webui/tests/editor.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { REST_POSE, poseAt } from "../pose.js";
+import { REST_POSE, poseAt, headingAt, facingAt } from "../pose.js";
 
 // ---------------------------------------------------------------- a stand-in DOM
 class El {
@@ -1694,5 +1694,47 @@ test("motion path: the selected layer's keyframes traced on the canvas with a do
   assert.ok(arc.length > 4 && arc.length < 20, `an arc of 200 samples keeps a few corners, not ${arc.length}`);
   assert.deepEqual(pathKeyframes([[10, 20], [90, 20], [50, 80]], 240, { scale: 120, rot: 15, op: 80 }).map(k => [k.f, k.x, k.scale, k.rot, k.op]), [[0, 10, 120, 15, 80], [120, 90, 120, 15, 80], [240, 50, 120, 15, 80]]);
   assert.deepEqual(pathKeyframes(Array.from({ length: 24 }, (_, i) => [i, i]), 6, { scale: 100, rot: 0, op: 100 }).map(k => k.f), [0, 1, 2, 3, 4, 5, 6], "a short clip: one keyframe a frame, the first point of each winning");
+  await ed.unmount();
+});
+
+test("walk across, face the way it moves and turn along the path: the preset's keys and face, the checkboxes, the preview mirrored while heading left and turned to the heading, the hit box with it", async () => {
+  server.rev = 1; server.doc = { version: 1, rev: 1, saved: "", canvas: "9:16", style: { preset: "cartoon", custom: "" }, muted: {}, assets: structuredClone(assets), clips: structuredClone(clips) };
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  const drawn = () => root.querySelector("canvas.ed-paint").drawn || [];
+  const insp = () => root.querySelector("#ed-inspector");
+  const tick = label => { const lab = insp().querySelectorAll("label").find(l => l.textContent.includes(label)); return lab && lab.querySelector("input"); };
+  const rover = ed.source("rover");
+  rover.img.complete = true; rover.img.naturalWidth = 800; rover.img.naturalHeight = 600;
+  ed.sel = "c1"; ed.frame = 150; ed.update();
+  insp().querySelectorAll("button").find(b => b.textContent === "Walk across").click();
+  assert.deepEqual(ed.clip("c1").kfs.map(k => [k.f, k.x, k.y]), [[0, -25, 66], [240, 125, 66]], "from the left: the clip stood at x 50");
+  assert.equal(ed.clip("c1").preset, "walk");
+  assert.equal(ed.clip("c1").face, true, "and it faces the way it goes");
+  assert.ok(tick("Face the way it moves").checked && !tick("Turn along the path").checked, "the checkboxes say so");
+  assert.ok(drawn().some(c => c[0] === "drawImage") && !drawn().some(c => c[0] === "scale" && c[1] === -1), "heading right: drawn as it is");
+  // heading left and down: mirrored; with Turn along the path it leans into the slope, the hit box with it
+  ed.commit(d => { d.clips.find(x => x.id === "c1").kfs = [{ f: 0, x: 90, y: 20, scale: 100, rot: 0, op: 100 }, { f: 240, x: 10, y: 60, scale: 100, rot: 0, op: 100 }]; });
+  assert.ok(drawn().some(c => c[0] === "scale" && c[1] === -1 && c[2] === 1), "heading left with face: mirrored");
+  const hit = () => root.querySelectorAll(".ed-hit").find(el => el.attrs.title === "Rover drawing.png");
+  const rotOf = el => Number(/rotate\(([-\d.e]+)deg\)/.exec(el.getAttribute("style"))[1]);
+  assert.equal(rotOf(hit()), 0, "not turned yet");
+  tick("Turn along the path").checked = true; tick("Turn along the path").fire("change");
+  assert.equal(ed.clip("c1").orient, true);
+  assert.deepEqual(headingAt(ed.clip("c1"), 150, 1080, 1920), [-864, 768], "80 % of 1080 to the left, 40 % of 1920 down");
+  const lean = Math.atan2(768, -864) * (180 / Math.PI) - 180;   // measured from facing left: about -41.6°
+  assert.ok(Math.abs(facingAt(ed.clip("c1"), 150, 1080, 1920).rot - lean) < 1e-9 && lean < -41 && lean > -42);
+  assert.ok(Math.abs(rotOf(hit()) - lean) < 1e-9, "the hit box turns with the picture");
+  assert.ok(drawn().some(c => c[0] === "rotate" && Math.abs(c[1] - lean * Math.PI / 180) < 1e-9), "the picture is turned");
+  ed.undo(); ed.undo();
+  assert.ok(!ed.clip("c1").orient && ed.clip("c1").kfs[0].x === -25, "one undo step each");
+  // Walk across from the right when the layer stands past the middle; a title cannot face but can turn
+  ed.sel = "t1"; ed.frame = 20; ed.update();
+  assert.ok(!tick("Face the way it moves") && tick("Turn along the path"), "a title has no face to turn, but can turn along its path");
+  ed.commit(d => { d.clips.find(x => x.id === "t1").x = 80; });
+  ed.applyPreset("t1", "walk");
+  assert.deepEqual(ed.clip("t1").kfs.map(k => [k.f, k.x]), [[0, 125], [75, -25]], "from the right");
+  assert.ok(!ed.clip("t1").face, "a title does not get face");
   await ed.unmount();
 });

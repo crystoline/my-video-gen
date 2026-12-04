@@ -108,6 +108,48 @@ def layout(track: str, pose: dict, W: int, H: int, w: int | None = None, h: int 
     return out
 
 
+def heading_at(clip: dict, frame: int, W: int, H: int) -> list[float]:
+    """The direction a clip travels at a timeline frame, as [dx, dy] in canvas pixels: the displacement of the
+    keyframe segment the frame is in (the first segment before the first key, the last after the last, the next
+    one from a key on); a segment that stands still keeps the heading of the last one that moved, or takes the
+    next one's. [0, 0] without two keyframes, or with none that move."""
+    kfs = clip.get("kfs") or []
+    if len(kfs) < 2:
+        return [0.0, 0.0]
+    segs = [[(float(b.get("x", 50)) - float(a.get("x", 50))) / 100 * W, (float(b.get("y", 50)) - float(a.get("y", 50))) / 100 * H]
+            for a, b in zip(kfs, kfs[1:])]
+    lf = frame - clip["start"]
+    i = 0
+    for j in range(len(segs)):
+        if lf >= kfs[j]["f"]:
+            i = j
+    for j in list(range(i, -1, -1)) + list(range(i + 1, len(segs))):
+        if segs[j][0] or segs[j][1]:
+            return segs[j]
+    return [0.0, 0.0]
+
+
+def facing_at(clip: dict, frame: int, W: int, H: int) -> dict:
+    """How a clip is drawn at a frame given its heading: {"rot": the pose's rotation, plus the turn to the heading
+    when the clip has `orient`; "flip": the clip's flip, the other way while it heads left when it has `face`}.
+    With `face` the turn is measured from the way it faces, so a character walking left and down leans into the
+    slope instead of standing on its head; without it the turn follows the path round (as an auto-orient)."""
+    rot = pose_at(clip, frame)["rot"]
+    flip = bool(clip.get("flip"))
+    if not (clip.get("face") or clip.get("orient")):
+        return {"rot": rot, "flip": flip}
+    dx, dy = heading_at(clip, frame, W, H)
+    left = bool(clip.get("face")) and dx < 0
+    if left:
+        flip = not flip
+    if clip.get("orient") and (dx or dy):
+        ang = math.degrees(math.atan2(dy, dx))
+        if left:
+            ang -= 180
+        rot += (ang + 180) % 360 - 180
+    return {"rot": rot, "flip": flip}
+
+
 def _round_half_up(v: float) -> int:
     return math.floor(v + 0.5)   # JavaScript's Math.round, for the same frames on both sides
 
@@ -133,6 +175,9 @@ def preset_keyframes(name: str, clip: dict) -> list[dict]:
         fade_in = min(15, end // 2)
         fade_out = max(end - 15, fade_in)
         frames = [k(0, op=0.0), k(fade_in), k(fade_out), k(end, op=0.0)]
+    elif name == "walk":   # across the canvas over the whole clip, from the side it is nearer to (the Editor sets `face` with it)
+        a, b = (125.0, -25.0) if base["x"] > 50 else (-25.0, 125.0)
+        frames = [k(0, x=a), k(end, x=b)]
     else:
         raise ValueError(f"Unknown motion preset {name!r}; use {', '.join(editor.EDITOR_PRESETS)}")
     out = []
@@ -187,10 +232,11 @@ def rig_layouts(rig: dict, clip: dict, frame: int, W: int, H: int, sizes: dict) 
     carries the part's id with cx, cy, w, h, rot and op, like `layout`. A flipped clip mirrors the parts across the
     box's centre (each part's centre and pivot, and its pose's turn and move the other way); their pictures are
     mirrored when drawn."""
-    L = layout("char", pose_at(clip, frame), W, H, rig["width"], rig["height"])
+    facing = facing_at(clip, frame, W, H)   # the clip's flip and turn, with its heading (face, orient)
+    L = layout("char", dict(pose_at(clip, frame), rot=facing["rot"]), W, H, rig["width"], rig["height"])
     poses = part_pose_at(rig, clip, frame)
     ux, uy = L["w"] / 100, L["h"] / 100   # pixels per percent of the box
-    m = -1.0 if clip.get("flip") else 1.0
+    m = -1.0 if facing["flip"] else 1.0
     by_id = {p["id"]: p for p in rig["parts"]}
 
     def rest(p: dict) -> tuple:   # centre, size and pivot of a part as placed, in box pixels from the box's centre
@@ -719,8 +765,9 @@ def draw_layer(canvas, img, lay: dict, W: int, H: int, tint: bool = False, shado
 
 
 def draw_clip(canvas, doc: dict, clip: dict, n: int, sources: Sources, W: int, H: int) -> None:
-    pose = pose_at(clip, n)
-    tint, shadow, flip = bool(clip.get("tint")), bool(clip.get("shadow")), bool(clip.get("flip"))
+    facing = facing_at(clip, n, W, H)   # its flip and turn, with its heading (face, orient)
+    pose = dict(pose_at(clip, n), rot=facing["rot"])
+    tint, shadow, flip = bool(clip.get("tint")), bool(clip.get("shadow")), facing["flip"]
     if clip["track"] == "title":
         lay = layout("title", pose, W, H)
         img = title_image(clip["text"], lay["font"])

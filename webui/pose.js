@@ -5,7 +5,7 @@
 
 export const POSE = { x: 50, y: 50, scale: 100, rot: 0, op: 100 };
 export const CANVASES = { "9:16": [1080, 1920], "16:9": [1920, 1080] };
-export const PRESETS = ["slide_in", "bounce", "fade"];
+export const PRESETS = ["slide_in", "bounce", "fade", "walk"];
 export const CHAR_WIDTH = 0.36;   // a character's width at scale 100, as a share of the canvas width
 export const TITLE_SIZE = 0.065;  // a title's text size at scale 100, as a share of the canvas's smaller side
 
@@ -69,6 +69,42 @@ export function layout(track, pose, W, H, w, h) {
   return out;
 }
 
+// The direction a clip travels at a timeline frame, as [dx, dy] in canvas pixels (as compose.heading_at): the
+// displacement of the keyframe segment the frame is in (the first before the first key, the last after the last,
+// the next one from a key on); a segment that stands still keeps the heading of the last one that moved, or takes
+// the next one's. [0, 0] without two keyframes, or with none that move.
+export function headingAt(clip, frame, W, H) {
+  const kfs = clip.kfs || [];
+  if (kfs.length < 2) return [0, 0];
+  const segs = kfs.slice(1).map((b, j) => { const a = kfs[j]; return [(Number(b.x ?? 50) - Number(a.x ?? 50)) / 100 * W, (Number(b.y ?? 50) - Number(a.y ?? 50)) / 100 * H]; });
+  const lf = frame - clip.start;
+  let i = 0;
+  for (let j = 0; j < segs.length; j++) if (lf >= kfs[j].f) i = j;
+  const order = [];
+  for (let j = i; j >= 0; j--) order.push(j);
+  for (let j = i + 1; j < segs.length; j++) order.push(j);
+  for (const j of order) if (segs[j][0] || segs[j][1]) return segs[j];
+  return [0, 0];
+}
+
+// How a clip is drawn at a frame given its heading (as compose.facing_at): rot is the pose's rotation, plus the turn
+// to the heading when the clip has `orient`; flip is the clip's flip, the other way while it heads left when it has
+// `face`. With `face` the turn is measured from the way it faces (a walker leans into a slope); without it the turn
+// follows the path round.
+export function facingAt(clip, frame, W, H) {
+  let rot = poseAt(clip, frame).rot, flip = !!clip.flip;
+  if (!clip.face && !clip.orient) return { rot, flip };
+  const [dx, dy] = headingAt(clip, frame, W, H);
+  const left = !!clip.face && dx < 0;
+  if (left) flip = !flip;
+  if (clip.orient && (dx || dy)) {
+    let ang = Math.atan2(dy, dx) * (180 / Math.PI);
+    if (left) ang -= 180;
+    rot += ((ang + 180) % 360 + 360) % 360 - 180;
+  }
+  return { rot, flip };
+}
+
 // The keyframes a motion preset writes on a clip (replacing its own): from the clip's current position (its
 // last keyframe's, if it has keyframes) at scale 100, upright and opaque.
 export function presetKeyframes(name, clip) {
@@ -88,6 +124,9 @@ export function presetKeyframes(name, clip) {
     const fadeIn = Math.min(15, Math.trunc(end / 2));
     const fadeOut = Math.max(end - 15, fadeIn);
     frames = [k(0, { op: 0 }), k(fadeIn), k(fadeOut), k(end, { op: 0 })];
+  } else if (name === "walk") {   // across the canvas over the whole clip, from the side it is nearer to (the Editor sets face with it)
+    const [a, b] = base.x > 50 ? [125, -25] : [-25, 125];
+    frames = [k(0, { x: a }), k(end, { x: b })];
   } else {
     throw new Error(`Unknown motion preset ${name}; use ${PRESETS.join(", ")}`);
   }
@@ -134,10 +173,11 @@ export function partPoseAt(rig, clip, frame) {
 // parent's turn and move; then the whole box is turned, scaled and placed by the clip's pose. sizes maps a
 // part's asset to [width, height]. Each layout carries the part's id with cx, cy, w, h, rot and op.
 export function rigLayouts(rig, clip, frame, W, H, sizes) {
-  const L = layout("char", poseAt(clip, frame), W, H, rig.width, rig.height);
+  const facing = facingAt(clip, frame, W, H);   // the clip's flip and turn, with its heading (face, orient)
+  const L = layout("char", { ...poseAt(clip, frame), rot: facing.rot }, W, H, rig.width, rig.height);
   const poses = partPoseAt(rig, clip, frame);
   const ux = L.w / 100, uy = L.h / 100;
-  const m = clip.flip ? -1 : 1;   // a flipped clip mirrors the parts across the box's centre (as compose.rig_layouts)
+  const m = facing.flip ? -1 : 1;   // a flipped clip mirrors the parts across the box's centre (as compose.rig_layouts)
   const byId = Object.fromEntries(rig.parts.map(p => [p.id, p]));
   const rad = d => d * Math.PI / 180;
   const rest = p => {

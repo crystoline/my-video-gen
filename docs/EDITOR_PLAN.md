@@ -99,8 +99,9 @@ The first release is milestones 1 and 2, about 63 points: roughly eight to ten w
 | `start`, `len`, `in` | Frames; `in` is the offset into the source (0 for images and titles); `start + len` ends the clip; `in + len` never exceeds the source's frames for video and audio |
 | `x`, `y`, `scale`, `rot`, `op` | The design's units: percent of the canvas for the centre, percent scale, degrees, percent opacity. Present on `title`, `char` and `bg` clips only |
 | `kfs` | Sorted by `f` (frames from the clip's start, unique); each a full pose. The pose at a frame: hold before the first and after the last, linear between neighbours; no keyframes means the clip's own pose |
-| `preset` | The last preset applied (`slide_in`, `bounce`, `fade`) or absent; informational |
+| `preset` | The last preset applied (`slide_in`, `bounce`, `fade`, `walk`) or absent; informational |
 | `tint`, `shadow` | Booleans; absent means off |
+| `face`, `orient` | Booleans (TASK-064): mirrored while heading left (`face`, Characters and Background); turned to the direction of travel (`orient`, any picture) |
 | `transition` | `bg` clips only: `{"effect": "fade"|"fadeblack"|"fadewhite"|"wipeleft"|"wiperight"|"slideleft"|"slideright", "frames": n}`; drawn only when the previous `bg` clip in the list ends at this clip's `start`, else ignored |
 | `link` | `cap` clips: the id of a `nar` clip. A linked caption's `start` is kept relative to the clip (`offset = start - clip.start` on save); frames past the clip's end are hidden |
 | `vol`, `fade_in`, `fade_out` | Audio clips: 0–100 (linear gain `vol / 100`), frames 0–60 |
@@ -130,6 +131,7 @@ Presets (applied at the clip's current base pose `b`, replacing `kfs`; `end` is 
 - `slide_in`: `[(0, x: −30), (min(20, end), b)]`
 - `bounce`: `[(0, y: b.y − 40), (8, b), (14, y: b.y − 14), (20, b), (24, y: b.y − 4), (28, b)]`
 - `fade`: `[(0, op: 0), (min(15, end), b), (max(16, end − 15), b), (end, op: 0)]`
+- `walk`: `[(0, x: 125), (end, x: −25)]` when `b.x > 50`, else `[(0, x: −25), (end, x: 125)]`; the Editor ticks `face` with it on a character or a background
 
 ## Rendering
 
@@ -398,6 +400,13 @@ Depends on: TASK-061. Verification: `tests/test_compose.py`, `webui/tests/editor
 - [x] **Draw a path…**: clicks or a freehand stroke (corners kept) become keyframes spread over the clip; Finish / Enter, Cancel / Esc.
 
 Depends on: TASK-061. Verification: `webui/tests/editor.test.mjs`.
+
+### TASK-064: Walk across, Face the way it moves, Turn along the path (2)
+
+- [x] `heading_at` / `facing_at` in both languages with shared vectors; `face` and `orient` on picture clips; the preview and the export (rigs too) drawing with the effective flip and turn.
+- [x] The **Walk across** preset; the two checkboxes under Motion path.
+
+Depends on: TASK-063. Verification: `tests/test_compose.py`, `webui/tests/editor.test.mjs`.
 
 ## Milestone acceptance checks
 

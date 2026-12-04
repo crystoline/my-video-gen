@@ -501,6 +501,51 @@ def test_a_flipped_clip_mirrors_the_picture_and_a_rig_s_parts(tmp_path):
         pl.validate_document(dict(doc, clips=[{"id": "k", "track": "cap", "text": "x", "start": 0, "len": 10, "flip": True}]))
 
 
+def test_a_clip_faces_the_way_it_moves_and_turns_along_its_path(tmp_path):
+    """Walk across, Face the way it moves and Turn along the path (TASK-064): the heading and facing maths against
+    the vectors; with `face` a picture is mirrored while its keyframes carry it left (a rig's parts with it), with
+    `orient` it is turned to its heading; the chunk re-renders; only pictures face."""
+    for c in VECTORS["heading_at"]:
+        close(pl.heading_at(c["clip"], c["frame"], c["W"], c["H"]), c["want"], c["name"])
+    for c in VECTORS["facing_at"]:
+        got = pl.facing_at(c["clip"], c["frame"], c["W"], c["H"])
+        close(got["rot"], c["want"]["rot"], c["name"])
+        assert got["flip"] == c["want"]["flip"], c["name"]
+    p, doc = project_with(tmp_path, {"red": ((255, 0, 0), (100, 100)), "blue": ((0, 0, 255), (50, 50))})
+    two = Image.new("RGBA", (100, 50), (255, 0, 0, 255))   # the left half red, the right half green
+    two.paste((0, 255, 0, 255), (50, 0, 100, 50))
+    two.save(p / "assets" / "two.png")
+    doc["assets"]["two"] = {"kind": "image", "file": "assets/two.png", "name": "two", "width": 100, "height": 50, "alpha": True}
+    k = lambda f, x, y: {"f": f, "x": x, "y": y, "scale": 100, "rot": 0, "op": 100}   # noqa: E731
+    left = [k(0, 90, 50), k(10, 10, 50)]   # at frame 5 it is centred on 960, heading left
+    doc["clips"] = [{"id": "c", "track": "char", "asset": "two", "start": 0, "len": 10, "kfs": left, "face": True}]
+    f = frame(p, doc, 5)
+    assert px(f, 800, 540) == (0, 255, 0) and px(f, 1120, 540) == (255, 0, 0), "heading left with face: mirrored"
+    right = dict(doc, clips=[dict(doc["clips"][0], kfs=[k(0, 10, 50), k(10, 90, 50)])])
+    f = frame(p, right, 5)
+    assert px(f, 800, 540) == (255, 0, 0) and px(f, 1120, 540) == (0, 255, 0), "heading right: as drawn"
+    down = dict(doc, clips=[dict(doc["clips"][0], face=False, orient=True, kfs=[k(0, 50, 10), k(10, 50, 90)])])
+    flat = dict(down, clips=[dict(down["clips"][0], orient=False)])
+    f = frame(p, down, 5)
+    assert px(f, 960, 840) != (0, 0, 0) and px(f, 1260, 540) == (0, 0, 0), "heading down with orient: the wide picture stands tall"
+    f = frame(p, flat, 5)
+    assert px(f, 960, 840) == (0, 0, 0) and px(f, 1260, 540) != (0, 0, 0), "without orient it lies wide"
+    doc["assets"]["rig"] = {"kind": "rig", "file": "", "name": "R", "width": 100, "height": 100, "parts": [
+        {"id": "body", "asset": "red"}, {"id": "mark", "asset": "blue", "x": 25, "w": 30}]}
+    rig = dict(doc, clips=[{"id": "r", "track": "char", "asset": "rig", "start": 0, "len": 10, "kfs": left, "face": True}])
+    f = frame(p, rig, 5)
+    assert px(f, 1133, 540) == (0, 0, 255) and px(f, 787, 540) == (255, 0, 0), "a rig heading left with face: its parts mirrored across the box"
+    key = lambda d: pl.chunk_key(p, d, (640, 360), 0, 10, False)   # noqa: E731
+    assert key(doc) != key(dict(doc, clips=[dict(doc["clips"][0], face=False)])) and key(down) != key(flat), "the flags re-render the chunk"
+    walk = pl.preset_keyframes("walk", {"start": 0, "len": 10, "x": 70, "y": 66})
+    assert [(w["f"], w["x"]) for w in walk] == [(0, 125.0), (10, -25.0)], "Walk across from the nearer side"
+    assert pl.validate_document(dict(doc, clips=[dict(doc["clips"][0], kfs=walk, preset="walk", orient=True)]))
+    with pytest.raises(ValueError, match="face the way"):
+        pl.validate_document(dict(doc, clips=[{"id": "t", "track": "title", "text": "x", "start": 0, "len": 10, "face": True}]))
+    with pytest.raises(ValueError, match="have a pose"):
+        pl.validate_document(dict(doc, clips=[{"id": "k", "track": "cap", "text": "x", "start": 0, "len": 10, "orient": True}]))
+
+
 def test_a_speaking_rig_shows_the_mouth_the_narration_calls_for(tmp_path):
     p, doc = project_with(tmp_path, {"red": ((255, 0, 0), (100, 100)), "blue": ((0, 0, 255), (50, 20)),
                                      "green": ((0, 255, 0), (50, 20))})

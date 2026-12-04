@@ -1005,3 +1005,62 @@ def test_run_action_offers_every_action_of_the_buttons():
     d = pl.ASSIST_TOOLS["run_action"].definition()
     assert d["strict"] is False and d["input_schema"]["properties"]["action"]["enum"] == list(pl.ASSIST_ACTIONS)
     assert set(pl.ASSIST_PUBLISH) == {"upload", "upload_short", "editor_publish", "editor_instagram"}
+
+
+# ---------------------------------------------------------------- TASK-070: the review
+def make_render(p: Path, seconds: int = 4) -> None:
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc=size=640x360:rate=10:duration={seconds}",
+                    "-pix_fmt", "yuv420p", str(p / "final.mp4")], check=True)
+
+
+def test_a_review_sends_the_checks_as_data_and_stills_of_the_render(client, fakes, on, monkeypatch):
+    import base64
+    import io
+    from PIL import Image
+    slug, p = new_project(client, "Review topic")
+    fake = claude_answers(monkeypatch,
+                          FakeResponse(use("review_video", "tu1", project=""), stop="tool_use"),
+                          FakeResponse(say("**Checks**\n- Nothing is rendered yet. [Build the video](#fix)")),
+                          FakeResponse(use("review_video", "tu2", project=""), stop="tool_use"),
+                          FakeResponse(say("**Visuals**\n- Scene 1 is a test card. [Find another visual for scene 1](#fix)")),
+                          FakeResponse(use("review_video", "tu3", project=""), stop="tool_use"),
+                          FakeResponse(say("No stills this time.")))
+    tid = new_thread(client, slug)
+    ask(client, tid, "How is this video?", slug)
+    result = fake.requests[1]["messages"][-1]["content"][0]["content"]
+    data = json.loads(result)
+    assert data["stills"] == "None: the video has not been rendered." and "audience" not in data
+    state = client.get(f"/api/projects/{slug}").get_json()
+    assert data["findings"] == pl.health_findings(state) and data["findings"], "the app's own checks, as data"
+    assert "Scene 1 (0:00" in data["brief"] and data["video"] == state["title"]
+    assert "(#fix)" in fake.requests[0]["system"][0]["text"] and "**Checks**" in fake.requests[0]["system"][0]["text"]
+    # Rendered: eight stills, each after its caption with its time and scene
+    make_render(p)
+    view = ask(client, tid, "And now that it is rendered?", slug)
+    blocks = fake.requests[3]["messages"][-1]["content"][0]["content"]
+    assert blocks[0]["type"] == "text" and json.loads(blocks[0]["text"])["stills"].startswith("8 stills of the render follow")
+    images = [b for b in blocks if b["type"] == "image"]
+    captions = [b["text"] for b in blocks[1:] if b["type"] == "text"]
+    assert len(images) == 8 and len(captions) == 8 and captions[0] == "Still 1 of 8: 0:00, scene 1"
+    assert [b["type"] for b in blocks[1:5]] == ["text", "image", "text", "image"]
+    picture = Image.open(io.BytesIO(base64.b64decode(images[0]["source"]["data"])))
+    assert picture.format == "JPEG" and picture.size == (320, 180) and images[0]["source"]["media_type"] == "image/jpeg"
+    shown = json.dumps(view)
+    assert images[0]["source"]["data"][:40] not in shown, "the dock is not sent the pictures"
+    line = [i for i in view["items"] if i["type"] == "tool"][-1]
+    assert line["says"] == "Gathering the video for a review" and line["done"] and not line["error"]
+    assert view["items"][-2]["text"].endswith("[Find another visual for scene 1](#fix)")
+    # Frames off in Settings: none sent
+    monkeypatch.setenv("ASSISTANT_FRAMES", "false")
+    pl.configure()
+    ask(client, tid, "Once more", slug)
+    result = fake.requests[5]["messages"][-1]["content"][0]["content"]
+    assert isinstance(result, str) and "does not allow frames" in json.loads(result)["stills"]
+
+
+def test_stills_fall_in_their_scenes():
+    starts = pl.review_scene_starts({"script": {"scenes": [{"narration": "a"}, {"narration": "b"}, {"narration": "c"}]},
+                              "short": {"scene_seconds": [2.0, 1.0, 1.0]}})
+    assert starts == [0.0, 2.0, 3.0]
+    assert pl.review_scene_starts({"script": {"scenes": [{"narration": " ".join(["w"] * 150)}, {"narration": "x"}]}})[1] == \
+        pytest.approx(150 * 60 / pl.WORDS_PER_MINUTE)

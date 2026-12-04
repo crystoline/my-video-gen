@@ -403,3 +403,28 @@ test("a publishing card names the channel, privacy and disclosure, and Not now d
   assert.ok(t.dock.querySelector(".as-card").textContent.includes("Not now"));
   t.dockApi.unmount();
 });
+
+
+test("a fix chip in an answer asks the Assistant for exactly that fix", async () => {
+  const chipped = markdown(h, "- Scene 1 loops its clip. [Add a second shot to scene 1](#fix)")[0].children[0];
+  const chip = chipped.querySelector(".as-fix");
+  assert.equal(chip.tagName, "BUTTON");
+  assert.equal(chip.getAttribute("data-fix"), "Add a second shot to scene 1");
+  assert.equal(chip.getAttribute("href"), null, "a chip is not a link");
+  const s = server();
+  const t = mount(s, { slug: "why", where: "the Video tab of “Why?”", route: "#/p/why/video" }, { open: true });
+  await t.dockApi.follow("why");
+  t.dockApi.send("How is this video?");
+  await tick(10);
+  s.finish([{ type: "assistant", text: "**Checks**\n- Scene 1 loops its clip. [Add a second shot to scene 1](#fix)" },
+    { type: "turn", status: "done", usd: 0.02, priced: true, model: "claude-opus-5-5" }]);
+  await tick(30);
+  const answer = t.dock.querySelectorAll(".as-answer").at(-1);
+  answer.fire("click", { target: answer.querySelector(".as-fix") });
+  await tick(10);
+  const posts = s.calls.filter(c => c[1].includes("/messages"));
+  assert.equal(posts.length, 2);
+  assert.deepEqual(posts[1][2], { text: "Add a second shot to scene 1", context: t.where });
+  assert.deepEqual(t.navigated, [], "a chip is not a page");
+  t.dockApi.unmount();
+});

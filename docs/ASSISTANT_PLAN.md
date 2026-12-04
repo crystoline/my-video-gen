@@ -1,6 +1,6 @@
 # Assistant implementation plan
 
-Last updated: 2026-12-04 · Status: approved 2026-12-04; TASK-066 to TASK-069 done · For [ASSISTANT_PRD.md](ASSISTANT_PRD.md) · Tasks TASK-066 to TASK-073 for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-04 · Status: approved 2026-12-04; TASK-066 to TASK-070 done · For [ASSISTANT_PRD.md](ASSISTANT_PRD.md) · Tasks TASK-066 to TASK-073 for [BACKLOG.md](BACKLOG.md)
 
 This plan turns the Assistant PRD into tasks the way the Editor's plan did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -113,11 +113,11 @@ Verification: the browser walkthrough asks for another visual for a scene on a c
 
 ### TASK-070: The review (3 points)
 
-- [ ] `review_video` (FR-A29): the brief, the findings, retention, and when `ASSISTANT_FRAMES` is on, up to eight stills of `final.mp4` at 320 px wide extracted with FFmpeg at evenly spaced times and sent as `image` blocks (base64 JPEG) with the scene each falls in.
-- [ ] The system prompt's review structure: findings first, then hook, structure, pacing, visuals, title and thumbnail, each point specific to a scene and ending in a fix chip (FR-A30); the dock renders fix chips that call the tool.
-- [ ] Tests: the review's request carries the findings as data and the stills when on (none when off or without a render); a fix chip's call runs the matching tool.
+- [x] `review_video` (FR-A29): the brief, the findings, retention, and when `ASSISTANT_FRAMES` is on, up to eight stills of `final.mp4` at 320 px wide extracted with FFmpeg at evenly spaced times and sent as `image` blocks (base64 JPEG) with the scene each falls in.
+- [x] The system prompt's review structure: findings first, then hook, structure, pacing, visuals, title and thumbnail, each point specific to a scene and ending in a fix chip (FR-A30); the dock renders fix chips that call the tool.
+- [x] Tests: the review's request carries the findings as data and the stills when on (none when off or without a render); a fix chip's call runs the matching tool.
 
-Verification: VERIFIED by `tests/test_assistant.py`; the walkthrough shows a review from a scripted thread with its chips.
+Verification: VERIFIED by `tests/test_assistant.py`; the walkthrough shows a review with its chips (against the fake Claude endpoint). Done: see BACKLOG.md. (As built: a fix chip sends its label as the creator's message, so Claude runs the matching tool with the conversation in view, and paid fixes still go through their card.)
 
 ### TASK-071: Plans, a new project from the chat, the brief (5 points)
 

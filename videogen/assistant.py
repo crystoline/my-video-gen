@@ -12,9 +12,11 @@ The loop (run_turn) runs inside the web interface. Every tool acts through the w
 
 from __future__ import annotations
 
+import base64
 import contextvars
 import json
 import re
+import subprocess
 import threading
 import time
 import uuid
@@ -52,6 +54,14 @@ may have changed. Say in a few words what you read ("From the brief: ...").
 its value now, and link its section, e.g. [Settings → Sound](#/settings/sound).
 - To check a video for problems, call health_check: its findings are the app's own checks. Report them as given, \
 then add your judgement.
+- To review a video ("how is this video?", "what would make it better?"), call review_video, then answer in this \
+order: **Checks** (its findings as given, measurable problems first), then your judgement under **Hook**, \
+**Structure**, **Pacing**, **Visuals** (from the stills when there are some: name the scene of each point), \
+**Title and thumbnail**, and **Audience** when YouTube has reported retention. A point or two each, about named \
+scenes, never recomputing the checks.
+- Fix chips: end each point you can fix with a link to #fix whose label is the fix, e.g. \
+[Add a second shot to scene 1](#fix) or [Narrate scene 4 again](#fix). The creator clicks it to ask you for exactly \
+that, so the label must say what to do and to which scene, and name something your tools can do.
 - Jobs: run_action starts one of the app's jobs, as its button does. Paid work (Claude writing, ElevenLabs \
 narration, fal.ai pictures and clips) and publishing show the creator a card with the estimate and wait for their \
 Confirm: call run_action when they ask for the work, and the card is the question (do not also ask in words). Never \
@@ -215,8 +225,9 @@ def assist_definitions() -> list[dict]:
     return [t.definition() for t in ASSIST_TOOLS.values()]
 
 
-def run_tool(host, slug: str | None, name: str, args) -> tuple[str, bool]:
-    """Run one tool call; the result text for Claude and whether it is an error."""
+def run_tool(host, slug: str | None, name: str, args) -> tuple[str | list, bool]:
+    """Run one tool call; the result for Claude (text, or text and pictures as content blocks) and whether it is an
+    error."""
     tool = ASSIST_TOOLS.get(name)
     if tool is None:
         return f"There is no tool called {name}.", True
@@ -231,10 +242,18 @@ def run_tool(host, slug: str | None, name: str, args) -> tuple[str, bool]:
         return str(e), True
     except (KeyError, TypeError, ValueError) as e:
         return f"{name} could not run: {e}", True
+    images = out.images if isinstance(out, ToolImages) else []
+    out = out.data if isinstance(out, ToolImages) else out
     text = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False, separators=(",", ":"))
     if len(text) > ASSIST_RESULT_CHARS:
         text = text[:ASSIST_RESULT_CHARS] + f"\n[cut: {len(text) - ASSIST_RESULT_CHARS} more characters]"
-    return text, False
+    if not images:
+        return text, False
+    blocks = [{"type": "text", "text": text}]
+    for caption, jpeg in images:
+        blocks += [{"type": "text", "text": caption}, {"type": "image", "source": {
+            "type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(jpeg).decode("ascii")}}]
+    return blocks, False
 
 
 def assist_clock(seconds) -> str:
@@ -798,6 +817,74 @@ def tool_health_check(host, slug, project):
     p = host.call("GET", f"/api/projects/{name}")
     found = health_findings(p)
     return {"video": p["title"], "findings": found} if found else f"{p['title']}: the checks found nothing to fix."
+
+
+# ----------------------------------------------------------------------------
+# The review (FR-A29, FR-A30): the brief, the app's own checks and the audience data, and stills of the render
+# when Settings allow, for Claude's judgement. The stills are made here by FFmpeg: nothing paid besides the chat.
+# ----------------------------------------------------------------------------
+ASSIST_STILLS = 8
+ASSIST_STILL_WIDTH = 320
+
+
+class ToolImages:
+    """A tool result with pictures: the data, then each picture (JPEG bytes) after its caption."""
+
+    def __init__(self, data, images: list[tuple[str, bytes]]):
+        self.data, self.images = data, images
+
+
+def review_scene_starts(p: dict) -> list[float]:
+    """Each scene's start in seconds, as the brief gives them (the render's timeline, else the narration's length)."""
+    scenes = (p.get("script") or {}).get("scenes") or []
+    tl = (p.get("short") or {}).get("scene_seconds") or []
+    starts, at = [], 0.0
+    for i, scene in enumerate(scenes):
+        starts.append(at)
+        at += tl[i] if i < len(tl) else len((scene.get("narration") or "").split()) * 60 / config.WORDS_PER_MINUTE
+    return starts
+
+
+def video_stills(video: Path, starts: list[float], count: int = ASSIST_STILLS) -> list[dict]:
+    """Up to `count` small stills of a video at evenly spaced times, each with its time and the scene (from 1) it
+    falls in."""
+    duration = common.media_duration(video)
+    out = []
+    for k in range(count):
+        at = round(duration * (k + 0.5) / count, 2)
+        r = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{at}", "-i", str(video), "-frames:v", "1",
+                            "-vf", f"scale={ASSIST_STILL_WIDTH}:-2", "-q:v", "6", "-f", "image2pipe", "-vcodec", "mjpeg",
+                            "-"], capture_output=True, timeout=120)
+        if r.returncode == 0 and r.stdout:
+            scene = max((i for i, s in enumerate(starts) if s <= at), default=None)
+            out.append({"at": at, "scene": scene + 1 if scene is not None else None, "jpeg": r.stdout})
+    return out
+
+
+@assist_tool("review_video", "Everything for reviewing a video: its brief, the app's own checks (findings with their "
+             "fixes), the audience retention per scene when YouTube has reported it, and, when Settings allow, up to "
+             "eight small stills of the latest render with the time and scene of each. Nothing paid.",
+             {"project": PROJECT_PROP}, says="Gathering the video for a review")
+def tool_review_video(host, slug, project):
+    name = tool_project(host, slug, project)
+    p = host.call("GET", f"/api/projects/{name}")
+    data = {"video": p["title"], "brief": tool_project_brief(host, slug, name), "findings": health_findings(p)}
+    if p.get("youtube"):
+        data["audience"] = tool_retention(host, slug, name)
+    video = config.PROJECTS_DIR / name / "final.mp4"
+    stills = []
+    if not config.ASSISTANT_FRAMES:
+        data["stills"] = "None: Settings → Assistant does not allow frames of the render to be sent."
+    elif p.get("video") == "missing" or not video.exists():
+        data["stills"] = "None: the video has not been rendered."
+    else:
+        stills = video_stills(video, review_scene_starts(p))
+        data["stills"] = (f"{len(stills)} stills of the render follow, at evenly spaced times"
+                          + (" (the render is outdated: " + "; ".join((p.get("video_changes") or [])[:4]) + ")"
+                             if p.get("video") == "outdated" else ""))
+    images = [(f"Still {k + 1} of {len(stills)}: {assist_clock(int(s['at']))}"
+               + (f", scene {s['scene']}" if s["scene"] else ""), s["jpeg"]) for k, s in enumerate(stills)]
+    return ToolImages(data, images) if images else data
 
 
 

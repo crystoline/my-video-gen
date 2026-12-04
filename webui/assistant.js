@@ -30,7 +30,8 @@ export function usdText(usd) {
 
 // ---------------------------------------------------------------- a safe Markdown subset
 // Paragraphs, bullet and numbered lists, headings shown as bold lines, **bold**, `code`, and links: to the app's
-// pages (#/...) and to http(s) pages in a new tab. Everything else is text: nothing is ever parsed as HTML.
+// pages (#/...) and to http(s) pages in a new tab. A link to #fix is a fix chip: a button whose label the dock sends
+// as the creator's message. Everything else is text: nothing is ever parsed as HTML.
 export function markdown(h, text) {
   const out = [];
   let para = [], list = null;
@@ -59,6 +60,7 @@ function inline(h, text) {
     if (m[1] != null) parts.push(h("strong", {}, m[1]));
     else if (m[2] != null) parts.push(h("code", {}, m[2]));
     else if (/^#\//.test(m[4])) parts.push(h("a", { href: m[4], "data-route": m[4] }, m[3]));
+    else if (m[4] === "#fix") parts.push(h("button", { type: "button", class: "as-chip as-fix", "data-fix": m[3] }, m[3]));
     else if (/^https?:\/\//i.test(m[4])) parts.push(h("a", { href: m[4], target: "_blank", rel: "noopener noreferrer" }, m[3]));
     else parts.push(`${m[3]} (${m[4]})`);
     last = re.lastIndex;
@@ -383,6 +385,8 @@ export function mountAssistant(ctx) {
       el.addEventListener("click", e => {
         const route = e.target && e.target.getAttribute && e.target.getAttribute("data-route");
         if (route) { e.preventDefault(); go(route); }
+        const fix = e.target && e.target.getAttribute && e.target.getAttribute("data-fix");
+        if (fix) { e.preventDefault(); send(fix); }   // a fix chip: ask for exactly that
       });
       return el;
     }

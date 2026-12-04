@@ -291,7 +291,7 @@ globalThis.fetch = async (url, opts) => {
   return { status: 200, ok: true, json: async () => payloadFor(server.doc) };
 };
 
-const { mountEditor, timecode, laneLayout, assetHue, assetColor } = await import("../editor.js");
+const { mountEditor, timecode, laneLayout, assetHue, assetColor, simplifyPath, pathKeyframes } = await import("../editor.js");
 const toasts = [];
 const ctx = { slug: "x", api, h, toast: m => toasts.push(m), status: {}, project: { title: "Why is Mars red?", topic: "Why is Mars red?", slug: "x" } };
 const settle = () => new Promise(r => setTimeout(r, 5));
@@ -1616,5 +1616,83 @@ test("layer order: Bring forward and Send back past the layers at the playhead, 
   assert.ok(!("isolate" in ed.doc));
   ed.isolate = false;
   assert.equal(ed.layerAlpha(ed.clip("c2")), 1);
+  await ed.unmount();
+});
+
+test("motion path: the selected layer's keyframes traced on the canvas with a dot each, a dot dragged moves its keyframe and clicked goes to its frame, and Draw a path writes keyframes from clicks and a freehand stroke", async () => {
+  server.rev = 1; server.doc = { version: 1, rev: 1, saved: "", canvas: "9:16", style: { preset: "cartoon", custom: "" }, muted: {}, assets: structuredClone(assets), clips: structuredClone(clips) };
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  const drawn = () => root.querySelector("canvas.ed-paint").drawn || [];
+  const dots = () => root.querySelectorAll(".ed-kfdot");
+  const box = () => root.querySelector(".ed-canvas");
+  const section = () => root.querySelector("#ed-inspector").querySelectorAll(".ed-section").find(s => s.textContent.includes("Motion path"));
+  const button = label => section().querySelectorAll("button").find(b => b.textContent.startsWith(label));
+  let move, up;
+  globalThis.addEventListener = (t, fn) => { if (t === "mousemove") move = fn; if (t === "mouseup") up = fn; };
+  ed.sel = "c1"; ed.frame = 100; ed.update();
+  assert.equal(dots().length, 0, "no keyframes: no dots");
+  assert.ok(section().textContent.includes("No keyframes yet"));
+  assert.ok(!drawn().some(c => c[0] === "lineTo"), "and no line");
+  ed.applyPreset("c1", "slide_in");   // keys at 0 (x -30) and 20 (x 50), both at y 66
+  assert.deepEqual(dots().map(d => d.getAttribute("style").split(";").slice(0, 2)), [["left:-30%", "top:66%"], ["left:50%", "top:66%"]]);
+  const line = drawn().filter(c => c[0] === "moveTo" || c[0] === "lineTo").map(c => [c[0], Math.round(c[1]), Math.round(c[2])]);
+  assert.deepEqual(line, [["moveTo", -324, 1267], ["lineTo", 540, 1267]], "the path in canvas pixels on 1080×1920");
+  assert.ok(section().textContent.includes("Drag a dot to move its keyframe"));
+  // the second dot dragged 100 px right and 50 px down on the 1000×500 stand-in box: 10 % each way
+  dots()[1].fire("mousedown");
+  move({ clientX: 100, clientY: 50 }); up();
+  assert.deepEqual(ed.clip("c1").kfs.map(k => [k.f, k.x, k.y]), [[0, -30, 66], [20, 60, 76]]);
+  assert.equal(ed.clip("c1").preset, undefined, "no longer the preset as written");
+  ed.undo();
+  assert.deepEqual(ed.clip("c1").kfs.map(k => [k.f, k.x, k.y]), [[0, -30, 66], [20, 50, 66]], "one undo step");
+  assert.equal(ed.clip("c1").preset, "slide_in");
+  ed.moveKeyframe("c1", 0, 200, -80);
+  assert.deepEqual(ed.clip("c1").kfs[0], { f: 0, x: 150, y: -50, scale: 100, rot: 0, op: 100, ease: "ease_out" }, "kept within the sliders' range, its curve kept");
+  ed.undo();
+  // a click on a dot goes to its keyframe
+  dots()[1].fire("mousedown"); up();
+  assert.equal(ed.frame, 50, "the clip starts at 30, the key is at 20");
+  assert.ok(dots()[1].className.includes("on"), "the dot at the playhead is marked");
+  // Draw a path: two clicks, then an L-shaped freehand stroke whose straight runs collapse to their corners
+  button("Draw a path").click();
+  assert.equal(ed.pathing.id, "c1");
+  assert.ok(box().className.includes("ed-pathing") && root.querySelectorAll(".ed-hit").length === 0, "the canvas takes the points; the layers are not in the way");
+  box().fire("mousedown", { clientX: 100, clientY: 100 }); up();
+  box().fire("mousedown", { clientX: 900, clientY: 100 }); up();
+  box().fire("mousedown", { clientX: 900, clientY: 400 });
+  for (const [x, y] of [[700, 400], [500, 400], [500, 250], [500, 100]]) move({ clientX: x, clientY: y });
+  assert.ok(drawn().some(c => c[0] === "setLineDash" && c[1].length === 2), "the stroke shows dashed while it is drawn");
+  up();
+  assert.deepEqual(ed.pathing.points, [[10, 20], [90, 20], [90, 80], [50, 80], [50, 20]]);
+  assert.equal(dots().length, 5);
+  assert.ok(section().textContent.includes("5 points so far"));
+  button("Finish").click();
+  assert.equal(ed.pathing, null);
+  assert.deepEqual(ed.clip("c1").kfs.map(k => [k.f, k.x, k.y, k.scale, k.rot, k.op]),
+    [[0, 10, 20, 100, 0, 100], [60, 90, 20, 100, 0, 100], [120, 90, 80, 100, 0, 100], [180, 50, 80, 100, 0, 100], [240, 50, 20, 100, 0, 100]],
+    "spread evenly over the 240 frames at the pose's scale, turn and opacity");
+  assert.equal(ed.clip("c1").preset, undefined);
+  assert.ok(root.querySelectorAll(".ed-hit").length > 0, "the layers are back");
+  assert.ok(drawn().some(c => c[0] === "setLineDash" && c[1].length === 0), "the line is solid again");
+  ed.undo();
+  assert.deepEqual(ed.clip("c1").kfs.map(k => k.f), [0, 20], "one undo step brings the preset's keys back");
+  // Esc drops a path being drawn; Enter finishes one; a path of one point is one keyframe; another clip chosen drops it
+  ed.startPath("c1"); ed.pathPoint(30, 40);
+  ed.keydown({ key: "Escape", target: { tagName: "DIV" }, preventDefault() {} });
+  assert.equal(ed.pathing, null);
+  assert.deepEqual(ed.clip("c1").kfs.map(k => k.f), [0, 20], "unchanged");
+  ed.startPath("c1"); ed.pathPoint(30, 40);
+  ed.keydown({ key: "Enter", target: { tagName: "DIV" }, preventDefault() {} });
+  assert.deepEqual(ed.clip("c1").kfs.map(k => [k.f, k.x, k.y]), [[0, 30, 40]]);
+  ed.startPath("c1"); ed.sel = "t1"; ed.update();
+  assert.equal(ed.pathing, null);
+  // the helpers: corners kept, an arc thinned, a short clip's frames
+  assert.deepEqual(simplifyPath([[0, 0], [1, 0.1], [2, 0], [3, 5], [4, 0]], 0.5), [[0, 0], [2, 0], [3, 5], [4, 0]]);
+  const arc = simplifyPath(Array.from({ length: 200 }, (_, i) => [50 + 30 * Math.cos(i / 199 * Math.PI), 50 + 30 * Math.sin(i / 199 * Math.PI)]), 1.5);
+  assert.ok(arc.length > 4 && arc.length < 20, `an arc of 200 samples keeps a few corners, not ${arc.length}`);
+  assert.deepEqual(pathKeyframes([[10, 20], [90, 20], [50, 80]], 240, { scale: 120, rot: 15, op: 80 }).map(k => [k.f, k.x, k.scale, k.rot, k.op]), [[0, 10, 120, 15, 80], [120, 90, 120, 15, 80], [240, 50, 120, 15, 80]]);
+  assert.deepEqual(pathKeyframes(Array.from({ length: 24 }, (_, i) => [i, i]), 6, { scale: 100, rot: 0, op: 100 }).map(k => k.f), [0, 1, 2, 3, 4, 5, 6], "a short clip: one keyframe a frame, the first point of each winning");
   await ed.unmount();
 });

@@ -57,6 +57,10 @@
 .ed-stack { display: flex; flex-direction: column; gap: 2px; }
 .ed-layer { display: flex; align-items: center; gap: .45rem; text-align: left; background: none; border: 1px solid transparent; padding: 2px 6px; border-radius: 6px; font: inherit; color: inherit; }
 .ed-layer.on { border-color: var(--line); background: var(--chip); font-weight: 600; }
+.ed-canvas.ed-pathing { cursor: crosshair; }
+.ed-kfdot { position: absolute; width: max(10px, 2.6cqmin); height: max(10px, 2.6cqmin); border-radius: 50%; background: var(--tone, var(--accent)); border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.55); transform: translate(-50%, -50%); cursor: grab; z-index: 2; }
+.ed-kfdot.on { box-shadow: 0 0 0 1px rgba(0,0,0,.55), 0 0 0 4px rgba(255,255,255,.6); }
+.ed-kfdot.drawing { pointer-events: none; }
 .ed-canvas-empty { position: absolute; inset: 0; padding: 3cqmin; color: #c9cbd1; pointer-events: none; }
 .ed-canvas-empty .ed-mono { font-family: ui-monospace, Menlo, monospace; font-size: max(10px, 2.6cqmin); background: #0f1012; padding: 2px 6px; border-radius: 4px; }
 .ed-media { position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }

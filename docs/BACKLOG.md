@@ -66,6 +66,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-060 | Solo on the sound tracks, and Flip horizontal for pictures and characters | Editor | P2 | 1 | DONE |
 | TASK-061 | Overlapping clips told apart: lanes, colours, thumbnails, name tags, click-through | Editor | P1 | 2 | DONE |
 | TASK-062 | Layer order: Bring forward, Send back, the stack at the playhead, Dim the other layers | Editor | P1 | 1 | DONE |
+| TASK-063 | Motion path: the keyframes traced on the canvas with a dot each, Draw a path… | Editor | P1 | 2 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -729,3 +730,13 @@ Which character stood in front was fixed by the order the clips were added in, w
 - [x] `chunk_key` keeps the clips in their draw order instead of sorting them by id, so a reorder re-renders the chunk.
 
 Verification: VERIFIED by `tests/test_compose.py` (the later clip in front, the swapped order in front, the chunk key changing) and `webui/tests/editor.test.mjs` (the stack front to back, the buttons resting at the back and the front, the move in the document and the lane it takes, one undo step, the other tracks untouched, the list selecting, the playhead off the clip, titles alone and sounds, the dimming factor and that it is never saved).
+
+## TASK-063: Motion path
+
+Keyframes moved a layer, but the path between them was invisible: a creator set X and Y at each key by slider, with nothing on the canvas to see the route or to take hold of.
+
+- [x] **The path on the canvas**: with a picture clip selected, the line through its keyframe positions is drawn over the preview in the clip's colour (over a dark halo), with a **dot at each keyframe**. A dot dragged moves that keyframe's position (one undo step; the sliders' range of −50 to 150 %); a dot clicked moves the playhead to its keyframe, and the dot at the playhead is marked.
+- [x] **Draw a path…** in the Inspector's **Motion path** section: the canvas takes points, a click each, or a freehand drag whose corners are kept and whose wobble is dropped (Ramer–Douglas–Peucker at 1.5 % of the canvas, coarser if the points would pass the cap of 24); the points so far show as dots on a dashed line. **Finish** (or Enter) writes them as the clip's keyframes, replacing its own, spread evenly over the clip's length at its scale, rotation and opacity at the playhead; **Cancel** (or Esc) drops them, as does choosing another clip. The layers' hit boxes step aside while a path is drawn.
+- [x] The export needs no change: a path is keyframes, which `compose.py` already follows.
+
+Verification: VERIFIED by `webui/tests/editor.test.mjs` (no dots without keyframes; the preset's two keys as dots and a line in canvas pixels; a dot dragged 10 % each way, the preset mark dropped, one undo step; `moveKeyframe` clamped and the curve kept; a click on a dot going to its frame; Draw a path from two clicks and an L-shaped stroke collapsing to three corners, dashed while drawn, the hit boxes gone, Finish writing five keyframes spread over 240 frames, undo in one step; Esc, Enter, another clip chosen; `simplifyPath` on corners and an arc; `pathKeyframes` on a short clip) and in a browser (the path and dots over the flip-book character, a dot dragged, a path drawn from clicks and a stroke, finished and played).

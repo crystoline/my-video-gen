@@ -392,6 +392,13 @@ Depends on: TASK-032, TASK-034. Verification: `webui/tests/editor.test.mjs`.
 
 Depends on: TASK-061. Verification: `tests/test_compose.py`, `webui/tests/editor.test.mjs`.
 
+### TASK-063: Motion path (2)
+
+- [x] The selected clip's keyframe positions traced on the canvas, a draggable dot each (drag moves the key, click goes to it).
+- [x] **Draw a path…**: clicks or a freehand stroke (corners kept) become keyframes spread over the clip; Finish / Enter, Cancel / Esc.
+
+Depends on: TASK-061. Verification: `webui/tests/editor.test.mjs`.
+
 ## Milestone acceptance checks
 
 | Check (from the proposal) | Done by |

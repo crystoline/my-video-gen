@@ -22,6 +22,8 @@ const SNAP_PX = 6;
 const AUTOSAVE_MS = 1500;
 const COALESCE_MS = 700;    // slider nudges this close together are one undo step
 const ISOLATE_DIM = 0.25;   // how much of its opacity a layer keeps while another is edited with the others dimmed
+const PATH_TOLERANCE = 1.5;  // percent of the canvas: a freehand stroke keeps the corners that stray further than this from a straight line
+const PATH_MAX_POINTS = 24;  // the most keyframes a drawn path writes
 const DEFAULT_LEN = { image: 90, title: 75 };
 const FLIP_RATE = 8;   // pictures a second a new flip-book plays at (editor.FLIP_RATE)
 
@@ -78,6 +80,38 @@ export function laneLayout(clips) {
     placed.push(c);
   }
   return { lanes, count: placed.reduce((m, p) => Math.max(m, lanes[p.id] + 1), 1) };
+}
+
+// The fewest points of a polyline that keep every dropped point within tol of it (Ramer–Douglas–Peucker): a
+// freehand stroke's corners, without its wobble
+export function simplifyPath(points, tol) {
+  if (points.length <= 2) return points.slice();
+  const a = points[0], b = points[points.length - 1];
+  let far = -1, at = 0;
+  for (let i = 1; i < points.length - 1; i++) {
+    const d = pointLineDistance(points[i], a, b);
+    if (d > far) { far = d; at = i; }
+  }
+  if (far <= tol) return [a, b];
+  return simplifyPath(points.slice(0, at + 1), tol).slice(0, -1).concat(simplifyPath(points.slice(at), tol));
+}
+function pointLineDistance(p, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], len2 = dx * dx + dy * dy;
+  if (!len2) return Math.hypot(p[0] - a[0], p[1] - a[1]);
+  const t = clamp(((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2, 0, 1);
+  return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+}
+
+// The keyframes of a path: its points spread evenly over the clip's len frames, at the pose's scale, turn and
+// opacity. A short clip can put two points on one frame: the first wins.
+export function pathKeyframes(points, len, pose) {
+  const n = points.length, end = Math.trunc(len), out = [];
+  for (let i = 0; i < n; i++) {
+    const f = n === 1 ? 0 : Math.round(i * end / (n - 1));
+    if (out.length && out[out.length - 1].f === f) continue;
+    out.push({ f, x: Math.round(points[i][0]), y: Math.round(points[i][1]), scale: Math.round(pose.scale), rot: Math.round(pose.rot), op: Math.round(pose.op) });
+  }
+  return out;
 }
 // A box being drawn on a sheet of characters, from where the drag began to where it is: [x, y, width, height]
 const sheetBox = d => [Math.round(Math.min(d.x0, d.x1)), Math.round(Math.min(d.y0, d.y1)),
@@ -2206,6 +2240,8 @@ class Editor {
     for (const c of this.activeAt("title", n)) this.drawClip(ctx, c, n, W, H);
     const cap = this.captionAt(n);
     if (cap) this.drawCaption(ctx, cap.text, W, H);
+    const pc = this.pathClip();
+    if (pc) this.drawPath(ctx, pc, W, H);
   }
 
   drawClip(ctx, c, n, W, H) {
@@ -2376,10 +2412,14 @@ class Editor {
 
   preview() {
     const h = this.h, [W, H] = this.size(), n = this.frame;
+    if (this.pathing && this.pathing.id !== this.sel) this.pathing = null;   // another clip chosen: the path being drawn is dropped
+    const pc = this.pathClip(), drawing = !!(pc && this.pathing);
     const canvas = h("canvas", { class: "ed-paint", width: W, height: H });
-    const box = h("div", { class: "ed-canvas", style: `aspect-ratio:${W}/${H}`,
-      onmousedown: e => { if (e.target === e.currentTarget || e.target === canvas) { this.sel = null; this.update(["inspector", "timeline", "preview"]); } } },
-      canvas, ...this.overlays(W, H, n),
+    const box = h("div", { class: "ed-canvas" + (drawing ? " ed-pathing" : ""), style: `aspect-ratio:${W}/${H}`,
+      onmousedown: e => {
+        if (drawing) { this.pathDrag(e); return; }
+        if (e.target === e.currentTarget || e.target === canvas) { this.sel = null; this.update(["inspector", "timeline", "preview"]); } } },
+      canvas, ...(drawing ? [] : this.overlays(W, H, n)), ...(pc ? this.pathDots(pc) : []),
       this.doc.clips.length ? null : h("div", { class: "ed-canvas-empty" }, h("span", { class: "ed-mono" }, "empty canvas")));
     const aspect = h("div", { class: "seg" }, [["9:16", "9:16"], ["16:9", "16:9"]].map(([v, label]) =>
       h("button", { type: "button", class: this.doc.canvas === v ? "active" : "", "aria-pressed": String(this.doc.canvas === v),
@@ -2581,6 +2621,7 @@ class Editor {
         (c.kfs || []).length ? h("button", { class: "small ed-link", onclick: () => this.clearKeyframes(c.id) }, "Clear keyframes") : null));
       out.push(section("Motion presets", h("div", { class: "ed-presets" }, PRESETS.map(([k, label]) =>
         h("button", { class: "small" + (c.preset === k ? " primary" : ""), onclick: () => this.applyPreset(c.id, k) }, label)))));
+      out.push(this.pathSection(c, section));
       out.push(section("Effects",
         h("label", { class: "row" }, h("input", { type: "checkbox", checked: !!c.tint, onchange: e => this.setField(c.id, "tint", e.target.checked) }), "Tint"),
         h("label", { class: "row" }, h("input", { type: "checkbox", checked: !!c.shadow, onchange: e => this.setField(c.id, "shadow", e.target.checked) }), "Drop shadow"),
@@ -2742,6 +2783,128 @@ class Editor {
   }
   applyPreset(id, name) {
     this.commit(d => { const c = d.clips.find(x => x.id === id); c.kfs = presetKeyframes(name, c); c.preset = name; }, false, ["preview", "timeline", "inspector"]);
+  }
+
+  // ---------------------------------------------------------------- the motion path: the keyframes of the selected layer on the canvas
+  // The selected clip when it has a path to show: keyframes, or one being drawn
+  pathClip() {
+    const c = this.sel ? this.clip(this.sel) : null;
+    if (!c || !isPicture(c)) return null;
+    return (this.pathing && this.pathing.id === c.id) || (c.kfs || []).length ? c : null;
+  }
+  // The path's points [x, y] in percent of the canvas, in time order; while one is drawn, the points so far and the stroke under way
+  pathPoints(c) {
+    if (this.pathing && this.pathing.id === c.id) return this.pathing.points.concat(this.pathing.live || []);
+    return (c.kfs || []).map(k => [Number(k.x ?? 50), Number(k.y ?? 50)]);
+  }
+  // The line through the keyframe positions in the clip's colour over a dark halo; dashed while a new path is drawn
+  drawPath(ctx, c, W, H) {
+    const pts = this.pathPoints(c);
+    if (pts.length < 2) return;
+    const lw = Math.max(2, 0.004 * Math.min(W, H));
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 0.9;
+    if ("filter" in ctx) ctx.filter = "none";
+    ctx.lineJoin = "round"; ctx.lineCap = "round";
+    ctx.setLineDash(this.pathing && this.pathing.id === c.id ? [lw * 3, lw * 2] : []);
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => ctx[i ? "lineTo" : "moveTo"](x / 100 * W, y / 100 * H));
+    ctx.lineWidth = lw * 2.2; ctx.strokeStyle = "rgba(0,0,0,.55)"; ctx.stroke();
+    ctx.lineWidth = lw; ctx.strokeStyle = c.asset ? assetColor(c.asset) : "#fff"; ctx.stroke();
+    ctx.restore();
+  }
+  // A dot at each keyframe's position: drag it to move the keyframe, click it to go to its frame. While a path is drawn, a dot per point so far
+  pathDots(c) {
+    const h = this.h, tone = c.asset ? assetColor(c.asset) : "var(--ed-title)";
+    if (this.pathing && this.pathing.id === c.id) {
+      return this.pathing.points.map(([x, y], i) => h("div", { class: "ed-kfdot drawing", style: `left:${x}%;top:${y}%;--tone:${tone}`, title: `Point ${i + 1}` }));
+    }
+    return (c.kfs || []).map(k => h("div", { class: "ed-kfdot" + (this.frame === c.start + k.f ? " on" : ""),
+      title: `Keyframe at ${timecode(c.start + k.f)}: drag to move it, click to go there`,
+      style: `left:${Number(k.x ?? 50)}%;top:${Number(k.y ?? 50)}%;--tone:${tone}`, onmousedown: e => this.dotDrag(e, c.id, k.f) }));
+  }
+  // Drag a keyframe's dot to move that keyframe's position (one undo step at the end); a click without a move goes to its frame
+  dotDrag(e, id, f) {
+    if (e.button !== 0) return;
+    const r = this.root.querySelector(".ed-canvas").getBoundingClientRect(), before = this.doc, orig = this.clip(id);
+    const k0 = (orig.kfs || []).find(k => k.f === f);
+    if (!k0) return;
+    const x0 = Number(k0.x ?? 50), y0 = Number(k0.y ?? 50);
+    let moved = false;
+    this.drag(e, (dx, dy) => {
+      moved = true;
+      const next = clone(before), c = next.clips.find(x => x.id === id), k = c.kfs.find(x => x.f === f);
+      k.x = clamp(Math.round(x0 + dx / r.width * 100), -50, 150); k.y = clamp(Math.round(y0 + dy / r.height * 100), -50, 150);
+      delete c.preset;
+      this.doc = next;
+      this.update(["preview"]);
+    }, () => {
+      if (!moved) { this.setFrame(orig.start + f); return; }
+      const after = this.doc;
+      this.doc = before;
+      this.commit(d => { Object.assign(d, { clips: after.clips }); }, false, ["timeline", "preview", "inspector"]);
+    });
+  }
+  // The keyframe at local frame f of a clip moved to x, y (percent, within the sliders' range); one undo step
+  moveKeyframe(id, f, x, y) {
+    this.commit(d => {
+      const c = d.clips.find(k => k.id === id), k = (c.kfs || []).find(k => k.f === f);
+      if (!k) return;
+      k.x = clamp(Math.round(x), -50, 150); k.y = clamp(Math.round(y), -50, 150);
+      delete c.preset;
+    }, false, ["preview", "timeline", "inspector"]);
+  }
+  // Draw a path…: the canvas takes points (a click each, or a freehand drag) until Finish writes them as keyframes
+  startPath(id) { this.pathing = { id, points: [] }; this.sel = id; this.update(["preview", "inspector"]); }
+  cancelPath() { if (!this.pathing) return; this.pathing = null; this.update(["preview", "inspector"]); }
+  pathPoint(x, y) {
+    if (!this.pathing || this.pathing.points.length >= PATH_MAX_POINTS) return false;
+    this.pathing.points.push([clamp(Math.round(x), -50, 150), clamp(Math.round(y), -50, 150)]);
+    return true;
+  }
+  // The points drawn become the clip's keyframes (replacing its own), spread evenly over its length, at its scale, turn and opacity now
+  finishPath() {
+    const p = this.pathing;
+    if (!p) return false;
+    this.pathing = null;
+    if (!p.points.length) { this.update(["preview", "inspector"]); return false; }
+    this.commit(d => { const c = d.clips.find(x => x.id === p.id); c.kfs = pathKeyframes(p.points, c.len, poseAt(c, this.frame)); delete c.preset; },
+      false, ["preview", "timeline", "inspector"]);
+    return true;
+  }
+  // A click adds a point; a drag draws freehand and keeps its corners (simplifyPath), coarser if they would pass the cap
+  pathDrag(e) {
+    if (e.button !== 0 || !this.pathing) return;
+    const p = this.pathing, r = this.root.querySelector(".ed-canvas").getBoundingClientRect();
+    const at = ev => [(ev.clientX - r.left) / r.width * 100, (ev.clientY - r.top) / r.height * 100];
+    const stroke = [at(e)];
+    let moved = false;
+    this.drag(e, (dx, dy, ev) => { moved = true; stroke.push(at(ev)); p.live = stroke; this.update(["preview"]); }, () => {
+      p.live = null;
+      const room = Math.max(2, PATH_MAX_POINTS - p.points.length);
+      let pts = stroke, tol = PATH_TOLERANCE;
+      if (moved) { pts = simplifyPath(stroke, tol); while (pts.length > room) { tol *= 1.5; pts = simplifyPath(stroke, tol); } }
+      for (const [x, y] of pts) this.pathPoint(x, y);
+      this.update(["preview", "inspector"]);
+    });
+  }
+  pathSection(c, section) {
+    const h = this.h, n = (c.kfs || []).length;
+    if (this.pathing && this.pathing.id === c.id) {
+      const k = this.pathing.points.length;
+      return section("Motion path",
+        h("p", { class: "small" }, `Click the points of the path on the canvas, or drag to draw it freehand. ${k} point${k === 1 ? "" : "s"} so far (up to ${PATH_MAX_POINTS}).`),
+        h("div", { class: "row" },
+          h("button", { class: "small primary", disabled: !k, onclick: () => this.finishPath() }, k ? `Finish: ${k} keyframe${k === 1 ? "" : "s"}` : "Finish"),
+          h("button", { class: "small", onclick: () => this.cancelPath() }, "Cancel")),
+        h("p", { class: "muted small" }, "The points spread evenly over the clip; its scale, rotation and opacity stay. Enter finishes, Esc cancels."));
+    }
+    return section("Motion path",
+      h("p", { class: "muted small" }, n >= 2 ? "The line on the canvas is the path the keyframes trace. Drag a dot to move its keyframe; click one to go to it."
+        : n === 1 ? "One keyframe: drag its dot on the canvas to move it. A path needs two or more." : "No keyframes yet. Draw a path for the layer to travel along, or add keyframes."),
+      h("button", { class: "small", onclick: () => this.startPath(c.id) }, "Draw a path…"),
+      n ? h("p", { class: "muted small" }, "Drawing a new path replaces the keyframes.") : null);
   }
 
   // ---------------------------------------------------------------- the timeline
@@ -2950,6 +3113,7 @@ class Editor {
     if (tag === "input" || tag === "textarea" || tag === "select" || e.target.isContentEditable) return;
     if (!this.doc || this.showStart || this.screen === "publish") return;
     const mod = e.ctrlKey || e.metaKey;
+    if (this.pathing && (e.key === "Escape" || e.key === "Enter")) { e.preventDefault(); if (e.key === "Enter") this.finishPath(); else this.cancelPath(); return; }
     if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); if (e.shiftKey) this.redo(); else this.undo(); }
     else if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); this.redo(); }
     else if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); this.save("leave"); }

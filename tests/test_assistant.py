@@ -1064,3 +1064,159 @@ def test_stills_fall_in_their_scenes():
     assert starts == [0.0, 2.0, 3.0]
     assert pl.review_scene_starts({"script": {"scenes": [{"narration": " ".join(["w"] * 150)}, {"narration": "x"}]}})[1] == \
         pytest.approx(150 * 60 / pl.WORDS_PER_MINUTE)
+
+
+# ---------------------------------------------------------------- TASK-071: a new video, plans, the Editor
+KIDS = {"audience": "children aged 6 to 9", "tone": "playful and warm", "style": "bright cartoon colours"}
+
+
+def test_a_new_video_from_the_chat_is_carded_and_its_brief_reaches_the_writer(client, fakes, on, quick, monkeypatch):
+    seen = []
+    write = pl.write_script
+
+    def writer(topic, minutes, previous, channel=None):
+        seen.append(channel)
+        return write(topic, minutes, previous, channel=channel)
+
+    monkeypatch.setattr(pl, "write_script", writer)
+    fake = claude_answers(monkeypatch,
+                          FakeResponse(use("create_project", "tu1", mode="topic", topic="What is gravity", title="",
+                                           script="", minutes=3, canvas="", channel="", auto=False, brief=KIDS),
+                                       stop="tool_use"),
+                          FakeResponse(say("The script is written: read it on the Script tab, then tell me to go on.")))
+    tid = new_thread(client)
+    card = card_of(ask(client, tid, "Make a video for kids about what gravity is"))
+    assert card["title"] == "Write and fact-check a video about “What is gravity”" and card["project"] is None
+    assert card["brief"] == "audience: children aged 6 to 9; tone: playful and warm; style: bright cartoon colours"
+    assert [i["what"] for i in card["estimate"]["items"]][0] == "write the script" and card["estimate"]["usd"] > 0
+    assert not (pl.PROJECTS_DIR / "what-is-gravity").exists(), "nothing is created before the creator confirms"
+    out = decide(client, tid, card["id"], "confirm")
+    assert out["started"]["project"] == "what-is-gravity" and out["started"]["label"] == "Write and fact-check the script"
+    p = pl.PROJECTS_DIR / "what-is-gravity"
+    assert pl.load_meta(p)["brief"] == KIDS and (p / "script.json").exists()
+    assert seen[0]["brief"] == KIDS and "This video's brief: audience: children aged 6 to 9" in pl.writer_system(seen[0])
+    assert "Corrected narration suits that audience" in pl.factcheck_system(pl.project_channel(p))
+    result = json.loads(fake.requests[1]["messages"][-1]["content"][0]["content"])
+    assert result["created"] == "what-is-gravity" and result["status"] == "done"
+    assert card_of(out["view"])["project"] == "what-is-gravity"
+    assert client.get("/api/projects/what-is-gravity").get_json()["brief"] == KIDS
+    blocks = pl.system_blocks("what-is-gravity", wu.ASSISTANT_HOST)
+    assert any("This video's brief: audience: children aged 6 to 9" in b["text"] for b in blocks)
+    assert "topic" in tool_error(None, "create_project", mode="topic", topic=" ", title="", script="", minutes=3,
+                                 canvas="", channel="", auto=False, brief=KIDS)
+    # An animation is free: made at once, with its brief
+    made = tool(None, "create_project", mode="animation", topic="", title="Gravity cartoon", script="", minutes=0,
+                canvas="16:9", channel="", auto=False, brief=dict(KIDS, style=""))
+    assert made["created"] == "gravity-cartoon"
+    assert pl.load_meta(pl.PROJECTS_DIR / "gravity-cartoon")["brief"] == {"audience": "children aged 6 to 9",
+                                                                         "tone": "playful and warm"}
+
+
+def test_a_plan_runs_its_steps_in_order_and_a_failure_stops_it(client, fakes, on, quick, monkeypatch):
+    monkeypatch.setattr(pl, "AUTO_PICK", "off")
+    slug, p = new_project(client, "Plan topic")
+    steps = [{"action": "voiceover", "scene": 0, "options": {}}, {"action": "visuals", "scene": 0, "options": {}},
+             {"action": "import_to_editor", "scene": 0, "options": {"canvas": "16:9"}}]
+    fake = claude_answers(monkeypatch,
+                          FakeResponse(use("plan", "tu1", project="", title="Narrate, fetch visuals, open the Editor",
+                                           steps=steps), stop="tool_use"),
+                          FakeResponse(say("All three steps are done.")),
+                          FakeResponse(use("plan", "tu2", project="", title="Voice scene 1 again and render",
+                                           steps=[{"action": "revoice", "scene": 1, "options": {}},
+                                                  {"action": "render", "scene": 0, "options": {}}]), stop="tool_use"),
+                          FakeResponse(say("Scene 1 could not be voiced.")))
+    tid = new_thread(client, slug)
+    card = card_of(ask(client, tid, "Get it ready and put it in the Editor", slug))
+    assert card["kind"] == "plan" and card["waiting"] and not card["checkpoint"]
+    assert [s["title"] for s in card["steps"]] == ["Narrate the scenes that need it", "Fetch the missing visuals",
+                                                   "Put the scenes into the Editor (16:9)"]
+    assert card["steps"][0]["estimate"]["items"][0]["service"] == "ElevenLabs" and card["steps"][1]["estimate"]["items"] == []
+    assert card["estimate"]["elevenlabs_chars"] == card["steps"][0]["estimate"]["elevenlabs_chars"] > 0
+    assert not project_jobs(slug)
+    q = f"?project={slug}"
+    out = decide(client, tid, card["id"], "confirm", slug)
+    assert out["started"] is None
+    result = json.loads(fake.requests[1]["messages"][-1]["content"][0]["content"])
+    assert [s["status"] for s in result["steps"]] == ["done", "done", "done"] and "stopped" not in result
+    assert [j.action for j in sorted(project_jobs(slug), key=lambda j: j.created)] == ["voiceover", "visuals"]
+    assert pl.load_document(p) is not None, "the scenes are in the Editor"
+    assert [s["status"] for s in card_of(out["view"])["steps"]] == ["done", "done", "done"]
+    assert card_of(out["view"])["status"] == "confirmed"
+    lines = client.get(f"/api/jobs/{out['job']['id']}?since=0").get_json()["lines"]
+    assert any(line.endswith("Step 2 of 3: Fetch the missing visuals") for line in lines)
+    # A failed step stops the plan; the steps after it do not run
+    def refuse(*a, **k):
+        raise RuntimeError("ElevenLabs refused the request")
+    monkeypatch.setattr(pl, "tts", refuse)
+    card = card_of(ask(client, tid, "Voice scene 1 again and render", slug))
+    out = decide(client, tid, card["id"], "confirm", slug)
+    result = fake.requests[3]["messages"][-1]["content"][0]
+    assert result["is_error"]
+    data = json.loads(result["content"])
+    assert [s["status"] for s in data["steps"]] == ["failed", "not run"] and "ElevenLabs refused" in data["steps"][0]["error"]
+    assert data["stopped"].startswith("Step 1 (Narrate scene 1 again) failed")
+    assert not any(j.action == "render" for j in project_jobs(slug))
+    assert client.post(f"/api/assistant/threads/{tid}/cards/{card['id']}{q}", json={"decision": "steps"},
+                       headers=H).status_code == 409
+
+
+def test_a_plan_keeps_its_checkpoints_and_can_go_step_by_step(client, fakes, on, quick, monkeypatch):
+    slug, p = new_project(client, "Checkpoint topic")
+    assert "writes the script" in tool_error(slug, "plan", project="", title="x", steps=[
+        {"action": "rewrite", "scene": 0, "options": {}}, {"action": "voiceover", "scene": 0, "options": {}}])
+    assert "never part of a plan" in tool_error(slug, "plan", project="", title="x", steps=[
+        {"action": "render", "scene": 0, "options": {}}, {"action": "upload", "scene": 0, "options": {}}])
+    assert "1 to 8 steps" in tool_error(slug, "plan", project="", title="x", steps=[])
+    assert "Unknown scene" in tool_error(slug, "plan", project="", title="x", steps=[
+        {"action": "revoice", "scene": 40, "options": {}}])
+    fake = claude_answers(monkeypatch,
+                          FakeResponse(use("plan", "tu1", project="", title="Rewrite it shorter",
+                                           steps=[{"action": "factcheck", "scene": 0, "options": {}},
+                                                  {"action": "rewrite", "scene": 0, "options": {"minutes": 2}}]),
+                                       stop="tool_use"),
+                          FakeResponse(say("Then one at a time: the fact-check first.")))
+    tid = new_thread(client, slug)
+    card = card_of(ask(client, tid, "Check it and rewrite it shorter", slug))
+    assert card["checkpoint"] and card["steps"][1]["title"] == "Write a new script"
+    q = f"?project={slug}"
+    bad = client.post(f"/api/assistant/threads/{tid}/cards/{card['id']}{q}", json={"decision": "nonsense"}, headers=H)
+    assert bad.status_code == 400
+    out = decide(client, tid, card["id"], "steps", slug)
+    result = fake.requests[1]["messages"][-1]["content"][0]
+    assert not result.get("is_error") and result["content"].startswith("The creator chose step by step")
+    assert card_of(out["view"])["status"] == "steps" and not project_jobs(slug)
+
+
+def test_import_to_editor_puts_the_scenes_in_and_asks_before_replacing(client, fakes, on):
+    slug, p = new_project(client, "Import tool topic")
+    out = tool(slug, "import_to_editor", project="", canvas="16:9", replace=False)
+    assert out["editor_changed"] == slug and out["open"] == f"#/p/{slug}/editor" and pl.load_document(p)["canvas"] == "16:9"
+    assert "already has an edit" in tool_error(slug, "import_to_editor", project="", canvas="9:16", replace=False)
+    assert tool(slug, "import_to_editor", project="", canvas="9:16", replace=True)["editor_changed"] == slug
+    assert pl.load_document(p)["canvas"] == "9:16"
+    assert "Assistant: the prepared scenes put into the Editor (16:9)" in (p / "activity.log").read_text()
+
+
+def test_a_brief_is_checked_kept_with_your_own_script_and_creating_is_estimated(client, fakes):
+    for bad in ({"audience": "a" * 161}, "kids"):
+        r = client.post("/api/projects", headers=H, json={"topic": "Brief check topic", "minutes": 3, "brief": bad})
+        assert r.status_code == 400, r.get_json()
+    assert not (pl.PROJECTS_DIR / "brief-check-topic").exists()
+    r = client.post("/api/projects", headers=H, json={"mode": "manual", "title": "Tides for kids", "suggest": False,
+                                                       "factcheck": False, "script": "The Moon pulls the sea. " * 12,
+                                                       "brief": {"audience": "  children   aged 8 ", "tone": ""}})
+    assert r.status_code == 200, r.get_json()
+    wait(client, r.get_json()["job"]["id"])
+    assert client.get("/api/projects/tides-for-kids").get_json()["brief"] == {"audience": "children aged 8"}
+
+    def est(**data):
+        r = client.post("/api/create-estimate", json=data, headers=H)
+        assert r.status_code == 200, r.get_json()
+        return r.get_json()
+    written = [i["what"] for i in est(topic="x", minutes=3)["items"]]
+    assert written[0] == "write the script" and written[-1].startswith("fact-check the script")
+    assert est(mode="manual", suggest=False, factcheck=False)["items"] == []
+    assert [i["what"] for i in est(mode="manual")["items"]] == ["suggest the visuals, description and tags", written[-1]]
+    assert est(kind="animation") == {"items": [], "usd": 0, "elevenlabs_chars": 0, "text": ""}
+    whole = [i["what"] for i in est(topic="x", minutes=10, auto=True)["items"]]
+    assert whole[0] == "write the script" and "suggest on-screen text and charts" in whole

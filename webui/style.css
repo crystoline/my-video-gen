@@ -336,8 +336,9 @@ table.kv td:first-child { color: var(--muted); width: 40%; }
 .card-footer { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .4rem; margin-top: auto; padding-top: .6rem; border-top: 1px solid var(--line); }
 .card-action, .back-link { color: var(--accent); font-weight: 600; }
 .back-link { display: inline-block; margin-bottom: .75rem; }
-.project-heading h1, .project-topic { overflow-wrap: anywhere; }
-.project-topic { margin: 0 0 .6rem; }
+.project-heading h1, .project-topic, .project-brief { overflow-wrap: anywhere; }
+.project-topic, .project-brief { margin: 0 0 .6rem; }
+.project-topic:has(+ .project-brief) { margin-bottom: .2rem; }
 .next-step p, .job-failure p { margin-bottom: 0; overflow-wrap: anywhere; }
 .setup-note { padding: .6rem .75rem; border-radius: 7px; background: var(--chip); color: var(--ink); }
 .setup-panel, [id^="set-"] { scroll-margin-top: 7rem; }   /* (#/settings/<section> scrolls to one below the top bar) */

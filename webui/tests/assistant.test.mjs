@@ -110,11 +110,15 @@ function server() {
     }
     if ((m = /^\/api\/assistant\/threads\/(t\w+)\/cards\/(k\w+)$/.exec(u.pathname)) && method === "POST") {
       const view = s.views[m[1]];
+      let plan = false;
       for (const i of view.items) {
-        if (i.card && i.card.id === m[2]) Object.assign(i.card, { waiting: false, status: body.decision === "confirm" ? "confirmed" : "declined", job_label: "Generate the voiceover" });
+        if (i.card && i.card.id === m[2]) {
+          plan = i.card.kind === "plan";
+          Object.assign(i.card, { waiting: false, status: { confirm: "confirmed", decline: "declined", steps: "steps" }[body.decision], job_label: plan ? null : "Generate the voiceover" });
+        }
       }
       view.waiting = null;
-      const started = body.decision === "confirm" ? { id: "jv1", label: "Generate the voiceover", project: "why" } : null;
+      const started = body.decision === "confirm" && !plan ? { id: "jv1", label: "Generate the voiceover", project: "why" } : null;
       const job = { id: `j${s.next++}`, status: "running", lines: ["[10:00:05] Waiting for: Generate the voiceover"], waiting: started };
       s.jobs[job.id] = job;
       s.pending = { tid: m[1], job };
@@ -426,5 +430,60 @@ test("a fix chip in an answer asks the Assistant for exactly that fix", async ()
   assert.equal(posts.length, 2);
   assert.deepEqual(posts[1][2], { text: "Add a second shot to scene 1", context: t.where });
   assert.deepEqual(t.navigated, [], "a chip is not a page");
+  t.dockApi.unmount();
+});
+
+
+test("a plan card lists its steps and total, and takes Confirm all, Step by step or Not now", async () => {
+  const s = server();
+  const t = mount(s, { slug: "why", where: "the Video tab of “Why?”", route: "#/p/why/video" }, { open: true });
+  await t.dockApi.follow("why");
+  t.dockApi.send("Get it ready and put it in the Editor");
+  await tick(10);
+  const tid = s.pending.tid;
+  const voice = { items: [{ service: "ElevenLabs", what: "narrate 4 scenes", chars: 1200, usd: 0.36 }], usd: 0.36, elevenlabs_chars: 1200 };
+  const plan = { id: "k000000003", kind: "plan", project: "why", action: "plan", title: "Narrate, fetch visuals, open the Editor",
+    video: "Why?", spent: 0.4, status: "waiting", waiting: true, checkpoint: false,
+    estimate: { usd: 0.36, elevenlabs_chars: 1200, items: voice.items },
+    steps: [{ action: "voiceover", title: "Narrate the scenes that need it", estimate: voice, status: "todo" },
+      { action: "visuals", title: "Fetch the missing visuals", estimate: { items: [], usd: 0 }, status: "todo" },
+      { action: "import_to_editor", title: "Put the scenes into the Editor (16:9)", estimate: { items: [], usd: 0 }, status: "todo" }] };
+  s.views[tid].waiting = plan.id;
+  s.finish([{ type: "tool", name: "plan", says: "Planning: Narrate, fetch visuals, open the Editor", done: false, error: null, card: plan },
+    { type: "turn", status: "waiting", usd: 0.01, priced: true }]);
+  await tick(30);
+  const el = t.dock.querySelector(".as-plan");
+  assert.ok(el.textContent.includes("Plan: Narrate, fetch visuals, open the Editor"));
+  const steps = el.querySelectorAll(".as-step");
+  assert.equal(steps.length, 3);
+  assert.ok(steps[0].textContent.startsWith("Narrate the scenes that need it") && steps[0].textContent.includes("1,200 characters, about $0.36"));
+  assert.ok(steps[1].textContent.endsWith("free"));
+  assert.ok(el.textContent.includes("Total: about $0.36 + 1,200 ElevenLabs characters"));
+  assert.ok(!el.textContent.includes("stops after the script"));
+  assert.deepEqual(el.querySelectorAll("button").map(b => b.textContent), ["Confirm all", "Step by step", "Not now"]);
+  el.querySelectorAll("button")[1].click();
+  await tick(20);
+  assert.deepEqual(s.calls.find(c => c[1].includes("/cards/"))[2], { decision: "steps", context: t.where });
+  assert.deepEqual(t.reloads, [], "step by step starts nothing by itself");
+  assert.ok(t.dock.querySelector(".as-plan").textContent.includes("Step by step: each paid step gets its own card"));
+  assert.equal(t.dock.querySelector(".as-plan").querySelector("button"), null);
+  // A plan that ran: each step's mark, and the error of the one that stopped it
+  s.finish([{ type: "assistant", text: "Then one at a time." }, { type: "turn", status: "done", usd: 0.01, priced: true }]);
+  await tick(30);
+  const ran = { ...plan, id: "k000000004", status: "confirmed", waiting: false, checkpoint: true,
+    steps: [{ ...plan.steps[0], status: "done" }, { ...plan.steps[1], status: "failed", error: "No stock search is set up" },
+      { ...plan.steps[2], status: "not run" }] };
+  t.dockApi.send("Do it all");
+  await tick(10);
+  s.finish([{ type: "tool", name: "plan", says: "Planning", done: true, error: null, card: ran },
+    { type: "assistant", text: "Step 2 failed." }, { type: "turn", status: "done", usd: 0.01, priced: true }]);
+  await tick(30);
+  const done = t.dock.querySelectorAll(".as-plan").at(-1);
+  const marks = done.querySelectorAll(".as-step");
+  assert.ok(marks[0].textContent.startsWith("✓ ") && marks[1].textContent.startsWith("✗ ") && marks[2].textContent.startsWith("– "));
+  assert.ok(marks[1].classList.contains("failed") && marks[2].classList.contains("not-run"));
+  assert.equal(done.querySelector(".as-step-error").textContent, "No stock search is set up");
+  assert.ok(done.textContent.includes("The plan stops after the script, for you to read it."));
+  assert.ok(done.textContent.includes("Confirmed: all steps"));
   t.dockApi.unmount();
 });

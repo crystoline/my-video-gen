@@ -706,6 +706,8 @@ function renderProject() {
     h("div", { class: "row between project-heading" },
       h("div", {}, h("h1", {}, title),
         p.topic && p.topic !== title ? h("p", { class: "project-topic muted small" }, "Topic · ", p.topic) : null,
+        p.brief ? h("p", { class: "project-brief muted small" }, "Brief · ",
+          ["audience", "tone", "style"].filter(k => p.brief[k]).map(k => `${k}: ${p.brief[k]}`).join(" · ")) : null,
         h("div", { class: "muted small row" },
           channelSelect(p.channel.id, async id => {
             try { S.project = await api("PUT", `/api/projects/${encodeURIComponent(p.slug)}/channel`, { channel: id }); renderProject(); toast(`Channel: ${S.project.channel.name}`); }

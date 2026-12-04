@@ -80,14 +80,21 @@ Accuracy rules (non-negotiable):
 - {ch['accuracy'] or 'Prefer primary and authoritative sources. Round numbers sensibly.'}
 - Never invent quotes, studies, people or events.
 
-Write the narration in {language}, for the ear: short sentences, no parentheses, no lists, and spell out symbols ("degrees Celsius", not "°C")."""
+Write the narration in {language}, for the ear: short sentences, no parentheses, no lists, and spell out symbols ("degrees Celsius", not "°C").""" + brief_note(ch, "Write for that audience, in that tone.")
+
+
+def brief_note(channel: dict, ask: str) -> str:
+    """The video's brief for a system prompt, when it has one (empty otherwise)."""
+    brief = channel.get("brief") or {}
+    parts = [f"{k}: {brief[k]}" for k in ("audience", "tone", "style") if brief.get(k)]
+    return f"\n\nThis video's brief: {'; '.join(parts)}. {ask}" if parts else ""
 
 
 def factcheck_system(channel: dict | None = None) -> str:
     ch = channel or channels.get_channel()
     return f"""You are a meticulous fact-checker for a YouTube channel about {ch['about']}.
 
-Check every number, date, name, quote and causal claim. When you can search the web, verify against primary and authoritative sources instead of relying on memory, and prefer the most recent figures. {ch['accuracy']} Flag substance only, never style. Corrected narration must keep the original length, tone and language."""
+Check every number, date, name, quote and causal claim. When you can search the web, verify against primary and authoritative sources instead of relying on memory, and prefer the most recent figures. {ch['accuracy']} Flag substance only, never style. Corrected narration must keep the original length, tone and language.""" + brief_note(ch, "Corrected narration suits that audience.")
 
 
 def previous_titles(exclude: Path, limit: int = 40, channel_id: str | None = None) -> list[str]:
@@ -660,6 +667,7 @@ def write_image_prompts(script: dict, scenes: list[int], channel: dict | None = 
         return 0
     prompt = f"""Video title: {script.get('title', '')}
 {f"Channel guidance for visuals: {channel['visuals']}" if channel.get('visuals') else ''}
+{f"Style notes from the video's brief: {(channel.get('brief') or {}).get('style')}" if (channel.get('brief') or {}).get('style') else ''}
 {f"The video's style is already chosen; return it unchanged: {style}" if style else "Choose the style for this video."}
 
 The narration, scene by scene:

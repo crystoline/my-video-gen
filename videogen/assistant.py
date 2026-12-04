@@ -67,6 +67,11 @@ narration, fal.ai pictures and clips) and publishing show the creator a card wit
 Confirm: call run_action when they ask for the work, and the card is the question (do not also ask in words). Never \
 start paid work they did not ask for; suggest it instead. You get the job's outcome when it finishes, or that they \
 declined: report it, and do not start a declined action again unless asked.
+- Several jobs for one video (narrate, fetch visuals, render, put it in the Editor) are one plan: call plan with \
+the steps, and the creator confirms them all, step by step, or not now. A new video is create_project (with a brief \
+when the creator says who it is for or how it should feel); its script is a checkpoint: once written, ask the \
+creator to read it on the Script tab before planning the rest. "In the video editor" ends with import_to_editor and \
+open_page to the Editor.
 - To find a scene's visual, call search_visuals: the creator sees the candidates and can pick one; pick yourself \
 (run_action pick_visual with a candidate's id) only when asked to.
 - Edits to a script or an edit are free and undoable: make them when asked, then say what changed. Each result gives \
@@ -1457,12 +1462,21 @@ def assist_says_action(args: dict) -> str:
         return ASSIST_ACTIONS[action][0].replace(" {scene}", "").replace("scene ", "a scene")
 
 
-def card_outcome(host, card: dict, decision: dict) -> tuple[str, bool]:
-    """The card's tool result once the creator decided: the job's outcome (waited for), why it could not start, or
-    that they declined."""
+def card_outcome(host, card: dict, decision: dict, cid: str = "") -> tuple[str, bool]:
+    """The card's tool result once the creator decided: the job's outcome (waited for), a plan's steps run in order,
+    why it could not start, or that they declined."""
     status = decision.get("status")
+    if card.get("kind") == "plan" and status == "confirmed":
+        turn = _assist_turn.get() or {}
+        return run_plan(host, turn.get("slug"), turn.get("tid"), cid, card)
+    if status == "steps":
+        return ("The creator chose step by step: call run_action for each step of the plan in order (each paid one "
+                "shows its own card), and stop at a step that fails."), False
     if status == "confirmed":
-        out = assist_wait(host, card["project"], decision["job"])
+        name = decision.get("project") or card["project"]
+        out = assist_wait(host, name, decision["job"])
+        if card.get("action") == "create":
+            out["created"] = name
         return json.dumps(dict(out, confirmed=True), ensure_ascii=False, separators=(",", ":")), out["status"] == "failed"
     if status == "failed":
         return f"The creator confirmed, but the job could not start: {decision.get('error')}", True
@@ -1511,6 +1525,183 @@ def assist_pick(host, slug: str | None, tid: str, tool_use: str, candidate: str)
                           f"{found['scene']}: the job “{job['label']}” ({job['id']}) started.</app-note>"}]}]}
     thread_update(slug, tid, **fields)
     return dict(job, project=name)
+
+
+# ----------------------------------------------------------------------------
+# Creating a video, plans and the Editor (FR-A32 to FR-A35): a new project with its brief, several jobs as one plan
+# card with checkpoints, the prepared scenes into the Editor.
+# ----------------------------------------------------------------------------
+ASSIST_BRIEF = {"type": "object", "description": "Who the video is for, its tone and style notes (each may be empty)",
+                "properties": {"audience": {"type": "string"}, "tone": {"type": "string"}, "style": {"type": "string"}},
+                "required": ["audience", "tone", "style"], "additionalProperties": False}
+PLAN_STEPS = 8
+PLAN_ACTIONS = [a for a in ASSIST_ACTIONS if a not in ASSIST_PUBLISH] + ["import_to_editor"]
+PLAN_CHECKPOINTS = ("rewrite",)   # a step that writes the script: the plan stops after it, for the creator's review
+
+
+def brief_text(brief: dict | None) -> str:
+    """A brief as one line: "audience: children aged 6 to 9; tone: playful; style: bright cartoon"."""
+    return "; ".join(f"{k}: {brief[k]}" for k in ("audience", "tone", "style") if (brief or {}).get(k))
+
+
+@assist_tool("create_project", "Create a video as the Videos page does. mode topic: Claude writes and fact-checks a "
+             "script about the topic (auto true: and prepares the whole video up to the review). mode script: a "
+             "script the creator wrote, kept word for word (fact-checked). mode animation: an empty edit in the "
+             "Editor. The brief (audience, tone, style) is kept with the video and given to the writer, the "
+             "fact-checker and the image prompts. Writing is paid, so the creator sees a card first; the script is "
+             "a checkpoint: after it, stop and ask the creator to read it before anything else.",
+             {"mode": {"type": "string", "enum": ["topic", "script", "animation"]},
+              "topic": {"type": "string", "description": "mode topic: what the video is about; else empty"},
+              "title": {"type": "string", "description": "mode script or animation: the title; else empty"},
+              "script": {"type": "string", "description": "mode script: the narration as the creator wrote it; else empty"},
+              "minutes": {"type": "number", "description": "mode topic: the length in minutes (1 to 30); else 0"},
+              "canvas": {"type": "string", "enum": ["", "9:16", "16:9"], "description": "mode animation: the canvas"},
+              "channel": {"type": "string", "description": "A channel's id, or empty for the default channel"},
+              "auto": {"type": "boolean", "description": "mode topic: also prepare the whole video"},
+              "brief": ASSIST_BRIEF},
+             kind="job", says=lambda a: f"Creating the video “{a.get('topic') or a.get('title') or 'new'}”")
+def tool_create_project(host, slug, mode, topic, title, script, minutes, canvas, channel, auto, brief):
+    data = {"channel": str(channel or "").strip() or None,
+            "brief": {k: v for k, v in (brief or {}).items() if str(v or "").strip()} or None}
+    if mode == "topic" and not str(topic or "").strip() or mode != "topic" and not str(title or "").strip():
+        raise AssistantError("A new video needs its topic (mode topic) or its title (modes script and animation)")
+    if mode == "animation":
+        data.update(kind="animation", title=title, canvas=canvas or "9:16")
+        r = host.call("POST", "/api/projects", data)
+        return {"created": r["slug"], "title": title, "editor_changed": r["slug"],
+                "next": f"It is empty: open it with open_page #/p/{r['slug']}/editor."}
+    if mode == "script":
+        data.update(mode="manual", title=title, script=script, suggest=False, factcheck=True)
+        what = f"Prepare and fact-check your script “{title}”"
+    else:
+        data.update(topic=topic, minutes=minutes or 6, auto=bool(auto))
+        what = f"{'Write and prepare' if auto else 'Write and fact-check'} a video about “{topic}”"
+    estimate = host.call("POST", "/api/create-estimate", data)
+    card = {"id": "k" + uuid.uuid4().hex[:10], "project": None, "action": "create", "title": what,
+            "route": "/api/projects", "data": data, "spent": None, "video": None,
+            "brief": brief_text(data["brief"]) or None,
+            "estimate": {k: estimate.get(k) for k in ("items", "usd", "elevenlabs_chars", "text")}}
+    raise CardNeeded(card)
+
+
+@assist_tool("import_to_editor", "Put a video's prepared scenes (narration, visuals, titles, music) into the Editor as "
+             "its edit, as the Editor's Start screen does; an edit it already has is replaced only with replace true "
+             "(the old one stays in the Editor's History). Free. Then open_page #/p/<slug>/editor shows it.",
+             {"project": PROJECT_PROP, "canvas": {"type": "string", "enum": ["16:9", "9:16"]},
+              "replace": {"type": "boolean", "description": "Replace an edit the video already has"}},
+             kind="edit", says="Putting the scenes into the Editor")
+def tool_import_to_editor(host, slug, project, canvas, replace):
+    name = tool_project(host, slug, project)
+    edit_guard(name, editor=True)
+    try:
+        r = host.call("POST", f"/api/projects/{name}/editor/import", {"canvas": canvas, "replace": bool(replace)})
+    except AssistantError as e:
+        if "already has an edit" in str(e):
+            raise AssistantError("This video already has an edit: ask the creator whether to replace it (the "
+                                 "current one stays in the Editor's History), then call again with replace true.")
+        raise
+    doc = r.get("doc") or {}
+    assist_activity(name, f"the prepared scenes put into the Editor ({canvas})")
+    return {"editor_changed": name, "done": f"the prepared scenes put into the Editor ({len(doc.get('clips') or [])} "
+            f"clips, {canvas})", "open": f"#/p/{name}/editor"}
+
+
+def plan_step(host, name: str, step: dict) -> dict:
+    """One step of a plan as the card shows it: what it does, the request, and its estimate now."""
+    if not isinstance(step, dict):
+        raise AssistantError("Each step must be an object with action, scene and options")
+    action = str(step.get("action") or "")
+    if action in ASSIST_PUBLISH:
+        raise AssistantError("Publishing is never part of a plan: it gets a card of its own after the creator has "
+                             "seen the result")
+    if action == "import_to_editor":
+        canvas = str((step.get("options") or {}).get("canvas") or "16:9")
+        return {"action": action, "title": f"Put the scenes into the Editor ({canvas})", "data": {"canvas": canvas},
+                "estimate": {"items": [], "usd": 0, "elevenlabs_chars": 0}, "status": "todo"}
+    if action not in PLAN_ACTIONS:
+        raise AssistantError(f"There is no action {action!r} for a plan")
+    data = assist_job_data(action, step.get("scene"), step.get("options"))
+    estimate = host.call("POST", f"/api/projects/{name}/estimate", data)
+    return {"action": action, "title": assist_title(action, data), "data": data, "status": "todo",
+            "estimate": {k: estimate.get(k) for k in ("items", "usd", "elevenlabs_chars")}}
+
+
+@assist_tool("plan", "Propose several jobs for one video as one plan card: the steps in order with each one's "
+             "estimate now and the total. The creator confirms them all (they run in order, each after the one "
+             "before; a failed step stops the plan), chooses step by step (then call run_action for each in turn: "
+             "each paid one shows its own card), or declines. A plan ends at a checkpoint: a step that writes the "
+             "script (rewrite) must be its last, and publishing is never part of one. Actions as for run_action, "
+             "plus import_to_editor (options.canvas).",
+             {"project": PROJECT_PROP, "title": {"type": "string", "description": "What the plan does, in a few words"},
+              "steps": {"type": "array", "description": f"1 to {PLAN_STEPS} steps in order", "items": {
+                  "type": "object", "properties": {
+                      "action": {"type": "string", "enum": PLAN_ACTIONS},
+                      "scene": {"type": "integer", "description": "The scene's number from 1, else 0"},
+                      "options": {"type": "object", "description": "The action's other fields, {} when none"}},
+                  "required": ["action"]}}},
+             kind="job", strict=False, says=lambda a: f"Planning: {a.get('title') or 'several steps'}")
+def tool_plan(host, slug, project, title, steps):
+    name = tool_project(host, slug, project)
+    if not isinstance(steps, list) or not 1 <= len(steps) <= PLAN_STEPS:
+        raise AssistantError(f"A plan has 1 to {PLAN_STEPS} steps")
+    for k, step in enumerate(steps[:-1]):
+        if isinstance(step, dict) and step.get("action") in PLAN_CHECKPOINTS:
+            raise AssistantError(f"Step {k + 1} writes the script, so the plan stops there: end the plan with it, "
+                                 "and propose the rest once the creator has read the script")
+    rows = [plan_step(host, name, s) for s in steps]
+    state = host.call("GET", f"/api/projects/{name}")
+    usd = round(sum(r["estimate"].get("usd") or 0 for r in rows), 2)
+    chars = sum(r["estimate"].get("elevenlabs_chars") or 0 for r in rows)
+    raise CardNeeded({"id": "k" + uuid.uuid4().hex[:10], "kind": "plan", "project": name, "action": "plan",
+                      "title": " ".join(str(title or "").split())[:120] or "A plan", "steps": rows,
+                      "estimate": {"usd": usd, "elevenlabs_chars": chars,
+                                   "items": [i for r in rows for i in r["estimate"].get("items") or []]},
+                      "checkpoint": steps[-1].get("action") in PLAN_CHECKPOINTS,
+                      "spent": (state.get("costs") or {}).get("usd"), "video": state.get("title")})
+
+
+def run_plan(host, slug: str | None, tid: str, cid: str, card: dict) -> tuple[str, bool]:
+    """Confirm all: the plan's steps in order, each through its button's route, each waited for (FR-A32); a failed
+    step stops the plan (FR-A35). Each step's state is kept on the card as it goes."""
+    name, steps = card["project"], [dict(s) for s in card["steps"]]
+    turn = _assist_turn.get() or {}
+    stopped = turn.get("stopped") or (lambda: False)
+
+    def keep():
+        t = thread_load(slug, tid)
+        cards = dict(t.get("cards") or {})
+        cards[cid] = dict(cards[cid], steps=steps)
+        thread_update(slug, tid, cards=cards)
+
+    failed = None
+    for k, step in enumerate(steps):
+        if failed is not None or stopped():
+            step["status"] = "not run"
+            continue
+        common.log(f"Step {k + 1} of {len(steps)}: {step['title']}")
+        step["status"] = "running"
+        keep()
+        try:
+            if step["action"] == "import_to_editor":
+                out = tool_import_to_editor(host, slug, name, step["data"]["canvas"], False)
+                step.update(status="done", done=out["done"])
+            else:
+                job = host.call("POST", f"/api/projects/{name}/jobs", step["data"])
+                out = assist_wait(host, name, job)
+                step.update(status=out["status"], job=out["job"], error=out.get("error"), log=out.get("log", [])[-4:])
+        except AssistantError as e:   # the button's own refusal (a step not set up, another job running)
+            step.update(status="failed", error=str(e))
+        if step["status"] != "done":
+            failed = k
+        keep()
+    out = {"plan": card["title"], "project_changed": name,
+           "steps": [{k: s.get(k) for k in ("title", "status", "error", "job", "log", "done") if s.get(k)} for s in steps]}
+    if failed is not None:
+        out["stopped"] = (f"Step {failed + 1} ({steps[failed]['title']}) failed, so the steps after it did not run: "
+                          "say what failed and what would fix it, and offer to run it again.")
+    elif card.get("checkpoint"):
+        out["checkpoint"] = "The script is written: ask the creator to read it on the Script tab before going on."
+    return json.dumps(out, ensure_ascii=False, separators=(",", ":")), failed is not None
 
 
 def apply_ops(doc: dict, ops: list) -> list[str]:
@@ -1721,6 +1912,9 @@ def system_blocks(slug: str | None, host) -> list[dict]:
     if slug:
         blocks.append({"type": "text", "text": f"This thread belongs to the video with the slug {slug}; tools whose "
                        "`project` is left empty work on it."})
+        brief = brief_text(common.load_meta(config.PROJECTS_DIR / slug).get("brief"))
+        if brief:
+            blocks.append({"type": "text", "text": f"This video's brief: {brief}. Keep your suggestions to it."})
     else:
         blocks.append({"type": "text", "text": "This is a general thread, not about one video: pass a slug from "
                        "list_projects to the tools that work on a video."})
@@ -1821,7 +2015,8 @@ def run_turn(host, slug: str | None, tid: str, text: str = "", context=None, tur
     if pending:
         cid = pending["tool_use_id"]
         cards[cid] = dict(cards[cid], status=decision["status"], job=(decision.get("job") or {}).get("id"),
-                          job_label=(decision.get("job") or {}).get("label"), error=decision.get("error"))
+                          job_label=(decision.get("job") or {}).get("label"), error=decision.get("error"),
+                          project=decision.get("project") or cards[cid].get("project"))
     title = t.get("title") or " ".join(text.split()[:8])[:80]
     thread_update(slug, tid, messages=messages, turns=turns, title=title, cards=cards, pending=None)
     last_input = int((turns[-2] if len(turns) > 1 else {}).get("input") or 0)
@@ -1831,11 +2026,12 @@ def run_turn(host, slug: str | None, tid: str, text: str = "", context=None, tur
     try:
         if pending:   # the card's result: the job's outcome once it finishes, or why it did not start
             try:
-                out, bad = card_outcome(host, cards[cid], decision)
+                out, bad = card_outcome(host, cards[cid], decision, cid)
             except AssistantError as e:   # (the job vanished: the web interface restarted while it ran)
                 out, bad = f"The job's outcome is not known: {e}", True
             messages.append({"role": "user", "content": card_results(t, {
                 "type": "tool_result", "tool_use_id": cid, "content": out, **({"is_error": True} if bad else {})})})
+            cards = dict(thread_load(slug, tid).get("cards") or {})   # (a plan kept its steps' states there)
         settle(messages)
         if not resumed:
             # (after the tool results settle() added, or a message whose turn failed, this is a second user message

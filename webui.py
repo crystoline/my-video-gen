@@ -454,6 +454,7 @@ def project_state(slug: str, detail: bool = False) -> dict:
         "slug": slug,
         "title": (script or {}).get("title") or meta.get("topic") or slug,
         "topic": (script or {}).get("topic") or meta.get("topic", ""),
+        "brief": meta.get("brief") if isinstance(meta.get("brief"), dict) else None,
         "source": meta.get("source", "claude"),
         "kind": kind, "editor": editor,
         "channel": {k: channel[k] for k in ("id", "name")},
@@ -1181,9 +1182,10 @@ def api_create_project():
     if problems := setup_problems(p, "create"):
         abort(409, " ".join(problems))
     channel = channel_id(data)
+    brief = clean_brief(data.get("brief"))
     p.mkdir(parents=True, exist_ok=True)
     pl.save_json(p / "project.json", {"topic": topic, "minutes": minutes, "channel": channel,
-                                      "created": datetime.now().isoformat()})
+                                      "created": datetime.now().isoformat(), **({"brief": brief} if brief else {})})
     if data.get("auto"):   # the whole preparation, up to the review
         job = enqueue(slug, "create", "Prepare the whole video", job_prepare, slug=slug, topic=topic, minutes=minutes)
     else:
@@ -1192,6 +1194,25 @@ def api_create_project():
         comments, topics = read_queue()
         write_queue(comments, [t for t in topics if t != topic])
     return jsonify({"slug": slug, "job": job.to_dict()})
+
+
+BRIEF_FIELDS = {"audience": 160, "tone": 160, "style": 300}
+
+
+def clean_brief(value) -> dict | None:
+    """A video's brief (who it is for, its tone, style notes), kept in project.json; None when empty."""
+    if not value:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("The brief must have an audience, a tone and style notes")
+    out = {}
+    for key, limit in BRIEF_FIELDS.items():
+        text = " ".join(str(value.get(key) or "").split())
+        if len(text) > limit:
+            raise ValueError(f"The brief's {key} is longer than {limit} characters")
+        if text:
+            out[key] = text
+    return out or None
 
 
 def channel_id(data: dict) -> str:
@@ -1221,7 +1242,10 @@ def create_animation_project(data: dict):
     template = str(data.get("template") or "")
     if template and (pl.library_item(template) or {}).get("kind") != "template":
         raise ValueError("That template no longer exists")
+    brief = clean_brief(data.get("brief"))
     doc = pl.new_animation(p, title, canvas, channel)
+    if brief:
+        pl.save_meta(p, dict(pl.load_meta(p), brief=brief))
     if template:   # the Videos page's "Template": the edit starts as the template's, on the template's canvas
         doc = pl.apply_template(p, template)
     return jsonify({"slug": slug, "job": None, "editor": editor_payload(slug, p, doc)})
@@ -1247,6 +1271,7 @@ def create_manual_project(data: dict):
     if (p / "script.json").exists() or busy(slug):
         abort(409, f"A video with this title already exists ({slug})")
     channel = channel_id(data)
+    brief = clean_brief(data.get("brief"))
     suggest, factcheck = bool(data.get("suggest", True)), bool(data.get("factcheck", True))
     if (suggest or factcheck) and (problems := setup_problems(p, "create")):
         abort(409, " ".join(problems) + " Or turn off both Claude options to create the project without it.")
@@ -1255,7 +1280,8 @@ def create_manual_project(data: dict):
     words = len(" ".join(s["narration"] for s in scenes).split())
     pl.save_meta(p, {"topic": title, "minutes": round(words / pl.WORDS_PER_MINUTE, 1), "source": "manual",
                      "channel": channel,
-                     "manual": {"suggest": suggest, "factcheck": factcheck}, "created": datetime.now().isoformat()})
+                     "manual": {"suggest": suggest, "factcheck": factcheck}, "created": datetime.now().isoformat(),
+                     **({"brief": brief} if brief else {})})
     job = start_manual_job(slug, title, suggest, factcheck, auto=bool(data.get("auto")))
     return jsonify({"slug": slug, "job": job.to_dict(), "scenes": len(scenes)})
 
@@ -1409,7 +1435,7 @@ def _count(n: int, word: str, plural: str | None = None) -> str:
     return f"{n} {word if n == 1 else plural or word + 's'}"
 
 
-def prepare_costs(p: Path, script: dict | None, recorded: list[dict]) -> list[dict]:
+def prepare_costs(p: Path | None, script: dict | None, recorded: list[dict], minutes: float | None = None) -> list[dict]:
     """What preparing the whole video may spend: Claude's calls, and at most the AI budget (Settings)."""
     items = []
     if script is None:
@@ -1423,7 +1449,7 @@ def prepare_costs(p: Path, script: dict | None, recorded: list[dict]) -> list[di
     items.append(_cost("Claude", "plan the visuals and place music pauses",
                        claude_cost("plan", recorded) + claude_cost("music", recorded)))
     manifest = pl.load_manifest(p) if script else []
-    n = len(script["scenes"]) if script else max(round(float(pl.load_meta(p).get("minutes") or 6) * 2), 4)
+    n = len(script["scenes"]) if script else max(round(float(minutes or pl.load_meta(p).get("minutes") or 6) * 2), 4)
     missing = n - sum(1 for a in manifest if a and Path(a.get("path", "")).exists())
     images, clips = pl.ai_budget()
     images = min(images, missing)
@@ -1709,6 +1735,33 @@ def api_start_job(slug):
     else:
         raise ValueError(f"Unknown action: {action}")
     return jsonify(job.to_dict())
+
+
+@app.post("/api/create-estimate")
+def api_create_estimate():
+    """What creating a video would spend, before it exists (the Assistant's card for a new video)."""
+    data = body()
+    recorded = pl.all_costs()
+    searches = pl.FACTCHECK_SEARCHES
+    factcheck = _cost("Claude", f"fact-check the script with up to {_count(searches, 'web search', 'web searches')}"
+                      if searches else "fact-check the script",
+                      claude_cost("research", recorded, searches) + claude_cost("factcheck", recorded))
+    items = []
+    if data.get("kind") == "animation":
+        pass
+    elif data.get("mode") == "manual":
+        if data.get("suggest", True):
+            items.append(_cost("Claude", "suggest the visuals, description and tags", claude_cost("plan", recorded)))
+        if data.get("factcheck", True):
+            items.append(factcheck)
+    elif data.get("auto"):
+        items = prepare_costs(None, None, recorded, minutes=float(data.get("minutes") or 6))
+    else:
+        items.append(_cost("Claude", "write the script", claude_cost("write", recorded)))
+        if pl.CLAUDE_DIRECTION:
+            items.append(_cost("Claude", "suggest transitions, picture motion and pauses", claude_cost("direction", recorded)))
+        items.append(factcheck)
+    return jsonify(estimate_summary(items))
 
 
 @app.post("/api/projects/<slug>/estimate")
@@ -2806,25 +2859,36 @@ def api_assistant_card(tid, cid):
     t = assistant_call(pl.thread_load, slug, tid)
     data = body()
     decision = data.get("decision")
-    if decision not in ("confirm", "decline"):
-        raise ValueError("The decision must be confirm or decline")
+    if decision not in ("confirm", "decline", "steps"):
+        raise ValueError("The decision must be confirm, steps or decline")
     if assistant_turn(slug, tid):
         abort(409, "The Assistant is answering in this thread: wait for it to finish, or press Stop")
     use = (t.get("pending") or {}).get("tool_use_id")
     card = (t.get("cards") or {}).get(use) if use else None
     if not card or card.get("id") != cid:
         abort(409, "That card was already decided")
+    plan = card.get("kind") == "plan"
+    if decision == "steps" and not plan:
+        raise ValueError("Only a plan can be taken step by step")
     outcome = {"status": "declined"}
-    if decision == "confirm":
+    if decision == "steps":
+        outcome = {"status": "steps"}
+    elif decision == "confirm" and plan:   # (the turn runs the steps in order)
+        outcome = {"status": "confirmed"}
+    elif decision == "confirm":
         try:
-            outcome = {"status": "confirmed", "job": ASSISTANT_HOST.call("POST", f"/api/projects/{card['project']}/jobs",
-                                                                       card["data"])}
+            route = card.get("route") or f"/api/projects/{card['project']}/jobs"
+            r = ASSISTANT_HOST.call("POST", route, card["data"])
+            if "slug" in r:   # a new video: its first job
+                outcome = {"status": "confirmed", "job": r["job"], "project": r["slug"]}
+            else:
+                outcome = {"status": "confirmed", "job": r, "project": card["project"]}
         except pl.AssistantError as e:
             outcome = {"status": "failed", "error": str(e)}
     job = start_assistant_turn(slug, tid, f"Assistant: {card['title'][:48]}", decision=outcome,
                                context=data.get("context"))
     started = outcome.get("job")
-    return jsonify({"job": job.to_dict(), "started": dict(started, project=card["project"]) if started else None,
+    return jsonify({"job": job.to_dict(), "started": dict(started, project=outcome["project"]) if started else None,
                     "error": outcome.get("error"), "thread": assistant_view(slug, tid)})
 
 

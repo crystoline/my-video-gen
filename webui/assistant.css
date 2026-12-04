@@ -67,6 +67,11 @@ body.assistant-open { padding-right: var(--dock-w, 400px); }
 .as-card-items { margin: 0; padding-left: 1.1rem; }
 .as-card-actions { display: flex; gap: .4rem; margin-top: .2rem; }
 .as-card-state { font-weight: 600; }
+.as-plan-steps { margin: 0; padding-left: 1.3rem; display: grid; gap: .15rem; }
+.as-step.done { color: var(--muted); }
+.as-step.failed { color: var(--bad); }
+.as-step.not-run { color: var(--muted); text-decoration: line-through; }
+.as-step-error { font-size: .8rem; }
 .as-job { color: var(--muted); }
 .as-job.bad { color: var(--bad); }
 .as-picker { flex-basis: 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: .35rem;

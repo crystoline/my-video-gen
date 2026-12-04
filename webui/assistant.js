@@ -426,6 +426,7 @@ export function mountAssistant(ctx) {
   }
   // An estimate card (FR-A24): what the job does and what it may cost, and for publishing where it goes
   function renderCard(c) {
+    if (c.kind === "plan") return renderPlan(c);
     const est = c.estimate || {}, items = est.items || [], pub = c.publish;
     const busy = st.watch && st.watch.tid === st.tid;
     const amount = it => it.chars ? `${it.chars.toLocaleString()} characters${it.usd ? `, about $${it.usd.toFixed(2)}` : ""}`
@@ -452,11 +453,38 @@ export function mountAssistant(ctx) {
       est.usd ? h("div", {}, h("strong", {}, `Estimated: ${est.usd < 0.005 ? "under $0.01" : `about $${est.usd.toFixed(2)}`}`))
         : items.length ? null : h("div", {}, "Nothing is paid for."),
       facts,
+      c.brief ? h("div", {}, `Brief: ${c.brief}`) : null,
       c.spent != null ? h("div", { class: "muted small" }, `Spent on this video so far: ${usdText(c.spent)}`) : null,
       c.waiting
         ? h("div", { class: "as-card-actions" },
           h("button", { type: "button", class: "primary", disabled: busy ? true : null, onclick: () => decide(c, "confirm") },
             pub ? (pub.service === "YouTube" ? "Confirm and upload" : "Confirm and post") : "Confirm"),
+          h("button", { type: "button", disabled: busy ? true : null, onclick: () => decide(c, "decline") }, "Not now"))
+        : h("div", { class: "as-card-state" }, decided));
+  }
+  // A plan card (FR-A32): the steps in order with what each may cost, the total, and three ways to decide
+  function renderPlan(c) {
+    const est = c.estimate || {}, busy = st.watch && st.watch.tid === st.tid;
+    const amount = it => it.chars ? `${it.chars.toLocaleString()} characters${it.usd ? `, about $${it.usd.toFixed(2)}` : ""}`
+      : it.usd ? `about $${it.usd.toFixed(2)}` : "no price set";
+    const mark = { done: "✓ ", failed: "✗ ", running: "… ", "not run": "– " };
+    const total = [est.usd ? (est.usd < 0.005 ? "under $0.01" : `about $${est.usd.toFixed(2)}`) : "",
+      est.elevenlabs_chars ? `${est.elevenlabs_chars.toLocaleString()} ElevenLabs characters` : ""].filter(Boolean).join(" + ");
+    const decided = { confirmed: "Confirmed: all steps", steps: "Step by step: each paid step gets its own card",
+      declined: "Not now: nothing was started" }[c.status] || c.status;
+    return h("div", { class: "as-card as-plan" + (c.waiting ? "" : " decided") },
+      h("div", { class: "as-card-title" }, h("strong", {}, `Plan: ${c.title}`), c.video ? h("span", { class: "muted small" }, ` · ${c.video}`) : null),
+      h("ol", { class: "as-plan-steps" }, (c.steps || []).map(s => h("li", { class: `as-step ${(s.status || "todo").replace(" ", "-")}` },
+        `${mark[s.status] || ""}${s.title}`,
+        h("span", { class: "muted small" }, ` · ${(s.estimate && s.estimate.items || []).length ? s.estimate.items.map(amount).join(", ") : "free"}`),
+        s.error ? h("div", { class: "as-step-error" }, s.error) : null))),
+      h("div", {}, h("strong", {}, total ? `Total: ${total}` : "Nothing is paid for.")),
+      c.checkpoint ? h("div", { class: "muted small" }, "The plan stops after the script, for you to read it.") : null,
+      c.spent != null ? h("div", { class: "muted small" }, `Spent on this video so far: ${usdText(c.spent)}`) : null,
+      c.waiting
+        ? h("div", { class: "as-card-actions" },
+          h("button", { type: "button", class: "primary", disabled: busy ? true : null, onclick: () => decide(c, "confirm") }, "Confirm all"),
+          h("button", { type: "button", disabled: busy ? true : null, onclick: () => decide(c, "steps") }, "Step by step"),
           h("button", { type: "button", disabled: busy ? true : null, onclick: () => decide(c, "decline") }, "Not now"))
         : h("div", { class: "as-card-state" }, decided));
   }

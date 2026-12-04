@@ -58,7 +58,10 @@ def get_channel(channel_id: str | None = None) -> dict:
 
 
 def project_channel(project: Path) -> dict:
-    return get_channel(common.load_meta(project).get("channel"))
+    """The video's channel, with the video's brief (audience, tone, style) when it has one."""
+    meta = common.load_meta(project)
+    channel = get_channel(meta.get("channel"))
+    return dict(channel, brief=meta["brief"]) if isinstance(meta.get("brief"), dict) and meta["brief"] else channel
 
 
 def clean_channel(c: dict) -> dict:

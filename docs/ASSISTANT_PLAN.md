@@ -1,6 +1,6 @@
 # Assistant implementation plan
 
-Last updated: 2026-12-04 · Status: approved 2026-12-04; TASK-066 to TASK-070 done · For [ASSISTANT_PRD.md](ASSISTANT_PRD.md) · Tasks TASK-066 to TASK-073 for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-04 · Status: approved 2026-12-04; TASK-066 to TASK-071 done · For [ASSISTANT_PRD.md](ASSISTANT_PRD.md) · Tasks TASK-066 to TASK-073 for [BACKLOG.md](BACKLOG.md)
 
 This plan turns the Assistant PRD into tasks the way the Editor's plan did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -121,12 +121,12 @@ Verification: VERIFIED by `tests/test_assistant.py`; the walkthrough shows a rev
 
 ### TASK-071: Plans, a new project from the chat, the brief (5 points)
 
-- [ ] `create_project(mode, topic|script, minutes, channel, brief)` through the create routes' functions; `brief` saved in `meta.json` (`audience`, `tone`, `style`) and given to `write_script`, `fact_check`'s tone, `write_image_prompts` and the Assistant's system prompt; the project page shows the brief under the title (addition).
-- [ ] The plan card (FR-A32): the Assistant proposes steps with `run_action` calls and their estimates (a `plan` tool returns the card; **Confirm all** runs the steps in order, each as a confirmed card whose job is awaited; **Step by step** cards each paid one); checkpoints at the script (the plan stops and says "read the script on the Script tab; tell me to go on") and before any publish; a failed step stops the plan with the fix (FR-A35).
-- [ ] `import_to_editor` and `open_page` end "in the video editor" with the edit open.
-- [ ] Tests: "a video for kids about gravity" as a scripted turn: `create_project` with the brief, a plan card with the right steps and total, **Confirm all** running create → prepare → the checkpoint, the writer receiving the brief; a failed step stops the plan.
+- [x] `create_project(mode, topic|script, minutes, channel, brief)` through the create routes' functions; `brief` saved in `meta.json` (`audience`, `tone`, `style`) and given to `write_script`, `fact_check`'s tone, `write_image_prompts` and the Assistant's system prompt; the project page shows the brief under the title (addition).
+- [x] The plan card (FR-A32): the Assistant proposes steps with `run_action` calls and their estimates (a `plan` tool returns the card; **Confirm all** runs the steps in order, each as a confirmed card whose job is awaited; **Step by step** cards each paid one); checkpoints at the script (the plan stops and says "read the script on the Script tab; tell me to go on") and before any publish; a failed step stops the plan with the fix (FR-A35).
+- [x] `import_to_editor` and `open_page` end "in the video editor" with the edit open.
+- [x] Tests: "a video for kids about gravity" as a scripted turn: `create_project` with the brief, a plan card with the right steps and total, **Confirm all** running create → prepare → the checkpoint, the writer receiving the brief; a failed step stops the plan.
 
-Verification: the walkthrough shows a plan card and its checkpoint on a copy; nothing paid is confirmed.
+Verification: the walkthrough shows a plan card and a new video's card with its brief on copies; nothing paid is confirmed. Done: see BACKLOG.md. (As built: the brief is kept in `project.json`, where the app keeps a video's other details; a new video is a card of its own rather than a plan's first step, since the plan's other steps need the script it writes, and the script is the checkpoint after which Claude proposes the plan.)
 
 ### TASK-072: Context, chips, attachments and notes (3 points)
 

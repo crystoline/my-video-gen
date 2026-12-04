@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import contextvars
+import io
 import json
 import re
 import subprocess
@@ -72,6 +73,12 @@ the steps, and the creator confirms them all, step by step, or not now. A new vi
 when the creator says who it is for or how it should feel); its script is a checkpoint: once written, ask the \
 creator to read it on the Script tab before planning the rest. "In the video editor" ends with import_to_editor and \
 open_page to the Editor.
+- After each message a note says what the creator is looking at: the page, the selected scene, and in the \
+Editor the selected clip and the playhead. "This scene", "this clip", "here" and "now" mean those.
+- A picture the creator attaches comes after a note naming it (attachment a…): answer about it from what you see, \
+and keep it with save_attachment (a scene's visual, or the Editor's media) when they ask for that.
+- When the creator asks you to remember something (a preference, a decision), call remember: your notes are part of \
+these instructions from then on.
 - To find a scene's visual, call search_visuals: the creator sees the candidates and can pick one; pick yourself \
 (run_action pick_visual with a candidate's id) only when asked to.
 - Edits to a script or an edit are free and undoable: make them when asked, then say what changed. Each result gives \
@@ -161,6 +168,9 @@ def thread_delete(slug: str | None, tid: str) -> None:
     with _thread_lock(path):
         if path.exists():
             path.unlink()
+    folder = assist_folder(slug) / "files"   # (the pictures attached in it)
+    for f in folder.glob(f"{tid}-*") if folder.is_dir() else []:
+        f.unlink(missing_ok=True)
 
 
 def thread_usd(t: dict) -> float:
@@ -438,7 +448,7 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
                           "EDITOR_DUCK_DB", "AI_STYLE_CARTOON", "AI_STYLE_ANIME", "AI_STYLE_REALISTIC")),
     ("instagram", "Instagram Reels (Editor)", ("INSTAGRAM_API", "INSTAGRAM_UPLOAD", "INSTAGRAM_API_VERSION")),
     ("assistant", "Assistant", ("ASSISTANT", "ASSISTANT_MODEL", "ASSISTANT_EFFORT", "ASSISTANT_MAX_STEPS",
-                                "ASSISTANT_FRAMES", "ASSISTANT_FALLBACK", "ASSISTANT_DIR")),
+                                "ASSISTANT_FRAMES", "ASSISTANT_CHIPS", "ASSISTANT_FALLBACK", "ASSISTANT_DIR")),
     ("captions", "Caption languages", ("CAPTION_LANGUAGES",)),
     ("setup", "Setup (keys, sign-ins, FFmpeg; the models below are set in .env)", ("ELEVENLABS_MODEL", "ELEVENLABS_STT_MODEL")),
 )
@@ -1888,6 +1898,156 @@ def settle(messages: list[dict]) -> None:
                  "content": "Not run: the turn ended before this tool ran."} for b in uses]})
 
 
+# ----------------------------------------------------------------------------
+# Pictures the creator attaches, and the notes the Assistant keeps (FR-A37, FR-A38)
+# ----------------------------------------------------------------------------
+ASSIST_ATTACH_MAX = 10 * 1024 * 1024   # bytes of one picture
+ASSIST_ATTACH_COUNT = 4                # pictures with one message
+ASSIST_ATTACH_SIDE = 1024              # the longest side of the copy Claude is sent (the original is kept)
+ASSIST_ATTACH_TYPES = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp"}
+ASSIST_ATTACH_ID = re.compile(r"^a[0-9a-f]{10}$")
+ASSIST_NOTES_MAX = 4000                # characters of one set of notes
+
+
+def attachment_folder(slug: str | None) -> Path:
+    return assist_folder(slug) / "files"
+
+
+def assist_attach(slug: str | None, tid: str, name, data) -> dict:
+    """A picture the creator dropped into the dock (base64), kept with its thread as they sent it; what the thread
+    records of it."""
+    from PIL import Image
+    thread_path(slug, tid)   # (an unknown thread id is refused before anything is written)
+    shown = " ".join(Path(str(name or "")).name.split())[:80] or "picture"
+    try:
+        raw = base64.b64decode(str(data or ""), validate=True)
+    except ValueError:
+        raise AssistantError(f"{shown} did not arrive whole: attach it again") from None
+    if not raw:
+        raise AssistantError(f"{shown} is empty")
+    if len(raw) > ASSIST_ATTACH_MAX:
+        raise AssistantError(f"{shown} is larger than {ASSIST_ATTACH_MAX // (1024 * 1024)} MB")
+    try:
+        with Image.open(io.BytesIO(raw)) as im:
+            kind, (w, h) = im.format, im.size
+            im.verify()
+    except Exception:   # (Pillow raises many kinds of error for a file that is not a picture)
+        kind = None
+    if kind not in ASSIST_ATTACH_TYPES:
+        raise AssistantError(f"{shown} is not a PNG, JPG or WebP picture")
+    aid = "a" + uuid.uuid4().hex[:10]
+    folder = attachment_folder(slug)
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{tid}-{aid}{ASSIST_ATTACH_TYPES[kind]}"
+    path.write_bytes(raw)
+    return {"id": aid, "name": shown, "file": path.name, "w": w, "h": h}
+
+
+def attachment_file(slug: str | None, tid: str | None, aid) -> tuple[dict, Path]:
+    """A picture attached in this thread, and its file."""
+    aid = str(aid or "").strip()
+    a = (thread_load(slug, tid).get("attachments") or {}).get(aid) if tid and ASSIST_ATTACH_ID.match(aid) else None
+    path = attachment_folder(slug) / a["file"] if a else None
+    if not a or not path.exists():
+        raise AssistantError(f"There is no attachment {aid!r} in this thread: the creator can attach the picture again")
+    return a, path
+
+
+def attachment_block(path: Path) -> dict:
+    """The copy of a picture Claude is sent: at most ASSIST_ATTACH_SIDE pixels a side, JPEG, transparency on white."""
+    from PIL import Image
+    with Image.open(path) as src:
+        im = src.convert("RGBA")
+    flat = Image.new("RGB", im.size, "white")
+    flat.paste(im, mask=im.getchannel("A"))
+    flat.thumbnail((ASSIST_ATTACH_SIDE, ASSIST_ATTACH_SIDE))
+    buf = io.BytesIO()
+    flat.save(buf, "JPEG", quality=85)
+    return {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                        "data": base64.b64encode(buf.getvalue()).decode("ascii")}}
+
+
+@assist_tool("save_attachment", "Keep a picture the creator attached in this thread (its id is in the note before it): "
+             "as a scene's visual (place visual: shot 1 is the scene's main visual, 2 to 4 its extra shots; it "
+             "replaces what that shot shows), or in the Editor's media (place editor: in the bin, not yet on the "
+             "timeline; editor_apply can then place it, Undo removes it). Its provenance reads “Your file via the "
+             "Assistant”. Free.",
+             {"project": PROJECT_PROP, "attachment": {"type": "string", "description": "The attachment's id (a…)"},
+              "place": {"type": "string", "enum": ["visual", "editor"]},
+              "scene": {"type": "integer", "description": "place visual: the scene's number from 1; else 0"},
+              "shot": {"type": "integer", "description": "place visual: 1 (the main visual) to 4; else 0"}},
+             kind="edit", says=lambda a: "Adding the picture to the Editor's media" if a.get("place") == "editor"
+             else f"Using the picture for scene {a.get('scene')}")
+def tool_save_attachment(host, slug, project, attachment, place, scene, shot):
+    name = tool_project(host, slug, project)
+    turn = _assist_turn.get() or {}
+    a, path = attachment_file(turn.get("slug"), turn.get("tid"), attachment)
+    upload = {"file": (path, f"{Path(a['name']).stem or 'picture'}{path.suffix}")}
+    edit_guard(name, editor=place == "editor")
+    if place == "editor":
+        ed = host.call("GET", f"/api/projects/{name}/editor")
+        if not ed.get("doc"):
+            raise AssistantError(f"{name} has no edit yet: import_to_editor (or the Editor tab) starts one")
+        r = host.call("POST", f"/api/projects/{name}/editor/media", {"name": a["name"], "via": "assistant"}, files=upload)
+        what = f"the picture {a['name']} added to the Editor's media"
+        cid = record_change(name, "editor", what, before=ed["doc"], after_rev=r["doc"]["rev"])
+        return {"change": cid, "done": what, "editor_changed": name, "asset": r.get("asset")}
+    if place != "visual":
+        raise AssistantError("place is visual or editor")
+    scenes = (host.call("GET", f"/api/projects/{name}").get("script") or {}).get("scenes") or []
+    i = assist_scene(scenes, scene)
+    shot = shot if isinstance(shot, int) and not isinstance(shot, bool) and shot > 0 else 1
+    host.call("POST", f"/api/projects/{name}/scenes/{i}/visual", {"shot": shot, "via": "assistant"}, files=upload)
+    what = f"the picture {a['name']} used for scene {i + 1}" + (f" (shot {shot})" if shot > 1 else "")
+    assist_activity(name, what)
+    return {"done": what, "project_changed": name}
+
+
+def notes_path(slug: str | None) -> Path:
+    return assist_folder(slug) / "notes.md"
+
+
+def notes_load(slug: str | None) -> str:
+    path = notes_path(slug)
+    return path.read_text(encoding="utf-8").strip() if path.exists() else ""
+
+
+def notes_save(slug: str | None, text) -> str:
+    """The notes as the creator edited them in the dock (or with a note added); empty removes them."""
+    text = "\n".join(line.rstrip() for line in str(text or "").replace("\r\n", "\n").split("\n")).strip()
+    if len(text) > ASSIST_NOTES_MAX:
+        raise AssistantError(f"The notes are longer than {ASSIST_NOTES_MAX:,} characters: shorten them first")
+    path = notes_path(slug)
+    if not text:
+        path.unlink(missing_ok=True)
+        return ""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text + "\n", encoding="utf-8")
+    return text
+
+
+@assist_tool("remember", "Keep a short note the creator asks you to remember (a preference, a decision, a fact about "
+             "their channel or this video). In a video's thread with project empty it is kept for that video; in a "
+             "general thread with project empty, for all their videos. Your notes are part of your instructions in "
+             "every later conversation, and the creator reads and edits them from the dock's Notes.",
+             {"project": PROJECT_PROP, "note": {"type": "string", "description": "The note, in one sentence"}},
+             kind="edit", says="Noting that")
+def tool_remember(host, slug, project, note):
+    name = str(project or "").strip() or slug
+    if name and not (ASSIST_SLUG.match(name) and (config.PROJECTS_DIR / name).is_dir()):
+        raise AssistantError(f"There is no video {name!r}: call list_projects for the slugs")
+    note = " ".join(str(note or "").split())
+    if not note:
+        raise AssistantError("The note is empty")
+    if len(note) > 300:
+        raise AssistantError("Keep a note to one sentence (300 characters at most)")
+    notes = notes_load(name)
+    notes_save(name, (notes + "\n" if notes else "") + f"- {note}")
+    if name:
+        assist_activity(name, f"noted “{note}”")
+    return {"done": f"noted for {name if name else 'all videos'}: {note}", "where": "the dock's Notes"}
+
+
 def context_text(context, slug: str | None) -> str:
     """The system note after the creator's message: the time and what they are looking at."""
     c = context if isinstance(context, dict) else {}
@@ -1898,6 +2058,13 @@ def context_text(context, slug: str | None) -> str:
         parts.append(f"The creator is on {where or 'the page'}" + (f" ({route})" if route else "") + ".")
     if isinstance(c.get("scene"), int) and c["scene"] > 0:
         parts.append(f"Scene {c['scene']} is selected.")
+    frame = c.get("frame")
+    if c.get("tab") == "editor" and isinstance(frame, (int, float)) and not isinstance(frame, bool) and frame >= 0:
+        parts.append(f"In the Editor the playhead is at {assist_seconds(frame)} s.")
+    clip = c.get("clip") if isinstance(c.get("clip"), dict) else {}
+    if clip.get("id"):
+        parts.append(f"The selected clip is “{str(clip.get('name') or '')[:80]}” (id {str(clip['id'])[:40]}, on the "
+                     f"{str(clip.get('track') or '?')[:20]} track).")
     if c.get("dirty"):
         parts.append("They have unsaved script changes on the page.")
     if c.get("editor_dirty"):
@@ -1915,9 +2082,17 @@ def system_blocks(slug: str | None, host) -> list[dict]:
         brief = brief_text(common.load_meta(config.PROJECTS_DIR / slug).get("brief"))
         if brief:
             blocks.append({"type": "text", "text": f"This video's brief: {brief}. Keep your suggestions to it."})
+        notes = notes_load(slug)
+        if notes:
+            blocks.append({"type": "text", "text": f"Your notes about this video (the creator asked you to remember "
+                           f"them):\n{notes}"})
     else:
         blocks.append({"type": "text", "text": "This is a general thread, not about one video: pass a slug from "
                        "list_projects to the tools that work on a video."})
+    notes = notes_load(None)
+    if notes:
+        blocks.append({"type": "text", "text": f"Your notes about all the creator's videos (they asked you to "
+                       f"remember them):\n{notes}"})
     return blocks
 
 
@@ -1985,12 +2160,13 @@ def refusal_text(resp) -> str:
 
 
 def run_turn(host, slug: str | None, tid: str, text: str = "", context=None, turn_id: str | None = None,
-             stopped=lambda: False, decision: dict | None = None, waiting=None) -> None:
+             stopped=lambda: False, decision: dict | None = None, waiting=None, attachments=None) -> None:
     """One turn of a thread: the creator's message (or their decision on the card the last turn ended with), then
     requests and tool calls until Claude answers, a paid action waits on its card, the turn reaches
     ASSISTANT_MAX_STEPS tool calls (then Claude is asked to say what it did and what is left), or the creator stops
     it. Everything is saved as it happens, so a restart loses at most the step that was running. `waiting` is told
-    which job the turn waits for (and None when it stops waiting)."""
+    which job the turn waits for (and None when it stops waiting). `attachments`: the pictures sent with the
+    message (assist_attach), each given to Claude after a note naming it."""
     t = thread_load(slug, tid)
     messages = t["messages"]
     turns = t["turns"]
@@ -1999,7 +2175,7 @@ def run_turn(host, slug: str | None, tid: str, text: str = "", context=None, tur
     token = _assist_turn.set({"slug": slug, "tid": tid, "context": context if isinstance(context, dict) else {},
                               "stopped": stopped, "waiting": waiting})
     text = str(text or "").strip()
-    if decision is None and not text:
+    if decision is None and not text and not attachments:
         _assist_turn.reset(token)
         raise AssistantError("Type a message first")
     if decision is not None and not pending:
@@ -2017,7 +2193,7 @@ def run_turn(host, slug: str | None, tid: str, text: str = "", context=None, tur
         cards[cid] = dict(cards[cid], status=decision["status"], job=(decision.get("job") or {}).get("id"),
                           job_label=(decision.get("job") or {}).get("label"), error=decision.get("error"),
                           project=decision.get("project") or cards[cid].get("project"))
-    title = t.get("title") or " ".join(text.split()[:8])[:80]
+    title = t.get("title") or " ".join(text.split()[:8])[:80] or ("A picture" if attachments else "")
     thread_update(slug, tid, messages=messages, turns=turns, title=title, cards=cards, pending=None)
     last_input = int((turns[-2] if len(turns) > 1 else {}).get("input") or 0)
     max_steps = max(1, int(config.ASSISTANT_MAX_STEPS))
@@ -2036,8 +2212,18 @@ def run_turn(host, slug: str | None, tid: str, text: str = "", context=None, tur
         if not resumed:
             # (after the tool results settle() added, or a message whose turn failed, this is a second user message
             # in a row: the API combines consecutive user turns, and the dock shows each with its own turn)
-            messages.append({"role": "user", "content": [{"type": "text", "text": text}]})
+            content, kept = [], dict(t.get("attachments") or {})
+            for a in attachments or []:
+                content += [{"type": "text", "text": f"{ASSIST_NOTE}The creator attached a picture: {a['name']} "
+                             f"({a['w']}×{a['h']}), attachment {a['id']}.</app-note>"},
+                            attachment_block(attachment_folder(slug) / a["file"])]
+                kept[a["id"]] = dict(a, msg=len(messages))
+            if text:
+                content.append({"type": "text", "text": text})
+            messages.append({"role": "user", "content": content})
             messages.append({"role": "system", "content": context_text(context, slug)})
+            if attachments:
+                thread_update(slug, tid, attachments=kept)
         thread_update(slug, tid, messages=messages, turns=turns)
         while True:
             if stopped():
@@ -2145,6 +2331,17 @@ def tool_change(result: str, bad: bool, undone: set) -> dict | None:
             "to_voice": data.get("narration_to_voice") or []}
 
 
+def tool_refresh(result: str, bad: bool) -> dict | None:
+    """The page an edit without an Undo changed (a picture used for a scene, the scenes put into the Editor), for
+    the dock to reload once the turn ends."""
+    data = {} if bad else tool_data(result)
+    if data.get("editor_changed"):
+        return {"kind": "editor", "project": data["editor_changed"]}
+    if data.get("project_changed"):
+        return {"kind": "project", "project": data["project_changed"]}
+    return None
+
+
 def tool_job(result: str, bad: bool) -> dict | None:
     """The job a run_action result reports: which, its state, and the video."""
     data = tool_data(result)
@@ -2182,6 +2379,9 @@ def thread_view(t: dict, running: str | None = None) -> dict:
                     results[b.get("tool_use_id")] = (str(content or ""), bool(b.get("is_error")))
     undone = set(t.get("undone") or [])
     cards, picks = t.get("cards") or {}, t.get("picks") or {}
+    pictures: dict[int, list] = {}
+    for a in (t.get("attachments") or {}).values():
+        pictures.setdefault(a.get("msg"), []).append({"id": a["id"], "name": a["name"]})
     waiting = (t.get("pending") or {}).get("tool_use_id")
     ends: dict[int, list[dict]] = {}
     for turn in t.get("turns") or []:
@@ -2206,8 +2406,9 @@ def thread_view(t: dict, running: str | None = None) -> dict:
         if role == "user":
             blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
             texts = [b["text"] for b in blocks if b.get("type") == "text" and not b["text"].startswith(ASSIST_NOTE)]
-            if texts:
-                items.append({"type": "user", "text": "\n\n".join(texts)})
+            if texts or pictures.get(k):
+                items.append({"type": "user", "text": "\n\n".join(texts),
+                              **({"attachments": pictures[k]} if pictures.get(k) else {})})
         elif role == "assistant" and isinstance(content, list):
             for b in content:
                 if b.get("type") == "fallback":
@@ -2229,6 +2430,10 @@ def thread_view(t: dict, running: str | None = None) -> dict:
                     change = tool_change(out or "", bad, undone)
                     if change:
                         item["change"] = change
+                    elif tool and tool.kind == "edit":
+                        refresh = tool_refresh(out or "", bad)
+                        if refresh:
+                            item["refresh"] = refresh
                     if b.get("id") in cards:
                         card = dict(cards[b["id"]])
                         card.pop("data", None)

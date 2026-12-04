@@ -1379,8 +1379,9 @@ def uses_ai(assets: list) -> bool:
                for a in assets)
 
 
-def set_custom_visual(project: Path, i: int, path: Path, credit: str = "", shot: int = 1) -> dict:
-    """Use your own image or video for a scene: as its main visual (shot 1), or as extra shot `shot`."""
+def set_custom_visual(project: Path, i: int, path: Path, credit: str = "", shot: int = 1, via: str = "") -> dict:
+    """Use your own image or video for a scene: as its main visual (shot 1), or as extra shot `shot`. `via`: how
+    the file came in ("the Assistant"), for its provenance."""
     kind = "video" if path.suffix.lower() in (".mp4", ".mov", ".webm", ".mkv") else "image"
     if kind == "image":
         from PIL import Image
@@ -1390,7 +1391,8 @@ def set_custom_visual(project: Path, i: int, path: Path, credit: str = "", shot:
         common.media_duration(path)
     manifest = common.load_manifest(project)
     asset = {"kind": kind, "url": "", "id": f"custom:{path.name}", "credit": credit,
-             "query": "", "source": "custom", "provider": "Your file", "chosen": "upload"}
+             "query": "", "source": "custom", "provider": f"Your file via {via}" if via else "Your file",
+             "chosen": "upload"}
     if shot > 1:
         if i >= len(manifest) or not manifest[i]:
             raise RuntimeError(f"Scene {i + 1} needs its main visual before extra shots")

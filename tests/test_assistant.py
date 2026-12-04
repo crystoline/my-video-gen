@@ -46,7 +46,7 @@ def turn_of(view) -> dict:
 
 
 def test_off_by_default_answers_404(client):
-    assert client.get("/api/status").get_json()["assistant"] == {"on": False, "model": "claude-opus-5-5"}
+    assert client.get("/api/status").get_json()["assistant"] == {"on": False, "model": "claude-opus-5-5", "chips": True}
     assert client.get("/api/assistant/threads").status_code == 404
     assert client.post("/api/assistant/threads", json={}, headers=H).status_code == 404
 
@@ -1220,3 +1220,138 @@ def test_a_brief_is_checked_kept_with_your_own_script_and_creating_is_estimated(
     assert est(kind="animation") == {"items": [], "usd": 0, "elevenlabs_chars": 0, "text": ""}
     whole = [i["what"] for i in est(topic="x", minutes=10, auto=True)["items"]]
     assert whole[0] == "write the script" and "suggest on-screen text and charts" in whole
+
+
+# ---------------------------------------------------------------- TASK-072: context, chips, pictures and notes
+def test_the_context_names_the_editors_clip_and_playhead(client, on, monkeypatch):
+    c = {"route": "#/p/x/editor", "where": "the Editor of “X”", "page": "project", "tab": "editor", "frame": 375,
+         "clip": {"id": "k3f9", "name": "Chibi walk", "track": "char"}, "editor_dirty": True}
+    text = pl.context_text(c, None)
+    assert "The creator is on the Editor of “X” (#/p/x/editor)." in text
+    assert "In the Editor the playhead is at 12.5 s." in text
+    assert "The selected clip is “Chibi walk” (id k3f9, on the char track)." in text
+    assert "They have unsaved changes in the Editor." in text
+    for odd in ({"tab": "script", "frame": 30}, {"tab": "editor", "frame": True}, {"tab": "editor", "frame": -4},
+                {"clip": "k3f9"}, {"clip": {"name": "no id"}}, "nonsense"):
+        assert "playhead" not in pl.context_text(odd, None) and "selected clip" not in pl.context_text(odd, None)
+    fake = claude_answers(monkeypatch, FakeResponse(say("The walk starts there.")))
+    tid = new_thread(client)
+    ask(client, tid, "What is at the playhead?", context=c)
+    note = fake.requests[0]["messages"][1]
+    assert note["role"] == "system" and "playhead is at 12.5 s" in note["content"] and "“Chibi walk”" in note["content"]
+    assert '"This scene", "this clip", "here" and "now" mean those' in ASSIST_SYSTEM_TEXT(fake)
+    assert client.put("/api/settings", json={"ASSISTANT_CHIPS": False}, headers=H).status_code == 200
+    assert client.get("/api/status").get_json()["assistant"]["chips"] is False
+    chips = [x for s in tool(None, "settings_values", section="assistant")["sections"] for x in s["settings"]
+             if x["name"] == "ASSISTANT_CHIPS"]
+    assert chips[0]["value"] is False and chips[0]["does"].startswith("Quick-action chips")
+
+
+def ASSIST_SYSTEM_TEXT(fake) -> str:
+    return fake.requests[0]["system"][0]["text"]
+
+
+def b64_png(size=(1600, 900), color=(40, 80, 160), mode="RGB") -> str:
+    import base64
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new(mode, size, color).save(buf, "PNG")
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+def test_a_picture_goes_to_claude_and_is_kept_as_a_visual_or_in_the_editor(client, fakes, on, monkeypatch):
+    import base64
+    import io
+    from PIL import Image
+    slug, p = new_project(client, "Attachment topic")
+    tool(slug, "import_to_editor", project="", canvas="16:9", replace=False)
+
+    def keep_it(request):   # (Claude reads the attachment's id from the note before the picture)
+        note = [b["text"] for b in request["messages"][-2]["content"] if b["type"] == "text"][0]
+        aid = note.split("attachment ")[1].split(".")[0]
+        return FakeResponse(use("save_attachment", "tu1", project="", attachment=aid, place="visual", scene=2, shot=1),
+                            use("save_attachment", "tu2", project="", attachment=aid, place="editor", scene=0, shot=0),
+                            stop="tool_use")
+    fake = claude_answers(monkeypatch, keep_it, FakeResponse(say("It is scene 2's visual, and in the Editor's media.")))
+    tid = new_thread(client, slug)
+    q = f"?project={slug}"
+    sent = b64_png(mode="RGBA", color=(200, 30, 30, 0))
+    r = client.post(f"/api/assistant/threads/{tid}/messages{q}", headers=H,
+                    json={"text": "Use this sketch for scene 2, and put it in the editor", "context": {},
+                          "images": [{"name": "my sketch.png", "type": "image/png", "data": sent}]})
+    assert r.status_code == 200, r.get_json()
+    wait(client, r.get_json()["job"]["id"])
+    user = fake.requests[0]["messages"][-2]["content"]
+    assert [b["type"] for b in user] == ["text", "image", "text"]
+    assert user[0]["text"].startswith("<app-note>The creator attached a picture: my sketch.png (1600×900), attachment a")
+    assert user[1]["source"]["media_type"] == "image/jpeg" and user[2]["text"].startswith("Use this sketch")
+    with Image.open(io.BytesIO(base64.b64decode(user[1]["source"]["data"]))) as im:
+        assert im.size == (1024, 576) and im.getpixel((10, 10))[0] > 240, "a transparent picture is sent on white"
+    view = client.get(f"/api/assistant/threads/{tid}{q}").get_json()
+    me = [i for i in view["items"] if i["type"] == "user"][0]
+    assert me["text"] == "Use this sketch for scene 2, and put it in the editor"
+    aid = me["attachments"][0]["id"]
+    assert me["attachments"] == [{"id": aid, "name": "my sketch.png"}]
+    got = client.get(f"/api/assistant/threads/{tid}/files/{aid}{q}")
+    assert got.status_code == 200 and got.data == base64.b64decode(sent), "the original is kept as sent"
+    assert client.get(f"/api/assistant/threads/{tid}/files/a0000000000{q}").status_code == 404
+    shown = pl.load_manifest(p)[1]
+    assert shown["provider"] == "Your file via the Assistant" and shown["chosen"] == "upload"
+    doc = pl.load_document(p)
+    added = [a for a in doc["assets"].values() if (a.get("prov") or {}).get("text") == "Your file via the Assistant"]
+    assert len(added) == 1 and added[0]["name"] == "my sketch.png"
+    tools = [i for i in view["items"] if i["type"] == "tool"]
+    assert tools[0]["says"] == "Using the picture for scene 2" and tools[0]["refresh"] == {"kind": "project", "project": slug}
+    assert "change" not in tools[0] and tools[1]["change"]["kind"] == "editor" and "refresh" not in tools[1]
+    assert "Assistant: the picture my sketch.png used for scene 2" in (p / "activity.log").read_text()
+    tool(slug, "undo", project="", change=tools[1]["change"]["id"])
+    assert not [a for a in pl.load_document(p)["assets"].values() if (a.get("prov") or {}).get("text", "").endswith("Assistant")]
+    # A picture alone is a message; what is not a picture, or too many, is refused before the turn
+    claude_answers(monkeypatch, FakeResponse(say("A blue rectangle.")))
+    r = client.post(f"/api/assistant/threads/{tid}/messages{q}", headers=H,
+                    json={"text": "", "context": {}, "images": [{"name": "b.png", "type": "image/png", "data": b64_png((40, 30))}]})
+    wait(client, r.get_json()["job"]["id"])
+    assert [i for i in client.get(f"/api/assistant/threads/{tid}{q}").get_json()["items"] if i["type"] == "user"][1]["text"] == ""
+    for images, said in (([{"name": "notes.txt", "data": base64.b64encode(b"hello").decode()}], "is not a PNG, JPG or WebP"),
+                         ([{"name": "x.png", "data": "%%%"}], "did not arrive whole"),
+                         ([{"name": "x.png", "data": sent}] * 5, "at most 4 pictures")):
+        r = client.post(f"/api/assistant/threads/{tid}/messages{q}", headers=H, json={"text": "Look", "images": images})
+        assert r.status_code == 400 and said in r.get_json()["error"], r.get_json()
+    assert "There is no attachment" in tool_error(slug, "save_attachment", project="", attachment="a0123456789",
+                                                  place="editor", scene=0, shot=0)
+    folder = p / "assistant" / "files"
+    assert len(list(folder.glob(f"{tid}-*"))) == 2
+    assert client.delete(f"/api/assistant/threads/{tid}{q}", headers=H).status_code == 200
+    assert not list(folder.glob(f"{tid}-*")), "a deleted thread takes its pictures with it"
+
+
+def test_remember_keeps_notes_the_system_prompt_carries(client, fakes, on, monkeypatch, tmp_path):
+    monkeypatch.setattr("videogen.config.ASSISTANT_DIR", str(tmp_path / "general"))
+    slug, p = new_project(client, "Notes topic")
+    assert "Notes" not in json.dumps(pl.system_blocks(slug, wu.ASSISTANT_HOST))
+    out = tool(slug, "remember", project="", note="  Always  end with the question of the week. ")
+    assert out["done"] == f"noted for {slug}: Always end with the question of the week."
+    tool(slug, "remember", project="", note="Scene 3 keeps the NASA clip.")
+    tool(None, "remember", project="", note="I spell in British English.")
+    assert (p / "assistant" / "notes.md").read_text() == ("- Always end with the question of the week.\n"
+                                                         "- Scene 3 keeps the NASA clip.\n")
+    assert (tmp_path / "general" / "notes.md").read_text() == "- I spell in British English.\n"
+    texts = [b["text"] for b in pl.system_blocks(slug, wu.ASSISTANT_HOST)]
+    assert "Your notes about this video (the creator asked you to remember them):\n- Always end" in texts[-2]
+    assert texts[-1].endswith("remember them):\n- I spell in British English.")
+    general = [b["text"] for b in pl.system_blocks(None, wu.ASSISTANT_HOST)]
+    assert "British English" in general[-1] and not any("question of the week" in t for t in general)
+    assert "300 characters" in tool_error(slug, "remember", project="", note="x" * 301)
+    assert "no video 'nope'" in tool_error(None, "remember", project="nope", note="Hi")
+    q = f"?project={slug}"
+    assert client.get(f"/api/assistant/notes{q}").get_json()["text"].startswith("- Always end")
+    r = client.put(f"/api/assistant/notes{q}", json={"text": "- Only this one.\r\n\r\n"}, headers=H)
+    assert r.status_code == 200 and r.get_json()["text"] == "- Only this one."
+    assert (p / "assistant" / "notes.md").read_text() == "- Only this one.\n"
+    assert client.put(f"/api/assistant/notes{q}", json={"text": "x" * 4001}, headers=H).status_code == 400
+    assert client.put(f"/api/assistant/notes{q}", json={"text": "  "}, headers=H).get_json()["text"] == ""
+    assert not (p / "assistant" / "notes.md").exists()
+    assert client.get("/api/assistant/notes").get_json() == {"project": None, "text": "- I spell in British English.",
+                                                            "max": 4000}
+    assert pl.thread_list(slug) == [], "the notes are not a thread"

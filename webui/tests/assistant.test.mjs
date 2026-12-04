@@ -104,7 +104,8 @@ function server() {
     if ((m = /^\/api\/assistant\/threads\/(t\w+)\/messages$/.exec(u.pathname))) {
       const job = { id: `j${s.next++}`, status: "running", lines: ["[10:00:00] Reading the brief of this video"] };
       s.jobs[job.id] = job;
-      s.views[m[1]].items.push({ type: "user", text: body.text });
+      s.views[m[1]].items.push({ type: "user", text: body.text,
+        ...(body.images ? { attachments: body.images.map((im, k) => ({ id: `a00000000${k}`, name: im.name })) } : {}) });
       s.pending = { tid: m[1], job };
       return { job: { id: job.id, status: "running" } };
     }
@@ -135,6 +136,11 @@ function server() {
       const since = Number(u.searchParams.get("since") || 0);
       return { status: j.status, lines: j.lines.slice(since), waiting: j.waiting || null };
     }
+    if (u.pathname === "/api/assistant/notes" && method === "GET") return { project: scope || null, text: (s.notes || {})[scope] || "", max: 4000 };
+    if (u.pathname === "/api/assistant/notes" && method === "PUT") {
+      (s.notes ||= {})[scope] = body.text;
+      return { project: scope || null, text: body.text, max: 4000 };
+    }
     throw new Error(`unexpected ${method} ${url}`);
   };
   s.finish = (items) => {   // the turn ends: its items are in the thread, its job is done
@@ -144,7 +150,7 @@ function server() {
   };
   return s;
 }
-function mount(s, where = { slug: null, where: "the Videos page", route: "#/" }, stored = {}) {
+function mount(s, where = { slug: null, where: "the Videos page", route: "#/" }, stored = {}, more = {}) {
   const app = h("main", { id: "app" }, h("p", {}, "page"));
   const dock = h("aside", { id: "assistant" });
   dock.hidden = true;
@@ -155,7 +161,7 @@ function mount(s, where = { slug: null, where: "the Videos page", route: "#/" },
   const toasts = [];
   const reloads = [];
   const dockApi = mountAssistant({ dock, button, body, api: s.api, h, toast: (m, bad) => toasts.push([m, bad]), store,
-    where: () => where, navigate: r => navigated.push(r), reload: async (what, slug) => { reloads.push([what, slug]); }, pollMs: 2 });
+    where: () => where, navigate: r => navigated.push(r), reload: async (what, slug) => { reloads.push([what, slug]); }, pollMs: 2, ...more });
   return { app, dock, button, body, store, navigated, toasts, reloads, dockApi, where };
 }
 
@@ -485,5 +491,109 @@ test("a plan card lists its steps and total, and takes Confirm all, Step by step
   assert.equal(done.querySelector(".as-step-error").textContent, "No stock search is set up");
   assert.ok(done.textContent.includes("The plan stops after the script, for you to read it."));
   assert.ok(done.textContent.includes("Confirmed: all steps"));
+  t.dockApi.unmount();
+});
+
+
+test("quick-action chips follow the page and send their words; the context names the Editor's clip and playhead", async () => {
+  const s = server();
+  const where = { slug: null, page: "videos", where: "the Videos page", route: "#/" };
+  const t = mount(s, where, { open: true });
+  await t.dockApi.follow(null);
+  const chips = () => t.dock.querySelectorAll(".as-quick").map(b => b.textContent);
+  assert.deepEqual(chips(), ["What should I make next?", "Which videos need attention?"]);
+  Object.assign(where, { slug: "why", page: "project", tab: "script", where: "the Script tab of “Why?”", route: "#/p/why/script" });
+  await t.dockApi.follow("why");
+  assert.deepEqual(chips(), ["Review this video", "What is left before upload?", "Fix the health findings"]);
+  Object.assign(where, { tab: "editor", where: "the Editor of “Why?”", route: "#/p/why/editor", frame: 375,
+    clip: { id: "k1", name: "Chibi walk", track: "char" } });
+  t.dock.fire("pointerenter");
+  assert.deepEqual(chips(), ["Describe this edit", "What is at the playhead?"]);
+  assert.equal(t.dock.querySelector(".as-context").textContent,
+    "The Assistant sees: the Editor of “Why?” · clip “Chibi walk” selected · playhead 0:12 · this thread is about why");
+  t.dock.querySelectorAll(".as-quick")[1].click();
+  await tick(10);
+  assert.deepEqual(s.calls.find(c => c[1].includes("/messages"))[2], { text: "What is at the playhead?", context: where });
+  assert.equal(t.dock.querySelector(".as-chips").hidden, true, "no chips while the Assistant answers");
+  s.finish([{ type: "assistant", text: "The walk." }, { type: "turn", status: "done", usd: 0.01, priced: true }]);
+  await tick(30);
+  assert.equal(t.dock.querySelector(".as-chips").hidden, false);
+  t.dockApi.unmount();
+  const off = mount(server(), { slug: null, page: "videos", where: "the Videos page", route: "#/" }, { open: true }, { chips: () => false });
+  await off.dockApi.follow(null);
+  assert.equal(off.dock.querySelectorAll(".as-quick").length, 0, "switched off in Settings");
+  off.dockApi.unmount();
+});
+
+test("pictures dropped or pasted into the dock go with the message and show in it", async () => {
+  const s = server();
+  const read = [];
+  const t = mount(s, { slug: "why", page: "project", tab: "editor", where: "the Editor of “Why?”", route: "#/p/why/editor" },
+    { open: true }, { readFile: async f => { read.push(f.name); return "QUJD"; } });
+  await t.dockApi.follow("why");
+  const png = { name: "sketch.png", type: "image/png", size: 2048 };
+  t.dock.fire("dragover", { dataTransfer: { types: ["Files"] } });
+  assert.ok(t.dock.classList.contains("as-drop"));
+  t.dock.fire("drop", { dataTransfer: { types: ["Files"], files: [png, { name: "anim.gif", type: "image/gif", size: 10 }] } });
+  await tick(10);
+  assert.ok(!t.dock.classList.contains("as-drop"));
+  assert.deepEqual(read, ["sketch.png"]);
+  assert.deepEqual(t.toasts.at(-1), ["anim.gif: attach a PNG, JPG or WebP picture", true]);
+  const input = t.dock.querySelector("textarea");
+  input.fire("paste", { clipboardData: { files: [{ name: "big.jpg", type: "image/jpeg", size: 11 * 1024 * 1024 },
+    { name: "shot.webp", type: "image/webp", size: 10 }] } });
+  await tick(10);
+  assert.deepEqual(t.toasts.at(-1), ["big.jpg is larger than 10 MB", true]);
+  const thumbs = t.dock.querySelectorAll(".as-attachment");
+  assert.equal(thumbs.length, 2);
+  assert.equal(thumbs[0].querySelector("img").getAttribute("src"), "data:image/png;base64,QUJD");
+  thumbs[1].querySelector(".as-unattach").click();
+  assert.equal(t.dock.querySelectorAll(".as-attachment").length, 1);
+  input.value = "Use this in the editor";
+  input.fire("keydown", { key: "Enter", shiftKey: false });
+  await tick(10);
+  const post = s.calls.find(c => c[1].includes("/messages"));
+  assert.deepEqual(post[2].images, [{ name: "sketch.png", type: "image/png", data: "QUJD" }]);
+  assert.equal(t.dock.querySelector(".as-attachments").hidden, true, "sent: nothing waits in the tray");
+  assert.equal(t.dock.querySelector(".as-user").querySelector(".as-pic").getAttribute("src"), "data:image/png;base64,QUJD");
+  s.finish([{ type: "assistant", text: "Added." }, { type: "turn", status: "done", usd: 0.01, priced: true }]);
+  await tick(30);
+  const pic = t.dock.querySelectorAll(".as-user").at(-1).querySelector(".as-pic");   // (the thread as the server keeps it)
+  assert.equal(pic.getAttribute("src"), `/api/assistant/threads/${s.pending.tid}/files/a000000000?project=why`);
+  assert.equal(pic.getAttribute("alt"), "sketch.png");
+  await t.dockApi.attach([png]);
+  t.dockApi.send();
+  await tick(10);
+  const posts = s.calls.filter(c => c[1].includes("/messages"));
+  assert.equal(posts.length, 2, "a picture alone is a message");
+  assert.equal(posts[1][2].text, "");
+  t.dockApi.unmount();
+});
+
+test("Notes shows what the Assistant keeps in mind, and saves the creator's edits", async () => {
+  const s = server();
+  s.notes = { why: "- Always end with a question." };
+  const t = mount(s, { slug: "why", page: "project", tab: "video", where: "the Video tab of “Why?”", route: "#/p/why/video" }, { open: true });
+  await t.dockApi.follow("why");
+  const notesButton = t.dock.querySelectorAll(".as-iconbtn").find(b => b.textContent === "Notes");
+  notesButton.click();
+  await tick(10);
+  const panel = t.dock.querySelector(".as-notes");
+  assert.equal(panel.hidden, false);
+  assert.equal(t.dock.querySelector(".as-messages").hidden, true);
+  assert.equal(notesButton.getAttribute("aria-pressed"), "true");
+  assert.ok(panel.textContent.startsWith("Notes about why"));
+  const area = panel.querySelector("textarea");
+  assert.equal(area.value, "- Always end with a question.");
+  assert.equal(t.dock.querySelector(".as-chips").hidden, true, "no chips over the notes");
+  area.value = "- Always end with a question.\n- British spelling.";
+  panel.querySelectorAll("button").find(b => b.textContent === "Save").click();
+  await tick(10);
+  assert.deepEqual(s.calls.find(c => c[0] === "PUT"),
+    ["PUT", "/api/assistant/notes?project=why", { text: "- Always end with a question.\n- British spelling." }]);
+  assert.deepEqual(t.toasts.at(-1), ["Notes saved", undefined]);
+  assert.equal(t.dock.querySelector(".as-notes").hidden, true);
+  assert.equal(t.dock.querySelector(".as-messages").hidden, false);
+  assert.equal(t.dock.querySelector(".as-chips").hidden, false);
   t.dockApi.unmount();
 });

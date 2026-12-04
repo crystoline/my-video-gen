@@ -11,6 +11,7 @@ Everything it does is saved in the project folders, so the command line and the 
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import queue
 import re
@@ -2036,7 +2037,8 @@ def api_upload_visual(slug, scene):
     f.save(tmp)
     credit = (request.form.get("credit") or "").strip()[:200]
     try:
-        pl.set_custom_visual(p, scene, tmp, credit, shot=shot)
+        pl.set_custom_visual(p, scene, tmp, credit, shot=shot,
+                             via="the Assistant" if request.form.get("via") == "assistant" else "")
     except (OSError, RuntimeError, ValueError) as e:
         abort(400, f"Could not read that file as an image or video ({type(e).__name__})")
     finally:
@@ -2164,7 +2166,8 @@ def api_editor_media(slug):
                 at = 0
             doc = pl.add_captions(p, pl.parse_srt(tmp.read_text(encoding="utf-8", errors="replace")), at)
             return jsonify(dict(editor_payload(slug, p, doc), asset=None))
-        aid, doc = pl.add_media(p, tmp, request.form.get("name") or Path(f.filename).name)
+        aid, doc = pl.add_media(p, tmp, request.form.get("name") or Path(f.filename).name,
+                                via="the Assistant" if request.form.get("via") == "assistant" else "")
     finally:
         tmp.unlink(missing_ok=True)
     return jsonify(dict(editor_payload(slug, p, doc), asset=aid))
@@ -2739,8 +2742,16 @@ def api_job(job_id):
 class AssistantHost:
     """The Assistant's way into the app: a request to one of these routes, made in this process."""
 
-    def call(self, method: str, path: str, data: dict | None = None):
-        r = app.test_client().open(path, method=method, json=data, headers={"X-Requested-By": "myvideogen"})
+    def call(self, method: str, path: str, data: dict | None = None, files: dict | None = None):
+        """`files` ({field: (path, file name)}): a form upload as the page sends one, `data` its other fields."""
+        headers = {"X-Requested-By": "myvideogen"}
+        if files:
+            form = {k: str(v) for k, v in (data or {}).items()}
+            form.update({k: (io.BytesIO(Path(p).read_bytes()), n) for k, (p, n) in files.items()})
+            r = app.test_client().open(path, method=method, data=form, content_type="multipart/form-data",
+                                       headers=headers)
+        else:
+            r = app.test_client().open(path, method=method, json=data, headers=headers)
         out = r.get_json(silent=True)
         if r.status_code >= 400:
             e = pl.AssistantError((out or {}).get("error") or f"{method} {path} answered {r.status_code}")
@@ -2826,17 +2837,49 @@ def api_assistant_message(tid):
     slug = assistant_scope()
     data = body()
     text = str(data.get("text") or "").strip()
-    if not text:
+    images = data.get("images") or []
+    if not isinstance(images, list) or len(images) > pl.ASSIST_ATTACH_COUNT:
+        raise ValueError(f"Attach at most {pl.ASSIST_ATTACH_COUNT} pictures to one message")
+    if not text and not images:
         raise ValueError("Type a message first")
     if len(text) > 20000:
         raise ValueError("That message is too long (20,000 characters at most)")
     assistant_call(pl.thread_load, slug, tid)
     if assistant_turn(slug, tid):
         abort(409, "The Assistant is still answering in this thread")
-    words = " ".join(text.split()[:6])
+    attachments = [assistant_call(pl.assist_attach, slug, tid, (i if isinstance(i, dict) else {}).get("name"),
+                                  (i if isinstance(i, dict) else {}).get("data")) for i in images]
+    words = " ".join(text.split()[:6]) or "a picture"
     job = start_assistant_turn(slug, tid, f"Assistant: {words[:48]}{'…' if len(words) > 48 else ''}",
-                               text=text, context=data.get("context"))
+                               text=text, context=data.get("context"), attachments=attachments)
     return jsonify({"job": job.to_dict()})
+
+
+@app.get("/api/assistant/threads/<tid>/files/<aid>")
+def api_assistant_file(tid, aid):
+    """A picture attached in a thread, as the creator sent it (the dock shows it in their message)."""
+    slug = assistant_scope()
+    try:
+        _, path = pl.attachment_file(slug, tid, aid)
+    except pl.AssistantError as e:
+        abort(404, str(e))
+    return send_file(path, max_age=3600)
+
+
+@app.get("/api/assistant/notes")
+def api_assistant_notes():
+    """What the Assistant keeps in mind for a video (?project=) or for all of them (FR-A38)."""
+    slug = assistant_scope()
+    return jsonify({"project": slug, "text": pl.notes_load(slug), "max": pl.ASSIST_NOTES_MAX})
+
+
+@app.put("/api/assistant/notes")
+def api_assistant_notes_save():
+    slug = assistant_scope()
+    text = body().get("text")
+    if text is not None and not isinstance(text, str):
+        raise ValueError("The notes are text")
+    return jsonify({"project": slug, "text": assistant_call(pl.notes_save, slug, text), "max": pl.ASSIST_NOTES_MAX})
 
 
 def start_assistant_turn(slug: str | None, tid: str, label: str, **params) -> Job:
@@ -3045,7 +3088,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "EDITOR_CHUNK_SECONDS": "float", "EDITOR_DUCK_DB": "float", "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text",
     "LIBRARY_DIR": "folder", "INSTAGRAM_API": "choice", "INSTAGRAM_UPLOAD": "choice", "INSTAGRAM_API_VERSION": "text",
     "ASSISTANT": "choice", "ASSISTANT_MODEL": "text", "ASSISTANT_EFFORT": "choice", "ASSISTANT_MAX_STEPS": "float",
-    "ASSISTANT_FRAMES": "bool", "ASSISTANT_FALLBACK": "bool", "ASSISTANT_DIR": "folder",
+    "ASSISTANT_FRAMES": "bool", "ASSISTANT_CHIPS": "bool", "ASSISTANT_FALLBACK": "bool", "ASSISTANT_DIR": "folder",
 }
 FOLDER_DEFAULTS = {"LIBRARY_DIR": "library", "ASSISTANT_DIR": "assistant"}
 
@@ -3093,6 +3136,7 @@ def current_settings() -> dict:
             "INSTAGRAM_UPLOAD": pl.INSTAGRAM_UPLOAD, "INSTAGRAM_API_VERSION": pl.INSTAGRAM_API_VERSION,
             "ASSISTANT": pl.ASSISTANT, "ASSISTANT_MODEL": pl.ASSISTANT_MODEL, "ASSISTANT_EFFORT": pl.ASSISTANT_EFFORT,
             "ASSISTANT_MAX_STEPS": pl.ASSISTANT_MAX_STEPS, "ASSISTANT_FRAMES": pl.ASSISTANT_FRAMES,
+            "ASSISTANT_CHIPS": pl.ASSISTANT_CHIPS,
             "ASSISTANT_FALLBACK": pl.ASSISTANT_FALLBACK, "ASSISTANT_DIR": rel_to_app(Path(pl.ASSISTANT_DIR))}
 
 
@@ -3264,7 +3308,7 @@ def api_status():
         "channels": {"default": (ch := pl.load_channels())["default"],
                      "list": [{"id": c["id"], "name": c["name"], "minutes": c["minutes"]} for c in ch["channels"]]},
         "languages": pl.LANGUAGES,
-        "assistant": {"on": pl.ASSISTANT == "on", "model": pl.ASSISTANT_MODEL},
+        "assistant": {"on": pl.ASSISTANT == "on", "model": pl.ASSISTANT_MODEL, "chips": pl.ASSISTANT_CHIPS},
     })
 
 

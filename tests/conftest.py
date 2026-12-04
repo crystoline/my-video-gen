@@ -41,7 +41,7 @@ TEST_ENV = {
     "YT_CLIENT_SECRETS": str(TMP / "client_secret.json"), "YT_TOKEN": str(TMP / "youtube_token.json"),
     "INSTAGRAM_ACCESS_TOKEN": "", "INSTAGRAM_USER_ID": "", "INSTAGRAM_API": "", "INSTAGRAM_UPLOAD": "", "INSTAGRAM_API_VERSION": "",
     "CHANNELS_FILE": str(TMP / "channels.json"),
-    "ASSISTANT": "", "ASSISTANT_MODEL": "", "ASSISTANT_EFFORT": "", "ASSISTANT_MAX_STEPS": "", "ASSISTANT_FRAMES": "",
+    "ASSISTANT": "", "ASSISTANT_MODEL": "", "ASSISTANT_EFFORT": "", "ASSISTANT_MAX_STEPS": "", "ASSISTANT_FRAMES": "", "ASSISTANT_CHIPS": "",
     "ASSISTANT_FALLBACK": "", "ASSISTANT_DIR": str(TMP / "assistant"),
 }
 os.environ.update(TEST_ENV)

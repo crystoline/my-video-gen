@@ -630,10 +630,11 @@ def describe_asset(path: Path, kind: str, name: str) -> dict:
 _derived: list[threading.Thread] = []
 
 
-def add_media(project: Path, src: Path, name: str | None = None, background: bool = True) -> tuple[str, dict]:
+def add_media(project: Path, src: Path, name: str | None = None, background: bool = True,
+              via: str = "") -> tuple[str, dict]:
     """Copy a file into editor/media/, check and measure it, add it to the document as an asset (a new revision)
     and make its proxy (a clip) or waveform (a sound), in a thread unless `background` is off. Returns the asset
-    id and the saved document."""
+    id and the saved document. `via`: how the creator's file came in ("the Assistant"), for its provenance."""
     src = Path(src)
     kind = media_kind(src)
     if not kind:
@@ -655,6 +656,8 @@ def add_media(project: Path, src: Path, name: str | None = None, background: boo
             raise ValueError(f"Could not read {shown} as {'an' if kind in ('image', 'audio') else 'a'} {kind} "
                              f"({type(e).__name__}: {str(e)[:120]})") from None
         asset["file"] = dest.relative_to(project).as_posix()
+        if via:
+            asset["prov"] = dict(asset.get("prov") or {}, text=f"Your file via {via}")
         doc["assets"][aid] = asset
         doc = save_document(project, doc, None)
     start_derived(project, aid, kind, background)

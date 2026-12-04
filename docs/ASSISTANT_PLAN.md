@@ -1,6 +1,6 @@
 # Assistant implementation plan
 
-Last updated: 2026-12-04 · Status: approved 2026-12-04; TASK-066 to TASK-071 done · For [ASSISTANT_PRD.md](ASSISTANT_PRD.md) · Tasks TASK-066 to TASK-073 for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-04 · Status: approved 2026-12-04; TASK-066 to TASK-072 done (the first release) · For [ASSISTANT_PRD.md](ASSISTANT_PRD.md) · Tasks TASK-066 to TASK-073 for [BACKLOG.md](BACKLOG.md)
 
 This plan turns the Assistant PRD into tasks the way the Editor's plan did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -67,9 +67,10 @@ About twenty-five tools with compact schemas: small enough to send whole on ever
 | `ASSISTANT_MAX_STEPS` | float | 12 | tool calls per turn before it stops and reports |
 | `ASSISTANT_FALLBACK` | bool | on | a request the model declines is answered by the model Anthropic routes it to (server-side fallback) |
 | `ASSISTANT_FRAMES` | bool | on | a review may send up to eight low-resolution stills of the render |
+| `ASSISTANT_CHIPS` | bool | on | quick-action chips above the input, by page (addition, TASK-072) |
 | `ASSISTANT_DIR` | folder | `assistant` | general threads (a project's threads live in its folder) |
 
-The Settings page gets an **Assistant** section; `api_status` reports `assistant: {"on", "model"}` so the dock knows whether to mount.
+The Settings page gets an **Assistant** section; `api_status` reports `assistant: {"on", "model", "chips"}` so the dock knows whether to mount and whether to show its chips.
 
 ## Tasks
 
@@ -130,13 +131,13 @@ Verification: the walkthrough shows a plan card and a new video's card with its 
 
 ### TASK-072: Context, chips, attachments and notes (3 points)
 
-- [ ] The context object (FR-A9) built by the dock from `S` and the Editor (route, slug, tab, selected scene, clip id and name, playhead frame, dirty flags), shown in the context chip; the system message carries it.
-- [ ] Quick-action chips per page (FR-A36).
-- [ ] An image dropped or pasted into the dock (FR-A37): sent as an `image` block with the message, or saved through the upload-visual and Editor media routes' functions with the provenance line.
-- [ ] `remember(note)` and `assistant/notes.md` in the thread menu and the system prompt (FR-A38).
-- [ ] Tests: the context line in the request; chips per page in the Node test; an attached image in the request and saved as a visual; notes read into the prompt.
+- [x] The context object (FR-A9) built by the dock from `S` and the Editor (route, slug, tab, selected scene, clip id and name, playhead frame, dirty flags), shown in the context chip; the system message carries it.
+- [x] Quick-action chips per page (FR-A36).
+- [x] An image dropped or pasted into the dock (FR-A37): sent as an `image` block with the message, or saved through the upload-visual and Editor media routes' functions with the provenance line.
+- [x] `remember(note)` and `assistant/notes.md` in the thread menu and the system prompt (FR-A38).
+- [x] Tests: the context line in the request; chips per page in the Node test; an attached image in the request and saved as a visual; notes read into the prompt.
 
-Verification: a walkthrough drops a picture into the dock on the Editor page of a copy and sees it in the bin.
+Verification: a walkthrough drops a picture into the dock on the Editor page of a copy and sees it in the bin. Done: see BACKLOG.md. (As built: a picture always goes to Claude with the message, at most 1024 px a side, and is saved into the project only when the creator asks; the chips can be switched off in Settings.)
 
 ### TASK-073: Composing an edit from a brief (later, 8 points)
 

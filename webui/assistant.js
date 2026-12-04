@@ -3,9 +3,12 @@
 // once when /api/status says the Assistant is on, with a small ctx:
 //   dock (the <aside>), button (the top-bar button), body (document.body), api, h, toast,
 //   store ({get(key), set(key, value)}, localStorage in the browser), where() (what the creator is looking at:
-//   {slug, route, where, scene, dirty, editor_dirty}), navigate(route), reload(what, slug) (a change was made to
-//   that video: what is "script" or "editor"; "job": a job of that video started, for its page to follow),
-//   pollMs (1000 unless a test says otherwise).
+//   {slug, route, page, tab, where, scene, clip, frame, dirty, editor_dirty}), navigate(route), reload(what, slug)
+//   (a change was made to that video: what is "script", "editor" or "project"; "job": a job of that video started,
+//   for its page to follow), chips() (whether the quick-action chips are on), readFile(file) (a file's base64; a
+//   FileReader unless a test says otherwise), pollMs (1000 unless a test says otherwise).
+// A picture dropped or pasted into the dock (or chosen with 📎) goes with the next message; Notes shows what the
+// Assistant keeps in mind for this video (or, in a general thread, for all of them) and lets the creator edit it.
 // Paid work and publishing wait on a card in the thread (the estimate, and for publishing the channel, privacy and
 // disclosure) until the creator clicks Confirm or Not now; a search's candidates show as a picker.
 // The thread shown follows the page (a video's thread on its pages, the general thread elsewhere) unless it is
@@ -22,6 +25,15 @@ const STOPPED = {
   failed: n => `This turn failed: ${n || "unknown error"}`,
   interrupted: () => "This turn was interrupted (the web interface restarted).",
 };
+
+const PICTURE_TYPES = ["image/png", "image/jpeg", "image/webp"];
+const MAX_FILES = 4, MAX_BYTES = 10 * 1024 * 1024;
+const CHIPS = {   // the quick questions of each page (FR-A36)
+  videos: ["What should I make next?", "Which videos need attention?"],
+  project: ["Review this video", "What is left before upload?", "Fix the health findings"],
+  editor: ["Describe this edit", "What is at the playhead?"],
+};
+const clockText = frames => { const s = Math.floor((Number(frames) || 0) / 30); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 
 export function usdText(usd) {
   if (!usd) return "$0.00";
@@ -77,7 +89,7 @@ export function mountAssistant(ctx) {
   const st = {
     open: !!saved.open, width: clampW(saved.width), active: saved.active || {}, pinned: null,
     scope: undefined, threads: [], tid: null, view: null, watch: null, timer: null, unread: 0, hold: false, gone: false,
-    working: "",
+    working: "", files: [], notes: null,
   };
   const q = scope => (scope ? `?project=${encodeURIComponent(scope)}` : "");
   const key = scope => scope || "";
@@ -91,9 +103,11 @@ export function mountAssistant(ctx) {
     title: "Keep this thread while you move between pages", onclick: () => setPin(!st.pinned) }, "Pin");
   const renameButton = h("button", { type: "button", class: "as-iconbtn", title: "Rename this thread", onclick: () => renameThread() }, "Rename");
   const deleteButton = h("button", { type: "button", class: "as-iconbtn danger", title: "Delete this thread", onclick: () => deleteThread() }, "Delete");
+  const notesButton = h("button", { type: "button", class: "as-iconbtn", "aria-pressed": "false",
+    title: "What the Assistant keeps in mind (ask it to “remember …”)", onclick: () => toggleNotes() }, "Notes");
   const head = h("div", { class: "as-head" }, threadSelect,
     h("button", { type: "button", class: "as-iconbtn", title: "New thread", onclick: () => newThread() }, "New"),
-    renameButton, deleteButton,
+    renameButton, deleteButton, notesButton,
     pinButton,
     h("button", { type: "button", class: "as-iconbtn as-close", "aria-label": "Close the Assistant", title: "Close (Esc)", onclick: () => toggle(false) }, "×"));
   const contextChip = h("div", { class: "as-context", "aria-live": "polite" });
@@ -103,9 +117,31 @@ export function mountAssistant(ctx) {
     h("button", { type: "button", class: "as-stop", onclick: () => stopTurn() }, "Stop"));
   const input = h("textarea", { rows: 2, "aria-label": "Message to the Assistant", placeholder: "Ask about this video, or for anything the app can do…" });
   const sendButton = h("button", { type: "submit", class: "primary" }, "Send");
-  const form = h("form", { class: "as-form", onsubmit: e => { e.preventDefault(); send(); } }, input, sendButton);
+  const fileInput = h("input", { type: "file", accept: PICTURE_TYPES.join(","), multiple: true, hidden: true,
+    onchange: e => { addFiles(e.target.files); e.target.value = ""; } });
+  const attachButton = h("button", { type: "button", class: "as-attach", "aria-label": "Attach a picture",
+    title: "Attach a picture (or drop or paste one into the dock)", onclick: () => fileInput.click() }, "📎");
+  const form = h("form", { class: "as-form", onsubmit: e => { e.preventDefault(); send(); } }, attachButton, input, sendButton, fileInput);
+  const notesPanel = h("div", { class: "as-notes", hidden: true });
+  const chipRow = h("div", { class: "as-chips", hidden: true, "aria-label": "Quick questions" });
+  const attachRow = h("div", { class: "as-attachments", hidden: true, "aria-label": "Pictures to send" });
   const resize = h("div", { class: "as-resize", title: "Drag to resize", "aria-hidden": "true" });
-  ctx.dock.replaceChildren(resize, head, contextChip, messages, working, form);
+  ctx.dock.replaceChildren(resize, head, contextChip, notesPanel, messages, working, chipRow, attachRow, form);
+  const hasFiles = e => !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files"));
+  ctx.dock.addEventListener("dragover", e => { if (hasFiles(e)) { e.preventDefault(); ctx.dock.classList.add("as-drop"); } });
+  ctx.dock.addEventListener("dragleave", e => { if (e.target === ctx.dock) ctx.dock.classList.remove("as-drop"); });
+  ctx.dock.addEventListener("drop", e => {
+    ctx.dock.classList.remove("as-drop");
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    addFiles(e.dataTransfer.files);
+  });
+  input.addEventListener("paste", e => {
+    const files = e.clipboardData && e.clipboardData.files;
+    if (files && files.length) { e.preventDefault(); addFiles(files); }
+  });
+  ctx.dock.addEventListener("focusin", () => showContext());   // (the Editor's selection and playhead move meanwhile)
+  ctx.dock.addEventListener("pointerenter", () => showContext());
   input.addEventListener("keydown", e => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
   });
@@ -149,7 +185,87 @@ export function mountAssistant(ctx) {
     const w = ctx.where();
     const shown = st.scope ? `this thread is about ${st.scope}` : "a general thread";
     input.setAttribute("placeholder", st.scope ? "Ask about this video, or for anything the app can do…" : "Ask about your videos, or for anything the app can do…");
-    contextChip.textContent = `The Assistant sees: ${w.where || "this page"}${w.scene ? ` · scene ${w.scene} selected` : ""} · ${shown}`;
+    const seen = [w.where || "this page"];
+    if (w.scene) seen.push(`scene ${w.scene} selected`);
+    if (w.clip) seen.push(`clip “${w.clip.name}” selected`);
+    if (w.tab === "editor" && w.frame != null) seen.push(`playhead ${clockText(w.frame)}`);
+    contextChip.textContent = `The Assistant sees: ${seen.join(" · ")} · ${shown}`;
+    if (st.notes && st.notes.scope !== st.scope) { st.notes = null; showNotes(); }
+    showChips();
+  }
+  // Quick questions for the page (FR-A36): a click sends the chip's words
+  function showChips() {
+    const w = ctx.where() || {};
+    const running = st.watch && st.watch.tid === st.tid && st.watch.scope === st.scope;
+    const page = w.page === "project" ? (w.tab === "editor" ? "editor" : "project") : w.page;
+    const list = (ctx.chips ? ctx.chips() : true) && !running && !st.notes && !(st.view && st.view.waiting) ? CHIPS[page] || [] : [];
+    chipRow.hidden = !list.length;
+    chipRow.replaceChildren(...list.map(label => h("button", { type: "button", class: "as-chip as-quick", onclick: () => send(label) }, label)));
+  }
+
+  // ----- pictures sent with a message (FR-A37)
+  const readFile = ctx.readFile || (f => new Promise((ok, fail) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result).split(",")[1] || "");
+    r.onerror = () => fail(r.error);
+    r.readAsDataURL(f);
+  }));
+  async function addFiles(list) {
+    for (const f of Array.from(list || [])) {
+      if (st.files.length >= MAX_FILES) { ctx.toast(`Send at most ${MAX_FILES} pictures with one message`, true); break; }
+      if (!PICTURE_TYPES.includes(f.type)) { ctx.toast(`${f.name}: attach a PNG, JPG or WebP picture`, true); continue; }
+      if (f.size > MAX_BYTES) { ctx.toast(`${f.name} is larger than 10 MB`, true); continue; }
+      try { st.files.push({ name: f.name || "picture", type: f.type, data: await readFile(f) }); }
+      catch (e) { ctx.toast(`${f.name} could not be read`, true); }
+    }
+    showFiles();
+    input.focus();
+  }
+  function showFiles() {
+    attachRow.hidden = !st.files.length;
+    attachRow.replaceChildren(...st.files.map((f, i) => h("span", { class: "as-attachment" },
+      h("img", { src: `data:${f.type};base64,${f.data}`, alt: f.name, title: f.name }),
+      h("button", { type: "button", class: "as-unattach", "aria-label": `Remove ${f.name}`, title: `Remove ${f.name}`,
+        onclick: () => { st.files.splice(i, 1); showFiles(); } }, "×"))));
+  }
+
+  // ----- the notes the Assistant keeps (FR-A38)
+  async function toggleNotes(open = !st.notes) {
+    if (!open) { st.notes = null; showNotes(); return; }
+    const scope = st.scope;
+    try {
+      const r = await api("GET", `/api/assistant/notes${q(scope)}`);
+      st.notes = { scope, text: r.text || "", max: r.max || 4000 };
+    } catch (e) { ctx.toast(e.message, true); return; }
+    showNotes();
+  }
+  function showNotes() {
+    const n = st.notes;
+    notesButton.setAttribute("aria-pressed", String(!!n));
+    notesButton.classList.toggle("active", !!n);
+    notesPanel.hidden = !n;
+    messages.hidden = !!n;
+    if (!n) { notesPanel.replaceChildren(); showChips(); return; }
+    const area = h("textarea", { rows: 10, maxlength: n.max, "aria-label": "Notes" });
+    area.value = n.text;
+    const saveNotes = async () => {
+      try {
+        const r = await api("PUT", `/api/assistant/notes${q(n.scope)}`, { text: area.value });
+        n.text = r.text;
+        ctx.toast("Notes saved");
+        toggleNotes(false);
+      } catch (e) { ctx.toast(e.message, true); }
+    };
+    notesPanel.replaceChildren(
+      h("strong", {}, n.scope ? `Notes about ${n.scope}` : "Notes about all your videos"),
+      h("p", { class: "muted small" }, n.scope ? "The Assistant reads these in every conversation about this video."
+        : "The Assistant reads these in every conversation."),
+      area,
+      h("p", { class: "muted small" }, "Ask it to “remember …” to add one, or edit them here."),
+      h("div", { class: "as-card-actions" },
+        h("button", { type: "button", class: "primary", onclick: saveNotes }, "Save"),
+        h("button", { type: "button", onclick: () => toggleNotes(false) }, "Close")));
+    showChips();
   }
 
   // ----- threads
@@ -227,7 +343,8 @@ export function mountAssistant(ctx) {
   // ----- the conversation
   async function send(text) {
     text = (text == null ? input.value : text).trim();
-    if (!text || (st.watch && st.watch.tid === st.tid)) return;
+    const files = st.files;
+    if ((!text && !files.length) || (st.watch && st.watch.tid === st.tid)) return;
     const scope = st.scope;
     try {
       if (!st.tid) {
@@ -238,13 +355,18 @@ export function mountAssistant(ctx) {
       }
       const tid = st.tid;
       input.value = "";
-      st.view.items = (st.view.items || []).concat([{ type: "user", text }]);
+      st.files = [];
+      showFiles();
+      st.view.items = (st.view.items || []).concat([{ type: "user", text, sending: files }]);
       render();
-      const r = await api("POST", `/api/assistant/threads/${tid}/messages${q(scope)}`, { text, context: ctx.where() });
+      const message = { text, context: ctx.where() };
+      if (files.length) message.images = files.map(f => ({ name: f.name, type: f.type, data: f.data }));
+      const r = await api("POST", `/api/assistant/threads/${tid}/messages${q(scope)}`, message);
       watch(r.job, scope, tid);
       await loadThreads();
     } catch (e) {
       ctx.toast(e.message, true);
+      if (files.length && !st.files.length) { st.files = files; showFiles(); }   // (to send them again)
       if (st.view) await openThread(scope, st.tid);
     }
   }
@@ -288,7 +410,7 @@ export function mountAssistant(ctx) {
     await loadThreads();
     if (!st.open) { st.unread += 1; layout(); }
     const fresh = (st.view && st.view.items || []).slice(Math.max(0, before - 1));
-    await reloadFor(fresh.filter(i => i.type === "tool" && i.change).map(i => i.change));
+    await reloadFor(fresh.filter(i => i.type === "tool" && (i.change || i.refresh)).map(i => i.change || i.refresh));
     const opened = fresh.filter(i => i.type === "tool" && i.open).pop();
     if (opened) go(opened.open.route);
   }
@@ -375,11 +497,17 @@ export function mountAssistant(ctx) {
     working.hidden = !running;
     workingText.textContent = running ? st.working : "";
     sendButton.disabled = !!running;
+    showChips();
     if (messages.scrollTo) messages.scrollTo(0, messages.scrollHeight || 0);
     layout();
   }
   function renderItem(item) {
-    if (item.type === "user") return h("div", { class: "as-msg as-user" }, item.text);
+    if (item.type === "user") {
+      const pictures = (item.attachments || []).map(a => h("img", { class: "as-pic", alt: a.name, title: a.name, loading: "lazy",
+        src: `/api/assistant/threads/${st.tid}/files/${a.id}${q(st.scope)}` }))
+        .concat((item.sending || []).map(f => h("img", { class: "as-pic", alt: f.name, title: f.name, src: `data:${f.type};base64,${f.data}` })));
+      return h("div", { class: "as-msg as-user" }, pictures.length ? h("div", { class: "as-pics" }, pictures) : null, item.text || null);
+    }
     if (item.type === "assistant") {
       const el = h("div", { class: "as-msg as-answer" }, markdown(h, item.text));
       el.addEventListener("click", e => {
@@ -509,5 +637,5 @@ export function mountAssistant(ctx) {
   }
 
   layout();
-  return { follow, toggle, send, unmount, undo, state: st, showContext };
+  return { follow, toggle, send, unmount, undo, state: st, showContext, attach: addFiles };
 }

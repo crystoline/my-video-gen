@@ -205,22 +205,33 @@ async function route() {
 let assistant = null, assistantLoading = null;
 const ASSISTANT_TABS = { script: "the Script tab", visuals: "the Visuals tab", video: "the Video tab", short: "the Short tab",
   editor: "the Editor", log: "the Log tab" };
+// What the creator is looking at, sent with each message (FR-A9): the page, the tab, the selected scene, and in the
+// Editor the selected clip and the playhead (frames at 30 per second), with the unsaved-work flags.
 function assistantWhere() {
   if (S.view === "project" && S.slug) {
     const title = (S.project && S.project.title) || S.slug;
-    return { slug: S.slug, route: location.hash, where: `${ASSISTANT_TABS[S.tab] || S.tab} of “${title}”`,
+    const w = { slug: S.slug, route: location.hash, page: "project", tab: S.tab,
+      where: `${ASSISTANT_TABS[S.tab] || S.tab} of “${title}”`,
       scene: S.tab === "script" && S.draft && S.draft.scenes.length ? (S.scriptScene || 0) + 1 : null,
       dirty: !!S.dirty, editor_dirty: !!(S.editor && S.editor.dirty) };
+    const ed = S.tab === "editor" && S.editor;
+    if (ed && ed.doc) {
+      w.frame = ed.frame || 0;
+      const c = ed.sel && ed.clip ? ed.clip(ed.sel) : null;
+      if (c) w.clip = { id: c.id, track: c.track, name: c.name || c.text || ((ed.doc.assets || {})[c.asset] || {}).name || c.track };
+    }
+    return w;
   }
-  const where = S.view === "queue" ? "the topic queue" : S.view === "settings" ? "the Settings page" : "the Videos page";
-  return { slug: null, route: location.hash || "#/", where };
+  const page = S.view === "queue" ? "queue" : S.view === "settings" ? "settings" : "videos";
+  const where = { queue: "the topic queue", settings: "the Settings page", videos: "the Videos page" }[page];
+  return { slug: null, route: location.hash || "#/", page, where };
 }
 // A change the Assistant made (or undid): the page showing that video takes the saved copy. The Script tab keeps
 // unsaved edits (an edit is refused while there are some); the Editor reloads unless it has unsaved changes.
 async function assistantReload(what, slug) {
   if (S.view !== "project" || S.slug !== slug) return;
   if (what === "editor") { if (S.editor && S.editor.reload) await S.editor.reload(); return; }
-  if (what === "job" && S.tab === "editor") return;   // (the Editor follows its own jobs)
+  if ((what === "job" || what === "project") && S.tab === "editor") return;   // (the Editor follows its own jobs)
   try { await loadProject(true); } catch (e) { toast(e.message, true); }
 }
 function assistantStore() {
@@ -238,6 +249,7 @@ async function syncAssistant() {
       if (!assistant && S.status.assistant.on) {
         assistant = m.mountAssistant({ dock: document.getElementById("assistant"), button: document.getElementById("assistant-toggle"),
           body: document.body, api, h, toast, store: assistantStore(), where: assistantWhere,
+          chips: () => !!(S.status && S.status.assistant && S.status.assistant.chips),
           navigate: route => { location.hash = route; }, reload: assistantReload });
       }
     } catch (e) { assistantLoading = null; toast(`The Assistant could not load (${e.message})`, true); return; }
@@ -2468,6 +2480,7 @@ function assistantPanel(vals) {
       h("label", {}, h("span", {}, "Folder of the threads not about one video, inside the MyVideoGen folder (a video's threads live in its folder)"),
         h("input", { value: vals.ASSISTANT_DIR || "", maxlength: 120, oninput: e => { vals.ASSISTANT_DIR = e.target.value; } }))),
     check("ASSISTANT_FRAMES", "A review may send up to eight low-resolution stills of the render to Claude"),
+    check("ASSISTANT_CHIPS", "Quick-action chips above the input, by page (“Review this video”, “What is at the playhead?”)"),
     check("ASSISTANT_FALLBACK", "When the model declines a request, the model Anthropic routes it to answers instead (server-side fallback; the answer says which model answered)"));
 }
 

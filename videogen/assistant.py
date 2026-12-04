@@ -203,36 +203,82 @@ def thread_list(slug: str | None) -> list[dict]:
 # ----------------------------------------------------------------------------
 # Tools
 # ----------------------------------------------------------------------------
-ASSIST_STRICT_MAX = 20                # the API refuses a request with more strict tools than this
-ASSIST_STRICT_KINDS = ("edit", "job")   # the tools strict unless they say otherwise: those that change something
+# A JSON type: what it is called in a message, and whether a value is one
+ASSIST_TYPES = {"string": ("a string", lambda v: isinstance(v, str)),
+                "integer": ("a whole number", lambda v: isinstance(v, int) and not isinstance(v, bool)),
+                "number": ("a number", lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)),
+                "boolean": ("true or false", lambda v: isinstance(v, bool)),
+                "array": ("a list", lambda v: isinstance(v, list)),
+                "object": ("an object", lambda v: isinstance(v, dict)),
+                "null": ("null", lambda v: v is None)}
+ASSIST_EMPTY = {"string": "", "integer": 0, "number": 0, "boolean": False}   # a null where an input does not apply
+
+
+def schema_misfit(value, schema: dict, where: str) -> str | None:
+    """Where a tool's input does not fit its schema (what the tools' schemas use: types, enums, an object's
+    properties, required and additionalProperties, a list's items); None when it fits. The tools are not strict (the
+    API refused the grammar of even 18 strict tools as too large), so the app checks what strict mode guaranteed."""
+    kinds = schema.get("type")
+    kinds = [k for k in ([kinds] if isinstance(kinds, str) else kinds or []) if k in ASSIST_TYPES]
+    if kinds and not any(ASSIST_TYPES[k][1](value) for k in kinds):
+        return f"{where} must be {' or '.join(ASSIST_TYPES[k][0] for k in kinds)}, not {json.dumps(value)[:40]}"
+    if "enum" in schema and value not in schema["enum"]:
+        return f"{where} must be one of {', '.join(json.dumps(e) for e in schema['enum'])}"
+    if isinstance(value, dict) and ("properties" in schema or "required" in schema):
+        props = schema.get("properties") or {}
+        missing = [k for k in schema.get("required") or [] if value.get(k) is None]
+        if missing:
+            return f"{where} needs {', '.join(missing)}"
+        unknown = [k for k in value if k not in props] if schema.get("additionalProperties") is False else []
+        if unknown:
+            return f"{where} takes no {', '.join(unknown)}: it has {', '.join(props)}"
+        for k, v in value.items():
+            problem = schema_misfit(v, props[k], f"{where}.{k}") if k in props and v is not None else None
+            if problem:
+                return problem
+    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for i, v in enumerate(value):
+            problem = schema_misfit(v, schema["items"], f"{where}[{i}]")
+            if problem:
+                return problem
+    return None
 
 
 class AssistTool:
-    """One tool: its definition for Claude (every property required, nothing else allowed; strict, so Claude's call
-    always fits the schema, for the tools that change something), the function that runs it
-    (fn(host, slug, **arguments)), its kind (read, edit, job, client) and the working row's words."""
+    """One tool: its definition for Claude (every property required, nothing else allowed), the function that runs it
+    (fn(host, slug, **arguments)), its kind (read, edit, job, client) and the working row's words. No tool is sent
+    strict: each call is checked against the schema here before it runs (fit)."""
 
-    def __init__(self, name: str, description: str, props: dict, fn, kind: str, says, strict: bool | None = None):
+    def __init__(self, name: str, description: str, props: dict, fn, kind: str, says):
         self.name, self.description, self.props, self.fn, self.kind, self.says_fn = name, description, props, fn, kind, says
-        # (off for the reads, whose wrong call only answers an error, and for a tool whose items take optional fields,
-        # which strict schemas cannot; the API takes at most ASSIST_STRICT_MAX strict tools)
-        self.strict = kind in ASSIST_STRICT_KINDS if strict is None else strict
 
-    def misfit(self, args: dict) -> str | None:
-        """What does not fit in a call (a strict tool's calls always fit): inputs it does not take, or ones it needs."""
+    def fit(self, args: dict) -> tuple[dict, str | None]:
+        """The call's inputs as the function takes them, or what does not fit: an input it does not take, one it
+        needs, or a value its schema does not allow. A null means the function's default, or else the input's
+        empty value ("" or 0, as the descriptions say for an input that does not apply)."""
         params = list(inspect.signature(self.fn).parameters.values())[2:]   # (after host and slug)
+        optional = {p.name for p in params if p.default is not inspect.Parameter.empty}
+        out = {}
+        for k, v in args.items():
+            if v is None and k in optional:
+                continue
+            out[k] = ASSIST_EMPTY.get((self.props.get(k) or {}).get("type"), v) if v is None else v
         names = {p.name for p in params}
-        unknown = [k for k in args if k not in names]
+        unknown = [k for k in out if k not in names]
         if unknown:
-            return f"{self.name} takes no {', '.join(unknown)}: its inputs are {', '.join(self.props) or 'none'}."
-        missing = [p.name for p in params if p.name not in args and p.default is inspect.Parameter.empty]
+            return out, f"{self.name} takes no {', '.join(unknown)}: its inputs are {', '.join(self.props) or 'none'}."
+        missing = [p.name for p in params if p.name not in out and p.name not in optional]
         if missing:
-            return (f"{self.name} needs {', '.join(missing)}: call it again with every input (\"\" or 0 where one "
-                    "does not apply).")
-        return None
+            return out, (f"{self.name} needs {', '.join(missing)}: call it again with every input (\"\" or 0 where "
+                         "one does not apply).")
+        for k, v in out.items():
+            problem = schema_misfit(v, self.props.get(k) or {}, k)
+            if problem:
+                return out, f"{self.name}: {problem}."
+        return out, None
 
     def definition(self) -> dict:
-        return {"name": self.name, "description": self.description, "strict": self.strict,
+        return {"name": self.name, "description": self.description,
                 "input_schema": {"type": "object", "properties": self.props, "required": list(self.props),
                                  "additionalProperties": False}}
 
@@ -243,10 +289,9 @@ class AssistTool:
             return self.name
 
 
-def assist_tool(name: str, description: str, props: dict | None = None, kind: str = "read", says=None,
-                strict: bool | None = None):
+def assist_tool(name: str, description: str, props: dict | None = None, kind: str = "read", says=None):
     def wrap(fn):
-        ASSIST_TOOLS[name] = AssistTool(name, description, props or {}, fn, kind, says or name, strict)
+        ASSIST_TOOLS[name] = AssistTool(name, description, props or {}, fn, kind, says or name)
         return fn
     return wrap
 
@@ -263,12 +308,7 @@ def tool_project(host, slug: str | None, project: str) -> str:
 
 
 def assist_definitions() -> list[dict]:
-    """The tools as sent to Claude: at most ASSIST_STRICT_MAX of them strict, in the order they were registered (the
-    registry stays under it; this keeps a request from being refused if it ever grows past)."""
-    defs = [t.definition() for t in ASSIST_TOOLS.values()]
-    for d in [d for d in defs if d["strict"]][ASSIST_STRICT_MAX:]:
-        d["strict"] = False
-    return defs
+    return [t.definition() for t in ASSIST_TOOLS.values()]
 
 
 def run_tool(host, slug: str | None, name: str, args) -> tuple[str | list, bool]:
@@ -279,7 +319,7 @@ def run_tool(host, slug: str | None, name: str, args) -> tuple[str | list, bool]
         return f"There is no tool called {name}.", True
     if not isinstance(args, dict):
         return "The tool's input must be an object.", True
-    misfit = tool.misfit(args)
+    args, misfit = tool.fit(args)
     if misfit:
         return misfit, True
     common.log(tool.says(args))
@@ -1477,7 +1517,7 @@ def assist_wait(host, name: str, job: dict) -> dict:
              {"project": PROJECT_PROP, "action": {"type": "string", "enum": list(ASSIST_ACTIONS)},
               "scene": {"type": "integer", "description": "The scene's number from 1, for a scene's action; else 0"},
               "options": {"type": "object", "description": "The action's other fields, as listed; {} when none"}},
-             kind="job", strict=False, says=lambda a: assist_says_action(a))
+             kind="job", says=lambda a: assist_says_action(a))
 def tool_run_action(host, slug, project, action, scene=0, options=None):
     name = tool_project(host, slug, project)
     data, place = story_place(assist_job_data(action, scene, options))
@@ -1693,7 +1733,7 @@ def plan_step(host, name: str, step: dict) -> dict:
                       "scene": {"type": "integer", "description": "The scene's number from 1, else 0"},
                       "options": {"type": "object", "description": "The action's other fields, {} when none"}},
                   "required": ["action"]}}},
-             kind="job", strict=False, says=lambda a: f"Planning: {a.get('title') or 'several steps'}")
+             kind="job", says=lambda a: f"Planning: {a.get('title') or 'several steps'}")
 def tool_plan(host, slug, project, title, steps):
     name = tool_project(host, slug, project)
     if not isinstance(steps, list) or not 1 <= len(steps) <= PLAN_STEPS:
@@ -1840,7 +1880,7 @@ def story_number(what: str, value, default: float, low: float, high: float) -> f
                         "description": "The style of the backgrounds to generate (default cartoon)"},
               "start": {"type": "number", "description": "Where the first beat starts (seconds); omit to start "
                                                          "after what the edit has"}},
-             kind="edit", strict=False, says=lambda a: f"Laying out {len(a.get('beats') or [])} beat(s) in the Editor")
+             kind="edit", says=lambda a: f"Laying out {len(a.get('beats') or [])} beat(s) in the Editor")
 def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
     from . import render
     name = tool_project(host, slug, project)
@@ -2145,7 +2185,7 @@ def apply_ops(doc: dict, ops: list) -> list[str]:
              {"project": PROJECT_PROP,
               "ops": {"type": "array", "items": {"type": "object", "required": ["op"], "properties": {
                   "op": {"type": "string", "enum": list(ASSIST_OPS)}, "clip": {"type": "string"}}}}},
-             kind="edit", strict=False, says=lambda a: f"Changing the edit ({len(a.get('ops') or [])} step(s))")
+             kind="edit", says=lambda a: f"Changing the edit ({len(a.get('ops') or [])} step(s))")
 def tool_editor_apply(host, slug, project, ops):
     name = tool_project(host, slug, project)
     edit_guard(name, editor=True)

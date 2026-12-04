@@ -18,7 +18,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from . import channels, claude, common, config, costs, instagram, visuals, voice, youtube
+from . import assistant, channels, claude, common, config, costs, instagram, visuals, voice, youtube
 
 
 SMOKE_TASK = "smoke"      # the task the calls are recorded under (costs.TASK_LABELS names it)
@@ -26,7 +26,8 @@ SMOKE_TEXT = "Hello."     # what ElevenLabs reads: the fewest characters that ma
 SMOKE_TOKENS = {"input_tokens": 60, "output_tokens": 12, "cache_write_tokens": 0, "cache_write_1h_tokens": 0,
                 "cache_read_tokens": 0, "searches": 0}   # about what the Claude check uses, for its estimate
 SMOKE_SECONDS = 1.0       # about how long the sound ElevenLabs reads is, for the transcription's estimate
-SMOKE_IDS = ("claude", "fal", "narrate", "transcribe", "youtube", "instagram")
+SMOKE_IDS = ("claude", "assistant", "fal", "narrate", "transcribe", "youtube", "instagram")
+SMOKE_ASK = "This is a connection check from the app, not the creator. Answer with the single word: ok"
 SMOKE_MARKS = {"ok": "✓", "failed": "✗", "skipped": "–"}
 
 
@@ -43,6 +44,12 @@ def smoke_voice() -> str:
     return channels.get_channel().get("voice_id") or config.ELEVENLABS_VOICE_ID
 
 
+def smoke_assistant_tokens() -> int:
+    """About how many tokens the Assistant's instructions and tools are (what its check sends, and caches)."""
+    import json
+    return (len(assistant.ASSIST_SYSTEM) + len(json.dumps(assistant.assist_definitions()))) // 3
+
+
 def smoke_checks() -> list[dict]:
     """The plan: for each service, what its smallest call does, what it costs (`usd`: 0 for a free call, None when
     the price is not set, with `unit` saying what is billed) and what stops it (`blocked`, empty when it can run).
@@ -54,6 +61,12 @@ def smoke_checks() -> list[dict]:
     return [
         {"id": "claude", "service": "Claude", "what": f"ask {model} for a one-word answer",
          "usd": claude.claude_usd(model, SMOKE_TOKENS), "unit": "about 70 tokens",
+         "blocked": "" if os.getenv("ANTHROPIC_API_KEY") else "ANTHROPIC_API_KEY is missing from .env"},
+        {"id": "assistant", "service": "Assistant",
+         "what": f"send {config.ASSISTANT_MODEL} one Assistant request (its instructions and tools) for a one-word answer",
+         "usd": claude.claude_usd(config.ASSISTANT_MODEL, dict(SMOKE_TOKENS, input_tokens=40, output_tokens=300,
+                                                               cache_write_tokens=smoke_assistant_tokens())),
+         "unit": f"about {smoke_assistant_tokens():,} tokens",
          "blocked": "" if os.getenv("ANTHROPIC_API_KEY") else "ANTHROPIC_API_KEY is missing from .env"},
         {"id": "fal", "service": "fal.ai",
          "what": f"remove the background of a 16-pixel picture ({config.AI_REMOVE_BG_MODEL})",
@@ -81,6 +94,19 @@ def smoke_claude(state: dict) -> str:
     if not answer.ok:   # (claude_json recorded the tokens)
         raise RuntimeError("Claude answered, but not with ok: true")
     return f"{config.ANTHROPIC_MODEL} answered"
+
+
+def smoke_assistant(state: dict) -> str:
+    """One request as a turn sends it (the model, effort, fallback, caching, the system prompt and every tool), with
+    tools not to be used: the API checks the request's shape, which the tests' fake Claude cannot."""
+    resp = assistant.assist_request(None, None, [{"role": "user", "content": SMOKE_ASK}], 0, True)
+    claude.record_usage(config.ASSISTANT_MODEL, SMOKE_TASK, [resp])
+    if getattr(resp, "stop_reason", None) == "refusal":
+        raise RuntimeError("Claude declined the check")
+    said = " ".join(d.get("text") or "" for d in (b.to_dict() for b in resp.content) if d.get("type") == "text").strip()
+    model, fallback = assistant.answered_by(resp)
+    return (f"{model} took the request with {len(assistant.ASSIST_TOOLS)} tools and answered “{said[:40]}”"
+            + (" (a fallback model answered)" if fallback else ""))
 
 
 def smoke_picture() -> bytes:
@@ -151,7 +177,7 @@ def smoke_instagram(state: dict) -> str:
     return f"@{a.get('username') or a['id']}{quota}"
 
 
-SMOKE_RUNNERS = {"claude": smoke_claude, "fal": smoke_fal, "narrate": smoke_narrate, "transcribe": smoke_transcribe,
+SMOKE_RUNNERS = {"claude": smoke_claude, "assistant": smoke_assistant, "fal": smoke_fal, "narrate": smoke_narrate, "transcribe": smoke_transcribe,
                  "youtube": smoke_youtube, "instagram": smoke_instagram}
 
 

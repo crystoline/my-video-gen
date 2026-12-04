@@ -95,7 +95,7 @@ def test_a_turn_reads_the_brief_and_answers(client, fakes, on, monkeypatch):
     assert "thinking" not in first and "tool_choice" not in first and first["cache_control"] == {"type": "ephemeral"}
     tools = {t["name"]: t for t in first["tools"]}
     assert {"list_projects", "project_brief", "scene_details", "open_page"} <= set(tools)
-    assert tools["project_brief"]["strict"] is False and tools["set_narration"]["strict"] is True
+    assert not any("strict" in t for t in first["tools"]), "no strict tools: the API refuses their grammar as too large"
     assert tools["project_brief"]["input_schema"]["additionalProperties"] is False
     assert slug in first["system"][-1]["text"]
     user, note = first["messages"]
@@ -554,34 +554,44 @@ def test_settings_values_names_each_section_and_never_a_key(client, on):
     assert [s["section"] for s in sound] == ["sound"] and sound[0]["route"] == "#/settings/sound"
     tone = next(s for s in sound[0]["settings"] if s["name"] == "VOICE_TONE")
     assert tone["value"] == "soft" and "natural = untouched" in tone["does"]
-    assert "There is no section" in tool_error(None, "settings_values", section="keys")
+    assert tool_error(None, "settings_values", section="keys").startswith('settings_values: section must be one of "", "channels"')
     # The Settings page has a place for each section, so #/settings/<section> opens it
     app_js = (Path(pl.__file__).resolve().parent / "webui" / "app.js").read_text(encoding="utf-8")
     for sid, _title, _keys in pl.ASSIST_SETTING_SECTIONS:
         assert (f'id: "set-{sid}"' if sid != "setup" else 'id: "setup"') in app_js, sid
 
 
-def test_the_tools_keep_within_the_apis_limits_on_strict_tools(monkeypatch):
+def test_no_tool_is_strict_and_each_call_is_checked_against_its_schema(client, fakes, on):
     from helpers import strict_problems
     defs = {d["name"]: d for d in pl.assist_definitions()}
-    assert strict_problems(list(defs.values())) == []
-    free_form = {"run_action", "plan", "storyboard", "editor_apply"}   # (their items take optional fields)
-    changing = {n for n, t in pl.ASSIST_TOOLS.items() if t.kind in ("edit", "job")}
-    assert {n for n, d in defs.items() if d["strict"]} == changing - free_form, "strict: the tools that change something"
-    assert len(changing - free_form) <= pl.ASSIST_STRICT_MAX
-    for d in defs.values():   # every schema still names each input and nothing else
+    assert not any("strict" in d for d in defs.values()) and strict_problems(list(defs.values())) == []
+    for d in defs.values():   # every schema names each input and nothing else
         schema = d["input_schema"]
         assert schema["additionalProperties"] is False and schema["required"] == list(schema["properties"])
-    # A registry grown past the API's limit is still sent with 20 strict tools, the first registered
-    for k in range(5):
-        monkeypatch.setitem(pl.ASSIST_TOOLS, f"extra_{k}", pl.AssistTool(f"extra_{k}", "x", {}, lambda host, slug: {}, "edit", "x"))
-    sent = pl.assist_definitions()
-    assert len([d for d in sent if d["strict"]]) == 20 and not any(d["strict"] for d in sent[-3:])
-    assert strict_problems([dict(d, strict=True) for d in sent])[0].endswith("strict tools (at most 20)")
-    # A call that does not fit a tool that is not strict is answered with what it takes
+    # A call that does not fit is answered with what the tool takes, before it runs
     assert tool_error(None, "list_projects", page=2) == "list_projects takes no page: its inputs are none."
     assert tool_error(None, "scene_details", project="") == ("scene_details needs scene: call it again with every "
                                                               'input ("" or 0 where one does not apply).')
+    assert tool_error(None, "scene_details", project="", scene="2") == 'scene_details: scene must be a whole number, not "2".'
+    assert tool_error(None, "set_shots", project="", scene=1, shots=True) == "set_shots: shots must be a whole number, not true."
+    assert tool_error(None, "search_visuals", project="", scene=1, query="x", source="flickr").startswith(
+        'search_visuals: source must be one of "", "nasa"')
+    assert tool_error(None, "set_video_details", project="", title="", description="", tags=["a", 2],
+                      thumbnail_text="") == "set_video_details: tags[1] must be a string, not 2."
+    brief = {"audience": "children", "tone": "warm"}
+    assert tool_error(None, "create_project", mode="topic", topic="Cats", title="", script="", minutes=3, canvas="",
+                      channel="", auto=False, brief=brief) == "create_project: brief needs style."
+    assert tool_error(None, "create_project", mode="topic", topic="Cats", title="", script="", minutes=3, canvas="",
+                      channel="", auto=False, brief=dict(brief, style="", mood="calm")).startswith(
+        "create_project: brief takes no mood: it has audience, tone, style")
+    assert tool_error(None, "plan", project="", title="x", steps=[{"action": "upload_everything"}]).startswith(
+        'plan: steps[0].action must be one of "factcheck"')
+    # A null means the default, or an input's empty value: these reach the tool and fail only on what they mean
+    assert tool_error(None, "storyboard", project="", beats=[{"seconds": 2}], music=None, style=None,
+                      start=None).startswith("Which video?")
+    slug, _ = new_project(client, "Strict-free topic")
+    assert f"(slug {slug}," in tool(slug, "project_brief", project=None)
+    assert tool(slug, "scene_details", project=None, scene=1)["scene"] == 1
     assert defs["search_visuals"]["input_schema"]["properties"]["source"]["enum"][0] == ""
 
 
@@ -948,8 +958,8 @@ def test_a_free_action_starts_at_once_and_its_outcome_returns(client, fakes, on,
     history = json.loads((p / "jobs.json").read_text())
     assert any(j["action"] == "find_visual" for j in history)
     assert "scene" in tool_error(slug, "run_action", project="", action="find_visual", scene=0, options={})
-    assert "There is no action" in tool_error(slug, "run_action", project="", action="delete_everything", scene=0,
-                                              options={})
+    assert tool_error(slug, "run_action", project="", action="delete_everything", scene=0, options={}).startswith(
+        'run_action: action must be one of "factcheck"')
 
 
 def test_publishing_is_carded_even_when_free_and_confirm_keeps_the_buttons_checks(client, fakes, on, quick,
@@ -1018,7 +1028,7 @@ def test_run_action_offers_every_action_of_the_buttons():
     assert {"rewrite", "revoice", "find_visual", "pick_visual", "generate_visual", "animate_visual", "write_prompt",
             "use_chart", "preview", "dub", "upload", "upload_short"} <= actions
     d = pl.ASSIST_TOOLS["run_action"].definition()
-    assert d["strict"] is False and d["input_schema"]["properties"]["action"]["enum"] == list(pl.ASSIST_ACTIONS)
+    assert "strict" not in d and d["input_schema"]["properties"]["action"]["enum"] == list(pl.ASSIST_ACTIONS)
     assert set(pl.ASSIST_PUBLISH) == {"upload", "upload_short", "editor_publish", "editor_instagram"}
 
 
@@ -1179,8 +1189,10 @@ def test_a_plan_keeps_its_checkpoints_and_can_go_step_by_step(client, fakes, on,
     slug, p = new_project(client, "Checkpoint topic")
     assert "writes the script" in tool_error(slug, "plan", project="", title="x", steps=[
         {"action": "rewrite", "scene": 0, "options": {}}, {"action": "voiceover", "scene": 0, "options": {}}])
-    assert "never part of a plan" in tool_error(slug, "plan", project="", title="x", steps=[
-        {"action": "render", "scene": 0, "options": {}}, {"action": "upload", "scene": 0, "options": {}}])
+    assert tool_error(slug, "plan", project="", title="x", steps=[   # (publishing is not among a plan's actions)
+        {"action": "render", "scene": 0, "options": {}}, {"action": "upload", "scene": 0, "options": {}}]).startswith(
+        'plan: steps[1].action must be one of "factcheck"')
+    assert "never part of a plan" in str(pytest.raises(pl.AssistantError, pl.plan_step, None, slug, {"action": "upload"}).value)
     assert "1 to 8 steps" in tool_error(slug, "plan", project="", title="x", steps=[])
     assert "Unknown scene" in tool_error(slug, "plan", project="", title="x", steps=[
         {"action": "revoice", "scene": 40, "options": {}}])

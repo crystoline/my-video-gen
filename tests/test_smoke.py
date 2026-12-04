@@ -6,9 +6,12 @@ from __future__ import annotations
 import json
 import sys
 
+from types import SimpleNamespace
+
 import pytest
 
 import pipeline as pl
+from helpers import FakeResponse, say
 from videogen import config, costs, smoke
 
 
@@ -21,6 +24,9 @@ class Calls:
         self.fail = set(fail)
         for name in ("claude_json", "fal_upload", "fal_run", "tts", "stt", "youtube_channel", "ig_account"):
             monkeypatch.setattr(pl, name, getattr(self, name))
+        self.requests: list[dict] = []
+        client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=self.assistant)))
+        monkeypatch.setattr(pl, "anthropic_client", lambda: client)
 
     def _hit(self, name):
         self.made.append(name)
@@ -32,6 +38,11 @@ class Calls:
         assert schema is smoke.SmokeAnswer and task == "smoke" and max_tokens <= 100
         costs.record_cost("Claude", task, costs.TASK_LABELS[task], usd=0.0002, model=model, input_tokens=60, output_tokens=12)
         return schema(ok=True)
+
+    def assistant(self, **request):
+        self._hit("assistant")
+        self.requests.append(request)
+        return FakeResponse(say("ok"))
 
     def fal_upload(self, data, content_type, file_name):
         self._hit("fal_upload")
@@ -103,7 +114,9 @@ def test_the_plan_names_each_service_with_its_smallest_call_and_what_it_costs(mo
     monkeypatch.setenv("ELEVENLABS_STT_COST_PER_HOUR", "0.40")
     pl.configure()
     plan = {c["id"]: c for c in smoke.smoke_checks()}
-    assert list(plan) == ["claude", "fal", "narrate", "transcribe", "youtube", "instagram"]
+    assert list(plan) == ["claude", "assistant", "fal", "narrate", "transcribe", "youtube", "instagram"]
+    assert plan["assistant"]["blocked"] == "" and 0.01 < plan["assistant"]["usd"] < 0.2
+    assert "claude-opus-5-5" in plan["assistant"]["what"] and plan["assistant"]["unit"].endswith(" tokens")
     assert plan["claude"]["blocked"] == "" and 0 < plan["claude"]["usd"] < 0.01 and "claude-sonnet-5-5" in plan["claude"]["what"]
     assert "FAL_KEY" in plan["fal"]["blocked"] and plan["fal"]["usd"] == 0.01 and "fal-ai/birefnet" in plan["fal"]["what"]
     assert plan["narrate"]["blocked"] == "" and plan["narrate"]["usd"] == pytest.approx(6 / 1000 * 0.30)
@@ -111,7 +124,7 @@ def test_the_plan_names_each_service_with_its_smallest_call_and_what_it_costs(mo
     assert plan["transcribe"]["blocked"] == "" and plan["transcribe"]["usd"] == pytest.approx(1 / 3600 * 0.40)
     assert plan["youtube"]["usd"] == 0 and "--login" in plan["youtube"]["blocked"]
     assert plan["instagram"]["usd"] == 0 and "INSTAGRAM_ACCESS_TOKEN" in plan["instagram"]["blocked"]
-    assert smoke.smoke_spend([c for c in plan.values() if not c["blocked"]]) == "about under $0.01"
+    assert smoke.smoke_spend([c for c in plan.values() if not c["blocked"]]).startswith("about $0.")
     # Without the ElevenLabs prices, those two calls are unpriced and the spend is given in their units
     monkeypatch.setenv("ELEVENLABS_COST_PER_1K", "")
     monkeypatch.setenv("ELEVENLABS_STT_COST_PER_HOUR", "")
@@ -119,7 +132,7 @@ def test_the_plan_names_each_service_with_its_smallest_call_and_what_it_costs(mo
     plan = {c["id"]: c for c in smoke.smoke_checks()}
     assert plan["narrate"]["usd"] is None and plan["transcribe"]["usd"] is None
     line = smoke.smoke_spend([c for c in plan.values() if not c["blocked"]])
-    assert line.startswith("about under $0.01, plus 6 characters and about a second of sound")
+    assert line.startswith("about $0.") and "plus 6 characters and about a second of sound" in line
     assert "ELEVENLABS_COST_PER_1K" in line
     # Without a voice anywhere, the narration cannot run
     monkeypatch.setenv("ELEVENLABS_VOICE_ID", "")
@@ -143,15 +156,21 @@ def test_with_yes_each_service_is_called_once_and_the_spend_is_recorded(monkeypa
     calls = Calls(monkeypatch)
     code, out = run_cli(monkeypatch, capsys, "--smoke", "--yes")
     assert code == 0, out
-    assert calls.made == ["claude", "fal_upload", "fal", "narrate", "transcribe", "youtube", "instagram"]
-    assert "6 of 6 calls answered. Spent:" in out and "✗" not in out
+    assert calls.made == ["claude", "assistant", "fal_upload", "fal", "narrate", "transcribe", "youtube", "instagram"]
+    assert "7 of 7 calls answered. Spent:" in out and "✗" not in out
+    request = calls.requests[0]   # a turn's request: its instructions, every tool, none to be used
+    assert request["model"] == "claude-opus-5-5" and request["tool_choice"] == {"type": "none"}
+    assert len(request["tools"]) == len(pl.ASSIST_TOOLS) and request["system"][0]["text"] == pl.ASSIST_SYSTEM
+    assert request["messages"][0]["content"].startswith("This is a connection check")
+    assert "✓ Assistant: claude-opus-5-5 took the request with" in out and "answered “ok”" in out
     assert "✓ Claude: claude-sonnet-5-5 answered" in out
     assert "✓ fal.ai: fal-ai/birefnet answered with a picture" in out
     assert "303 bytes of sound, 0.9 s with word timings" in out and "heard “Hello.”" in out
     assert "signed in as Test Channel" in out and "@tester, 2 of 25 posts used today" in out
     entries = smoke_entries()
-    assert [(e["service"], e.get("usd")) for e in entries] == [("Claude", 0.0002), ("fal.ai", 0.01), ("ElevenLabs", None), ("ElevenLabs", None)]
-    assert entries[2]["characters"] == 6 and entries[3]["seconds"] == 0.9 and entries[3]["model"] == "scribe_v1"
+    assert [e["service"] for e in entries] == ["Claude", "Claude", "fal.ai", "ElevenLabs", "ElevenLabs"]
+    assert entries[0]["usd"] == 0.0002 and entries[1]["model"] == "claude-opus-5-5" and entries[2]["usd"] == 0.01
+    assert entries[3]["characters"] == 6 and entries[4]["seconds"] == 0.9 and entries[4]["model"] == "scribe_v1"
     assert all("project" not in e for e in entries) and costs.ledger_path(None) == tmp_path / "projects" / "costs.json"
 
 
@@ -160,10 +179,10 @@ def test_a_failing_service_does_not_stop_the_others_and_the_exit_code_says_so(mo
     calls = Calls(monkeypatch, fail={"fal", "youtube"})
     code, out = run_cli(monkeypatch, capsys, "--smoke", "--yes")
     assert code == 1
-    assert calls.made == ["claude", "fal_upload", "fal", "narrate", "transcribe", "youtube", "instagram"]
+    assert calls.made == ["claude", "assistant", "fal_upload", "fal", "narrate", "transcribe", "youtube", "instagram"]
     assert "✗ fal.ai: RuntimeError: fal refused the request (401)" in out and "✗ YouTube: RuntimeError" in out
-    assert "4 of 6 calls answered, 2 failed." in out
-    assert [e["service"] for e in smoke_entries()] == ["Claude", "ElevenLabs", "ElevenLabs"]   # a refused call is not billed
+    assert "5 of 7 calls answered, 2 failed." in out
+    assert [e["service"] for e in smoke_entries()] == ["Claude", "Claude", "ElevenLabs", "ElevenLabs"]   # a refused call is not billed
 
 
 def test_the_transcription_is_skipped_when_the_narration_made_no_sound(monkeypatch, capsys, tmp_path):
@@ -196,4 +215,4 @@ def test_nothing_runs_before_any_setup_and_a_check_that_is_not_ready_is_counted(
     everything_set_up(monkeypatch, tmp_path)   # (keeps the empty keys: only fal.ai, YouTube and Instagram can run)
     code, out = run_cli(monkeypatch, capsys, "--smoke", "--yes")
     assert code == 0 and calls.made == ["fal_upload", "fal", "youtube", "instagram"]
-    assert "3 of 3 calls answered, 3 not ready. Spent: about $0.01." in out
+    assert "3 of 3 calls answered, 4 not ready. Spent: about $0.01." in out

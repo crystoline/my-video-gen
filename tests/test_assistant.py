@@ -13,6 +13,7 @@ import pytest
 import pipeline as pl
 import webui as wu
 from helpers import H, FakeAnthropic, FakeResponse, fake_usage, new_project, say, use, wait
+from test_ai import fal  # noqa: F401  (the fake fal.ai)
 
 
 @pytest.fixture()
@@ -1355,3 +1356,142 @@ def test_remember_keeps_notes_the_system_prompt_carries(client, fakes, on, monke
     assert client.get("/api/assistant/notes").get_json() == {"project": None, "text": "- I spell in British English.",
                                                             "max": 4000}
     assert pl.thread_list(slug) == [], "the notes are not a thread"
+
+
+# ---------------------------------------------------------------- TASK-073: an animation from a brief
+def storyboard_animation(client, title: str, monkeypatch, tmp_path):
+    """An animation with a picture in its edit, a character in the library and a track in the music folder."""
+    from test_editor import rgba_png, upload
+    r = client.post("/api/projects", json={"kind": "animation", "title": title, "canvas": "16:9"}, headers=H)
+    ani = r.get_json()["slug"]
+    p = pl.PROJECTS_DIR / ani
+    rover = upload(client, ani, rgba_png(), "rover.png", name="Rover").get_json()["asset"]
+    cat, _ = pl.save_character(p, rover, "Cat")
+    music = tmp_path / "music"
+    music.mkdir()
+    pl.run(["ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=220:duration=3", "-ar", "44100", "-ac", "1",
+            music / "calm.mp3"])
+    monkeypatch.setattr("videogen.config.MUSIC_PATH", music)
+    return ani, p, rover, cat["id"]
+
+
+def test_a_storyboard_lays_out_the_free_parts_as_one_change_and_lists_the_paid_ones(client, fakes, on, monkeypatch,
+                                                                                    tmp_path):
+    ani, p, rover, cat = storyboard_animation(client, "Storyboard cartoon", monkeypatch, tmp_path)
+    lib = tool(ani, "library_items")
+    assert {"id": cat, "kind": "character", "name": "Cat"}.items() <= next(i for i in lib["items"] if i["id"] == cat).items()
+    assert lib["music"] == ["calm.mp3"]
+    before = client.get(f"/api/projects/{ani}/editor").get_json()["doc"]
+    beats = [{"seconds": 3, "title": "Rover  wakes up", "background": {"asset": rover},
+              "characters": [{"library": cat, "preset": "bounce"}], "narration": "Rover wakes up on Mars."},
+             {"seconds": 2, "background": {"prompt": "A red  dusty plain at dusk"},
+              "characters": [{"asset": rover, "x": 10, "y": 70, "to_x": 90, "scale": 30, "flip": True}]}]
+    # A mistake anywhere changes nothing
+    for bad, why in ((dict(beats[0], seconds=0), "Beat 1's seconds is a number from 1 to 60"),
+                     (dict(beats[0], background={"library": "nope"}), "there is no library item 'nope'"),
+                     (dict(beats[0], characters=[{"asset": rover, "preset": "spin"}]), "preset is slide_in, bounce"),
+                     (dict(beats[0], background={"asset": "zzz"}), "there is no picture or clip 'zzz'")):
+        assert why in tool_error(ani, "storyboard", project="", beats=[bad])
+    assert "no music track 'nope.mp3'" in tool_error(ani, "storyboard", project="", beats=beats, music="nope.mp3")
+    assert "1 to 12 beats" in tool_error(ani, "storyboard", project="", beats=[])
+    assert client.get(f"/api/projects/{ani}/editor").get_json()["doc"]["rev"] == before["rev"]
+    out = tool(ani, "storyboard", project="", beats=beats, music="calm.mp3", style="anime")
+    assert out["editor_changed"] == ani and out["beats"] == [{"beat": 1, "start": 0.0, "end": 3.0},
+                                                             {"beat": 2, "start": 3.0, "end": 5.0}]
+    assert out["done"] == "the edit: 2 beat(s) laid out from 0.0 to 5.0 s (5 clips, 1 from the library, music “calm.mp3”)"
+    assert out["to_make"] == [
+        {"action": "editor_narrate", "scene": 0, "options": {"text": "Rover wakes up on Mars.", "name": "Beat 1",
+                                                             "place_at": 0.0, "captions": True}},
+        {"action": "editor_generate", "scene": 0, "options": {"kind": "still", "style": "anime", "takes": 1,
+                                                              "prompt": "A red dusty plain at dusk", "place_at": 3.0,
+                                                              "place_len": 2.0}}]
+    doc = client.get(f"/api/projects/{ani}/editor").get_json()["doc"]
+    clips = doc["clips"]
+    by_track = {t: [c for c in clips if c["track"] == t] for t in ("bg", "char", "title", "mus")}
+    assert [(c["asset"], c["start"], c["len"]) for c in by_track["bg"]] == [(rover, 0, 90)]
+    copied = by_track["char"][0]["asset"]
+    assert doc["assets"][copied]["prov"]["library"] == cat and copied != rover
+    first, walker = by_track["char"]
+    assert (first["x"], first["y"], first["scale"], first["preset"], first["kfs"]) == (50.0, 62.0, 45.0, "bounce", [])
+    assert walker["start"] == 90 and walker["len"] == 60 and walker["face"] and walker["flip"]
+    assert [(k["f"], k["x"], k["y"], k["scale"]) for k in walker["kfs"]] == [(0, 10.0, 70.0, 30.0), (60, 90.0, 70.0, 30.0)]
+    assert [(c["text"], c["y"], c["preset"], c["len"]) for c in by_track["title"]] == [("Rover wakes up", 14.0, "fade", 90)]
+    music = by_track["mus"][0]
+    assert music["start"] == 0 and music["fade_out"] == 30
+    assert music["len"] == doc["assets"][music["asset"]]["frames"] < 150, "as long as the track, which is shorter"
+    assert doc["assets"][music["asset"]]["prov"]["text"] == "Your file via the Assistant"
+    # Undo takes the layout back, and what it brought in (the library's copy, the music)
+    tool(ani, "undo", project="", change=out["change"])
+    back = client.get(f"/api/projects/{ani}/editor").get_json()["doc"]
+    assert back["clips"] == before["clips"] and set(back["assets"]) == set(before["assets"])
+    # The next storyboard starts after what the edit has, or where it is told
+    one = [{"seconds": 1, "title": "The end"}]
+    assert tool(ani, "storyboard", project="", beats=one)["beats"] == [{"beat": 1, "start": 0.0, "end": 1.0}]
+    again = tool(ani, "storyboard", project="", beats=one)
+    assert again["beats"] == [{"beat": 1, "start": 1.0, "end": 2.0}] and "to_make" not in again
+    assert tool(ani, "storyboard", project="", beats=one, start=10)["beats"] == [{"beat": 1, "start": 10.0, "end": 11.0}]
+
+def test_a_storyboards_paid_parts_are_placed_at_their_beats_when_their_jobs_finish(client, fakes, on, fal, quick,
+                                                                                    monkeypatch, tmp_path):
+    ani, p, rover, cat = storyboard_animation(client, "Placed cartoon", monkeypatch, tmp_path)
+    out = tool(ani, "storyboard", project="", beats=[
+        {"seconds": 3, "background": {"asset": rover}, "narration": "Rover wakes up. He looks around."},
+        {"seconds": 2, "background": {"prompt": "A red plain"}}])
+    assert "place_at is for editor_narrate" in tool_error(ani, "run_action", project="", action="editor_export",
+                                                          options={"layout": "16:9", "place_at": 1})
+    assert "place_at is the time in seconds" in tool_error(ani, "run_action", project="", action="editor_narrate",
+                                                           options={"text": "Hi", "place_at": -1})
+    fake = claude_answers(monkeypatch,
+                          FakeResponse(use("plan", "tu1", project="", title="Narration and a background",
+                                           steps=out["to_make"]), stop="tool_use"),
+                          FakeResponse(say("Both are on the timeline.")),
+                          FakeResponse(use("run_action", "tu2", project="", action="editor_narrate", scene=0,
+                                           options={"text": "The end.", "name": "Outro", "place_at": 5}),
+                                       stop="tool_use"),
+                          FakeResponse(say("The outro is at 5 s.")))
+    tid = new_thread(client, ani)
+    card = card_of(ask(client, tid, "Make the paid parts", ani))
+    assert [s["title"] for s in card["steps"]] == ["Narrate a text in the Editor", "Generate in the Editor"]
+    assert [s["then"] for s in card["steps"]] == ["Then placed on Narration at 0 s, with its captions",
+                                                  "Then placed on Background at 3 s for 2 s"]
+    assert all("place_at" not in s["data"] for s in card["steps"]), "the job's own request is the button's"
+    out = decide(client, tid, card["id"], "confirm", ani)
+    result = json.loads(fake.requests[1]["messages"][-1]["content"][0]["content"])
+    assert [s["status"] for s in result["steps"]] == ["done", "done"] and result["editor_changed"] == ani
+    assert result["steps"][0]["placed"] == "“Narration · Beat 1” placed at 0.0 s on Narration, with 2 captions"
+    assert result["steps"][1]["placed"].endswith("” placed at 3.0 s on Background")
+    doc = pl.load_document(p)
+    nar = next(c for c in doc["clips"] if c["track"] == "nar")
+    jobs = {s["job"] for s in result["steps"]}
+    assert nar["start"] == 0 and doc["assets"][nar["asset"]]["prov"]["ai"]["job"] in jobs
+    caps = [c for c in doc["clips"] if c["track"] == "cap"]
+    assert [c["text"] for c in caps] == ["Rover wakes up.", "He looks around."] and {c["link"] for c in caps} == {nar["id"]}
+    assert caps[0]["start"] == 0 and caps[1]["start"] > caps[0]["start"] and caps[1]["start"] + caps[1]["len"] <= nar["len"]
+    bg = [c for c in doc["clips"] if c["track"] == "bg"][-1]
+    assert (bg["start"], bg["len"]) == (90, 60) and doc["assets"][bg["asset"]]["prov"]["ai"]["job"] in jobs
+    view = out["view"]
+    item = next(i for i in view["items"] if i.get("card") and i["card"]["id"] == card["id"])
+    assert item["refresh"] == {"kind": "editor", "project": ani}, "the dock reloads the Editor"
+    assert [s.get("placed") for s in card_of(view)["steps"]] == [s["placed"] for s in result["steps"]]
+    # One job alone: its card says where the result goes, and it goes there (no captions unless asked)
+    card = card_of(ask(client, tid, "And an outro at 5 s", ani))
+    assert card["then"] == "Then placed on Narration at 5 s" and "place" in card and "data" not in card
+    decide(client, tid, card["id"], "confirm", ani)
+    outcome = json.loads(fake.requests[3]["messages"][-1]["content"][0]["content"])
+    assert outcome["placed"] == "“Narration · Outro” placed at 5.0 s on Narration" and outcome["editor_changed"] == ani
+    doc = pl.load_document(p)
+    assert [c["start"] for c in doc["clips"] if c["track"] == "nar"] == [0, 150]
+    assert len([c for c in doc["clips"] if c["track"] == "cap"]) == 2
+    # A result that cannot be placed stays in the media, and says so
+    gone = pl.place_result(wu.ASSISTANT_HOST, ani, "j-none", {"place_at": 1})
+    assert gone["not_placed"].startswith("The result was made but not placed (its result is not in the Editor's media)")
+
+
+def test_caption_cues_come_from_a_narrations_character_timings():
+    text = "One two. Three"
+    align = {"characters": list(text), "start": [i * 0.1 for i in range(len(text))],
+             "end": [(i + 1) * 0.1 for i in range(len(text))]}
+    cues = pl.align_cues(align)
+    assert [c[2] for c in cues] == ["One two.", "Three"]
+    assert [c[:2] for c in cues] == [pytest.approx((0.0, 0.8)), pytest.approx((0.9, 1.4))]
+    assert pl.align_cues({}) == []

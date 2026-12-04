@@ -597,3 +597,55 @@ test("Notes shows what the Assistant keeps in mind, and saves the creator's edit
   assert.equal(t.dock.querySelector(".as-chips").hidden, false);
   t.dockApi.unmount();
 });
+
+test("a storyboard's cards say where each result goes, and the Editor takes the placed results", async () => {
+  const s = server();
+  const t = mount(s, { slug: "cartoon", page: "project", tab: "editor", where: "the Editor of “Cartoon”", route: "#/p/cartoon/editor" }, { open: true });
+  await t.dockApi.follow("cartoon");
+  t.dockApi.send("Make a short cartoon about a rover");
+  await tick(10);
+  const tid = s.pending.tid;
+  const voice = { items: [{ service: "ElevenLabs", what: "narrate 23 characters", chars: 23 }], usd: 0, elevenlabs_chars: 23 };
+  const still = { items: [{ service: "fal.ai", what: "1 AI image", usd: 0.04 }], usd: 0.04 };
+  const plan = { id: "k000000005", kind: "plan", project: "cartoon", action: "plan", title: "Narration and a background",
+    video: "Cartoon", spent: 0, status: "waiting", waiting: true, checkpoint: false,
+    estimate: { usd: 0.04, elevenlabs_chars: 23, items: [...voice.items, ...still.items] },
+    steps: [{ action: "editor_narrate", title: "Narrate a text in the Editor", estimate: voice, status: "todo",
+      then: "Then placed on Narration at 0 s, with its captions" },
+    { action: "editor_generate", title: "Generate in the Editor", estimate: still, status: "todo",
+      then: "Then placed on Background at 3 s for 2 s" }] };
+  const change = { id: "c000000000009", what: "the edit: 2 beat(s) laid out from 0.0 to 5.0 s (5 clips)", kind: "editor", project: "cartoon", undone: false, to_voice: [] };
+  s.views[tid].waiting = plan.id;
+  s.finish([{ type: "tool", name: "storyboard", says: "Laying out 2 beat(s) in the Editor", done: true, error: null, change },
+    { type: "tool", name: "plan", says: "Planning: Narration and a background", done: false, error: null, card: plan },
+    { type: "turn", status: "waiting", usd: 0.01, priced: true }]);
+  await tick(30);
+  assert.deepEqual(t.reloads, [["editor", "cartoon"]], "the layout shows in the Editor at once");
+  const steps = t.dock.querySelector(".as-plan").querySelectorAll(".as-step");
+  assert.ok(steps[0].textContent.includes("Then placed on Narration at 0 s, with its captions"));
+  assert.ok(steps[1].textContent.includes("Then placed on Background at 3 s for 2 s"));
+  // Once the jobs ran, each step says where its result went, and the Editor takes them
+  const ran = { ...plan, id: "k000000006", status: "confirmed", waiting: false,
+    steps: [{ ...plan.steps[0], status: "done", placed: "“Narration · Beat 1” placed at 0.0 s on Narration, with 2 captions" },
+      { ...plan.steps[1], status: "done", placed: "“A red plain” placed at 3.0 s on Background" }] };
+  t.dockApi.send("Go ahead");
+  await tick(10);
+  s.finish([{ type: "tool", name: "plan", says: "Planning", done: true, error: null, card: ran, refresh: { kind: "editor", project: "cartoon" } },
+    { type: "assistant", text: "Both are on the timeline." }, { type: "turn", status: "done", usd: 0.01, priced: true }]);
+  await tick(30);
+  const done = t.dock.querySelectorAll(".as-plan").at(-1).querySelectorAll(".as-step");
+  assert.ok(done[0].textContent.includes("placed at 0.0 s on Narration, with 2 captions") && !done[0].textContent.includes("Then placed"));
+  assert.ok(done[1].textContent.includes("“A red plain” placed at 3.0 s on Background"));
+  assert.deepEqual(t.reloads, [["editor", "cartoon"], ["editor", "cartoon"]]);
+  // One job's card says it too
+  const card = { id: "k000000007", project: "cartoon", action: "editor_narrate", title: "Narrate a text in the Editor", video: "Cartoon",
+    spent: 0.04, status: "waiting", waiting: true, estimate: voice, then: "Then placed on Narration at 5 s" };
+  t.dockApi.send("And an outro at 5 s");
+  await tick(10);
+  s.views[tid].waiting = card.id;
+  s.finish([{ type: "tool", name: "run_action", says: "Narrate a text in the Editor", done: false, error: null, card },
+    { type: "turn", status: "waiting", usd: 0.01, priced: true }]);
+  await tick(30);
+  assert.ok(t.dock.querySelectorAll(".as-card").at(-1).textContent.includes("Then placed on Narration at 5 s"));
+  t.dockApi.unmount();
+});

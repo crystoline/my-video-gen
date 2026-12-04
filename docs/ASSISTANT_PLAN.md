@@ -1,6 +1,6 @@
 # Assistant implementation plan
 
-Last updated: 2026-12-04 · Status: approved 2026-12-04; TASK-066 to TASK-072 done (the first release) · For [ASSISTANT_PRD.md](ASSISTANT_PRD.md) · Tasks TASK-066 to TASK-073 for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-04 · Status: approved 2026-12-04; TASK-066 to TASK-072 done (the first release), TASK-073 done · For [ASSISTANT_PRD.md](ASSISTANT_PRD.md) · Tasks TASK-066 to TASK-073 for [BACKLOG.md](BACKLOG.md)
 
 This plan turns the Assistant PRD into tasks the way the Editor's plan did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -53,6 +53,7 @@ The first release is milestones 1 to 3, 28 points: four to five working sessions
 | `create_project` | job | the create routes' functions (`api_create_project`'s body lifted into `create_project`) |
 | `import_to_editor` | job | `api_editor_import`'s function |
 | `review_video` | read | the brief, `health_check`, `retention`, stills by FFmpeg when `ASSISTANT_FRAMES` |
+| `library_items`, `storyboard` | read, edit | the library and music routes; the Editor's library, media and save routes, one revision (TASK-073) |
 | `open_page`, `remember` | client / notes | the dock navigates; `assistant/notes.md` |
 
 About twenty-five tools with compact schemas: small enough to send whole on every turn (cached), so no tool search.
@@ -142,6 +143,12 @@ Verification: a walkthrough drops a picture into the dock on the Editor page of 
 ### TASK-073: Composing an edit from a brief (later, 8 points)
 
 A storyboard tool that turns a brief into a timeline: titles, library characters placed with presets and paths, backgrounds generated (each a card), narration through `editor_narrate` (carded) and captions from its words, music from the library, laid out on the Editor's tracks through `editor_apply`; the creator watches the preview and asks for changes in the same thread. Needs TASK-071 and a browser walkthrough of its own.
+
+- [x] `library_items` and `storyboard(project, beats, music, style, start)`: titles, backgrounds, characters with presets or paths, and a music track laid out beat by beat as one change with one Undo.
+- [x] The paid parts (each beat's narration, each background to generate) returned as `to_make`, for one plan card; `place_at` on `editor_narrate` and `editor_generate` puts each result at its beat when its job finishes, a narration with captions from its word timings.
+- [x] Tests: a storyboard's layout, refusals and Undo; a plan of its paid parts confirmed with the services faked and each result placed; the dock's "Then placed" lines and the Editor's reload.
+
+Verification: a walkthrough lays out a cartoon on a copy of an animation and shows the plan card of its paid parts; Not now only. Done: see BACKLOG.md. (As built: the layout is saved in one revision through the Editor's save path rather than as `editor_apply` operations, so a mistake anywhere changes nothing and one Undo takes it all back; the paid parts are one plan rather than a card each, with where each result goes shown on its step.)
 
 ## What the first release does not do
 

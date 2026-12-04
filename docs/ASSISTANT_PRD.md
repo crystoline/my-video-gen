@@ -1,6 +1,6 @@
 # MyVideoGen Assistant — Product Requirements Document
 
-Last updated: 2026-12-04 · Status: approved 2026-12-04 (decisions at the end); TASK-066 to TASK-072 done (the first release) · Implementation: [ASSISTANT_PLAN.md](ASSISTANT_PLAN.md) · Builds on [PRD.md](PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)
+Last updated: 2026-12-04 · Status: approved 2026-12-04 (decisions at the end); TASK-066 to TASK-072 done (the first release), TASK-073 done · Implementation: [ASSISTANT_PLAN.md](ASSISTANT_PLAN.md) · Builds on [PRD.md](PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)
 
 Where this document goes beyond what was asked for ("a chat that performs most tasks, stays open across pages, and talks about the current video") it says so with "(addition)".
 
@@ -12,7 +12,7 @@ The Assistant is a chat panel that stays open while the creator moves between th
 
 **What stays the same.** Every page and button keeps working as it does. The Assistant is a second way in, not a replacement: it is off until switched on in Settings, it never spends money or publishes without the creator's click, and it never changes Settings.
 
-**Status.** Approved; being built. TASK-066 (the dock, threads and the first answer: FR-A1 to FR-A8, FR-A10 to FR-A14, and of the tools `list_projects`, `project_brief`, `scene_details`, `open_page`), TASK-067 (the read tools of FR-A15 and FR-A17, `settings_values` for FR-A20, and the health check of FR-A16 and FR-A31), TASK-068 (the edit tools of FR-A18 and FR-A19, FR-A20 to FR-A22: undo, the change cards, the refresh, unsaved work first), TASK-069 (FR-A23 to FR-A27: `run_action`, the estimate and publishing cards, the wait for a job's outcome, the picker), TASK-070 (the review of FR-A29 and FR-A30: stills of the render, fix chips), TASK-071 (FR-A32 to FR-A35: plans, a new video from the chat with its brief, the Editor) and TASK-072 (FR-A9 and FR-A36 to FR-A38: the Editor's context, quick-action chips, pictures, notes) are done, which completes the first release.
+**Status.** Approved; being built. TASK-066 (the dock, threads and the first answer: FR-A1 to FR-A8, FR-A10 to FR-A14, and of the tools `list_projects`, `project_brief`, `scene_details`, `open_page`), TASK-067 (the read tools of FR-A15 and FR-A17, `settings_values` for FR-A20, and the health check of FR-A16 and FR-A31), TASK-068 (the edit tools of FR-A18 and FR-A19, FR-A20 to FR-A22: undo, the change cards, the refresh, unsaved work first), TASK-069 (FR-A23 to FR-A27: `run_action`, the estimate and publishing cards, the wait for a job's outcome, the picker), TASK-070 (the review of FR-A29 and FR-A30: stills of the render, fix chips), TASK-071 (FR-A32 to FR-A35: plans, a new video from the chat with its brief, the Editor) and TASK-072 (FR-A9 and FR-A36 to FR-A38: the Editor's context, quick-action chips, pictures, notes) are done, which completes the first release. TASK-073 (FR-A39 and FR-A40: an animation composed from a brief) followed it.
 
 ## Goals and non-goals
 
@@ -34,7 +34,7 @@ The Assistant optimises for getting an outcome in one place with the app's own s
 - Several creators sharing a thread; a hosted service. Threads are files in the project folder like everything else.
 - Access to the shell, the filesystem outside the project folders, or arbitrary code. The Assistant has only the typed tools listed here.
 - Running paid work on its own schedule or in the background without a thread ("every night, make a video"). The topic queue and `--auto` keep that role.
-- Composing a whole Editor timeline from a brief (characters placed, backgrounds generated, titles timed). This is the later TASK-073; the first release gets a kids' video through the scene pipeline and imports it into the Editor.
+- Composing a whole Editor timeline from a brief (characters placed, backgrounds generated, titles timed). This is the later TASK-073 (done: FR-A39, FR-A40); the first release gets a kids' video through the scene pipeline and imports it into the Editor.
 - A general-knowledge chatbot. Questions unrelated to the creator's videos are answered briefly and steered back.
 
 ## Target users and use cases
@@ -84,7 +84,7 @@ The Assistant has no page of its own. It is a dock and a few cards.
 
 ## Functional requirements
 
-FR-A1 to FR-A38 are new.
+FR-A1 to FR-A40 are new.
 
 ### The dock
 
@@ -150,6 +150,11 @@ FR-A1 to FR-A38 are new.
 - **FR-A36** Quick-action chips above the input depend on the page: the Videos page ("What should I make next?", "Which videos need attention?"), a project ("Review this video", "What is left before upload?", "Fix the health findings"), the Editor ("Describe this edit", "What is at the playhead?").
 - **FR-A37** An image dropped into the dock is sent to Claude with the message (a question about it) or, on request, saved into the project as a scene's visual or an Editor asset with provenance "your file via the Assistant".
 - **FR-A38** `remember(note)` keeps per-project notes in `assistant/notes.md`, shown in the thread menu, editable there, and included in every turn's system prompt for that project.
+
+### Composing an edit (TASK-073)
+
+- **FR-A39** `storyboard(project, beats, music, style, start)` lays out an animation from a brief in the Editor, beat by beat: a title, a background (a picture or clip of the edit, a library item, or a prompt to generate), characters from the edit or the library placed with a preset or a path across the beat, the narration, and one library music track under it all. What is free is saved at once as one change with one Undo; a mistake anywhere changes nothing. `library_items` lists what the library holds. The paid parts (each narration, each background to generate) are returned for one plan card.
+- **FR-A40** `editor_narrate` and `editor_generate`, started from a card or a plan, may say where their result goes (`place_at`, `place_len`, `captions`); the card shows it, and when the job finishes the result is put there: a narration on Narration with caption clips from its word timings, a still on Background for its beat. A result that cannot be placed stays in the Editor's media and the outcome says so.
 
 ## Non-functional requirements
 

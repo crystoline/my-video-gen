@@ -73,6 +73,11 @@ the steps, and the creator confirms them all, step by step, or not now. A new vi
 when the creator says who it is for or how it should feel); its script is a checkpoint: once written, ask the \
 creator to read it on the Script tab before planning the rest. "In the video editor" ends with import_to_editor and \
 open_page to the Editor.
+- An animation from a brief ("a short cartoon about ...") is laid out with storyboard: read library_items and \
+editor_summary for what there is, then lay it out beat by beat. It places what is free at once (one change, Undo takes \
+it back) and lists in to_make what is paid (each beat's narration, the backgrounds to generate): propose those as one \
+plan with exactly those steps, and each result is placed at its beat when its job finishes. Then open_page to the \
+Editor and ask the creator to watch the preview and say what to change.
 - After each message a note says what the creator is looking at: the page, the selected scene, and in the \
 Editor the selected clip and the playhead. "This scene", "this clip", "here" and "now" mean those.
 - A picture the creator attaches comes after a note naming it (attachment a…): answer about it from what you see, \
@@ -1446,7 +1451,9 @@ def assist_wait(host, name: str, job: dict) -> dict:
              kind="job", strict=False, says=lambda a: assist_says_action(a))
 def tool_run_action(host, slug, project, action, scene=0, options=None):
     name = tool_project(host, slug, project)
-    data = assist_job_data(action, scene, options)
+    data, place = story_place(assist_job_data(action, scene, options))
+    if place:
+        edit_guard(name, editor=True)
     title = assist_title(action, data)
     estimate = host.call("POST", f"/api/projects/{name}/estimate", data)
     if estimate.get("items") or action in ASSIST_PUBLISH:
@@ -1457,9 +1464,14 @@ def tool_run_action(host, slug, project, action, scene=0, options=None):
                 "video": state.get("title")}
         if action in ASSIST_PUBLISH:
             card["publish"] = publish_facts(action, data, state)
+        if place:
+            card.update(place=place, then=place_note(action, place))
         raise CardNeeded(card)
     job = host.call("POST", f"/api/projects/{name}/jobs", data)
-    return assist_wait(host, name, job)
+    out = assist_wait(host, name, job)
+    if place and out["status"] == "done":
+        out.update(place_result(host, name, out["job"], place))
+    return out
 
 
 def assist_says_action(args: dict) -> str:
@@ -1480,11 +1492,13 @@ def card_outcome(host, card: dict, decision: dict, cid: str = "") -> tuple[str, 
         turn = _assist_turn.get() or {}
         return run_plan(host, turn.get("slug"), turn.get("tid"), cid, card)
     if status == "steps":
-        return ("The creator chose step by step: call run_action for each step of the plan in order (each paid one "
-                "shows its own card), and stop at a step that fails."), False
+        return ("The creator chose step by step: call run_action for each step of the plan in order, with the same "
+                "options (each paid one shows its own card), and stop at a step that fails."), False
     if status == "confirmed":
         name = decision.get("project") or card["project"]
         out = assist_wait(host, name, decision["job"])
+        if card.get("place") and out["status"] == "done":
+            out.update(place_result(host, name, out["job"], card["place"]))
         if card.get("action") == "create":
             out["created"] = name
         return json.dumps(dict(out, confirmed=True), ensure_ascii=False, separators=(",", ":")), out["status"] == "failed"
@@ -1630,10 +1644,11 @@ def plan_step(host, name: str, step: dict) -> dict:
                 "estimate": {"items": [], "usd": 0, "elevenlabs_chars": 0}, "status": "todo"}
     if action not in PLAN_ACTIONS:
         raise AssistantError(f"There is no action {action!r} for a plan")
-    data = assist_job_data(action, step.get("scene"), step.get("options"))
+    data, place = story_place(assist_job_data(action, step.get("scene"), step.get("options")))
     estimate = host.call("POST", f"/api/projects/{name}/estimate", data)
     return {"action": action, "title": assist_title(action, data), "data": data, "status": "todo",
-            "estimate": {k: estimate.get(k) for k in ("items", "usd", "elevenlabs_chars")}}
+            "estimate": {k: estimate.get(k) for k in ("items", "usd", "elevenlabs_chars")},
+            **({"place": place, "then": place_note(action, place)} if place else {})}
 
 
 @assist_tool("plan", "Propose several jobs for one video as one plan card: the steps in order with each one's "
@@ -1683,7 +1698,7 @@ def run_plan(host, slug: str | None, tid: str, cid: str, card: dict) -> tuple[st
         cards[cid] = dict(cards[cid], steps=steps)
         thread_update(slug, tid, cards=cards)
 
-    failed = None
+    failed, placed = None, False
     for k, step in enumerate(steps):
         if failed is not None or stopped():
             step["status"] = "not run"
@@ -1699,19 +1714,309 @@ def run_plan(host, slug: str | None, tid: str, cid: str, card: dict) -> tuple[st
                 job = host.call("POST", f"/api/projects/{name}/jobs", step["data"])
                 out = assist_wait(host, name, job)
                 step.update(status=out["status"], job=out["job"], error=out.get("error"), log=out.get("log", [])[-4:])
+                if step.get("place") and out["status"] == "done":
+                    put = place_result(host, name, out["job"], step["place"])
+                    step.update({k: v for k, v in put.items() if k in ("placed", "not_placed")})
+                    placed = placed or bool(put.get("editor_changed"))
         except AssistantError as e:   # the button's own refusal (a step not set up, another job running)
             step.update(status="failed", error=str(e))
         if step["status"] != "done":
             failed = k
         keep()
     out = {"plan": card["title"], "project_changed": name,
-           "steps": [{k: s.get(k) for k in ("title", "status", "error", "job", "log", "done") if s.get(k)} for s in steps]}
+           "steps": [{k: s.get(k) for k in ("title", "status", "error", "job", "log", "done", "placed", "not_placed")
+                      if s.get(k)} for s in steps]}
+    if placed:
+        out["editor_changed"] = name
     if failed is not None:
         out["stopped"] = (f"Step {failed + 1} ({steps[failed]['title']}) failed, so the steps after it did not run: "
                           "say what failed and what would fix it, and offer to run it again.")
     elif card.get("checkpoint"):
         out["checkpoint"] = "The script is written: ask the creator to read it on the Script tab before going on."
     return json.dumps(out, ensure_ascii=False, separators=(",", ":")), failed is not None
+
+
+# ----------------------------------------------------------------------------
+# Composing an edit from a brief (TASK-073): what is free laid out at once, the paid parts placed as they arrive
+# ----------------------------------------------------------------------------
+STORY_BEATS = 12             # beats in one storyboard
+STORY_SECONDS = (1, 60)      # a beat's length
+STORY_PLACE = ("place_at", "place_len", "captions")   # where a job's result goes on the timeline
+STORY_PLACED = ("editor_narrate", "editor_generate")  # the jobs whose result can be placed
+
+
+@assist_tool("library_items", "The shared library: characters (pictures, rigs with their poses), rendered clips and "
+             "templates, each with the id storyboard takes, and the music library's tracks by name.", {},
+             kind="read", says="Reading the library")
+def tool_library_items(host, slug):
+    items = host.call("GET", "/api/library").get("items") or []
+    return {"items": [{k: it.get(k) for k in ("id", "kind", "name", "meta", "poses") if it.get(k) not in (None, "", [])}
+                      for it in items],
+            "music": [t["name"] for t in host.call("GET", "/api/music").get("tracks") or []]}
+
+
+def story_ref(what: str, ref, doc: dict, library: dict, prompt_ok: bool) -> dict:
+    """A beat's picture as asked: {asset} (one of the edit's), {library} (a library item to copy in), or, for a
+    background, {prompt} (generated later, through the plan); {} or nothing for none. A background is a picture or
+    a clip; a character may also be a rig."""
+    if not ref:
+        return {}
+    if not isinstance(ref, dict):
+        raise AssistantError(f"{what}: give {{asset}} (from editor_summary) or {{library}} (from library_items)")
+    kinds = ("image", "video") if prompt_ok else ("image", "video", "rig")
+    if ref.get("asset"):
+        a = doc["assets"].get(str(ref["asset"]))
+        if not a or a.get("kind") not in kinds:
+            raise AssistantError(f"{what}: there is no {'picture or clip' if prompt_ok else 'picture, clip or rig'} "
+                                 f"{ref['asset']!r} in this edit (editor_summary lists them)")
+        return {"asset": str(ref["asset"])}
+    if ref.get("library"):
+        item = library.get(str(ref["library"]))
+        if not item or item.get("kind") == "template" or prompt_ok and item.get("kind") == "rig":
+            raise AssistantError(f"{what}: there is no library item {ref['library']!r} to place there "
+                                 "(library_items lists them; a rig goes on Characters only)")
+        return {"library": str(ref["library"])}
+    if ref.get("prompt") and prompt_ok:
+        return {"prompt": " ".join(str(ref["prompt"]).split())[:1000]}
+    raise AssistantError(f"{what}: give {{asset}} or {{library}}" + (", or {prompt} to generate it" if prompt_ok else ""))
+
+
+def story_number(what: str, value, default: float, low: float, high: float) -> float:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+        raise AssistantError(f"{what} is a number from {low:g} to {high:g}")
+    return float(value)
+
+
+@assist_tool("storyboard", "Lay out an animation from a brief in the Editor, beat by beat (a beat is a few seconds "
+             "with one picture behind and what happens in front): its title (on Titles, near the top, fading in), "
+             "its background ({asset} of the edit or {library} item, or {prompt} to generate one), its characters "
+             "({asset} or {library}, x and y in percent of the frame, scale in percent, preset slide_in|bounce|fade|"
+             "walk, or a path across the beat to to_x, to_y; flip mirrors one), and one library music track under it "
+             "all. What is free is laid out at once as one change (Undo brings the edit back). The result's to_make "
+             "lists what is paid (each beat's narration, the backgrounds to generate): propose those as one plan, "
+             "and each result is placed at its beat, narration with its captions, when its job finishes.",
+             {"project": PROJECT_PROP,
+              "beats": {"type": "array", "description": f"1 to {STORY_BEATS} beats in order", "items": {
+                  "type": "object", "properties": {
+                      "seconds": {"type": "number", "description": "The beat's length, 1 to 60"},
+                      "title": {"type": "string", "description": "Text on Titles during the beat, or empty"},
+                      "background": {"type": "object", "description": "{asset}, {library} or {prompt}; {} for none"},
+                      "characters": {"type": "array", "items": {"type": "object"}},
+                      "narration": {"type": "string", "description": "What the voice says in the beat, or empty"}},
+                  "required": ["seconds"]}},
+              "music": {"type": "string", "description": "A track's name from library_items, or empty"},
+              "style": {"type": "string", "enum": ["cartoon", "anime", "realistic", ""],
+                        "description": "The style of the backgrounds to generate (default cartoon)"},
+              "start": {"type": "number", "description": "Where the first beat starts (seconds); omit to start "
+                                                         "after what the edit has"}},
+             kind="edit", strict=False, says=lambda a: f"Laying out {len(a.get('beats') or [])} beat(s) in the Editor")
+def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
+    from . import render
+    name = tool_project(host, slug, project)
+    edit_guard(name, editor=True)
+    if not isinstance(beats, list) or not 1 <= len(beats) <= STORY_BEATS:
+        raise AssistantError(f"A storyboard has 1 to {STORY_BEATS} beats")
+    doc = host.call("GET", f"/api/projects/{name}/editor").get("doc")
+    if not doc:
+        raise AssistantError(f"{name} has no edit yet: import_to_editor or the Editor tab starts one")
+    before = json.loads(json.dumps(doc))
+    library = {it["id"]: it for it in host.call("GET", "/api/library").get("items") or []}
+    music = str(music or "").strip()
+    track = render.music_library() / music if music else None
+    if music and (Path(music).name != music or not track.is_file()):
+        raise AssistantError(f"There is no music track {music!r} (library_items lists them)")
+    style = str(style or "cartoon")
+    if style not in ("cartoon", "anime", "realistic"):
+        raise AssistantError("style is cartoon, anime or realistic")
+    # First every beat is checked, so a mistake changes nothing
+    plan = []
+    for k, b in enumerate(beats, start=1):
+        if not isinstance(b, dict):
+            raise AssistantError(f"Beat {k} must be an object with seconds, title, background, characters, narration")
+        seconds = story_number(f"Beat {k}'s seconds", b.get("seconds"), 0, *STORY_SECONDS)
+        cast = b.get("characters") or []
+        if not isinstance(cast, list) or len(cast) > 6:
+            raise AssistantError(f"Beat {k}: characters is a list of up to 6")
+        people = []
+        for j, c in enumerate(cast, start=1):
+            what = f"Beat {k}'s character {j}"
+            ref = story_ref(what, c, doc, library, prompt_ok=False)
+            if not ref:
+                raise AssistantError(f"{what}: give {{asset}} or {{library}}")
+            preset = c.get("preset") or None
+            if preset not in (None, "slide_in", "bounce", "fade", "walk"):
+                raise AssistantError(f"{what}: preset is slide_in, bounce, fade or walk")
+            x = story_number(f"{what}'s x", c.get("x"), round(100 * j / (len(cast) + 1), 1), -50, 150)
+            y = story_number(f"{what}'s y", c.get("y"), 62.0, -50, 150)
+            path = None
+            if c.get("to_x") is not None or c.get("to_y") is not None:
+                path = (story_number(f"{what}'s to_x", c.get("to_x"), x, -50, 150),
+                        story_number(f"{what}'s to_y", c.get("to_y"), y, -50, 150))
+            people.append(dict(ref, preset=preset, x=x, y=y, path=path, flip=bool(c.get("flip")),
+                               scale=story_number(f"{what}'s scale", c.get("scale"), 45.0, 1, 400)))
+        plan.append({"seconds": seconds, "title": " ".join(str(b.get("title") or "").split())[:120],
+                     "background": story_ref(f"Beat {k}'s background", b.get("background"), doc, library, True),
+                     "characters": people, "narration": " ".join(str(b.get("narration") or "").split())})
+    # Then the library items and the music join the edit (each its own revision; Undo goes back past them)
+    used = sorted({r["library"] for p in plan for r in [p["background"], *p["characters"]] if r.get("library")})
+    copied = {item: host.call("POST", f"/api/projects/{name}/editor/library", {"item": item})["asset"] for item in used}
+    music_asset = None
+    if track:
+        music_asset = host.call("POST", f"/api/projects/{name}/editor/media", {"name": music, "via": "assistant"},
+                                files={"file": (track, music)})["asset"]
+    # ... and the beats are laid out on the document as it is now
+    for attempt in (1, 2):
+        doc = host.call("GET", f"/api/projects/{name}/editor")["doc"]
+        fps = config.FPS
+        at = round(float(start) * fps) if isinstance(start, (int, float)) and not isinstance(start, bool) and start >= 0 \
+            else max([c["start"] + c["len"] for c in doc["clips"]] or [0])
+        first, clips, to_make, spans = at, [], [], []
+
+        def new():
+            return f"as{uuid.uuid4().hex[:8]}"
+
+        def span(aid, n):   # a clip no longer than its source
+            return max(1, min(n, int(doc["assets"][aid].get("frames") or n)))
+
+        for k, p in enumerate(plan, start=1):
+            n = round(p["seconds"] * fps)
+            spans.append({"beat": k, "start": assist_seconds(at), "end": assist_seconds(at + n)})
+            bg = p["background"]
+            if bg.get("prompt"):
+                to_make.append({"action": "editor_generate", "scene": 0, "options": {
+                    "kind": "still", "style": style, "prompt": bg["prompt"], "takes": 1, "place_at": assist_seconds(at),
+                    "place_len": p["seconds"]}})
+            elif bg:
+                aid = bg.get("asset") or copied[bg["library"]]
+                clips.append({"id": new(), "track": "bg", "asset": aid, "name": doc["assets"][aid].get("name") or "",
+                              "start": at, "len": span(aid, n)})
+            for c in p["characters"]:
+                aid = c.get("asset") or copied[c["library"]]
+                m = span(aid, n)
+                clip = {"id": new(), "track": "char", "asset": aid, "name": doc["assets"][aid].get("name") or "",
+                        "start": at, "len": m, "x": c["x"], "y": c["y"], "scale": c["scale"], "preset": c["preset"],
+                        "flip": c["flip"]}
+                if c["path"]:   # across the beat, facing the way it goes
+                    clip.update(face=True, kfs=[{"f": 0, "x": c["x"], "y": c["y"], "scale": c["scale"]},
+                                                {"f": m, "x": c["path"][0], "y": c["path"][1], "scale": c["scale"]}])
+                clips.append(clip)
+            if p["title"]:
+                clips.append({"id": new(), "track": "title", "text": p["title"], "start": at, "len": n, "y": 14.0,
+                              "preset": "fade"})
+            if p["narration"]:
+                to_make.append({"action": "editor_narrate", "scene": 0, "options": {
+                    "text": p["narration"], "name": f"Beat {k}", "place_at": assist_seconds(at), "captions": True}})
+            at += n
+        if music_asset:
+            length = span(music_asset, at - first)
+            clips.append({"id": new(), "track": "mus", "asset": music_asset, "name": music, "start": first,
+                          "len": length, "fade_out": min(fps, length // 2, 60)})
+        doc["clips"] += clips
+        try:
+            saved = host.call("PUT", f"/api/projects/{name}/editor", {"doc": doc, "rev": doc["rev"], "keep": "assistant"})
+        except AssistantError as e:
+            if getattr(e, "status", None) == 409 and attempt == 1:
+                continue   # the Editor saved meanwhile: the layout on its document
+            raise
+        break
+    what = (f"the edit: {len(plan)} beat(s) laid out from {assist_seconds(first)} to {assist_seconds(at)} s ("
+            f"{len(clips)} clips" + (f", {len(copied)} from the library" if copied else "") +
+            (f", music “{music}”" if music_asset else "") + ")")
+    cid = record_change(name, "editor", what, before=before, after_rev=saved["doc"]["rev"])
+    out = {"change": cid, "done": what, "editor_changed": name, "beats": spans}
+    if to_make:
+        out["to_make"] = to_make
+        out["next"] = ("These are paid: propose them as one plan with exactly these steps; each result is placed at "
+                       "its beat when its job finishes.")
+    return out
+
+
+def story_place(data: dict) -> tuple[dict, dict | None]:
+    """A job's request without where its result goes (kept apart: the job's route does not take it)."""
+    place = {k: data.pop(k) for k in STORY_PLACE if k in data}
+    if not place:
+        return data, None
+    if data.get("action") not in STORY_PLACED:
+        raise AssistantError("place_at is for editor_narrate and editor_generate")
+    at = place.get("place_at")
+    if isinstance(at, bool) or not isinstance(at, (int, float)) or at < 0:
+        raise AssistantError("place_at is the time in seconds where the result goes on the timeline")
+    if place.get("place_len") is not None:
+        place["place_len"] = story_number("place_len", place["place_len"], 5, *STORY_SECONDS)
+    place["captions"] = bool(place.get("captions"))
+    return data, place
+
+
+def place_note(action: str, place: dict) -> str:
+    """Where the card says the result will go."""
+    at = f"{float(place['place_at']):g} s"
+    if action == "editor_narrate":
+        return f"Then placed on Narration at {at}" + (", with its captions" if place.get("captions") else "")
+    return f"Then placed on Background at {at}" + (f" for {float(place['place_len']):g} s" if place.get("place_len") else "")
+
+
+def align_cues(align: dict) -> list[tuple[float, float, str]]:
+    """Caption cues from a narration's character timings ({characters, start, end}): its words, grouped as the
+    captions of an imported sound are."""
+    from . import voice
+    chars, starts = align.get("characters") or [], align.get("start") or []
+    ends = align.get("end") or starts
+    words, cur, first, last = [], "", 0.0, 0.0
+    for ch, s, e in zip(chars, starts, ends):
+        if str(ch).isspace():
+            if cur:
+                words.append({"type": "word", "text": cur, "start": first, "end": last})
+            cur = ""
+            continue
+        if not cur:
+            first = float(s)
+        cur, last = cur + str(ch), float(e)
+    if cur:
+        words.append({"type": "word", "text": cur, "start": first, "end": last})
+    return voice.stt_cues({"words": words})
+
+
+def place_result(host, name: str, job_id: str, place: dict) -> dict:
+    """A finished Editor job's result put where the storyboard wanted it: a narration on Narration (with captions
+    from its word timings when asked), a generated still on Background for its beat. What the outcome reports."""
+    try:
+        for attempt in (1, 2):
+            doc = host.call("GET", f"/api/projects/{name}/editor").get("doc") or {}
+            aid = next((k for k, a in (doc.get("assets") or {}).items()
+                        if ((a.get("prov") or {}).get("ai") or {}).get("job") == job_id), None)
+            if not aid:
+                raise AssistantError("its result is not in the Editor's media")
+            a, fps = doc["assets"][aid], config.FPS
+            at = round(float(place.get("place_at") or 0) * fps)
+            clip = {"id": f"as{uuid.uuid4().hex[:8]}", "asset": aid, "name": a.get("name") or "", "start": at}
+            captions = []
+            if a.get("kind") == "audio":
+                clip.update(track="nar", len=max(1, int(a.get("frames") or fps)))
+                align = config.PROJECTS_DIR / name / a["align"] if a.get("align") else None
+                if place.get("captions") and align and align.is_file():
+                    for s, e, text in align_cues(common.load_json(align)):
+                        first, last = at + round(s * fps), min(at + clip["len"], at + round(e * fps))
+                        if last > first:
+                            captions.append({"id": f"as{uuid.uuid4().hex[:8]}", "track": "cap", "text": text,
+                                             "start": first, "len": last - first, "link": clip["id"]})
+            else:
+                want = round(float(place.get("place_len") or 5) * fps)   # (a clip no longer than its source)
+                clip.update(track="bg", len=max(1, min(want, int(a.get("frames") or want))))
+            doc["clips"] += [clip] + captions
+            try:
+                host.call("PUT", f"/api/projects/{name}/editor", {"doc": doc, "rev": doc["rev"], "keep": "assistant"})
+            except AssistantError as e:
+                if getattr(e, "status", None) == 409 and attempt == 1:
+                    continue
+                raise
+            where = "Narration" if clip["track"] == "nar" else "Background"
+            return {"placed": f"“{clip['name'] or aid}” placed at {assist_seconds(at)} s on {where}"
+                              + (f", with {len(captions)} captions" if captions else ""), "editor_changed": name}
+        raise AssistantError("the edit kept changing")
+    except AssistantError as e:
+        return {"not_placed": f"The result was made but not placed ({e}): it is in the Editor's media."}
 
 
 def apply_ops(doc: dict, ops: list) -> list[str]:
@@ -2331,13 +2636,14 @@ def tool_change(result: str, bad: bool, undone: set) -> dict | None:
             "to_voice": data.get("narration_to_voice") or []}
 
 
-def tool_refresh(result: str, bad: bool) -> dict | None:
-    """The page an edit without an Undo changed (a picture used for a scene, the scenes put into the Editor), for
-    the dock to reload once the turn ends."""
+def tool_refresh(result: str, bad: bool, editor_only: bool = False) -> dict | None:
+    """The page an edit without an Undo changed (a picture used for a scene, the scenes put into the Editor, a job's
+    result placed on the timeline), for the dock to reload once the turn ends. After a job only the Editor's
+    placements count: the pages follow their own jobs."""
     data = {} if bad else tool_data(result)
     if data.get("editor_changed"):
         return {"kind": "editor", "project": data["editor_changed"]}
-    if data.get("project_changed"):
+    if data.get("project_changed") and not editor_only:
         return {"kind": "project", "project": data["project_changed"]}
     return None
 
@@ -2430,8 +2736,8 @@ def thread_view(t: dict, running: str | None = None) -> dict:
                     change = tool_change(out or "", bad, undone)
                     if change:
                         item["change"] = change
-                    elif tool and tool.kind == "edit":
-                        refresh = tool_refresh(out or "", bad)
+                    elif tool:
+                        refresh = tool_refresh(out or "", bad, editor_only=tool.kind != "edit")
                         if refresh:
                             item["refresh"] = refresh
                     if b.get("id") in cards:

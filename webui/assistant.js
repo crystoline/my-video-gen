@@ -582,6 +582,7 @@ export function mountAssistant(ctx) {
         : items.length ? null : h("div", {}, "Nothing is paid for."),
       facts,
       c.brief ? h("div", {}, `Brief: ${c.brief}`) : null,
+      c.then ? h("div", { class: "muted small" }, c.then) : null,
       c.spent != null ? h("div", { class: "muted small" }, `Spent on this video so far: ${usdText(c.spent)}`) : null,
       c.waiting
         ? h("div", { class: "as-card-actions" },
@@ -605,6 +606,7 @@ export function mountAssistant(ctx) {
       h("ol", { class: "as-plan-steps" }, (c.steps || []).map(s => h("li", { class: `as-step ${(s.status || "todo").replace(" ", "-")}` },
         `${mark[s.status] || ""}${s.title}`,
         h("span", { class: "muted small" }, ` · ${(s.estimate && s.estimate.items || []).length ? s.estimate.items.map(amount).join(", ") : "free"}`),
+        s.placed || s.not_placed || s.then ? h("div", { class: "muted small" }, s.placed || s.not_placed || s.then) : null,
         s.error ? h("div", { class: "as-step-error" }, s.error) : null))),
       h("div", {}, h("strong", {}, total ? `Total: ${total}` : "Nothing is paid for.")),
       c.checkpoint ? h("div", { class: "muted small" }, "The plan stops after the script, for you to read it.") : null,

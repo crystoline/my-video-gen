@@ -270,6 +270,7 @@ Proposed from the gaps in this document:
 Proposed in December 2026:
 
 - A layered Editor (timeline, characters, keyframes, sound, AI styles, a shared library, publishing a specific export): [VIDEO_EDITOR_PROPOSAL.md](VIDEO_EDITOR_PROPOSAL.md), requirements in [EDITOR_PRD.md](EDITOR_PRD.md), tasks TASK-028 to TASK-046 in [EDITOR_PLAN.md](EDITOR_PLAN.md).
+- An Assistant: a chat dock that stays open across pages, answers from the project's state, edits the script and the Editor with Undo, starts any action behind its cost card, reviews a video and plans a new one: requirements in [ASSISTANT_PRD.md](ASSISTANT_PRD.md), tasks TASK-066 to TASK-073 in [ASSISTANT_PLAN.md](ASSISTANT_PLAN.md).
 
 Decided in review of the open questions:
 

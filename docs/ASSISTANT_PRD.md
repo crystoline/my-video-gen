@@ -1,0 +1,200 @@
+# MyVideoGen Assistant — Product Requirements Document
+
+Last updated: 2026-12-04 · Status: approved 2026-12-04 (decisions at the end), not started · Implementation: [ASSISTANT_PLAN.md](ASSISTANT_PLAN.md) · Builds on [PRD.md](PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)
+
+Where this document goes beyond what was asked for ("a chat that performs most tasks, stays open across pages, and talks about the current video") it says so with "(addition)".
+
+## Overview
+
+The Assistant is a chat panel that stays open while the creator moves between the Videos page, a project's tabs, the Editor, the topic queue and Settings. The creator types what they want in plain words ("find suitable videos for scene 11", "the clip on scene 1 is shorter than the narration, fix it", "make an animated video for kids about what gravity is, in the Editor") and Claude does it with the app's own functions, or explains what it found. Everything the Assistant does goes through the same code the buttons use: the same validation, the same job queue, the same cost estimates, the same revision history, the same activity log. Anything that costs money shows the estimate first and waits for a click.
+
+**Problem.** The app has about sixty actions spread over five pages and the Editor's dialogs. A creator who knows what they want ("more shots on scene 11", "re-voice the scenes I changed", "why is the render outdated?") still has to know where the button is, and has nowhere to ask "is this video any good?" and get an answer grounded in the project's actual state: its script, its visuals' lengths, its retention curve, what it has cost so far.
+
+**What stays the same.** Every page and button keeps working as it does. The Assistant is a second way in, not a replacement: it is off until switched on in Settings, it never spends money or publishes without the creator's click, and it never changes Settings.
+
+**Status.** Proposed. No code exists yet.
+
+## Goals and non-goals
+
+The Assistant optimises for getting an outcome in one place with the app's own safeguards, not for a general chatbot.
+
+**Goals**
+
+1. **One place to ask for anything the app can do.** A request in plain words becomes the right action with the right parameters, on the right scene, with the same checks the button would make.
+2. **Persistent across navigation.** The panel, its thread and its in-progress work survive every route change; the creator can keep reading an answer while the page under it changes.
+3. **Grounded in the current state.** Answers draw on the project as it is now (script, narration lengths, shots and their lengths, provenance, render record, costs, retention), never on what Claude remembers from earlier in the thread.
+4. **Spend is shown first.** A paid action appears as a card with the provider, what it will do and the estimated cost, and starts only when the creator clicks, whatever the amount. A publishing card also shows the channel, privacy and disclosure.
+5. **Edits are recoverable.** A script or Editor change made by the Assistant is undoable from the chat and listed in the activity log like any other change.
+6. **A reviewer, not only a doer.** "How is this video?" gets a structured answer: measurable problems first (a visual shorter than its narration, a silent scene with no picture, an outdated render), then judgement on the script, pacing and visuals, each with the fix it can make.
+7. **Multi-step work with checkpoints.** "Make a video about X for kids" becomes a plan the creator approves, runs step by step with the existing jobs, and stops at the script for review the way the pipeline already does.
+
+**Non-goals (first release)**
+
+- Voice input, or the Assistant speaking.
+- Several creators sharing a thread; a hosted service. Threads are files in the project folder like everything else.
+- Access to the shell, the filesystem outside the project folders, or arbitrary code. The Assistant has only the typed tools listed here.
+- Running paid work on its own schedule or in the background without a thread ("every night, make a video"). The topic queue and `--auto` keep that role.
+- Composing a whole Editor timeline from a brief (characters placed, backgrounds generated, titles timed). This is the later TASK-073; the first release gets a kids' video through the scene pipeline and imports it into the Editor.
+- A general-knowledge chatbot. Questions unrelated to the creator's videos are answered briefly and steered back.
+
+## Target users and use cases
+
+The same solo faceless-channel creator. The use cases are the ones they wrote down, plus what completes them.
+
+| Use case | What they type | What happens |
+| --- | --- | --- |
+| Find visuals for a scene | "find suitable videos for scene 11" | The Assistant reads scene 11's narration and current shots, searches the configured providers (free), shows the candidates as a picker card with thumbnails, and uses the one the creator picks (or picks itself when asked, with the vision call priced first) |
+| Fix a timing problem | "the video on scene 1 is shorter than the audio, fix this" | It reads the scene's narration length and its clips' lengths, explains what the render does today (a short clip plays once and the other shots take the rest; clips loop only when all of them together are too short), and offers the fixes: another shot, a longer clip or a still, fewer words, or leave the loop. The creator picks; the fix runs |
+| Make a whole video | "generate an animated video for kids about 'What is gravity' in the video editor" | It proposes a plan card: create the project with the brief (audience: children, tone, length), write and fact-check the script, narrate, fetch or generate visuals, render, import into the Editor and open it. Each paid step has its estimate; the creator confirms the plan or step by step; the plan stops at the script for review |
+| Review the current video | "how is this video? what would make it better?" | A review: the measurable problems, then judgement on hook, structure, pacing, visuals and the title and thumbnail, with retention per scene when YouTube has reported it, each point with a fix chip |
+| Ask about state | "why is the render outdated?", "what has this video cost?", "what is still not set up for upload?" | Read tools answer from the render record, the cost ledger and the setup checks |
+| Find a setting | "turn off AI videos", "where do I set the pause after scenes?" | The Assistant never changes Settings: it says the current value, what it does and which section of the Settings page holds it, with a chip that opens that section |
+| Work in the Editor | "put the walking character behind the title", "add a 2 second fade at the end of the music" | Editor operations through the document's revision system; the open Editor refreshes; Restore undoes (addition) |
+
+## Screens
+
+The Assistant has no page of its own. It is a dock and a few cards.
+
+**The dock.** A panel on the right of every page (a bottom sheet on narrow screens), opened and closed from an **Assistant** button in the top bar that shows an unread badge. It holds the thread for the current project (or a general thread on the Videos, queue and Settings pages), a thread menu (switch, new, rename, delete), a context chip saying what the Assistant can see ("Script tab · scene 3 selected", "Editor · clip 'Chibi walk' at 2.4 s"), the messages, a working row while a turn runs ("Searching Pexels for 'moon orbit'…", with Stop), and the input. Its open state, width and thread follow the creator between pages and restarts (addition: localStorage).
+
+**Cards inside the thread.**
+
+- *Estimate card*: provider, what the job will do, estimated cost, the project's spend so far, **Confirm** and **Not now**. The same facts the Upload panel and the Editor's dialogs show, in the same words, built by the same `estimate_costs`.
+- *Picker card*: candidates with thumbnails, source and licence, one click to use one (or "pick for me", priced).
+- *Plan card*: numbered steps with each step's estimate and the total, **Confirm all**, **Step by step**, **Not now**; steps tick off as their jobs finish; a checkpoint step waits.
+- *Change card*: what was changed (a scene's narration before and after, a clip moved) with **Undo**.
+- *Job row*: a confirmed job's label, stage and last log line, like the project page's job bar.
+- *Open chip*: a link that navigates ("Open scene 11 on the Visuals tab", "Open the Editor").
+
+**Settings → Assistant.** On or off; the model; the effort; the tool calls allowed per turn; whether a review may send frames of the render to Claude; whether a declined request is answered by a fallback model; the folder for general threads (addition).
+
+## Creator workflow and priorities
+
+| Priority | Requirement | Acceptance criteria |
+| --- | --- | --- |
+| P0 | A persistent dock with threads | The dock stays open and keeps its thread across every hash route; a turn started on one page finishes while another is shown; threads are saved per project and reopen after a restart |
+| P0 | Read the project, answer from it | Questions about the script, scenes, visuals, sound, render, setup and costs are answered from the current files; the Assistant names what it read |
+| P0 | Paid work behind a card | No fal.ai, ElevenLabs, YouTube or Instagram call and no Claude call other than the chat's own starts without a card confirmed, whatever the amount; a publishing card also shows the channel, privacy and disclosure |
+| P0 | The app's own validation | Every action the Assistant starts goes through the same code as the button (`api_start_job`'s checks, `setup_problems`, `clean_script`, `save_document`); the Assistant can never do what a button cannot |
+| P1 | Edits with undo | Script and Editor changes made in the chat show a change card with Undo, and appear in the activity log; Settings are pointed to, never changed |
+| P1 | The review | "Review this video" lists measurable problems first with a fix each, then judgement; frames are sent only when the setting allows |
+| P1 | Plans with checkpoints | A multi-step request becomes a plan card; confirmed steps run in order as ordinary jobs; the plan stops at the script and before any publish |
+| P1 | Context from the page | What the creator is looking at (tab, scene, Editor selection, playhead) goes with each message, and the Assistant may use it ("this scene") |
+| P2 | Chips, attachments, notes | Quick-action chips per page; an image dropped into the chat for a question or as a visual; per-project notes the Assistant keeps ("the channel's voice is warm and slow") |
+
+## Functional requirements
+
+FR-A1 to FR-A38 are new.
+
+### The dock
+
+- **FR-A1** The dock is rendered outside the routed view (`#app`), so `route()` never replaces it; it opens and closes from a top-bar button that shows the number of unread assistant messages.
+- **FR-A2** Open state, width and the active thread per project are kept in the browser (localStorage) and restored on load.
+- **FR-A3** The thread shown follows the page: a project's pages show that project's active thread; the Videos page, the topic queue and Settings show the general thread. The creator can pin a thread so it stays while they navigate.
+- **FR-A4** A running turn keeps running when the page changes; its working row and the answer appear wherever the dock is.
+- **FR-A5** Threads can be created, renamed, switched and deleted from the dock; deleting asks once.
+- **FR-A6** Messages render a safe subset of Markdown (paragraphs, lists, bold, inline code, links to app routes); never raw HTML.
+- **FR-A7** Enter sends, Shift+Enter adds a line, Escape closes the dock; a Stop button ends the turn after the tool that is running.
+- **FR-A8** The Assistant is off until `ASSISTANT=on` in Settings; when off, the top-bar button is hidden and the routes answer 404.
+
+### Conversation
+
+- **FR-A9** Each message goes with a context object: the route, the project slug, the tab, the selected scene, and in the Editor the selected clip, the playhead frame and whether there are unsaved changes. The Assistant resolves "this scene", "the selected clip", "here" from it.
+- **FR-A10** A turn is a job of its own kind (`assistant`) on its own worker, so it never waits behind a render and never blocks a video's jobs; its log lines are the tool calls in plain words and are shown as the working row.
+- **FR-A11** The thread is append-only: every request and response, tool call and tool result is kept as the API saw it, so the conversation can continue after a restart and long threads can be compacted server-side.
+- **FR-A12** Each turn's Claude usage is recorded in the project's `costs.json` (task `assistant`) as every other Claude call is; the dock shows the turn's cost under the answer and the thread's total in its menu.
+- **FR-A13** Requests carry Anthropic's server-side fallback (`ASSISTANT_FALLBACK`, on): a request the model's safety classifiers decline is answered by the model Anthropic routes it to, and the answer says which model answered. A decline by the whole chain (`stop_reason` refusal) is shown as the Assistant declining, with the reason; an answer cut off by `max_tokens` says so and offers to continue.
+- **FR-A14** A turn stops after `ASSISTANT_MAX_STEPS` tool calls (default 12) and says what it did and what is left.
+
+### Tools: reading
+
+- **FR-A15** `list_projects` (stage, title, last change, spend), `project_brief` (title, target length, channel, scenes with narration, word count and seconds, visual source and query, shots with kind, length and provenance, silent scenes, pauses, music cues, render record and what changed since, thumbnail state, Short state, translations, setup problems per stage, recent jobs, spend), `scene_details(scene)`, `editor_summary` (tracks, clips with names, times and assets, rigs, exports), `costs_summary`, `setup_status`, `job_status(job)` with the log tail, `activity_tail`, `settings_values` (never keys), `retention` (per scene, when YouTube has reported it).
+- **FR-A16** `health_check` runs the deterministic checks of the fix catalogue (below) and returns each finding with the fix tools that would address it.
+- **FR-A17** `search_visuals(scene, query?)` searches the configured providers as the Visuals tab does (free) and returns candidates by id; only ids the server found can be used afterwards (as `pick_visual` already requires).
+
+### Tools: editing (free, undoable)
+
+- **FR-A18** Script: `set_narration`, `set_visual(source, query)`, `set_shots`, `set_transition`, `set_pause`, `set_music_cue`, `move_scene`, `split_scene`, `join_scenes`, `delete_scene`, `add_scene`, `set_title_description_tags`, `apply_factcheck_fix`. Each goes through `clean_script` and `remap_scenes` exactly as `PUT /api/projects/<slug>/script` does, keeps the previous `script.json` for Undo, and writes the activity log.
+- **FR-A19** Editor: `editor_apply(ops)` with typed operations (move, trim, retime, set a pose value, set a preset, set effects, set text, bring forward, send back, add a clip from an asset of the document, remove a clip, set the ducking depth, set a transition). The ops are applied to the current document and saved through `save_document` with its `rev`; the previous revision is kept as "assistant" so **Restore** and the change card's Undo both work; the open Editor is told to reload (its autosave would otherwise meet 409).
+- **FR-A20** Settings are never changed by the Assistant. Asked to change one, it reads the current value with `settings_values`, says what it does and which section of the Settings page holds it, and offers a chip that opens that section; keys and tokens are never read.
+- **FR-A21** An edit tool refuses, with the reason, while the page reports unsaved script edits or unsaved Editor changes, so the creator's own work is never overwritten.
+- **FR-A22** `undo(change)` reverts a change the Assistant made in this thread; the dock also shows Undo on the change card.
+
+### Tools: jobs and cards
+
+- **FR-A23** `run_action(action, params)` covers every action of `api_start_job` and `start_editor_job` (factcheck, rewrite, voiceover, revoice, visuals, find_visual, pick_visual, generate_visual, animate_visual, write_prompt, use_chart, render, build, thumbnail, preview, extras, direction, chapters, short, translate, dub, upload, upload_short, editor_export, editor_generate, editor_remove_bg, editor_cut_sheet, editor_narrate, editor_align, editor_publish, editor_instagram) through one shared `start_job` that keeps every check the routes make.
+- **FR-A24** When the action's estimate has items, or the action publishes, the tool does not start it: the turn pauses with an estimate card. **Confirm** starts the job and resumes the turn with the job's outcome; **Not now** resumes it with "declined". A new message while a card waits declines the card first.
+- **FR-A25** A confirmed job's outcome returns to the Assistant when the job finishes (its last lines, or its error), so the answer can say what changed; the working row shows "Waiting for: Find another visual for scene 11".
+- **FR-A26** An action whose estimate has no items (a free search, picking a found candidate, a render that needs nothing paid) starts at once and appears as a job row; the project's own job bar shows it too.
+- **FR-A27** There is no amount under which paid work starts without a card. A publishing action (upload, upload_short, editor_publish, editor_instagram) shows the card even when it costs nothing, with the channel, privacy and disclosure the Upload panel shows.
+- **FR-A28** `open_page(route)` and `navigate` chips move the browser to a route (`#/p/<slug>/visuals`, scene anchors, the Editor); the dock stays.
+
+### The review
+
+- **FR-A29** `review_video` gathers the brief, the health findings, the retention per scene when present and, when `ASSISTANT_FRAMES=on`, up to eight stills of the latest render at low resolution (FFmpeg, no paid call) sent as images; Claude's judgement follows the findings and is specific to scenes.
+- **FR-A30** A review ends with fix chips ("Add a second shot to scene 1", "Re-voice scene 4", "Shorten scene 7's narration") that run the matching tool when clicked.
+
+### The fix catalogue
+
+- **FR-A31** Deterministic checks, each with its fixes: a scene whose clips together are shorter than its narration (fix: more shots, a still for the rest, fewer words); a silent scene with no visual; a scene with no visual or a fallback visual; an unresolved fact-check issue; narration far over or under the target length; a render or thumbnail outdated with the recorded reasons; a Short longer than a minute; a visual whose provenance is "not recorded"; AI visuals used without the disclosure set; translations missing for the configured caption languages; a project with a failed or interrupted job; a stage not set up (voice, FFmpeg, sign-in).
+
+### Plans
+
+- **FR-A32** A request that needs several jobs becomes a plan card: steps in order with each step's estimate and the total; **Confirm all** runs them as their jobs finish, **Step by step** asks before each paid one; checkpoints (the script written, before any publish) always wait.
+- **FR-A33** `create_project(mode, topic|script, minutes, channel, brief)` creates a project as the Videos page does; `brief` (audience, tone, style notes) is saved in the project's `meta.json` and given to the writer, the fact-checker's tone, the image-prompt writer and the Assistant's own system prompt (addition).
+- **FR-A34** `import_to_editor` runs the Editor import and `open_page` opens it, so "in the video editor" ends with the edit open.
+- **FR-A35** A plan stops when a step fails, says what failed and what to fix, and offers to retry that step, as the build does.
+
+### Context, chips, attachments, notes
+
+- **FR-A36** Quick-action chips above the input depend on the page: the Videos page ("What should I make next?", "Which videos need attention?"), a project ("Review this video", "What is left before upload?", "Fix the health findings"), the Editor ("Describe this edit", "What is at the playhead?").
+- **FR-A37** An image dropped into the dock is sent to Claude with the message (a question about it) or, on request, saved into the project as a scene's visual or an Editor asset with provenance "your file via the Assistant".
+- **FR-A38** `remember(note)` keeps per-project notes in `assistant/notes.md`, shown in the thread menu, editable there, and included in every turn's system prompt for that project.
+
+## Non-functional requirements
+
+- **Safety of spend.** No tool makes a paid call directly. Paid work is started only through `start_job` after a confirmed card. The chat's own Claude calls are the only spend a turn makes on its own, and they are recorded.
+- **Least authority.** Tools receive a project slug and typed arguments; paths never come from the model; candidate ids must be ones the server found; settings go through the registry; there is no shell, file or code tool.
+- **Determinism where it matters.** Health findings are computed in Python, not asked of Claude; the review's judgement is clearly separated from them.
+- **Latency.** A read-only question answers in one Claude call (a few seconds). A turn's tool calls are shown as they happen. Threads are cached by prefix (the system prompt and the tool definitions first, the per-turn context after the last cache breakpoint) so a long thread's turns cost little more than the new text.
+- **Robustness.** A turn interrupted by a restart is marked interrupted in the thread, like a job in `jobs.json`; the thread continues from its last complete message.
+- **Tests.** No real Claude, fal.ai, ElevenLabs, YouTube or Meta call in any test: the Anthropic client is faked with scripted responses (text and `tool_use` blocks), and the tools' effects are checked on the project files.
+
+## System architecture
+
+- `videogen/assistant.py`: the system prompt; the tool registry (name, description, `input_schema` with `additionalProperties: false`, `strict`, the Python function, and whether it is read, edit or job); the loop (`run_turn(thread, message, context)`: Claude call, tool execution, pause on a card, resume on a decision, compaction); thread files; the health checks; the per-project brief and notes.
+- `webui.py`: the thread routes, the `assistant` worker thread, `start_job` shared with `api_start_job`, the card decisions, the context flag for unsaved changes.
+- `webui/assistant.js` (an ES module like `editor.js`), `webui/assistant.css`: the dock, cards, chips, the safe Markdown renderer, polling of the turn job, refresh of the view under it when a tool changed the project.
+- `index.html`: the `<aside id="assistant">` beside `<main id="app">` and the top-bar button.
+- Storage: `projects/<slug>/assistant/<thread>.json` (messages in API form, cards, costs, undo snapshots' names) and `projects/<slug>/assistant/notes.md`; general threads in `assistant/` beside `projects/` (`ASSISTANT_DIR`).
+- Claude: the official `anthropic` SDK already in use (`videogen/claude.py`), through `client.beta.messages.create` with the `server-side-fallback-2026-07-01` beta and `fallbacks: "default"`; model `ASSISTANT_MODEL` (default `claude-opus-5-5`), adaptive thinking (the default on that model), `output_config.effort` from `ASSISTANT_EFFORT` (default `medium`), `max_tokens` 16000, tools with `strict: true`, `tool_choice` left `auto` (forcing a tool is rejected on this model), prompt caching on the system block and the tools, the per-turn context as a mid-conversation `system` message, `response.content` stored unchanged (thinking and `fallback` blocks included), server-side compaction when a thread grows past the trigger. Usage is recorded with `record_usage`, per attempt from `usage.iterations`, at the rates of the model that ran it.
+
+## Success measures
+
+- A creator can get each use case in the table above done from the dock without opening the matching dialog, on a copy of a real project, in a browser walkthrough.
+- No paid call in any test run or browser walkthrough; every paid action in a walkthrough stops at its card.
+- The health check finds the planted problems in a test project (a short clip under long narration, a silent scene without a picture, an outdated render) and each fix chip runs the matching action.
+- A thread of thirty turns reopens after a restart and continues.
+
+## Risks and decisions
+
+**Risks**
+
+- *The Assistant does the wrong scene.* Scenes are numbered from 1 in the interface and from 0 in the files; every tool takes and reports the interface's numbering, and the brief lists each scene with its first words so Claude can check.
+- *Edits collide with the creator's.* FR-A21 refuses while there are unsaved changes; the Editor's `rev` rejects a stale save; the page refreshes after a tool changes the project.
+- *Cost of long threads.* Caching and compaction keep it bounded; the per-turn cost is shown; a new thread is one click.
+- *Claude declines a harmless request* (a safety classifier on a children's science topic, say). The server-side fallback answers it with another model; only a decline by the whole chain is shown, plainly, with its reason.
+- *The dock squeezes the Editor.* The dock collapses to a rail at narrow widths and the Editor's canvas scales; the Editor can also be used with the dock closed.
+
+**Decisions (2026-12-04)**
+
+The creator answered the open questions of the first draft:
+
+1. Spend: every paid action waits for the creator's click, whatever the amount. There is no threshold setting.
+2. Model: `claude-opus-5-5` at `medium` effort, both changeable in Settings.
+3. Frames: a review sends up to eight low-resolution stills of the render by default (`ASSISTANT_FRAMES` on).
+4. Fallback: on. A declined request is answered server-side by the model Anthropic routes it to (`fallbacks: "default"`), and the answer says which model answered.
+5. General threads live in `assistant/` beside `projects/`.
+6. Settings: the Assistant never changes them. It says where each one is and offers a chip that opens the section.
+7. The dock sits on the right and pushes the page.
+8. Answers appear when the turn finishes, with the tool calls shown meanwhile. Word-by-word streaming of the answer may be a later task.

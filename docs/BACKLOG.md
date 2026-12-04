@@ -1,6 +1,6 @@
 # Backlog
 
-Work items for the open rows of the PRD's "Creator workflow and priorities" table ([PRD.md](PRD.md)). Order follows priority, then dependency: P0 first, and the build preview reuses the recovery and estimate work. TASK-028 onwards are the Editor ([EDITOR_PRD.md](EDITOR_PRD.md)); their detail, order and verification live in [EDITOR_PLAN.md](EDITOR_PLAN.md) until each one is done and gets its section here.
+Work items for the open rows of the PRD's "Creator workflow and priorities" table ([PRD.md](PRD.md)). Order follows priority, then dependency: P0 first, and the build preview reuses the recovery and estimate work. TASK-028 onwards are the Editor ([EDITOR_PRD.md](EDITOR_PRD.md)); their detail, order and verification live in [EDITOR_PLAN.md](EDITOR_PLAN.md) until each one is done and gets its section here. TASK-066 to TASK-073 are the Assistant ([ASSISTANT_PRD.md](ASSISTANT_PRD.md)), planned the same way in [ASSISTANT_PLAN.md](ASSISTANT_PLAN.md).
 
 | ID | Task | PRD row | Priority | Estimate | Status |
 | --- | --- | --- | --- | --- | --- |
@@ -69,6 +69,14 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-063 | Motion path: the keyframes traced on the canvas with a dot each, Draw a path… | Editor | P1 | 2 | DONE |
 | TASK-064 | Walk across, Face the way it moves, Turn along the path | Editor | P1 | 2 | DONE |
 | TASK-065 | A picture fitted to the video model before it is animated (small cut-outs were refused) | Visuals, Editor | P0 | 1 | DONE |
+| TASK-066 | Assistant: the dock, threads and the first answer | Assistant | P1 | 5 | TODO |
+| TASK-067 | Assistant: read tools and the health check | Assistant | P1 | 3 | TODO |
+| TASK-068 | Assistant: edit tools, undo and the refresh | Assistant | P1 | 4 | TODO |
+| TASK-069 | Assistant: job tools and the cards | Assistant | P1 | 5 | TODO |
+| TASK-070 | Assistant: the review | Assistant | P1 | 3 | TODO |
+| TASK-071 | Assistant: plans, a new project from the chat, the brief | Assistant | P1 | 5 | TODO |
+| TASK-072 | Assistant: context, chips, attachments and notes | Assistant | P2 | 3 | TODO |
+| TASK-073 | Assistant: composing an edit from a brief (later) | Assistant | P2 | 8 | TODO |
 
 ## TASK-001: Persistent job history and failure recovery
 

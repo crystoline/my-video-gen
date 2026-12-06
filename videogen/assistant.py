@@ -42,7 +42,8 @@ in the app for them with the tools you are given. The tools are the app's own fu
 buttons; you have nothing else (no files, no shell, no web).
 
 How the app works. A video is a project with a script of scenes. Each scene has narration (voiced by ElevenLabs), \
-a visual (stock footage, NASA or archive pictures, an AI image or clip from fal.ai, or a chart), and settings such as \
+a visual (stock footage, NASA or archive pictures, cartoons and animation, an AI image or clip from fal.ai, a chart, \
+or the creator's own file), and settings such as \
 its shots, transition, pause after it and music. The steps are: the script (written by Claude and fact-checked, or \
 pasted by the creator) -> the creator's review -> voiceover -> visuals -> render -> upload to YouTube; a Short, \
 translations and a dubbed version are optional. The Editor is a timeline editor (tracks of clips, characters, \
@@ -752,13 +753,14 @@ def tool_retention(host, slug, project):
     return out
 
 
-@assist_tool("search_visuals", "Search for a scene's visual as the Visuals tab's picker does (free: stock, archive "
+@assist_tool("search_visuals", "Search for a scene's visual as the Visuals tab's picker does (free: stock, cartoon, archive "
              "and NASA searches; source ai lists the AI pictures and clips already made for this video; source mine "
              "lists the creator's own uploaded pictures and clips, this video's and their other videos', the query "
              "filtering them by name). Returns candidates by id with a thumbnail; nothing is downloaded or changed.",
              {"project": PROJECT_PROP, "scene": {"type": "integer", "description": "The scene's number, from 1"},
               "query": {"type": "string", "description": "Search words, or empty for the scene's own query"},
-              "source": {"type": "string", "enum": ["", "nasa", "stock_video", "stock_photo", "archive", "ai", "mine"],
+              "source": {"type": "string", "enum": ["", "nasa", "stock_video", "stock_photo", "cartoon", "archive", "ai",
+                                                    "mine"],
                          "description": "Where to search, or empty for the scene's own source"}},
              says=lambda a: f"Searching visuals for scene {a['scene']}")
 def tool_search_visuals(host, slug, project, scene, query, source):
@@ -988,7 +990,7 @@ def tool_review_video(host, slug, project):
 # ----------------------------------------------------------------------------
 ASSIST_CHANGE_ID = re.compile(r"^c[0-9a-f]{12}$")
 ASSIST_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}$")
-ASSIST_SOURCES = ["nasa", "stock_video", "stock_photo", "archive", "ai"]
+ASSIST_SOURCES = ["nasa", "stock_video", "stock_photo", "cartoon", "archive", "ai"]
 
 
 def edit_guard(name: str, editor: bool) -> None:
@@ -1394,7 +1396,7 @@ ASSIST_ACTIONS = {
     "prepare": ("Prepare the whole video", "Claude's suggestions and the visuals plan, up to the AI budget"),
     "voiceover": ("Narrate the scenes that need it", "ElevenLabs"),
     "revoice": ("Narrate scene {scene} again", "ElevenLabs; scene"),
-    "visuals": ("Fetch the missing visuals", "stock, NASA and archive searches; AI pictures for scenes set to ai"),
+    "visuals": ("Fetch the missing visuals", "stock, NASA, cartoon and archive searches; AI pictures for scenes set to ai"),
     "find_visual": ("Find another visual for scene {scene}", "scene"),
     "pick_visual": ("Use the picked visual for scene {scene}",
                     "scene; options.candidate (an id search_visuals returned), options.query, options.shot (1 to 4)"),

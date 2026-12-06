@@ -8,7 +8,7 @@ const S = {
   job: null, jobLines: [], logJobId: null, activitySig: "",
 };
 const SOURCES = { nasa: "NASA images", stock_video: "Stock video", stock_photo: "Stock photo",
-  archive: "Archive & museums", ai: "AI-generated" };
+  cartoon: "Cartoons & animation", archive: "Archive & museums", ai: "AI-generated" };
 const STEP_LABELS = {
   empty: "Not started", writing: "Writing script", review: "Needs review", voiceover: "Needs voiceover",
   visuals: "Needs visuals", render: "Ready to render", upload: "Ready for review", uploaded: "Uploaded",
@@ -1697,6 +1697,9 @@ async function openPicker(i, shot) {
       }
       const notes = [];
       if ((src.value === "stock_video" || src.value === "stock_photo") && !r.stock_providers.length) notes.push("No stock footage key is set, so stock searches only use the free archives (see the README).");
+      if (src.value === "cartoon" && !r.providers.includes("Pixabay")) notes.push(r.providers.length
+        ? "Animated clips come from Pixabay: add PIXABAY_API_KEY (free, pixabay.com/api/docs) to .env and switch Pixabay on in Settings → Visual sources. Until then only Openverse's illustrations are searched."
+        : "No source for cartoons is on: switch on Pixabay (with PIXABAY_API_KEY) or Openverse in Settings → Visual sources.");
       notes.push(...r.errors);
       const pickMode = (S.status && S.status.settings.AUTO_PICK) || "off";
       status.replaceChildren(
@@ -1725,7 +1728,7 @@ async function openPicker(i, shot) {
       media,
       h("div", { class: "pinfo" },
         chip(c.provider),
-        c.kind === "video" ? chip(c.duration ? `${c.duration} s${short ? " · loops" : ""}` : "video", short ? "warn" : "") : chip("photo"),
+        c.kind === "video" ? chip(c.duration ? `${c.duration} s${short ? " · loops" : ""}` : "video", short ? "warn" : "") : chip(c.source === "cartoon" ? "drawing" : "photo"),
         c.current ? chip("current", "ok") : null,
         c.project ? chip(`from “${c.project}”`, "accent") : null,
         c.used_in ? chip(`in scene ${c.used_in}`, "warn") : null,

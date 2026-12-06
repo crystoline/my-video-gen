@@ -22,7 +22,7 @@ from . import config, common, claude, channels, writer, voice, visuals, render
 class ScenePlan(BaseModel):
     model_config = ConfigDict(extra="forbid")
     scene: int = Field(description="Scene number, counting from 0")
-    source: Literal["nasa", "stock_video", "stock_photo", "archive", "ai", "chart"] = Field(
+    source: Literal["nasa", "stock_video", "stock_photo", "archive", "cartoon", "ai", "chart"] = Field(
         description="Where this scene's visual comes from")
     query: str = Field(description="2-5 concrete, searchable English words for what is visible (also for an AI image: "
                                    "the full prompt is written later)")
@@ -76,6 +76,7 @@ Sources:
 - "stock_photo": a stock photo, when a still fits better (an object, a portrait, a modern place).
 - "nasa": NASA's library. Only for space: planets, moons, the Sun, stars, galaxies, spacecraft, astronauts, Earth from orbit.
 - "archive": historical photos, artworks, documents, maps and museum objects (Wikimedia Commons, Openverse, the Smithsonian). For history, famous people, named places, inventions, artefacts.
+- "cartoon": cartoons, animated clips and drawn illustrations (free). For a video aimed at children, or a simple, playful explanation; otherwise only for an idea no camera can film.
 {ai_rule}
 - "chart": the scene's own chart of the numbers in its narration. Only for a scene marked as having a chart, and only when seeing those numbers compared is the point of the scene.
 `query`: 2-5 concrete, searchable English words for what is visible (e.g. "lava flow ocean night", "Apollo 11 launch", "medieval manuscript illumination"). Name what the camera sees, never an idea; keep consecutive scenes visually varied; for a named thing, name it. For "ai", words that describe the picture (its prompt is written later).

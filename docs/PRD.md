@@ -88,6 +88,7 @@ FR-1 through FR-32 describe existing pipeline capabilities.
 ### Visuals
 
 - **FR-11** Search visual providers in a configurable order: Pexels, Pixabay, Unsplash, Wikimedia Commons, Openverse, Smithsonian, NASA.
+- **FR-11a** Offer cartoons and animation as a source of their own (`cartoon`): Pixabay's animated clips, illustrations and vector drawings, and Openverse's illustrations. It is searched only when a scene asks for it, never as another source's fallback, and a drawing on a transparent background is laid on white. Claude chooses it for a video aimed at children or a simple, playful explanation. (Addition, TASK-076.)
 - **FR-12** Filter archive results by licence, including public domain, CC0 and CC BY. Offer CC BY-SA when `ALLOW_SHARE_ALIKE` is on. Generate description credits from the selected assets.
 - **FR-13** Show a picker of about a dozen results with previews; download only the one chosen. Support next result, upload your own image or clip, and reject a result.
 - **FR-13a** Keep every picture or clip uploaded for a scene in the video's `mine` folder (`KEEP_UPLOADS`, on), and list it in the picker's **My own** with the other videos' uploads, filtered by name. One from another video is copied in when used, and one can be removed. (Addition, TASK-075.)

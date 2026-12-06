@@ -158,8 +158,13 @@ def pixabay_video_candidates(query: str, per_page: int = PER_PAGE, page: int = 1
     if page > 1 and getattr(r, "status_code", 200) == 400:   # Pixabay's answer to a page past the last result
         return []
     r.raise_for_status()
+    return _pixabay_clips(r.json().get("hits", []), "stock_video")
+
+
+def _pixabay_clips(hits: list, source: str) -> list[dict]:
+    """Pixabay's video results: each one's landscape file nearest 1080p (at least 1280 wide), a small preview."""
     out = []
-    for v in r.json().get("hits", []):
+    for v in hits:
         sizes = v.get("videos") or {}
         files = [f for f in sizes.values() if f.get("url") and (f.get("width") or 0) >= 1280
                  and (f.get("width") or 0) > (f.get("height") or 0)]
@@ -171,11 +176,12 @@ def pixabay_video_candidates(query: str, per_page: int = PER_PAGE, page: int = 1
                       if (sizes.get(k) or {}).get("thumbnail")), None)
         if not thumb and v.get("picture_id"):   # older API responses
             thumb = f"https://i.vimeocdn.com/video/{v['picture_id']}_640x360.jpg"
+        what = "Animation" if source == "cartoon" else "Video"
         out.append({"kind": "video", "url": best["url"], "id": f"pixabay-video:{v['id']}",
-                    "credit": f"Video by {v.get('user') or 'a Pixabay contributor'} on Pixabay",
+                    "credit": f"{what} by {v.get('user') or 'a Pixabay contributor'} on Pixabay",
                     "thumb": thumb, "preview": small["url"], "duration": v.get("duration"),
                     "width": best.get("width"), "height": best.get("height"),
-                    "provider": "Pixabay", "source": "stock_video"})
+                    "provider": "Pixabay", "source": source})
     return out
 
 
@@ -209,6 +215,45 @@ def pixabay_photo_candidates(query: str, per_page: int = PER_PAGE, page: int = 1
 
 def pixabay_photo_search(query: str, used: set, min_seconds: float = 0):
     return _first_unused(pixabay_photo_candidates(query), used)
+
+
+# --- Cartoons and animation (TASK-076): drawn and animated pictures, for children's videos and simple, playful
+# explanations. Searched only when a scene asks for them (never another source's fallback). -----------------------
+def _pixabay_get(url: str, page: int, **params):
+    r = common.HTTP.get(url, timeout=config.HTTP_TIMEOUT, params={
+        "key": config.PIXABAY_API_KEY, "safesearch": "true", "page": page, **params})
+    if page > 1 and getattr(r, "status_code", 200) == 400:   # past the last result
+        return []
+    r.raise_for_status()
+    return r.json().get("hits", [])
+
+
+def pixabay_cartoon_candidates(query: str, per_page: int = PER_PAGE, page: int = 1) -> list[dict]:
+    """Pixabay's animated clips (its "animation" videos) with its illustrations and vector drawings, interleaved:
+    a clip, a drawing, a vector drawing, and so on."""
+    if not config.PIXABAY_API_KEY:
+        return []
+    clips = _pixabay_clips(_pixabay_get("https://pixabay.com/api/videos/", page, q=query[:100], video_type="animation",
+                                        min_width=1280, per_page=per_page), "cartoon")
+    drawings = []
+    for image_type in ("illustration", "vector"):
+        group = []
+        for p in _pixabay_get("https://pixabay.com/api/", page, q=query[:100], image_type=image_type,
+                              orientation="horizontal", min_width=1280, per_page=per_page):
+            if not p.get("largeImageURL"):
+                continue
+            group.append({"kind": "image", "url": p["largeImageURL"], "id": f"pixabay-photo:{p['id']}",
+                          "credit": f"Illustration by {p.get('user') or 'a Pixabay contributor'} on Pixabay",
+                          "thumb": p.get("webformatURL") or p.get("previewURL"),
+                          "width": p.get("imageWidth"), "height": p.get("imageHeight"),
+                          "provider": "Pixabay", "source": "cartoon"})
+        drawings.append(group)
+    seen, out = set(), []
+    for c in (c for group in itertools.zip_longest(clips, *drawings) for c in group if c):
+        if c["id"] not in seen:   # (a drawing can be both an illustration and a vector)
+            seen.add(c["id"])
+            out.append(c)
+    return out
 
 
 # --- Open archives: free to use, licence checked per file -------------------------------------------
@@ -281,9 +326,18 @@ def commons_video_candidates(query: str, per_page: int = PER_PAGE, page: int = 1
 
 def openverse_candidates(query: str, per_page: int = PER_PAGE, page: int = 1) -> list[dict]:
     """Openly licensed images from Flickr, museums and others. Anonymous use allows 20 searches a minute."""
+    return _openverse(query, per_page, page)
+
+
+def openverse_illustration_candidates(query: str, per_page: int = PER_PAGE, page: int = 1) -> list[dict]:
+    """Openly licensed drawings and illustrations (Openverse's illustration category), for Cartoons & animation."""
+    return _openverse(query, per_page, page, category="illustration", source="cartoon")
+
+
+def _openverse(query: str, per_page: int, page: int, category: str = "", source: str = "archive") -> list[dict]:
     r = common.HTTP.get("https://api.openverse.org/v1/images/", timeout=config.HTTP_TIMEOUT,
                  params={"q": query[:200], "license_type": "commercial,modification", "page_size": per_page,
-                         "page": page, "mature": "false"})
+                         "page": page, "mature": "false", **({"category": category} if category else {})})
     if page > 1 and getattr(r, "status_code", 200) in (400, 404):   # past the last page
         return []
     r.raise_for_status()
@@ -292,13 +346,15 @@ def openverse_candidates(query: str, per_page: int = PER_PAGE, page: int = 1) ->
         code = (x.get("license") or "").lower()
         lic = {"cc0": "CC0", "pdm": "Public domain"}.get(code, f"CC {code.upper()} {x.get('license_version') or ''}".strip())
         w, h = x.get("width") or 0, x.get("height") or 0
-        if x.get("mature") or not x.get("url") or not license_ok(lic) or (w and w < 1000) or (w and h and w < h):
+        if (x.get("mature") or not x.get("url") or not license_ok(lic) or (w and w < 1000) or (w and h and w < h)
+                or str(x.get("filetype") or "").lower() == "svg"   # (a drawing as SVG cannot be shown)
+                or (category and not w)):   # (a drawing of unknown size is most often a small icon)
             continue
         credit = x.get("attribution") or f"{x.get('title') or 'Image'} by {x.get('creator') or 'unknown'} ({lic})"
         out.append({"kind": "image", "url": x["url"], "id": f"openverse:{x['id']}", "credit": credit[:400],
                     "thumb": x.get("thumbnail") or x["url"], "width": w or None, "height": h or None,
                     "title": x.get("title") or "", "provider": f"Openverse ({x.get('source') or x.get('provider')})",
-                    "source": "archive", "license": lic})
+                    "source": source, "license": lic})
     return out
 
 
@@ -379,15 +435,16 @@ def report_use(asset: dict) -> None:
 PROVIDERS = {
     "pexels": {"name": "Pexels", "key": "PEXELS_API_KEY", "about": "Stock video and photos",
                "kinds": {"stock_video": "pexels_video_candidates", "stock_photo": "pexels_photo_candidates"}},
-    "pixabay": {"name": "Pixabay", "key": "PIXABAY_API_KEY", "about": "Stock video and photos",
-                "kinds": {"stock_video": "pixabay_video_candidates", "stock_photo": "pixabay_photo_candidates"}},
+    "pixabay": {"name": "Pixabay", "key": "PIXABAY_API_KEY", "about": "Stock video and photos, animations and illustrations",
+                "kinds": {"stock_video": "pixabay_video_candidates", "stock_photo": "pixabay_photo_candidates",
+                          "cartoon": "pixabay_cartoon_candidates"}},
     "unsplash": {"name": "Unsplash", "key": "UNSPLASH_ACCESS_KEY", "about": "High-quality photos",
                  "kinds": {"stock_photo": "unsplash_candidates"}},
     "wikimedia": {"name": "Wikimedia Commons", "key": None,
                   "about": "History, people, places and documentary footage (free licences, credited)",
                   "kinds": {"archive": "commons_image_candidates", "stock_video": "commons_video_candidates"}},
-    "openverse": {"name": "Openverse", "key": None, "about": "Openly licensed images from Flickr and museums",
-                  "kinds": {"archive": "openverse_candidates"}},
+    "openverse": {"name": "Openverse", "key": None, "about": "Openly licensed images and illustrations from Flickr and museums",
+                  "kinds": {"archive": "openverse_candidates", "cartoon": "openverse_illustration_candidates"}},
     "smithsonian": {"name": "Smithsonian", "key": "SMITHSONIAN_API_KEY", "about": "Museum objects and art (CC0)",
                     "kinds": {"archive": "smithsonian_candidates"}},
     "nasa": {"name": "NASA", "key": None, "about": "Space, planets, missions",
@@ -437,6 +494,10 @@ def nasa_source_search(query: str, used: set, min_seconds: float = 0):
     return search_source("nasa", query, used, min_seconds)
 
 
+def cartoon_search(query: str, used: set, min_seconds: float = 0):
+    return search_source("cartoon", query, used, min_seconds)
+
+
 def stock_providers() -> list[str]:
     """Names of the stock-footage providers that are on and have an API key."""
     return [PROVIDERS[p]["name"] for p in config.VISUAL_PROVIDERS if p in ("pexels", "pixabay", "unsplash") and provider_ready(p)]
@@ -460,7 +521,9 @@ def search_candidates(source: str, query: str, page: int = 1) -> tuple[list[dict
 
 
 SEARCHERS = {"nasa": nasa_source_search, "stock_video": stock_video_search, "stock_photo": stock_photo_search,
-             "archive": archive_search}
+             "archive": archive_search, "cartoon": cartoon_search}
+# Sources with a look of their own: searched only when a scene asks for them, never as another source's fallback
+LOOK_SOURCES = {"cartoon"}
 # Source names used by older script.json files
 SOURCE_ALIASES = {"pexels_video": "stock_video", "pexels_photo": "stock_photo",
                   "pixabay_video": "stock_video", "pixabay_photo": "stock_photo"}
@@ -557,12 +620,14 @@ def find_visual(scene: dict, used: set, min_seconds: float) -> dict:
         if preferred:
             common.log(f"  Unknown visual source '{preferred}', trying nasa first")
         preferred = "nasa"
-    order = [preferred] + [s for s in SEARCHERS if s != preferred]
+    order = [preferred] + [s for s in SEARCHERS if s != preferred and s not in LOOK_SOURCES]
     query = (visual.get("query") or "").strip() or "earth from space"
     short_query = " ".join(query.split()[:2])
-    attempts = [(src, query) for src in order]
-    if short_query != query:
-        attempts += [(src, short_query) for src in order]
+    queries = [query] + ([short_query] if short_query != query else [])
+    if preferred in LOOK_SOURCES:   # (a drawn look is kept as long as it can be: its shorter search comes first)
+        attempts = [(preferred, q) for q in queries] + [(src, q) for q in queries for src in order[1:]]
+    else:
+        attempts = [(src, q) for q in queries for src in order]
     attempts += [("nasa", q) for q in FALLBACK_QUERIES]
     for k, (source, q) in enumerate(attempts):
         try:
@@ -872,6 +937,8 @@ def store_asset(project: Path, manifest: list, i: int, asset: dict, download_fro
             except Exception:
                 dest.unlink(missing_ok=True)
                 raise RuntimeError(f"The picture downloaded for scene {i + 1} could not be read ({download_from[:120]})")
+            if asset.get("source") == "cartoon":   # (a drawing cut out on transparency would render on black)
+                _flatten_on_white(dest)
         report_use(asset)
     else:
         shutil.copyfile(copy_from, dest)
@@ -1119,6 +1186,31 @@ def fal_video_request(model: str, prompt: str, image: str | None = None) -> dict
     return args
 
 
+def _may_have_alpha(img) -> bool:
+    return img.mode in ("RGBA", "LA", "PA") or (img.mode == "P" and "transparency" in img.info)
+
+
+def _on_white(img):
+    """A Pillow image as RGB, any transparency laid on white."""
+    from PIL import Image
+    if not _may_have_alpha(img):
+        return img.convert("RGB")
+    rgba = img.convert("RGBA")
+    flat = Image.new("RGB", rgba.size, (255, 255, 255))
+    flat.paste(rgba, mask=rgba.getchannel("A"))
+    return flat
+
+
+def _flatten_on_white(path: Path) -> None:
+    """A downloaded picture with transparency saved again laid on white (in its own format)."""
+    from PIL import Image
+    with Image.open(path) as img:
+        if not _may_have_alpha(img):
+            return
+        flat = _on_white(img)
+    flat.save(path, format="PNG" if path.suffix.lower() == ".png" else None)
+
+
 FAL_MIN_SIDE = 300    # fal.ai's image-to-video models refuse a picture under 300 × 300 px (error image_too_small)
 FAL_MAX_RATIO = 2.5   # ... and one more than 2.5 times as wide as tall, or as tall as wide (Kling's limit)
 
@@ -1129,13 +1221,7 @@ def fit_for_video(img, max_width: int = 1920):
     to animate), at least FAL_MIN_SIDE on each side (a small cut-out is enlarged; this outranks the width cap),
     and no more than FAL_MAX_RATIO as wide as tall or as tall as wide (a narrow one gets white margins)."""
     from PIL import Image
-    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
-        rgba = img.convert("RGBA")
-        flat = Image.new("RGB", rgba.size, (255, 255, 255))
-        flat.paste(rgba, mask=rgba.getchannel("A"))
-        img = flat
-    else:
-        img = img.convert("RGB")
+    img = _on_white(img)
     w, h = img.size
     if w > max_width:
         w, h = max_width, max(1, round(h * max_width / w))
@@ -1501,12 +1587,7 @@ def _upload_thumb(src: Path, kind: str, dest: Path) -> str | None:
             with Image.open(src) as img:
                 img = ImageOps.exif_transpose(img)
                 img.thumbnail((640, 640))
-                if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
-                    rgba = img.convert("RGBA")
-                    flat = Image.new("RGB", rgba.size, (255, 255, 255))
-                    flat.paste(rgba, mask=rgba.getchannel("A"))
-                    img = flat
-                img.convert("RGB").save(dest, "JPEG", quality=85)
+                _on_white(img).save(dest, "JPEG", quality=85)
         else:
             try:
                 at = "1" if common.media_duration(src) > 1.5 else "0"

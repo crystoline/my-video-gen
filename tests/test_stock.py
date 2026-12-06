@@ -64,7 +64,7 @@ def http(monkeypatch):
 
 
 def test_schema_prompt_and_searchers_use_generic_stock_names():
-    sources = {"nasa", "stock_video", "stock_photo", "archive"}
+    sources = {"nasa", "stock_video", "stock_photo", "archive", "cartoon"}
     assert set(pl.Visual.model_json_schema()["properties"]["source"]["enum"]) == sources
     src = inspect.getsource(pl.write_script)
     assert '"stock_video"' in src and '"archive"' in src and "pexels" not in src.lower()

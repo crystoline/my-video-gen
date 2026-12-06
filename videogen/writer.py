@@ -22,7 +22,7 @@ from . import config, common, claude, channels
 
 class Visual(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    source: Literal["nasa", "stock_video", "stock_photo", "archive"] = Field(
+    source: Literal["nasa", "stock_video", "stock_photo", "archive", "cartoon"] = Field(
         description="Where to look for this scene's visual")
     query: str = Field(description="2-5 concrete, searchable words describing what is visible, "
                                    "e.g. 'Jupiter Great Red Spot' or 'aurora night sky'. Never abstract ideas.")
@@ -136,6 +136,7 @@ Split the narration into scenes of 1-3 sentences each (about 15-45 words). For e
 - "stock_video": stock footage. Best for the real world today: nature, oceans, weather, cities, people, animals, technology, everyday life.
 - "stock_photo": stock photo, when a still image fits better.
 - "archive": historical photos, artworks, documents and museum objects (Wikimedia Commons, Openverse, the Smithsonian). Best for history, famous people, real places, inventions and artefacts.
+- "cartoon": cartoons, animated clips and drawn illustrations. Best for a video aimed at children, or a simple, playful explanation; otherwise only for an idea no camera can film.
 The query must be 2-5 concrete, searchable English words describing what is visible (e.g. "Jupiter Great Red Spot", "lava flow ocean", "aurora night sky"). Never abstract ideas.{tips}
 
 Also give a YouTube title (max 90 characters, curiosity-driven but accurate), a description of 2-3 short paragraphs, 10 to 15 short tags, and 2-5 punchy words of thumbnail text.{avoid}"""
@@ -161,9 +162,9 @@ PLANNER_SYSTEM = """You are the editor of a faceless YouTube channel. The narrat
 
 _SCENE_LABEL = re.compile(r"^\s*[\[(]?\s*scene\s*\d+\s*[\])]?\s*[:.)\-–—]?\s*", re.I)
 _VISUAL_LINE = re.compile(r"^\s*[\[(]?\s*visual\s*[:\-–—]\s*(.*?)\s*[\])]?\s*$", re.I)
-_HINT_SOURCE = re.compile(r"^\s*(nasa|stock[ _]video|stock[ _]photo|video|photo)\s*:\s*(.+)$", re.I)
+_HINT_SOURCE = re.compile(r"^\s*(nasa|stock[ _]video|stock[ _]photo|video|photo|cartoon|animation)\s*:\s*(.+)$", re.I)
 _HINT_SOURCES = {"nasa": "nasa", "stock video": "stock_video", "video": "stock_video",
-                 "stock photo": "stock_photo", "photo": "stock_photo"}
+                 "stock photo": "stock_photo", "photo": "stock_photo", "cartoon": "cartoon", "animation": "cartoon"}
 _STOPWORDS = set("""a an the and or but if of to in on at by for with from as is are was were be been being it its
 this that these those there their they them we our you your he she his her i me my not no so than then too very can
 could would should will just about into over under more most such what which who whom how why when where while also
@@ -275,6 +276,7 @@ For every scene, in order, choose ONE visual source:
 - "stock_video": stock footage. The best choice for almost everything else: people, places, cities, nature, animals, history, technology, everyday life.
 - "stock_photo": stock photo, when a still image fits better (objects, portraits, modern places).
 - "archive": historical photos, artworks, documents and museum objects (Wikimedia Commons, Openverse, the Smithsonian). Best for history, famous people, real named places, inventions and artefacts.
+- "cartoon": cartoons, animated clips and drawn illustrations. Best for a video aimed at children, or a simple, playful explanation; otherwise only for an idea no camera can film.
 The query must be 2-5 concrete, searchable English words describing what is visible on screen (e.g. "busy city street night", "old printing press", "lava flow ocean"). Never abstract ideas, never names of people who are not famous.{tips}
 
 Return exactly {len(narrations)} visuals. Also write, in {language}, a YouTube description of 2-3 short paragraphs, 10 to 15 short tags and 2-5 punchy words of thumbnail text."""

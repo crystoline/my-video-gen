@@ -38,7 +38,7 @@ SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}$")
 AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv"}
-SOURCES = ("nasa", "stock_video", "stock_photo", "archive", "ai")
+SOURCES = ("nasa", "stock_video", "stock_photo", "cartoon", "archive", "ai")
 PICKER_SOURCES = SOURCES + ("mine",)   # mine: the creator's own uploads (My own), never a scene's source
 MANUAL_TEXT = "my_script.txt"   # narration pasted in "I have the script", as typed
 
@@ -1975,6 +1975,7 @@ def api_candidates(slug, scene):
     return jsonify({"query": query, "source": source, "page": page, "results": out, "errors": errors,
                     "scene_seconds": timeline[scene]["duration"] if scene < len(timeline) else None,
                     "stock_providers": pl.stock_providers(),
+                    "providers": [name for name, _ in pl.providers_for(source)] if source in pl.SEARCHERS else [],
                     "ai_prompt": pl.ai_prompt(dict(script["scenes"][scene], visual=dict(visual, query=query)),
                                               script.get("image_style")),
                     "ai_prompt_written": bool((visual.get("prompt") or "").strip())})
@@ -3139,6 +3140,7 @@ FOLDER_DEFAULTS = {"LIBRARY_DIR": "library", "ASSISTANT_DIR": "assistant"}
 def providers_status() -> list[dict]:
     """Every visual provider: on or off (in the configured order, then the ones that are off) and its key."""
     labels = {"stock_video": "stock video", "stock_photo": "stock photos", "archive": "archive & museums",
+              "cartoon": "cartoons & animation",
               "nasa": "NASA images"}
     order = [p for p in pl.VISUAL_PROVIDERS if p in pl.PROVIDERS] + [p for p in pl.PROVIDERS if p not in pl.VISUAL_PROVIDERS]
     return [{"id": pid, "name": pl.PROVIDERS[pid]["name"], "about": pl.PROVIDERS[pid]["about"],

@@ -227,7 +227,7 @@ def test_an_export_is_published_private_by_default_and_its_record_says_where(cli
     url, jobs = f"/api/projects/{slug}/editor/exports/{e['id']}", f"/api/projects/{slug}/jobs"
     one = client.get(url).get_json()
     assert one["id"] == e["id"] and one["publish"] is None and one["credits"] == []
-    assert one["defaults"] == {"title": "Publish Mars", "description": "", "tags": ["Shorts"], "format": "YouTube Short", "synthetic_locked": False}
+    assert one["defaults"] == {"title": "Publish Mars", "description": "", "tags": ["Shorts"], "format": "YouTube Short", "synthetic_locked": False, "kids": False}
     assert client.get(f"/api/projects/{slug}/editor/exports/nope").status_code == 404
     # Public or Scheduled without the confirmation, an unknown export, a bad privacy or time: refused before anything is queued
     post = lambda **b: client.post(jobs, headers=H, json={"action": "editor_publish", **b})   # noqa: E731
@@ -263,14 +263,15 @@ def test_an_export_is_published_private_by_default_and_its_record_says_where(cli
     assert client.put(f"/api/projects/{slug}/editor", json={"rev": doc["rev"], "doc": doc}, headers=H).status_code == 200
     e2 = exported(client, slug, "16:9", False)
     assert e2["uses_ai"] and e2["layout"] == "16:9"
+    assert client.put(f"/api/projects/{slug}/age", headers=H, json={"age": "4-7"}).status_code == 200   # (TASK-077)
     d = client.get(f"/api/projects/{slug}/editor/exports/{e2['id']}").get_json()["defaults"]
     assert d == {"title": "Publish Mars", "description": "Credits:\n- AI-generated · fal.ai\n\nContains AI-generated media.",
-                 "tags": [], "format": "YouTube video", "synthetic_locked": True}
+                 "tags": [], "format": "YouTube video", "synthetic_locked": True, "kids": True}
     run_job(client, slug, action="editor_publish", export=e2["id"], privacy="public", publish_at="2030-01-01T10:00:00Z", confirm=True,
             synthetic=False, description="")
     body = youtube.videos_sent[1]
-    assert body["status"] == {"privacyStatus": "private", "publishAt": "2030-01-01T10:00:00Z", "selfDeclaredMadeForKids": False,
-                              "containsSyntheticMedia": True}
+    assert body["status"] == {"privacyStatus": "private", "publishAt": "2030-01-01T10:00:00Z", "selfDeclaredMadeForKids": True,
+                              "containsSyntheticMedia": True}   # (made for kids: from the age range, as the screen showed)
     assert body["snippet"]["title"] == "Publish Mars" and body["snippet"]["description"] == "" and body["snippet"]["tags"] == []
     pub2 = pl.load_publish(p, e2["id"])
     assert pub2["status"] == "uploaded" and pub2["url"] == "https://youtu.be/V2" and pub2["publish_at"] == "2030-01-01T10:00:00Z"

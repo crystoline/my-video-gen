@@ -582,7 +582,7 @@ class Editor {
     if (this.playing) this.togglePlay();
     this.screen = "publish";
     const pub = this.pub = { to, export: r, defaults: null, reel: null, channel: null, account: null, phase: "loading", title: "", description: "",
-      vis: "private", when: "", confirmed: false, synthetic: !!r.uses_ai, caption: "", feed: true, ai: !!r.uses_ai, error: null, link: "", busy: false, stage: null };
+      vis: "private", when: "", confirmed: false, synthetic: !!r.uses_ai, kids: false, caption: "", feed: true, ai: !!r.uses_ai, error: null, link: "", busy: false, stage: null };
     this.render();
     try {
       const [e, who] = await Promise.all([
@@ -594,6 +594,7 @@ class Editor {
       pub.defaults = e.defaults || { title: "", description: "", format: e.layout === "9:16" ? "YouTube Short" : "YouTube video", synthetic_locked: false };
       pub.title = pub.defaults.title; pub.description = pub.defaults.description;
       pub.synthetic = pub.synthetic || pub.defaults.synthetic_locked;
+      pub.kids = !!pub.defaults.kids;   // (ticked for a video under 13)
       pub.reel = e.reel || { caption: e.post_text || "", ai_locked: false, upload: "link", format: "Reel", problems: [] };
       pub.caption = pub.reel.caption || ""; pub.ai = pub.ai || !!pub.reel.ai_locked;
       if (to === "instagram") pub.account = who; else pub.channel = who;
@@ -724,6 +725,8 @@ class Editor {
         h("span", {}, pub.vis === "public" ? "I confirm this video will be visible to everyone as soon as it uploads." : "I confirm this video will go public at the scheduled time.")) : null,
       h("label", { class: "row" }, h("input", { type: "checkbox", checked: pub.synthetic, disabled: locked, onchange: ev => { pub.synthetic = ev.target.checked; } }),
         h("span", {}, locked ? "Disclose altered or synthetic content. This export uses AI-generated media." : "Disclose altered or synthetic content.")),
+      h("label", { class: "row" }, h("input", { type: "checkbox", checked: pub.kids, onchange: ev => { pub.kids = ev.target.checked; } }),
+        h("span", {}, "Made for kids. YouTube requires it for a video made for children; it turns off comments and personalised ads on it.")),
       pub.error ? h("p", { class: "ed-state bad" }, pub.error) : null,
       h("button", { class: "primary", disabled, onclick: () => this.runPublish() }, pub.vis === "scheduled" ? "Schedule the upload" : `Upload as ${pub.vis}`),
     ];
@@ -737,7 +740,7 @@ class Editor {
       ? { action: "editor_instagram", export: pub.export.id, caption: pub.caption, share_to_feed: pub.feed, ai: pub.ai,
         account: pub.account && pub.account.status === "ok" ? pub.account.username : null }
       : { action: "editor_publish", export: pub.export.id, title: pub.title, description: pub.description,
-        privacy: pub.vis === "scheduled" ? "public" : pub.vis, confirm: pub.confirmed, synthetic: pub.synthetic,
+        privacy: pub.vis === "scheduled" ? "public" : pub.vis, confirm: pub.confirmed, synthetic: pub.synthetic, kids: pub.kids,
         channel: pub.channel && pub.channel.status === "ok" ? pub.channel.title : null };
     if (!ig && pub.vis === "scheduled") {
       const when = pub.when ? new Date(pub.when) : null;

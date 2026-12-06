@@ -305,6 +305,8 @@ def main() -> None:
     p.add_argument("--publish-at", help="Schedule publish time, ISO 8601 UTC, e.g. 2026-11-05T15:00:00Z")
     p.add_argument("--synthetic", action="store_true",
                    help="Tick YouTube's altered/synthetic content disclosure (use if you add realistic AI visuals)")
+    p.add_argument("--kids", action=argparse.BooleanOptionalAction, default=None,
+                   help="YouTube's \"made for kids\" (default: yes for a video for ages 4 to 12, from its age range)")
     p.add_argument("--login", action="store_true", help="Sign in to YouTube in the browser, save the login, and exit")
     p.add_argument("--smoke", action="store_true",
                    help="Check the services live with one smallest call to each: prints the plan and its price; "

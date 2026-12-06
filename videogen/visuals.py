@@ -880,7 +880,7 @@ def gather_visuals(project: Path, script: dict, timeline: list[dict]) -> list[di
     for i in missing:
         scene = script["scenes"][i]
         common.log(f"Visual {i + 1}/{len(script['scenes'])}: {scene.get('visual', {}).get('query')}")
-        fetch_into(project, manifest, i, scene, used, timeline[i]["duration"], style=script.get("image_style"))
+        fetch_into(project, manifest, i, scene, used, timeline[i]["duration"], style=video_image_style(project, script))
     gather_shots(project, script, timeline, manifest, used)
     return manifest[:len(script["scenes"])]
 
@@ -965,7 +965,7 @@ def refetch_visual(project: Path, script: dict, timeline: list[dict], i: int) ->
     if ai_enabled():
         ensure_ai_prompts(project, script, [i])
     asset = fetch_into(project, manifest, i, script["scenes"][i], used, timeline[i]["duration"],
-                       style=script.get("image_style"))
+                       style=video_image_style(project, script))
     if old:
         reject_asset(project, old["id"])
     common.log(f"Scene {i + 1} now uses: {asset['credit']}")
@@ -1030,6 +1030,12 @@ def ai_prompt(scene: dict, style: str | None = None) -> str:
     what = ((visual.get("prompt") or "").strip() or (visual.get("query") or "").strip()
             or scene.get("narration", "")[:200].strip())
     return " ".join(f"{what.rstrip('.')}. {(style or '').strip() or AI_STYLE} {AI_CLEAN}".split())
+
+
+def video_image_style(project: Path, script: dict) -> str | None:
+    """The look of a video's AI images: its own, else the cartoon style for a children's video (None: AI_STYLE)."""
+    return ((script.get("image_style") or "").strip()
+            or (config.AI_STYLE_CARTOON if channels.project_channel(project)["age"] in channels.KID_AGES else None))
 
 
 # --- Several takes: Claude keeps the best one --------------------------------------------------------------
@@ -1104,7 +1110,7 @@ def ensure_ai_prompts(project: Path, script: dict, scenes: list[int]) -> int:
     common.log(f"Claude is writing the image prompt{'s' if len(todo) > 1 else ''} for scene"
                f"{'s' if len(todo) > 1 else ''} {', '.join(str(i + 1) for i in todo)}")
     try:
-        written = writer.write_image_prompts(script, todo, channels.get_channel(common.load_meta(project).get("channel")))
+        written = writer.write_image_prompts(script, todo, channels.project_channel(project))
     except Exception as e:   # Claude unavailable: the search words still make a picture
         common.log(f"  Claude could not write the image prompts ({type(e).__name__}: {str(e)[:150]}); "
                    "using the visual search words instead")

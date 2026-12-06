@@ -72,6 +72,7 @@ FR-1 through FR-32 describe existing pipeline capabilities.
 ### Script
 
 - **FR-1** Write a script from a topic and a target length (channel default 6 minutes): title of at most 90 characters, 2–3 paragraph description, 10–15 tags, thumbnail text, and scenes of 1–3 sentences, each with a visual source and a 2–5 word search query.
+- **FR-1a** Know who each video is for: an age range (4 to 7, 8 to 12, 13 to 17, 18+, or all ages), chosen when the video is made and changeable on its page; the channel's range (18+ unless set) by default. The writer and the fact-checker write for it; under 13 the visual plans prefer cartoons and the AI images are cartoon illustrations; YouTube's "made for kids" starts ticked under 13 and is confirmed at upload. (Addition, TASK-077.)
 - **FR-2** Avoid repeating the channel's earlier videos by passing up to 40 previous titles to the writer.
 - **FR-3** Accept the person's own script. A blank line or `Scene 3:` starts a scene; unbroken text splits into scenes of about two sentences; `Visual: …` lines set a scene's search. The narration is never changed.
 - **FR-4** Fact-check with a second model and up to `FACTCHECK_SEARCHES` web searches (default 8). Each issue carries the problem, a corrected narration and a source; claims to verify are listed separately.

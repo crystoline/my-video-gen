@@ -455,11 +455,13 @@ def project_state(slug: str, detail: bool = False) -> dict:
     words, chars = pl.narration_stats(script) if script else (0, 0)
     todo_chars = sum(len(scenes[i]["narration"].strip()) for i in todo)
     thumb = p / "thumbnail.jpg"
+    age = pl.video_age(meta, channel)
     state = {
         "slug": slug,
         "title": (script or {}).get("title") or meta.get("topic") or slug,
         "topic": (script or {}).get("topic") or meta.get("topic", ""),
         "brief": meta.get("brief") if isinstance(meta.get("brief"), dict) else None,
+        "age": age, "kids_default": age in pl.KID_AGES,
         "source": meta.get("source", "claude"),
         "kind": kind, "editor": editor,
         "channel": {k: channel[k] for k in ("id", "name")},
@@ -985,7 +987,7 @@ def job_write_prompt(slug: str, scene: int) -> None:
     """Claude writes (or rewrites) one scene's AI image prompt, in the video's image style."""
     p = pl.PROJECTS_DIR / slug
     script = need_script(p)
-    pl.write_image_prompts(script, [scene], pl.get_channel(pl.load_meta(p).get("channel")))
+    pl.write_image_prompts(script, [scene], pl.project_channel(p))
     pl.save_json(p / "script.json", script)
     pl.log(f"Scene {scene + 1}'s image prompt: {script['scenes'][scene]['visual'].get('prompt', '')}")
 
@@ -1017,7 +1019,7 @@ def job_short(slug: str) -> None:
     pl.make_short(p, script, timeline, assets)
 
 
-def job_upload_short(slug: str, privacy: str, publish_at: str | None, synthetic: bool) -> None:
+def job_upload_short(slug: str, privacy: str, publish_at: str | None, synthetic: bool, kids: bool | None = None) -> None:
     p = pl.PROJECTS_DIR / slug
     script = need_script(p)
     done = p / "short" / "youtube.json"
@@ -1025,7 +1027,7 @@ def job_upload_short(slug: str, privacy: str, publish_at: str | None, synthetic:
         raise RuntimeError(f"This Short is already uploaded: {pl.load_json(done)['url']}")
     if (project_state(slug, detail=True)["short"] or {}).get("state") != "ready":
         raise RuntimeError("The Short is missing or out of date. Make it first.")
-    args = SimpleNamespace(yes=True, privacy=privacy, publish_at=publish_at, synthetic=synthetic)
+    args = SimpleNamespace(yes=True, privacy=privacy, publish_at=publish_at, synthetic=synthetic, kids=kids)
     video_id = pl.upload_short(p, script, pl.load_manifest(p)[:len(script["scenes"])], args)
     pl.save_json(done, {"video_id": video_id, "url": f"https://youtube.com/shorts/{video_id}",
                         "uploaded_at": datetime.now().isoformat()})
@@ -1049,14 +1051,14 @@ def job_preview(slug: str, seconds: float) -> None:
            f"{pl.describe_music(pl.project_music(p, save=False))})")
 
 
-def job_upload(slug: str, privacy: str, publish_at: str | None, synthetic: bool) -> None:
+def job_upload(slug: str, privacy: str, publish_at: str | None, synthetic: bool, kids: bool | None = None) -> None:
     p = pl.PROJECTS_DIR / slug
     script = need_script(p)
     if (p / "youtube.json").exists():
         raise RuntimeError(f"Already uploaded: {pl.load_json(p / 'youtube.json')['url']}")
     if project_state(slug)["video"] != "ready":
         raise RuntimeError("The video is missing or outdated. Render it first.")
-    args = SimpleNamespace(yes=True, privacy=privacy, publish_at=publish_at, synthetic=synthetic)
+    args = SimpleNamespace(yes=True, privacy=privacy, publish_at=publish_at, synthetic=synthetic, kids=kids)
     assets = pl.load_manifest(p)[:len(script["scenes"])]
     video_id = pl.upload(p, script, assets, args)
     pl.save_json(p / "youtube.json", {"video_id": video_id, "url": f"https://youtu.be/{video_id}",
@@ -1190,8 +1192,9 @@ def api_create_project():
         abort(409, " ".join(problems))
     channel = channel_id(data)
     brief = clean_brief(data.get("brief"))
+    age = clean_age(data.get("age"), channel)
     p.mkdir(parents=True, exist_ok=True)
-    pl.save_json(p / "project.json", {"topic": topic, "minutes": minutes, "channel": channel,
+    pl.save_json(p / "project.json", {"topic": topic, "minutes": minutes, "channel": channel, "age": age,
                                       "created": datetime.now().isoformat(), **({"brief": brief} if brief else {})})
     if data.get("auto"):   # the whole preparation, up to the review
         job = enqueue(slug, "create", "Prepare the whole video", job_prepare, slug=slug, topic=topic, minutes=minutes)
@@ -1222,6 +1225,16 @@ def clean_brief(value) -> dict | None:
     return out or None
 
 
+def clean_age(value, channel: str) -> str:
+    """Who a new video is for: the age range asked for, else its channel's."""
+    age = str(value or "")
+    if not age:
+        return pl.video_age({}, pl.get_channel(channel))
+    if age not in pl.AGES:
+        raise ValueError("Unknown age range")
+    return age
+
+
 def channel_id(data: dict) -> str:
     """The channel a new video belongs to: the one asked for, or the default channel."""
     channels = pl.load_channels()
@@ -1250,9 +1263,9 @@ def create_animation_project(data: dict):
     if template and (pl.library_item(template) or {}).get("kind") != "template":
         raise ValueError("That template no longer exists")
     brief = clean_brief(data.get("brief"))
+    age = clean_age(data.get("age"), channel)
     doc = pl.new_animation(p, title, canvas, channel)
-    if brief:
-        pl.save_meta(p, dict(pl.load_meta(p), brief=brief))
+    pl.save_meta(p, dict(pl.load_meta(p), age=age, **({"brief": brief} if brief else {})))
     if template:   # the Videos page's "Template": the edit starts as the template's, on the template's canvas
         doc = pl.apply_template(p, template)
     return jsonify({"slug": slug, "job": None, "editor": editor_payload(slug, p, doc)})
@@ -1279,6 +1292,7 @@ def create_manual_project(data: dict):
         abort(409, f"A video with this title already exists ({slug})")
     channel = channel_id(data)
     brief = clean_brief(data.get("brief"))
+    age = clean_age(data.get("age"), channel)
     suggest, factcheck = bool(data.get("suggest", True)), bool(data.get("factcheck", True))
     if (suggest or factcheck) and (problems := setup_problems(p, "create")):
         abort(409, " ".join(problems) + " Or turn off both Claude options to create the project without it.")
@@ -1286,7 +1300,7 @@ def create_manual_project(data: dict):
     (p / MANUAL_TEXT).write_text(text, encoding="utf-8")   # kept, so nothing is lost if preparing it fails
     words = len(" ".join(s["narration"] for s in scenes).split())
     pl.save_meta(p, {"topic": title, "minutes": round(words / pl.WORDS_PER_MINUTE, 1), "source": "manual",
-                     "channel": channel,
+                     "channel": channel, "age": age,
                      "manual": {"suggest": suggest, "factcheck": factcheck}, "created": datetime.now().isoformat(),
                      **({"brief": brief} if brief else {})})
     job = start_manual_job(slug, title, suggest, factcheck, auto=bool(data.get("auto")))
@@ -1745,7 +1759,8 @@ def api_start_job(slug):
             raise ValueError("Unknown privacy setting")
         label, fn = ("Upload to YouTube", job_upload) if action == "upload" else ("Upload the Short", job_upload_short)
         job = start(label, fn, slug=slug, privacy=privacy,
-                      publish_at=publish_time(data.get("publish_at")), synthetic=bool(data.get("synthetic")))
+                      publish_at=publish_time(data.get("publish_at")), synthetic=bool(data.get("synthetic")),
+                      kids=None if data.get("kids") is None else bool(data["kids"]))   # (None: from the age range)
     else:
         raise ValueError(f"Unknown action: {action}")
     return jsonify(job.to_dict())
@@ -1818,7 +1833,7 @@ def api_dismiss_failure(slug):
 @app.get("/api/channels")
 def api_channels():
     data = pl.load_channels()
-    return jsonify(dict(data, categories=pl.YT_CATEGORIES, languages=pl.LANGUAGES,
+    return jsonify(dict(data, categories=pl.YT_CATEGORIES, languages=pl.LANGUAGES, ages=list(pl.AGES.items()),
                         tracks=[t.name for t in pl.music_tracks()]))
 
 
@@ -1851,6 +1866,18 @@ def api_project_channel(slug):
     meta = pl.load_meta(p)
     meta["channel"] = channel_id(body())
     pl.save_meta(p, meta)
+    return jsonify(project_state(slug, detail=True))
+
+
+@app.put("/api/projects/<slug>/age")
+def api_project_age(slug):
+    """Who the video is for: what Claude writes and plans from now on follows it (what is made stays)."""
+    p = project_dir(slug)
+    require_idle(slug)
+    age = str(body().get("age") or "")
+    if age not in pl.AGES:
+        raise ValueError("Unknown age range")
+    pl.save_meta(p, dict(pl.load_meta(p), age=age))
     return jsonify(project_state(slug, detail=True))
 
 
@@ -1977,7 +2004,7 @@ def api_candidates(slug, scene):
                     "stock_providers": pl.stock_providers(),
                     "providers": [name for name, _ in pl.providers_for(source)] if source in pl.SEARCHERS else [],
                     "ai_prompt": pl.ai_prompt(dict(script["scenes"][scene], visual=dict(visual, query=query)),
-                                              script.get("image_style")),
+                                              pl.video_image_style(p, script)),
                     "ai_prompt_written": bool((visual.get("prompt") or "").strip())})
 
 
@@ -2536,6 +2563,7 @@ def start_editor_publish(p: Path, slug: str, data: dict, retry: dict) -> Job:
     description = str(data["description"]) if data.get("description") is not None else defaults["description"]
     meta = {"title": title[:100], "description": description[:4900], "tags": defaults["tags"], "privacy": privacy,
             "publish_at": publish_at, "synthetic": bool(data.get("synthetic")) or defaults["synthetic_locked"],
+            "kids": defaults["kids"] if data.get("kids") is None else bool(data["kids"]),
             "channel": " ".join(str(data.get("channel") or "").split())[:100] or None}
     return enqueue(slug, "editor_publish", f"Publish {record['name']} to YouTube", job_editor_publish, retry=retry,
                    slug=slug, export=export_id, meta=meta)
@@ -3353,8 +3381,9 @@ def api_status():
         "problems": pl.settings_problems(), "projects_dir": str(pl.PROJECTS_DIR),
         "stock_providers": pl.stock_providers(), "providers": providers_status(),
         "channels": {"default": (ch := pl.load_channels())["default"],
-                     "list": [{"id": c["id"], "name": c["name"], "minutes": c["minutes"]} for c in ch["channels"]]},
-        "languages": pl.LANGUAGES,
+                     "list": [{"id": c["id"], "name": c["name"], "minutes": c["minutes"], "age": pl.video_age({}, c)}
+                              for c in ch["channels"]]},
+        "languages": pl.LANGUAGES, "ages": list(pl.AGES.items()),   # (in order)
         "assistant": {"on": pl.ASSISTANT == "on", "model": pl.ASSISTANT_MODEL, "chips": pl.ASSISTANT_CHIPS},
     })
 

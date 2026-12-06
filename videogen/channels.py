@@ -17,8 +17,15 @@ DEFAULT_CHANNEL = {
              "comparisons and real numbers with units. Open with a hook in the first two sentences (a question or a "
              "surprising fact), then pay it off by the end.",
     "accuracy": "Prefer figures from NASA, ESA, USGS, NOAA and peer-reviewed consensus. Round numbers sensibly.",
-    "visuals": "", "category": "28", "language": "en", "voice_id": "", "music": "", "minutes": 6,
+    "visuals": "", "category": "28", "language": "en", "voice_id": "", "music": "", "minutes": 6, "age": "18+",
 }
+# Who a video is for (FR-1a): an age range per video, its channel's by default (adults unless the channel says
+# otherwise). It guides the writer, the fact-checker, the visual plans and the AI images, and YouTube's "made for
+# kids" starts ticked for a video under 13.
+AGES = {"4-7": "Ages 4 to 7", "8-12": "Ages 8 to 12", "13-17": "Teens, 13 to 17", "18+": "Adults, 18+",
+        "all": "All ages (family)"}
+KID_AGES = ("4-7", "8-12")
+DEFAULT_AGE = "18+"
 YT_CATEGORIES = {"1": "Film & Animation", "2": "Autos & Vehicles", "10": "Music", "15": "Pets & Animals",
                  "17": "Sports", "19": "Travel & Events", "20": "Gaming", "22": "People & Blogs", "23": "Comedy",
                  "24": "Entertainment", "25": "News & Politics", "26": "Howto & Style", "27": "Education",
@@ -58,10 +65,21 @@ def get_channel(channel_id: str | None = None) -> dict:
 
 
 def project_channel(project: Path) -> dict:
-    """The video's channel, with the video's brief (audience, tone, style) when it has one."""
+    """The video's channel, with the video's age range, and its brief (audience, tone, style) when it has one."""
     meta = common.load_meta(project)
     channel = get_channel(meta.get("channel"))
+    channel = dict(channel, age=video_age(meta, channel))
     return dict(channel, brief=meta["brief"]) if isinstance(meta.get("brief"), dict) and meta["brief"] else channel
+
+
+def video_age(meta: dict, channel: dict) -> str:
+    """Who a video is for: its own age range, else its channel's (adults when neither says)."""
+    return next((a for a in (meta.get("age"), channel.get("age")) if a in AGES), DEFAULT_AGE)
+
+
+def made_for_kids(project: Path) -> bool:
+    """What YouTube's "made for kids" starts as: yes for a video under 13 (the creator confirms it at upload)."""
+    return project_channel(project)["age"] in KID_AGES
 
 
 def clean_channel(c: dict) -> dict:
@@ -79,6 +97,9 @@ def clean_channel(c: dict) -> dict:
            "music": text("music", 200)}
     out["category"] = str(c.get("category") or "28")
     out["language"] = str(c.get("language") or "en")
+    out["age"] = str(c.get("age") or DEFAULT_AGE)
+    if out["age"] not in AGES:
+        raise ValueError("Unknown age range")
     if out["category"] not in YT_CATEGORIES:
         raise ValueError("Unknown YouTube category")
     if out["language"] not in LANGUAGES:

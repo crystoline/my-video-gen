@@ -96,13 +96,20 @@ def trim_tags(tags: list[str], limit: int = 450) -> list[str]:
     return out
 
 
-def upload_status(args, assets: list | None = None) -> dict:
+def upload_status(args, assets: list | None = None, kids: bool = False) -> dict:
     synthetic = bool(args.synthetic) or visuals.uses_ai(assets or [])   # AI visuals are always disclosed
-    status = {"privacyStatus": args.privacy, "selfDeclaredMadeForKids": False, "containsSyntheticMedia": synthetic}
+    status = {"privacyStatus": args.privacy, "selfDeclaredMadeForKids": bool(kids), "containsSyntheticMedia": synthetic}
     if args.publish_at:
         status["privacyStatus"] = "private"  # required by YouTube for scheduled videos
         status["publishAt"] = args.publish_at
     return status
+
+
+def kids_flag(project: Path, args) -> bool:
+    """YouTube's "made for kids" for an upload: as asked (the upload's box, --kids or --no-kids), else from the video's
+    age range (yes under 13)."""
+    kids = getattr(args, "kids", None)
+    return channels.made_for_kids(project) if kids is None else bool(kids)
 
 
 class UploadUncertain(RuntimeError):
@@ -160,7 +167,7 @@ def upload(project: Path, script: dict, assets: list[dict], args) -> str:
             "defaultLanguage": language,
             "defaultAudioLanguage": language,
         },
-        "status": upload_status(args, assets),
+        "status": upload_status(args, assets, kids_flag(project, args)),
     }
     common.log("Uploading to YouTube...")
     video_id = upload_media(youtube, project / "final.mp4", body["snippet"], body["status"])
@@ -205,7 +212,7 @@ def upload_short(project: Path, script: dict, assets: list[dict], args) -> str:
                         "tags": trim_tags(list(script.get("tags", [])) + ["Shorts"]),
                         "categoryId": channels.project_channel(project).get("category") or "28",
                         "defaultLanguage": language, "defaultAudioLanguage": language},
-            "status": upload_status(args, assets[s["first"]:s["last"] + 1])}
+            "status": upload_status(args, assets[s["first"]:s["last"] + 1], kids_flag(project, args))}
     common.log("Uploading the Short to YouTube...")
     video_id = upload_media(youtube, project / "short" / "short.mp4", body["snippet"], body["status"])
     common.log(f"Uploaded: https://youtube.com/shorts/{video_id}")

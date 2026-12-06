@@ -26,7 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import config, common, claude
+from . import config, common, claude, channels
 
 ASSIST_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 ASSIST_COMPACT_BETA = "compact-2026-01-12"
@@ -408,7 +408,7 @@ def tool_project_brief(host, slug, project):
     scenes = script.get("scenes") or []
     infos = p.get("scene_info") or []
     out = [f"{p['title']} (slug {p['slug']}, {p.get('kind') or 'video'}, channel {p['channel']['name']}, "
-           f"language {p.get('language')})"]
+           f"language {p.get('language')}, for {channels.AGES.get(p.get('age'), p.get('age'))})"]
     if p.get("topic") and p["topic"] != p["title"]:
         out.append(f"Topic: {p['topic']}")
     out.append(f"Step: {p.get('step')} · {p.get('scenes', 0)} scenes · {p.get('words', 0)} words · ~{p.get('minutes')} min "
@@ -1638,16 +1638,19 @@ PLAN_ACTIONS = [a for a in ASSIST_ACTIONS if a not in ASSIST_PUBLISH] + ["import
 PLAN_CHECKPOINTS = ("rewrite",)   # a step that writes the script: the plan stops after it, for the creator's review
 
 
-def brief_text(brief: dict | None) -> str:
-    """A brief as one line: "audience: children aged 6 to 9; tone: playful; style: bright cartoon"."""
-    return "; ".join(f"{k}: {brief[k]}" for k in ("audience", "tone", "style") if (brief or {}).get(k))
+def brief_text(brief: dict | None, age: str = "") -> str:
+    """A brief as one line: "for: Ages 4 to 7; audience: children who love trains; tone: playful; style: bright
+    cartoon", with the age range only when it is not the adults' default."""
+    parts = [f"for: {channels.AGES[age]}"] if age in channels.AGES and age != channels.DEFAULT_AGE else []
+    return "; ".join(parts + [f"{k}: {brief[k]}" for k in ("audience", "tone", "style") if (brief or {}).get(k)])
 
 
 @assist_tool("create_project", "Create a video as the Videos page does. mode topic: Claude writes and fact-checks a "
              "script about the topic (auto true: and prepares the whole video up to the review). mode script: a "
              "script the creator wrote, kept word for word (fact-checked). mode animation: an empty edit in the "
-             "Editor. The brief (audience, tone, style) is kept with the video and given to the writer, the "
-             "fact-checker and the image prompts. Writing is paid, so the creator sees a card first; the script is "
+             "Editor. The brief (audience, tone, style) and the age range are kept with the video and given to the "
+             "writer, the fact-checker, the visual plans and the image prompts; under 13 the writing stays simple and "
+             "safe and the visuals lean to cartoons. Writing is paid, so the creator sees a card first; the script is "
              "a checkpoint: after it, stop and ask the creator to read it before anything else.",
              {"mode": {"type": "string", "enum": ["topic", "script", "animation"]},
               "topic": {"type": "string", "description": "mode topic: what the video is about; else empty"},
@@ -1657,11 +1660,15 @@ def brief_text(brief: dict | None) -> str:
               "canvas": {"type": "string", "enum": ["", "9:16", "16:9"], "description": "mode animation: the canvas"},
               "channel": {"type": "string", "description": "A channel's id, or empty for the default channel"},
               "auto": {"type": "boolean", "description": "mode topic: also prepare the whole video"},
-              "brief": ASSIST_BRIEF},
+              "brief": ASSIST_BRIEF,
+              "age": {"type": "string", "enum": ["", *channels.AGES],
+                      "description": "Who the video is for, or empty for the channel's age range (18+ unless the "
+                                     "channel says otherwise)"}},
              kind="job", says=lambda a: f"Creating the video “{a.get('topic') or a.get('title') or 'new'}”")
-def tool_create_project(host, slug, mode, topic, title, script, minutes, canvas, channel, auto, brief):
+def tool_create_project(host, slug, mode, topic, title, script, minutes, canvas, channel, auto, brief, age=""):
     data = {"channel": str(channel or "").strip() or None,
-            "brief": {k: v for k, v in (brief or {}).items() if str(v or "").strip()} or None}
+            "brief": {k: v for k, v in (brief or {}).items() if str(v or "").strip()} or None,
+            "age": age if age in channels.AGES else None}
     if mode == "topic" and not str(topic or "").strip() or mode != "topic" and not str(title or "").strip():
         raise AssistantError("A new video needs its topic (mode topic) or its title (modes script and animation)")
     if mode == "animation":
@@ -1678,7 +1685,7 @@ def tool_create_project(host, slug, mode, topic, title, script, minutes, canvas,
     estimate = host.call("POST", "/api/create-estimate", data)
     card = {"id": "k" + uuid.uuid4().hex[:10], "project": None, "action": "create", "title": what,
             "route": "/api/projects", "data": data, "spent": None, "video": None,
-            "brief": brief_text(data["brief"]) or None,
+            "brief": brief_text(data["brief"], data["age"] or "") or None,
             "estimate": {k: estimate.get(k) for k in ("items", "usd", "elevenlabs_chars", "text")}}
     raise CardNeeded(card)
 
@@ -2459,7 +2466,8 @@ def system_blocks(slug: str | None, host) -> list[dict]:
     if slug:
         blocks.append({"type": "text", "text": f"This thread belongs to the video with the slug {slug}; tools whose "
                        "`project` is left empty work on it."})
-        brief = brief_text(common.load_meta(config.PROJECTS_DIR / slug).get("brief"))
+        brief = brief_text(common.load_meta(config.PROJECTS_DIR / slug).get("brief"),
+                           channels.project_channel(config.PROJECTS_DIR / slug)["age"])
         if brief:
             blocks.append({"type": "text", "text": f"This video's brief: {brief}. Keep your suggestions to it."})
         notes = notes_load(slug)

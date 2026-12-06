@@ -295,6 +295,16 @@ function channelSelect(value, onPick) {
   return h("select", { title: "Channel", onchange: e => onPick(e.target.value) },
     ch.list.map(c => h("option", { value: c.id, selected: c.id === (value || ch.default) ? true : null }, c.name)));
 }
+// Who a video is for (an age range): the writer, the fact-checker, the visual plans and the AI images follow it
+function ageSelect(value, onPick) {
+  return h("select", { title: "Who the video is for", onchange: e => onPick(e.target.value) },
+    (S.status.ages || []).map(([v, label]) => h("option", { value: v, selected: v === value ? true : null }, label)));
+}
+function ageLabel(v) { const a = (S.status.ages || []).find(x => x[0] === v); return a ? a[1] : v; }
+function channelAge(id) {
+  const ch = S.status.channels, c = ch && ch.list.find(x => x.id === (id || ch.default));
+  return (c && c.age) || "18+";
+}
 function defaultChannel() { const ch = S.status && S.status.channels; return ch ? ch.list.find(c => c.id === ch.default) : null; }
 
 // What a stage of this project still needs set up, as one sentence ("" when ready). The server makes the
@@ -324,21 +334,25 @@ function claudeForm() {
   let channel = S.status.channels.default;
   const topic = h("input", { placeholder: "Why do stars twinkle?", required: true, maxlength: 200 });
   const minutes = h("input", { type: "number", min: 1, max: 30, step: 0.5, value: (defaultChannel() || {}).minutes || 6, style: "width:5.5rem" });
+  let age = channelAge(channel);
+  const pickAge = ageSelect(age, v => { age = v; });
   const pickChannel = channelSelect(channel, id => {
     channel = id;
     const c = S.status.channels.list.find(x => x.id === id);
     if (c) minutes.value = c.minutes;
+    age = pickAge.value = channelAge(id);   // (each channel has its own audience)
   });
   const needsKey = S.status.keys.anthropic === false;
   const auto = h("input", { type: "checkbox", checked: true, onchange: () => { submit.textContent = auto.checked ? "Prepare the whole video" : "Generate script"; } });
   const submit = h("button", { class: "primary", type: "submit", disabled: needsKey }, "Prepare the whole video");
   return h("form", { class: "stack", onsubmit: e => {
     e.preventDefault();
-    createProject({ topic: topic.value, minutes: Number(minutes.value), channel, auto: auto.checked }, submit);
+    createProject({ topic: topic.value, minutes: Number(minutes.value), channel, age, auto: auto.checked }, submit);
   } },
     h("div", { class: "create-fields" + (pickChannel ? " with-channel" : "") },
       h("label", {}, h("span", {}, "Video topic"), topic),
       h("label", {}, h("span", {}, "Length (minutes)"), minutes),
+      h("label", {}, h("span", {}, "Audience"), pickAge),
       pickChannel ? h("label", {}, h("span", {}, "Channel"), pickChannel) : null),
     autoOption(auto),
     h("div", { class: "row create-action" },
@@ -397,16 +411,18 @@ function manualForm() {
     suggest.disabled = check.disabled = auto.checked; if (auto.checked) suggest.checked = check.checked = true; updateSetup();
   } });
   updateSetup();
-  let channel = S.status.channels.default;
-  const pickChannel = channelSelect(channel, id => { channel = id; });
+  let channel = S.status.channels.default, age = channelAge(channel);
+  const pickAge = ageSelect(age, v => { age = v; });
+  const pickChannel = channelSelect(channel, id => { channel = id; age = pickAge.value = channelAge(id); });
   return h("form", { class: "stack", onsubmit: async e => {
     e.preventDefault();
     await createProject({ mode: "manual", title: title.value, script: text.value,
-      suggest: suggest.checked, factcheck: check.checked, channel, auto: auto.checked }, submit);
+      suggest: suggest.checked, factcheck: check.checked, channel, age, auto: auto.checked }, submit);
     updateSetup();
   } },
     pickChannel ? h("label", {}, h("span", {}, "Channel"), pickChannel) : null,
     h("label", {}, h("span", {}, "Title"), title),
+    h("label", { class: "age-field" }, h("span", {}, "Audience"), pickAge),
     h("label", {}, h("span", {}, "Narration, exactly as it should be spoken"), text),
     stats,
     h("p", { class: "muted small" }, "Optional: under a scene, add a line “Visual: ocean waves” to choose its visual search ",
@@ -422,7 +438,7 @@ function manualForm() {
 // "New animation": a project that is only an edit (the Editor's blank canvas), with no script or narration
 function animationForm() {
   const title = h("input", { placeholder: "Title, e.g. Rover on Mars", required: true, maxlength: 100, style: "width:100%" });
-  let canvas = "9:16", channel = S.status.channels.default, template = "";
+  let canvas = "9:16", channel = S.status.channels.default, template = "", age = channelAge(channel);
   const pick = h("div", { class: "seg" });
   const canvasRow = h("div", {}, h("div", { class: "muted small" }, "Canvas"), pick);
   const draw = () => {
@@ -439,14 +455,15 @@ function animationForm() {
     for (const it of (lib.items || []).filter(it => it.kind === "template")) templates.append(h("option", { value: it.id }, `${it.name} (${it.canvas || "?"}, ${it.clips || 0} clips)`));
     templateRow.hidden = templates.options.length < 2;
   }).catch(() => {});
-  const pickChannel = channelSelect(channel, id => { channel = id; });
+  const pickAge = ageSelect(age, v => { age = v; });
+  const pickChannel = channelSelect(channel, id => { channel = id; age = pickAge.value = channelAge(id); });
   const submit = h("button", { class: "primary", type: "submit" }, "Open the editor");
   return h("form", { class: "stack", onsubmit: async e => {
     e.preventDefault();
     if (submit.disabled) return;
     submit.disabled = true;
     try {
-      const r = await api("POST", "/api/projects", { kind: "animation", title: title.value, canvas, channel, template: template || undefined });
+      const r = await api("POST", "/api/projects", { kind: "animation", title: title.value, canvas, channel, age, template: template || undefined });
       location.hash = `#/p/${r.slug}/editor`;
     } catch (err) { toast(err.message, true); } finally { submit.disabled = false; }
   } },
@@ -454,6 +471,7 @@ function animationForm() {
     templateRow,
     canvasRow,
     pickChannel ? h("label", {}, h("span", {}, "Channel"), pickChannel) : null,
+    h("label", { class: "age-field" }, h("span", {}, "Audience"), pickAge),
     h("p", { class: "muted small" }, "An animation made in the editor from your drawings, footage and sound, with no script, narration or fact-check. Nothing is spent unless you generate with AI."),
     h("div", { class: "row create-action" }, submit));
 }
@@ -546,7 +564,8 @@ async function refreshProjectCards() {
       h("div", { class: "card-summary" },
         h("div", {},
           h("h3", { class: "title" }, p.title),
-          p.channel ? h("div", { class: "muted small" }, p.channel.name) : null,
+          p.channel ? h("div", { class: "muted small" }, p.channel.name,
+            p.age && p.age !== "18+" ? ` · ${ageLabel(p.age)}` : "") : null,
           p.scenes ? h("div", { class: "muted small" }, `${p.scenes} scenes · ~${p.minutes} min`) : null,
           p.costs && p.costs.calls ? h("div", { class: "muted small" }, `Spent ${spendShort(p.costs)}`) : null),
         p.thumbnail_url ? h("div", { class: "thumb" }, h("img", { src: p.thumbnail_url, alt: "", loading: "lazy" })) : null),
@@ -725,6 +744,10 @@ function renderProject() {
             try { S.project = await api("PUT", `/api/projects/${encodeURIComponent(p.slug)}/channel`, { channel: id }); renderProject(); toast(`Channel: ${S.project.channel.name}`); }
             catch (e) { toast(e.message, true); renderProject(); }
           }) || h("span", {}, p.channel.name),
+          h("label", { class: "row project-age" }, h("span", {}, "For"), ageSelect(p.age, async v => {
+            try { S.project = await api("PUT", `/api/projects/${encodeURIComponent(p.slug)}/age`, { age: v }); renderProject(); toast(`This video is for: ${ageLabel(v)}. Claude writes and plans for it from now on.`); }
+            catch (e) { toast(e.message, true); renderProject(); }
+          })),
           p.scenes ? h("span", {}, `${p.scenes} scenes · ${p.words} words · ~${p.minutes} min`) : null,
           p.language && p.language !== "en" ? chip((S.status.languages || {})[p.language] || p.language) : null),
         spendPanel(p)),
@@ -800,7 +823,8 @@ function nextStep(p) {
         keys.anthropic === false ? setupNote("Add your Anthropic API key in .env to generate scripts.") : null),
         h("button", { class: "primary", disabled: keys.anthropic === false, onclick: async () => {
           try {
-            await api("POST", "/api/projects", { topic: p.topic, minutes: p.target_minutes, channel: p.channel.id });
+            await api("POST", "/api/projects", { topic: p.topic, minutes: p.target_minutes, channel: p.channel.id,
+              age: p.age, brief: p.brief || undefined });   // (project.json is written again: keep who it is for)
             if (S.view === "project" && S.slug === p.slug) await loadProject(true);
           } catch (e) { toast(e.message, true); }
         } }, "Write script"));
@@ -1997,11 +2021,12 @@ function uploadPanel(p, st, kind) {
   const when = h("input", { type: "datetime-local" });
   const ai = !!p.uses_ai;   // AI visuals are always disclosed; the server enforces it too
   const synthetic = h("input", { type: "checkbox", checked: ai ? true : null, disabled: ai ? true : null });
+  const kids = h("input", { type: "checkbox", checked: p.kids_default ? true : null });   // (ticked under 13)
   const warn = setupText(p, "upload") || null;
   let channel = null;
   const blocked = () => !ready || !!warn || active(p.job) || !channel || ["missing", "signed_out", "expired"].includes(channel.status);
   const submit = h("button", { class: "primary", disabled: true, onclick: () => {
-    const extra = { privacy: privacy.value, synthetic: synthetic.checked };
+    const extra = { privacy: privacy.value, synthetic: synthetic.checked, kids: kids.checked };
     const scheduled = when.value ? new Date(when.value) : null;
     if (scheduled) extra.publish_at = scheduled.toISOString();
     const visibility = scheduled ? `private, then public on ${scheduled.toLocaleString()}` : privacy.selectedOptions[0].textContent;
@@ -2010,6 +2035,7 @@ function uploadPanel(p, st, kind) {
       `Channel: ${channel.status === "ok" ? channel.title : "could not be checked (" + channel.message + ")"}`,
       `Privacy: ${visibility}`,
       `AI disclosure: ${synthetic.checked ? "yes, marked as altered or synthetic content" : "no"}`,
+      `Made for kids: ${kids.checked ? "yes" : "no"}`,
     ].join("\n"));
   } }, ready ? "Upload to YouTube" : isShort ? "Make the Short first" : "Render the video first");
   const who = h("div", { class: "row small" }, h("span", { class: "muted" }, "Checking which YouTube channel you are signed in to…"));
@@ -2033,7 +2059,10 @@ function uploadPanel(p, st, kind) {
       h("label", {}, h("span", {}, "Schedule (optional, your local time)"), when),
       h("label", { class: "row" }, synthetic, h("span", { style: "margin:0" }, ai
         ? "Marked as altered or synthetic content: this video uses AI-generated visuals"
-        : "Contains realistic AI-generated visuals"))),
+        : "Contains realistic AI-generated visuals")),
+      h("label", { class: "row", style: "grid-column:1/-1" }, kids, h("span", { style: "margin:0" }, "Made for kids",
+        h("span", { class: "muted small" }, p.kids_default ? ` (suggested: this video is for ${ageLabel(p.age)}). ` : ". ",
+          "YouTube requires it for a video made for children; it turns off comments and personalised ads on it.")))),
     h("p", { class: "muted small" }, "Scheduled uploads stay private and go public at that time. Watch the result in YouTube Studio before it goes live."),
     submit);
 }
@@ -2357,6 +2386,7 @@ function channelsPanel(voiced) {
           field(c, "name", "Name", { max: 60 }),
           select(c, "category", "YouTube category", Object.entries(data.categories)),
           select(c, "language", "Narration language", Object.entries(data.languages)),
+          select(c, "age", "Audience (new videos start with it)", data.ages || []),
           field(c, "minutes", "Default length (minutes)", { type: "number" }),
           field(c, "about", "What the channel is about (the writer and fact-checker are told this)", { max: 300, wide: true }),
           field(c, "voice", "Writing voice and style", { rows: 3, max: 1500, wide: true }),

@@ -2050,7 +2050,7 @@ def publish_defaults(project: Path, record: dict) -> dict:
     """What the Publish screen starts with: the title (the script's, else the topic), the description (the script's
     first paragraph with the export's credits and disclosures), the tags, the format and whether the disclosure
     is locked on (the export uses AI media)."""
-    from . import youtube
+    from . import channels, youtube
     script = _script(project)
     meta = common.load_meta(project)
     snapshot = export_dir(project, record["id"]) / "snapshot.json"
@@ -2060,7 +2060,8 @@ def publish_defaults(project: Path, record: dict) -> dict:
     title = youtube.clean_text(str(script.get("title") or meta.get("topic") or project.name)).strip()
     tags = youtube.trim_tags(list(script.get("tags") or []) + (["Shorts"] if short else []))
     return {"title": title[:100], "description": _join_sections(sections)[:4900], "tags": tags,
-            "format": "YouTube Short" if short else "YouTube video", "synthetic_locked": bool(record.get("uses_ai"))}
+            "format": "YouTube Short" if short else "YouTube video", "synthetic_locked": bool(record.get("uses_ai")),
+            "kids": channels.made_for_kids(project)}   # (YouTube's "made for kids" starts ticked under 13)
 
 
 def publish(project: Path, export_id: str, meta: dict) -> dict:
@@ -2089,7 +2090,7 @@ def publish(project: Path, export_id: str, meta: dict) -> dict:
                "tags": youtube.trim_tags(list(meta.get("tags") or [])),
                "categoryId": str(meta.get("category") or channels.project_channel(project).get("category") or "28"),
                "defaultLanguage": language, "defaultAudioLanguage": language}
-    status = {"privacyStatus": privacy, "selfDeclaredMadeForKids": False, "containsSyntheticMedia": synthetic}
+    status = {"privacyStatus": privacy, "selfDeclaredMadeForKids": bool(meta.get("kids")), "containsSyntheticMedia": synthetic}
     if publish_at:
         status.update(privacyStatus="private", publishAt=publish_at)   # YouTube schedules only private uploads
     short = record.get("layout") == "9:16"

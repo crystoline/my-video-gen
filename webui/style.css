@@ -323,8 +323,12 @@ table.kv td:first-child { color: var(--muted); width: 40%; }
 }
 .create-panel h2, .library h2, .video-preview h2 { margin: 0; }
 .create-panel form { margin-top: 1.25rem; }
-.create-fields { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: .75rem 1rem; }
-.create-fields.with-channel { grid-template-columns: minmax(0, 1fr) max-content minmax(9rem, 15rem); }
+.create-fields { display: grid; grid-template-columns: minmax(0, 1fr) max-content minmax(9rem, 12rem); gap: .75rem 1rem; }
+.create-fields.with-channel { grid-template-columns: minmax(0, 1fr) max-content minmax(9rem, 12rem) minmax(9rem, 15rem); }
+.age-field select { width: auto; min-width: 12rem; }
+.project-age { gap: .35rem; margin: 0; }
+.project-age span { margin: 0; }
+.project-age select { padding: .1rem .3rem; font-size: inherit; }
 .create-fields input, .create-fields select { min-height: 2.6rem; background: var(--panel); }
 .create-fields label:first-child input, .create-fields select { width: 100%; }
 .create-panel .seg button { min-height: 2.35rem; }
@@ -354,9 +358,8 @@ table.kv td:first-child { color: var(--muted); width: 40%; }
   .video-review { display: block; }
 }
 @media (max-width: 540px) {
-  .create-fields { grid-template-columns: minmax(0, 1fr); }
-  .create-fields.with-channel { grid-template-columns: max-content minmax(0, 1fr); }
-  .create-fields.with-channel label:first-child { grid-column: 1 / -1; }
+  .create-fields, .create-fields.with-channel { grid-template-columns: max-content minmax(0, 1fr); }
+  .create-fields label:first-child { grid-column: 1 / -1; }
   .create-panel .seg { width: 100%; }
   .create-panel .seg button { flex: 1; padding-inline: .35rem; }
   .next-step > .grow, .job-failure > .grow { flex-basis: 100%; }

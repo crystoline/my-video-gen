@@ -56,7 +56,8 @@ def plan_visuals_auto(script: dict, scenes: list[int], max_ai: int, animate_ok: 
         extra = " [has a chart of its numbers]" if s.get("chart") else ""
         lines.append(f"{i}. {writer.spoken(s)} (current search: {v.get('source', '')}: {v.get('query', '')}){extra}")
     tips = f"\nChannel guidance for visuals: {channel['visuals']}" if channel.get("visuals") else ""
-    ai_rule = (f"- \"ai\": an AI-generated photorealistic image. Only where no real footage or photograph can exist: "
+    kids = channel.get("age") in channels.KID_AGES
+    ai_rule = (f"- \"ai\": an AI-generated {'cartoon illustration' if kids else 'photorealistic image'}. Only where no real footage or photograph can exist: "
                f"the distant past, extinct creatures, the inside of a cell or a star, a hypothetical scene, a specific "
                f"moment nobody filmed. At most {max_ai} scenes in the whole video, the ones that gain most; give every "
                f"other scene real footage." if max_ai > 0 else
@@ -82,7 +83,7 @@ Sources:
 `query`: 2-5 concrete, searchable English words for what is visible (e.g. "lava flow ocean night", "Apollo 11 launch", "medieval manuscript illumination"). Name what the camera sees, never an idea; keep consecutive scenes visually varied; for a named thing, name it. For "ai", words that describe the picture (its prompt is written later).
 `visuals`: 0 (automatic) for almost every scene; 2 or 3 only when the narration lists several things to see one after another.
 {animate_rule}
-`priority`: 1 (gains most from AI) to 5 (least), used to keep within the budget.{tips}"""
+`priority`: 1 (gains most from AI) to 5 (least), used to keep within the budget.{tips}{writer.age_note(channel, visuals=True)}"""
     plan = claude.claude_json(config.ANTHROPIC_MODEL, PLAN_SYSTEM, prompt, VisualPlanAuto, max_tokens=8000, task="plan")
     by_scene = {p.scene: p for p in plan.scenes if p.scene in wanted}
     out = []
@@ -261,8 +262,8 @@ def prepare(project: Path, script: dict | None, stage: Callable[[str, int, int],
         except Exception as e:
             common.log(f"Claude could not plan the visuals ({str(e)[:160]}); using each scene's own search")
     ai_scenes = sorted((p for p in plans if p["source"] == "ai"), key=lambda p: p["priority"])
-    for p in ai_scenes[max_images:]:   # over the budget: real footage instead
-        p["source"] = "stock_video"
+    for p in ai_scenes[max_images:]:   # over the budget: real footage instead (drawings for a children's video)
+        p["source"] = "cartoon" if channel.get("age") in channels.KID_AGES else "stock_video"
     for p in plans:
         scene = script["scenes"][p["scene"]]
         scene["visual"] = dict(scene.get("visual") or {}, source=p["source"] if p["source"] != "chart" else "stock_photo",

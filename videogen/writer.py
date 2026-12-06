@@ -80,7 +80,7 @@ Accuracy rules (non-negotiable):
 - {ch['accuracy'] or 'Prefer primary and authoritative sources. Round numbers sensibly.'}
 - Never invent quotes, studies, people or events.
 
-Write the narration in {language}, for the ear: short sentences, no parentheses, no lists, and spell out symbols ("degrees Celsius", not "°C").""" + brief_note(ch, "Write for that audience, in that tone.")
+Write the narration in {language}, for the ear: short sentences, no parentheses, no lists, and spell out symbols ("degrees Celsius", not "°C").""" + brief_note(ch, "Write for that audience, in that tone.") + age_note(ch, visuals=True)
 
 
 def brief_note(channel: dict, ask: str) -> str:
@@ -90,11 +90,39 @@ def brief_note(channel: dict, ask: str) -> str:
     return f"\n\nThis video's brief: {'; '.join(parts)}. {ask}" if parts else ""
 
 
+AGE_GUIDES = {   # what the writer, the fact-checker and the planners are told for each age range (adults: nothing)
+    "4-7": ("young children aged 4 to 7. Use very simple, everyday words and short sentences, and explain with "
+            "comparisons from a small child's world (toys, food, animals, the playground). Keep the tone warm, playful "
+            "and reassuring, and leave out anything frightening, violent or upsetting"),
+    "8-12": ("children aged 8 to 12. Use plain words and explain every new term; keep it lively, curious and "
+             "encouraging. Keep it suitable for children: no graphic or frightening detail, no violence and no adult "
+             "themes"),
+    "13-17": ("teenagers aged 13 to 17. Treat them as capable learners and never talk down to them. Keep it suitable "
+              "for teens: no graphic violence or gore, no sexual content, and never make risky behaviour look "
+              "attractive"),
+    "all": ("a family audience that includes children. Keep the words clear and everything suitable for all ages: "
+            "nothing graphic or frightening"),
+}
+AGE_VISUALS = ('For a video for children, choose "cartoon" for most scenes, and real footage only where it is gentle '
+               'and clearly suitable for children.')
+AGE_IMAGES = ("This video is for children: every image is a bright, friendly cartoon illustration, not a photograph, "
+              "with nothing frightening in it; choose a cartoon style.")
+
+
+def age_note(channel: dict, visuals: bool = False) -> str:
+    """Who the video is for, for a system prompt or a plan (empty for adults, the default). With `visuals`, a
+    children's video is also steered to cartoons."""
+    age = channel.get("age")
+    if age not in AGE_GUIDES:
+        return ""
+    return f"\n\nThis video is for {AGE_GUIDES[age]}." + (f" {AGE_VISUALS}" if visuals and age in channels.KID_AGES else "")
+
+
 def factcheck_system(channel: dict | None = None) -> str:
     ch = channel or channels.get_channel()
     return f"""You are a meticulous fact-checker for a YouTube channel about {ch['about']}.
 
-Check every number, date, name, quote and causal claim. When you can search the web, verify against primary and authoritative sources instead of relying on memory, and prefer the most recent figures. {ch['accuracy']} Flag substance only, never style. Corrected narration must keep the original length, tone and language.""" + brief_note(ch, "Corrected narration suits that audience.")
+Check every number, date, name, quote and causal claim. When you can search the web, verify against primary and authoritative sources instead of relying on memory, and prefer the most recent figures. {ch['accuracy']} Flag substance only, never style. Corrected narration must keep the original length, tone and language.""" + brief_note(ch, "Corrected narration suits that audience.") + age_note(ch)
 
 
 def previous_titles(exclude: Path, limit: int = 40, channel_id: str | None = None) -> list[str]:
@@ -277,7 +305,7 @@ For every scene, in order, choose ONE visual source:
 - "stock_photo": stock photo, when a still image fits better (objects, portraits, modern places).
 - "archive": historical photos, artworks, documents and museum objects (Wikimedia Commons, Openverse, the Smithsonian). Best for history, famous people, real named places, inventions and artefacts.
 - "cartoon": cartoons, animated clips and drawn illustrations. Best for a video aimed at children, or a simple, playful explanation; otherwise only for an idea no camera can film.
-The query must be 2-5 concrete, searchable English words describing what is visible on screen (e.g. "busy city street night", "old printing press", "lava flow ocean"). Never abstract ideas, never names of people who are not famous.{tips}
+The query must be 2-5 concrete, searchable English words describing what is visible on screen (e.g. "busy city street night", "old printing press", "lava flow ocean"). Never abstract ideas, never names of people who are not famous.{tips}{age_note(channel, visuals=True)}
 
 Return exactly {len(narrations)} visuals. Also write, in {language}, a YouTube description of 2-3 short paragraphs, 10 to 15 short tags and 2-5 punchy words of thumbnail text."""
     return claude.claude_json(config.ANTHROPIC_MODEL, PLANNER_SYSTEM, prompt, VisualPlan, task="plan").model_dump()
@@ -458,7 +486,7 @@ def make_dub(project: Path, language: str) -> Path:
     new.pop("chapters", None)   # chapter titles are suggested again in the new language
     common.save_json(dest / "script.json", new)
     meta = common.load_meta(project)
-    common.save_meta(dest, {k: v for k, v in meta.items() if k in ("channel", "music", "music_auto")} |
+    common.save_meta(dest, {k: v for k, v in meta.items() if k in ("channel", "age", "music", "music_auto")} |
               {"topic": tr["title"], "language": language, "translation_of": project.name, "source": "translation",
                "created": datetime.now().isoformat()})
     write_review(dest, new, {})
@@ -670,6 +698,7 @@ def write_image_prompts(script: dict, scenes: list[int], channel: dict | None = 
     prompt = f"""Video title: {script.get('title', '')}
 {f"Channel guidance for visuals: {channel['visuals']}" if channel.get('visuals') else ''}
 {f"Style notes from the video's brief: {(channel.get('brief') or {}).get('style')}" if (channel.get('brief') or {}).get('style') else ''}
+{AGE_IMAGES if channel.get('age') in channels.KID_AGES else ''}
 {f"The video's style is already chosen; return it unchanged: {style}" if style else "Choose the style for this video."}
 
 The narration, scene by scene:

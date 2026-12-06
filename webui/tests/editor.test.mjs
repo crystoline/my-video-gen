@@ -127,7 +127,7 @@ function payloadFor(doc) {
   for (const [aid, a] of Object.entries(doc.assets)) urls[aid] = a.kind === "rig" ? { file: null, proxy: null, waveform: null } : { file: `/files/x/${a.file}?v=1`, proxy: a.kind === "video" ? "/files/x/editor/proxies/clip.mp4" : null, waveform: a.kind === "audio" ? `/api/projects/x/editor/waveform/${aid}` : null };
   return { doc, urls, frames: doc.clips.reduce((m, c) => Math.max(m, c.start + c.len), 0), size: doc.canvas === "9:16" ? [1080, 1920] : [1920, 1080],
     tracks: {}, state: { exists: true, rev: doc.rev }, preview: { scenes: 4, shots: 4, narration: 4, captions: "Linked to narration" },
-    setup: server.setup || {},
+    setup: server.setup || {}, ...(server.voices ? { voices: server.voices } : {}),
     mouths: Object.fromEntries(Object.entries(doc.assets).filter(([, a]) => a.align).map(([aid, a]) => [aid, "cso".repeat(Math.ceil((a.frames || 0) / 3)).slice(0, a.frames)])) };
 }
 const server = { rev: 0, doc: null, calls: [], stale: false, puts: 0 };
@@ -155,6 +155,12 @@ const api = async (method, url, body, isForm) => {
     server.rev += 1;
     server.doc = { ...server.doc, rev: server.rev, clips: server.doc.clips.map(c => c.track === "char" && c.asset === body.asset ? { ...c, saved: item.id } : c) };
     return { item, library, editor: payloadFor(server.doc) };
+  }
+  if (method === "PUT" && /^\/api\/library\/[^/]+\/voice$/.test(url)) {   // a character's voice kept in the library
+    const item = library.items.find(it => it.id === decodeURIComponent(url.split("/")[3]));
+    if (body.voice) item.voice = { id: body.voice, name: body.name }; else delete item.voice;
+    server.libraryVoice = body;
+    return { item, library };
   }
   if (method === "DELETE" && url.startsWith("/api/library/")) { library.items = library.items.filter(it => it.id !== decodeURIComponent(url.slice("/api/library/".length))); return library; }
   server.calls.push([method, url.replace(/^\/api\/projects\/x\/editor/, ""), isForm ? "form" : body]);
@@ -221,7 +227,9 @@ const api = async (method, url, body, isForm) => {
   if (method === "POST" && url === "/api/projects/x/estimate") {
     (server.estimates ||= []).push(body);
     if (body.action === "editor_remove_bg") return { items: [{ service: "fal.ai", what: "remove the background of 1 picture", usd: 0.01 }], usd: 0.01, text: "x", spent: 0.42 };
-    if (body.action === "editor_narrate") return { items: [{ service: "ElevenLabs", what: `narrate ${body.text.length} characters`, usd: 0.02, chars: body.text.length }], usd: 0.02, elevenlabs_chars: body.text.length, text: "x", spent: 0.42 };
+    if (body.action === "editor_narrate") return { items: [{ service: "ElevenLabs", what: `narrate ${body.text.length} characters`, usd: 0.02, chars: body.text.length }], usd: 0.02, elevenlabs_chars: body.text.length, text: "x", spent: 0.42,
+      ...(server.voices ? { voice: body.speaker ? { id: "minimax:Lively_Girl", name: "Lively Girl", from: "character", provider: "minimax", label: "Lively Girl (MiniMax)", character: server.doc.assets[body.speaker].name, narrator: false }
+        : { id: "minimax:Calm_Woman", name: "Calm Woman", from: "kids", provider: "minimax", label: "Calm Woman (MiniMax)", character: "", narrator: false } } : {}) };
     if (body.action === "editor_align") return { items: [{ service: "ElevenLabs", what: "transcribe 0:30 of sound", usd: 0.01, chars: 0 }], usd: 0.01, elevenlabs_chars: 0, text: "x", spent: 0.42 };
     return { items: [{ service: "fal.ai", what: `${body.takes} AI images`, usd: 0.05 * body.takes }], usd: 0.05 * body.takes, text: "x", spent: 0.42 };
   }
@@ -257,8 +265,10 @@ const api = async (method, url, body, isForm) => {
       server.rev += 1;
       const id = `${server.job.id}-nar`;
       server.doc = { ...server.doc, rev: server.rev, assets: { ...server.doc.assets, [id]: { kind: "audio", file: `editor/media/${id}.mp3`, name: `Narration · ${body.name || body.text.slice(0, 40)}`,
-        frames: 90, align: `editor/media/${id}.align.json`, meta: "Narration · 0:03 · ElevenLabs",
+        frames: 90, align: `editor/media/${id}.align.json`, meta: "Narration · 0:03 · ElevenLabs", ...(body.speaker ? { speaker: body.speaker } : {}),
         prov: { provider: "ElevenLabs", text: "ElevenLabs narration · AI voice", ai: { job: server.job.id, text: body.text } } } } };
+      if (body.speaker && !server.doc.assets[body.speaker].voice)   // the voice given to the speaker is kept as its own
+        server.doc.assets = { ...server.doc.assets, [body.speaker]: { ...server.doc.assets[body.speaker], voice: { id: "minimax:Lively_Girl", name: "Lively Girl" } } };
     }
     if (body.action === "editor_align") {   // the sound gets its timings file; the words become captions under the clip
       server.rev += 1;
@@ -1740,5 +1750,113 @@ test("walk across, face the way it moves and turn along the path: the preset's k
   ed.applyPreset("t1", "walk");
   assert.deepEqual(ed.clip("t1").kfs.map(k => [k.f, k.x]), [[0, 125], [75, -25]], "from the right");
   assert.ok(!ed.clip("t1").face, "a title does not get face");
+  await ed.unmount();
+});
+
+test("voices: a character's Voice in the Inspector, chosen with the picker and kept in the library; Narrate's Who says it, its voice and estimate; a narration spoken by a character; a mouth that follows its own lines", async () => {
+  server.rev = 0; server.doc = null; server.calls = []; server.setup = {}; server.estimates = [];
+  server.voices = { narrator: { id: "minimax:Calm_Woman", name: "Calm Woman", from: "kids", provider: "minimax", label: "Calm Woman (MiniMax)" }, characters: {} };
+  const picks = [];
+  let next = { id: "minimax:Decent_Boy", name: "Decent Boy" };
+  const vctx = { ...ctx, voiceLabel: v => v.name || v.id, voicePicker: opts => { picks.push(opts); opts.onPick(next); } };
+  const root = new El("div");
+  const ed = mountEditor(root, vctx);
+  await settle();
+  ed.startCanvas = "9:16";
+  await ed.openEditor();
+  const insp = () => root.querySelector("#ed-inspector").textContent;
+  const button = text => root.querySelectorAll("button").find(b => b.textContent === text);
+  // A picture on Characters has a Voice section: none yet, then the one chosen
+  ed.sel = "c1";
+  ed.update(["inspector"]);
+  assert.ok(insp().includes("Voice") && insp().includes("No voice of its own yet"), insp());
+  assert.ok(button("Narrate as Rover drawing.png…"), "Narrate as the character");
+  button("Choose…").click();
+  assert.equal(picks.at(-1).heading, "Voice for Rover drawing.png");
+  assert.deepEqual(ed.doc.assets.rover.voice, { id: "minimax:Decent_Boy", name: "Decent Boy" });
+  assert.ok(insp().includes("Speaks in Decent Boy."), insp());
+  ed.undo();
+  assert.equal(ed.doc.assets.rover.voice, undefined, "choosing a voice is one undo step");
+  ed.redo();
+  // Narrate as it: Who says it lists the narrator and the characters; the estimate is for its voice
+  ed.openNarrate("rover");
+  assert.equal(ed.modal.speaker, "rover");
+  const dialog = () => root.querySelector("#ed-modal").textContent;
+  const who = root.querySelector("#ed-nar-speaker");
+  assert.deepEqual(who.querySelectorAll("option").map(o => o.textContent), ["The narrator · Calm Woman", "Rover drawing.png · Decent Boy"]);
+  ed.modal.text = "Hello, I am the rover.";
+  assert.ok(ed.dirty, "the voice just chosen is not saved yet");
+  await ed.estimateNar();
+  assert.ok(!ed.dirty && server.doc.assets.rover.voice.id === "minimax:Decent_Boy", "it is saved before the estimate, which reads the saved edit");
+  assert.deepEqual(server.estimates.at(-1), { action: "editor_narrate", text: "Hello, I am the rover.", speaker: "rover" });
+  assert.ok(dialog().includes("Lively Girl · its own"), dialog());
+  assert.equal(ed.voiceText({ id: "tLUy1Fku4wyL5XNHKgVh", name: "", label: "ElevenLabs voice tLUy1Fku4wyL" }), "ElevenLabs voice tLUy1Fku4wyL", "a voice without a name by its label");
+  ed.modal.speaker = "";
+  await ed.estimateNar();
+  assert.deepEqual(server.estimates.at(-1), { action: "editor_narrate", text: "Hello, I am the rover." }, "the narrator: no speaker");
+  assert.ok(dialog().includes("Calm Woman · the children's narrator (Settings)"), dialog());
+  // A character without a voice: given one when it first speaks, then kept as its own
+  delete ed.doc.assets.rover.voice;
+  ed.modal.speaker = "rover";
+  ed.update(["modal"]);
+  assert.ok(root.querySelector("#ed-nar-speaker").textContent.includes("a voice of its own, given when it first speaks"));
+  await ed.estimateNar();
+  assert.ok(dialog().includes("given to it now, then kept as its own"), dialog());
+  ed.frame = 60;
+  await ed.save();
+  await ed.runNarrate();
+  const call = server.calls.find(([m, url, body]) => m === "POST" && url === "/api/projects/x/jobs" && body && body.action === "editor_narrate");
+  assert.deepEqual(call[2], { action: "editor_narrate", text: "Hello, I am the rover.", name: "", speaker: "rover" });
+  assert.deepEqual(ed.doc.assets.rover.voice, { id: "minimax:Lively_Girl", name: "Lively Girl" }, "the voice it was given came back with the edit");
+  const nar = ed.clip(ed.sel);
+  assert.equal(ed.doc.assets[nar.asset].speaker, "rover");
+  ed.update(["inspector"]);
+  assert.ok(insp().includes("Spoken by Rover drawing.png, in its own voice."), insp());
+  assert.deepEqual(ed.speakerMap(), { [nar.asset]: "rover" });
+  // A library character: its voice kept in the library on request
+  await ed.addLibraryItem(ed.library.find(it => it.id === "lib-1"));
+  assert.equal(ed.clip(ed.sel).asset, "lib1");
+  ed.update(["inspector"]);
+  assert.ok(!insp().includes("In the library:"), "no voice here and none in the library: nothing to keep");
+  next = { id: "kokoro:af_heart", name: "Heart" };
+  button("Choose…").click();
+  assert.ok(insp().includes("In the library: no voice.") && button("Keep this voice in the library"), insp());
+  button("Keep this voice in the library").click();
+  await settle();
+  assert.deepEqual(server.libraryVoice, { voice: "kokoro:af_heart", name: "Heart" });
+  assert.deepEqual(ed.libraryItem("lib-1").voice, { id: "kokoro:af_heart", name: "Heart" });
+  assert.ok(!insp().includes("In the library:"), "the same voice in both: nothing to keep");
+  assert.ok(toasts.at(-1).includes("Aurora keeps this voice in the library"), toasts.at(-1));
+  // Two characters in one voice are pointed out; two of one name are told apart by where each first appears
+  next = { id: "minimax:Lively_Girl", name: "Lively Girl" };
+  button("Choose…").click();
+  assert.ok(insp().includes("Rover drawing.png speaks in this voice too: choose another so they sound different."), insp());
+  next = { id: "minimax:Calm_Woman", name: "Calm Woman" };
+  button("Choose…").click();
+  assert.ok(insp().includes("The narrator speaks in this voice too"), insp());
+  ed.doc.assets.rover2 = { ...ed.doc.assets.rover, voice: { id: "minimax:Patient_Man", name: "Patient Man" } };
+  assert.equal(ed.speakerName("rover"), "Rover drawing.png (at 0:01)");
+  assert.equal(ed.speakerName("rover2"), "Rover drawing.png (not on the timeline)");
+  assert.equal(ed.speakerName("lib1"), "Aurora", "a name of its own needs nothing more");
+  delete ed.doc.assets.rover2;
+  // A rig's mouth can follow only its own lines
+  ed.openRig();
+  ed.frame = 12;
+  await ed.assembleRig();
+  const rid = ed.sel;
+  ed.setPartShape("rig1", "p1", "open", "bg");
+  ed.setMouth(rid, "p1", null, true);
+  assert.deepEqual(ed.clip(rid).mouth, { part: "p1", own: true });
+  ed.update(["inspector", "preview"]);
+  const follows = root.querySelectorAll("select").find(s => s.getAttribute("aria-label") === "Follows");
+  assert.equal(follows.querySelectorAll("option").find(o => o.hasAttribute("selected")).textContent, "Its own lines (read in its voice)");
+  follows.value = ""; follows.fire("change");
+  assert.deepEqual(ed.clip(rid).mouth, { part: "p1", nar: null }, "back to the narration playing");
+  const follows2 = root.querySelectorAll("select").find(s => s.getAttribute("aria-label") === "Follows");
+  follows2.value = "own"; follows2.fire("change");
+  assert.deepEqual(ed.clip(rid).mouth, { part: "p1", own: true });
+  delete library.items.find(it => it.id === "lib-1").voice;
+  server.voices = null;
+  ed.modal = null;
   await ed.unmount();
 });

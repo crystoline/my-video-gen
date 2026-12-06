@@ -13,7 +13,7 @@ from pathlib import Path
 
 from PIL import Image, ImageColor, ImageDraw
 
-from . import common, config, editor
+from . import channels, common, config, editor, voice
 
 DRAW_TYPES = ("ellipse", "circle", "rect", "polygon", "line")
 DRAW_MAX_PARTS = 24          # parts in one drawing (a rig takes up to editor.MAX_PARTS)
@@ -96,7 +96,8 @@ def _shapes(what: str, value, W: float, H: float) -> list[dict]:
 
 def clean_drawing(spec) -> dict:
     """A drawing, checked (a mistake names the part and shape): {name, width, height, parts: [{name, shapes,
-    pivot, parent, mouth: {small, open, round} or None}], poses: {name: {part name: {rot, dx, dy}}}}."""
+    pivot, parent, mouth: {small, open, round} or None}], poses: {name: {part name: {rot, dx, dy}}}, voice (as
+    kept, or "" to be given one), voice_name}."""
     if not isinstance(spec, dict):
         raise ValueError("A drawing is an object with name, width, height, parts and poses")
     name = " ".join(str(spec.get("name") or "").split())[:80] or "Character"
@@ -152,7 +153,12 @@ def clean_drawing(spec) -> dict:
             poses[pose][pname] = {"rot": _number(f"Pose {pose!r}: {pname!r}'s rot", move.get("rot", 0), -360, 360),
                                   "dx": _number(f"Pose {pose!r}: {pname!r}'s dx", move.get("dx", 0), -2 * W, 2 * W),
                                   "dy": _number(f"Pose {pose!r}: {pname!r}'s dy", move.get("dy", 0), -2 * H, 2 * H)}
-    return {"name": name, "width": W, "height": H, "parts": parts, "poses": poses}
+    try:
+        speaks_in = channels.clean_voice(spec.get("voice"))
+    except ValueError as e:
+        raise ValueError(f"voice: {e}") from None
+    return {"name": name, "width": W, "height": H, "parts": parts, "poses": poses, "voice": speaks_in,
+            "voice_name": " ".join(str(spec.get("voice_name") or "").split())[:80] or voice.voice_name(speaks_in)}
 
 
 def _spline(points: list, closed: bool, steps: int = 10) -> list:
@@ -257,8 +263,9 @@ def render_shapes(shapes: list[dict], box: tuple[int, int, int, int], k: float) 
 def draw_character(project: Path, spec, job_id: str | None = None) -> tuple[str, dict]:
     """A drawing (as clean_drawing takes it) into the project's edit as a character rig: each part's picture
     (and a mouth's other shapes) as the edit's own transparent pictures, cropped to the part, the rig placing them
-    as drawn, turning each about its pivot and following its parent, with the drawing's poses. One new revision.
-    Returns the rig's asset id and the saved document."""
+    as drawn, turning each about its pivot and following its parent, with the drawing's poses, and its voice: the
+    drawing's, else one of CHARACTER_VOICES that neither the narrator nor another character of the edit speaks in.
+    One new revision. Returns the rig's asset id and the saved document."""
     d = clean_drawing(spec)
     W, H = d["width"], d["height"]
     k = config.CHARACTER_SIZE / max(W, H)   # pixels per unit
@@ -314,6 +321,13 @@ def draw_character(project: Path, spec, job_id: str | None = None) -> tuple[str,
                                   "meta": editor.rig_meta(len(parts), f"drawn by {DRAW_MODEL}"),
                                   "parts": parts, "poses": poses,
                                   "prov": dict(prov, text=f"Character rig · drawn by {DRAW_MODEL} · AI-generated")}
+            speaks_in = {"id": d["voice"], "name": d["voice_name"]} if d["voice"] else None
+            if speaks_in is None:   # one of its own (TASK-081), so no two characters sound alike
+                taken = [a["voice"]["id"] for a in doc["assets"].values() if (a.get("voice") or {}).get("id")]
+                picked = voice.pick_character_voice(voice.video_voice(project)["id"], taken)
+                speaks_in = {"id": picked["id"], "name": picked["name"]} if picked else None
+            if speaks_in:
+                doc["assets"][rid]["voice"] = speaks_in
             doc = editor.save_document(project, doc, None)
     except Exception:
         for path in made:   # nothing half-made is left in the video's folder

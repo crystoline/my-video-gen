@@ -43,6 +43,12 @@ VOICE_TONES = {
 
 
 DEFAULT_PROVIDERS = "pexels,pixabay,unsplash,wikimedia,openverse,smithsonian,nasa"
+# The children's narrator, and the voices characters are given in turn (MiniMax's, through fal.ai: soft and calm for
+# the narrator; young, lively and varied for the characters)
+DEFAULT_KIDS_VOICE = "minimax:Calm_Woman"
+DEFAULT_CHARACTER_VOICES = ("minimax:Lively_Girl,minimax:Decent_Boy,minimax:Exuberant_Girl,minimax:Young_Knight,"
+                            "minimax:Sweet_Girl_2,minimax:Casual_Guy,minimax:Lovely_Girl,minimax:Deep_Voice_Man,"
+                            "minimax:Patient_Man,minimax:Friendly_Person")
 
 # How one scene gives way to the next: a cut, or one of FFmpeg's xfade transitions (name: label). Each scene can
 # choose its own (script.json "transition", the way it appears); the rest use TRANSITION. All last CROSSFADE seconds.
@@ -60,6 +66,7 @@ def configure() -> None:
     global ELEVENLABS_MODEL, ELEVENLABS_COST_PER_1K, ELEVENLABS_STT_MODEL, ELEVENLABS_STT_COST_PER_HOUR
     global VOICE_STABILITY, VOICE_SIMILARITY, VOICE_STYLE, VOICE_SPEAKER_BOOST, VOICE_SPEED
     global MINIMAX_MODEL, MINIMAX_COST_PER_1K, KOKORO_COST_PER_1K, VOICE_TIMINGS, FAL_STT_MODEL, FAL_STT_COST_PER_MIN
+    global KIDS_VOICE, KIDS_VOICE_SPEED, CHARACTER_VOICES
     global VOICE_TONE, PEXELS_API_KEY, PIXABAY_API_KEY, MUSIC_PATH, MUSIC_VOLUME, MUSIC_DUCKING, CROSSFADE, TRANSITION
     global UNSPLASH_ACCESS_KEY, SMITHSONIAN_API_KEY, VISUAL_PROVIDERS, ALLOW_SHARE_ALIKE, AUTO_PICK, VISION_MODEL
     global FAL_KEY, AI_VISUALS, AI_IMAGE_MODEL, AI_VIDEO_MODEL, AI_IMAGE_COST, AI_VIDEO_COST, AI_ANIMATE_MODEL, AI_ANIMATE_COST
@@ -98,6 +105,15 @@ def configure() -> None:
     VOICE_STYLE = float(os.getenv("VOICE_STYLE", "0"))
     VOICE_SPEAKER_BOOST = _flag("VOICE_SPEAKER_BOOST", True)
     VOICE_SPEED = float(os.getenv("VOICE_SPEED", "1.0"))
+    # A video for children (ages 4-7 and 8-12) is narrated in a soft voice of its own (a voice as kept: an
+    # ElevenLabs ID, or "minimax:..." / "kokoro:..."; empty = the channel's voice), unless the video has its own
+    # voice or its channel is a children's channel with a voice chosen; and every children's narration reads at a
+    # gentler speed (0.7-1.2)
+    KIDS_VOICE = os.getenv("KIDS_VOICE", DEFAULT_KIDS_VOICE).strip()
+    KIDS_VOICE_SPEED = float(os.getenv("KIDS_VOICE_SPEED") or 0.9)
+    # The voices characters speak in when they have none of their own, given in this order to each new speaker
+    # that the narrator and the other characters do not already speak in (comma-separated; empty = none)
+    CHARACTER_VOICES = [v.strip() for v in os.getenv("CHARACTER_VOICES", DEFAULT_CHARACTER_VOICES).split(",") if v.strip()]
     VOICE_TONE = os.getenv("VOICE_TONE", "soft").strip().lower() or "soft"
     PEXELS_API_KEY = os.getenv("PEXELS_API_KEY", "")
     PIXABAY_API_KEY = os.getenv("PIXABAY_API_KEY", "")

@@ -941,23 +941,44 @@ class Editor {
     }
   }
 
-  // Narrate with AI (TASK-057): ElevenLabs reads typed text; the sound and its word timings join Project media
-  // and land on Narration at the playhead. The estimate (its characters, priced when the price is set) comes first.
-  openNarrate() {
+  // Narrate with AI (TASK-057): the narrator, or a character in its own voice (TASK-081), reads typed text; the
+  // sound and its word timings join Project media and land on Narration at the playhead. The estimate comes first.
+  openNarrate(speaker = "") {
     if (!this.doc) return;
-    this.modal = { kind: "nar", phase: "form", text: "", name: "", estimate: null, error: null, stage: null, job: null, timer: null };
+    this.modal = { kind: "nar", phase: "form", text: "", name: "", speaker: speaker || "", estimate: null, error: null, stage: null, job: null, timer: null };
     this.update(["modal"]);
   }
   narText(m) { return m.text.trim().replace(/\s+/g, " "); }
+  // The edit's characters, who can speak in voices of their own: its rigs, and pictures on Characters or with a voice
+  // (as editor.edit_characters)
+  speakers() {
+    const onStage = new Set(this.doc.clips.filter(c => c.track === "char").map(c => c.asset));
+    return Object.entries(this.doc.assets).filter(([aid, a]) => a.kind === "rig" || (a.kind === "image" && (onStage.has(aid) || a.voice)));
+  }
+  // A character by its name; two of the same name (a library character added twice) by where each first appears
+  speakerName(aid, cast = this.speakers()) {
+    const a = this.doc.assets[aid] || {}, name = a.name || aid;
+    if (cast.filter(([, b]) => (b.name || "") === (a.name || "")).length < 2) return name;
+    const first = this.doc.clips.filter(c => c.asset === aid).reduce((m, c) => Math.min(m, c.start), Infinity);
+    if (!Number.isFinite(first)) return `${name} (not on the timeline)`;
+    const s = Math.floor(first / FPS);
+    return `${name} (at ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")})`;
+  }
+  voiceText(v) {   // a voice by its name; one without a name by the server's label ("ElevenLabs voice tLUy1Fku4wyL")
+    if (!v || !v.id) return "";
+    if (!v.name && v.label) return v.label;
+    return this.ctx.voiceLabel ? this.ctx.voiceLabel(v) : (v.name || v.id);
+  }
   async estimateNar() {
     const m = this.modal;
     if (!m || m.kind !== "nar") return;
-    const text = this.narText(m);
+    const text = this.narText(m), speaker = m.speaker || "";
     m.estimate = null;
     if (!text) { this.update(["modal"]); return; }
+    if (this.dirty) await this.save("leave");   // (the voice is the saved edit's: one chosen a moment ago counts)
     try {
-      const est = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/estimate`, { action: "editor_narrate", text });
-      if (this.modal === m && this.narText(m) === text) m.estimate = est;
+      const est = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/estimate`, { action: "editor_narrate", text, ...(speaker ? { speaker } : {}) });
+      if (this.modal === m && this.narText(m) === text && (m.speaker || "") === speaker) m.estimate = est;
     } catch (e) { if (this.modal === m) m.estimate = { error: e.message }; }
     if (this.modal === m) this.update(["modal"]);
   }
@@ -966,22 +987,30 @@ class Editor {
     const fact = (a, b) => h("div", { class: "ed-fact" }, h("span", { class: "muted" }, a), h("span", {}, b));
     const chars = this.narText(m).length, est = m.estimate;
     const cost = est && !est.error ? (est.usd ? `$${est.usd.toFixed(2)}` : `${chars.toLocaleString()} characters`) : "…";
+    const narrator = ((this.payload || {}).voices || {}).narrator, cast = this.speakers();
+    const who = m.speaker ? this.doc.assets[m.speaker] : null, v = est && !est.error ? est.voice : null;
+    const voiceNote = !v ? "" : who && v.narrator ? " · it has no voice of its own and none could be given (Settings, Character voices), so the narrator's reads it"
+      : who && !who.voice ? " · given to it now, then kept as its own" : who ? " · its own" : v.from === "kids" ? " · the children's narrator (Settings)" : "";
     let body;
     if (m.phase === "form") {
       body = [
+        h("div", {}, h("div", { class: "muted small" }, "Who says it"),
+          h("select", { id: "ed-nar-speaker", "aria-label": "Who says it", onchange: e => { m.speaker = e.target.value; m.estimate = null; this.update(["modal"]); this.estimateNar(); } },
+            h("option", { value: "", selected: !m.speaker ? true : null }, `The narrator${narrator && narrator.id ? ` · ${this.voiceText(narrator)}` : ""}`),
+            ...cast.map(([aid, a]) => h("option", { value: aid, selected: m.speaker === aid ? true : null },
+              `${this.speakerName(aid, cast)} · ${a.voice ? this.voiceText(a.voice) : "a voice of its own, given when it first speaks"}`)))),
         h("div", {}, h("div", { class: "muted small" }, "What the voice should say"),
           h("textarea", { id: "ed-nar-text", rows: 5, value: m.text, placeholder: "Mars looks red from Earth because its dust is rusty.",
             oninput: e => { m.text = e.target.value; clearTimeout(m.timer); m.timer = setTimeout(() => this.estimateNar(), 400); this.update(["modal"]); } })),
         h("div", {}, h("div", { class: "muted small" }, "Name (optional)"),
           h("input", { id: "ed-nar-name", value: m.name, placeholder: "Narration · its first words", oninput: e => { m.name = e.target.value; } })),
         h("div", { class: "ed-facts ed-gen-facts" },
-          fact("Provider", `ElevenLabs · ${settings.ELEVENLABS_MODEL || "the model set in Settings"}`),
-          fact("Voice", "The channel's voice, or the default in Settings"),
+          fact("Voice", v ? `${this.voiceText(v) || v.label}${voiceNote}` : chars ? "…" : (who ? who.name || m.speaker : "The narrator")),
           fact("Length", chars ? `${chars.toLocaleString()} characters · about ${Math.max(1, Math.round(chars / 15))} s` : "Nothing typed yet"),
           h("div", { class: "ed-fact" }, h("span", { class: "muted" }, "Estimated cost"), h("strong", { class: "ed-cost" }, chars ? cost : "—"),
             h("span", { class: "muted small" }, est && !est.error && chars && !est.usd ? "No price set: ELEVENLABS_COST_PER_1K in Settings prices the characters"
               : est && !est.error && est.spent != null ? `Spent in this project: $${est.spent.toFixed(2)}` : ""))),
-        h("p", { class: "muted small" }, "The word timings come with the sound: a speaking character's mouth follows them, and captions can be linked to the clip."),
+        h("p", { class: "muted small" }, "The word timings come with the sound: a speaking character's mouth follows them (only its own lines, when its Speech follows Its own lines), and captions can be linked to the clip."),
         est && est.error ? h("p", { class: "ed-state bad" }, `The estimate could not load (${est.error}).`) : null,
         this.setupNote("narrate"),
         m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
@@ -1008,7 +1037,7 @@ class Editor {
     const at = this.frame;
     this.update(["modal"]);
     try {
-      const job = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`, { action: "editor_narrate", text, name });
+      const job = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`, { action: "editor_narrate", text, name, ...(m.speaker ? { speaker: m.speaker } : {}) });
       m.job = job;
       for (;;) {
         await new Promise(r => setTimeout(r, 1000));
@@ -1018,6 +1047,7 @@ class Editor {
           const p = await this.ctx.api("GET", this.base);   // the narration joined the document as a new revision
           if (this.dirty) {   // edits made meanwhile go out with the next save, from the new revision
             this.doc.assets = { ...p.doc.assets, ...this.doc.assets };
+            for (const [id, a] of Object.entries(p.doc.assets)) if (a.voice && !this.doc.assets[id].voice) this.doc.assets[id].voice = a.voice;   // (a voice given to the speaker)
             this.doc.rev = p.doc.rev; this.rev = p.doc.rev; this.urls = p.urls || this.urls; this.payload = p; this.mouths = p.mouths || this.mouths;
           } else this.setPayload(p, true);
           const aid = Object.keys(this.doc.assets).find(id => { const ai = this.doc.assets[id].prov && this.doc.assets[id].prov.ai; return !!(ai && ai.job === job.id); });
@@ -1699,6 +1729,9 @@ class Editor {
     else this.render();   // the Start screen offers the templates
   }
   libraryItem(id) { return (this.library || []).find(it => it.id === id) || null; }
+  speakerMap() {   // narration asset -> the character whose line it is (as compose's speakers)
+    return Object.fromEntries(Object.entries(this.doc.assets).filter(([, a]) => a.speaker).map(([aid, a]) => [aid, a.speaker]));
+  }
   libraryMeta(it) {   // an item's second line, as the server writes a copy's meta
     const kind = it.kind === "render" ? `Rendered clip · ${clockText(it.frames || 0)}`
       : it.kind === "rig" ? `Character rig · ${(it.parts || []).length} part${(it.parts || []).length === 1 ? "" : "s"}`
@@ -1979,6 +2012,40 @@ class Editor {
       h("p", { class: "muted small" }, `${n} pictures show in turn from the clip's start, each for ${(FPS / rate).toFixed(1)} frames.${at ? ` Picture ${at} is at the playhead.` : ""}`),
       slider("Rate", 1, FPS, Math.round(rate), `${Math.round(rate)}/s`, v => this.setFlipRate(c.asset, v)));
   }
+  // A character's voice (TASK-081): the one its lines are read in, chosen with the voice picker; given one of the
+  // Character voices (Settings) when it first speaks without one. A library character keeps it there on request.
+  voiceSection(c, a, section) {
+    const h = this.h, name = a.name || c.name || "this character";
+    const item = this.libraryItem(c.saved || (a.prov && a.prov.library) || "");
+    const same = item && ((item.voice || {}).id || "") === ((a.voice || {}).id || "");
+    // Who else speaks in this voice (the reason each character has its own: they should not sound alike)
+    const narrator = ((this.payload || {}).voices || {}).narrator || {}, cast = this.speakers();
+    const alike = !a.voice ? [] : [...(narrator.id === a.voice.id ? ["the narrator"] : []),
+      ...cast.filter(([aid, b]) => aid !== c.asset && b.voice && b.voice.id === a.voice.id).map(([aid]) => this.speakerName(aid, cast))];
+    return section("Voice",
+      h("p", { class: "small ed-voice-now" }, a.voice ? `Speaks in ${this.voiceText(a.voice)}.`
+        : "No voice of its own yet: it is given one of the Character voices (Settings) when it first speaks, one the narrator and the other characters do not use."),
+      alike.length ? h("p", { class: "small warn-text ed-voice-alike" }, `${alike.join(", ")} ${alike.length > 1 ? "speak" : "speaks"} in this voice too: choose another so they sound different.`.replace(/^t/, "T")) : null,
+      h("div", { class: "row" },
+        h("button", { class: "small", disabled: !this.ctx.voicePicker, onclick: () => this.ctx.voicePicker({
+          heading: `Voice for ${name}`, current: a.voice ? { ...a.voice, from: "character" } : null,
+          fallback: a.voice ? "No voice of its own" : null, onPick: ({ id, name: vname }) => this.setVoice(c.asset, id, vname) }) }, "Choose…"),
+        h("button", { class: "small ed-ai", onclick: () => this.openNarrate(c.asset) }, `Narrate as ${name}…`)),
+      item && !same ? h("div", { class: "row ed-voice-lib" },
+        h("span", { class: "muted small" }, `In the library: ${item.voice ? this.voiceText(item.voice) : "no voice"}.`),
+        h("button", { class: "small", onclick: () => this.keepVoice(item, a.voice) }, a.voice ? "Keep this voice in the library" : "Clear it in the library")) : null);
+  }
+  setVoice(aid, id, name) {
+    this.commit(d => { if (id) d.assets[aid].voice = { id, name: name || "" }; else delete d.assets[aid].voice; }, false, ["inspector"]);
+  }
+  async keepVoice(item, voice) {
+    try {
+      const r = await this.ctx.api("PUT", `/api/library/${encodeURIComponent(item.id)}/voice`, { voice: (voice || {}).id || "", name: (voice || {}).name || "" });
+      this.library = r.library.items;
+      this.update(["inspector", "bin"]);
+      this.ctx.toast(voice ? `${item.name} keeps this voice in the library, for the next video` : `${item.name} has no voice in the library now`);
+    } catch (e) { this.ctx.toast(e.message, true); }
+  }
   partDescends(a, pid, ancestor) {   // whether part pid is ancestor, or follows it through its parents
     const byId = Object.fromEntries(a.parts.map(p => [p.id, p]));
     let cur = pid, n = 0;
@@ -2045,12 +2112,13 @@ class Editor {
         h("p", { class: "muted small" }, "A mouth part switches its pictures with the narration's word timings."),
         mouths.length ? [
           h("label", { class: "ed-slider" }, h("span", { class: "muted small" }, "Mouth"),
-            h("select", { "aria-label": "Mouth", onchange: e => this.setMouth(c.id, e.target.value, (c.mouth || {}).nar || null) },
+            h("select", { "aria-label": "Mouth", onchange: e => this.setMouth(c.id, e.target.value, (c.mouth || {}).nar || null, !!(c.mouth || {}).own) },
               h("option", { value: "", selected: !c.mouth ? true : null }, "Does not speak"),
               ...mouths.map(p => h("option", { value: p.id, selected: c.mouth && c.mouth.part === p.id ? true : null }, p.name || p.id)))),
           c.mouth ? h("label", { class: "ed-slider" }, h("span", { class: "muted small" }, "Follows"),
-            h("select", { "aria-label": "Follows", onchange: e => this.setMouth(c.id, c.mouth.part, e.target.value || null) },
-              h("option", { value: "", selected: !c.mouth.nar ? true : null }, "The narration playing"),
+            h("select", { "aria-label": "Follows", onchange: e => this.setMouth(c.id, c.mouth.part, e.target.value === "own" ? null : e.target.value || null, e.target.value === "own") },
+              h("option", { value: "", selected: !c.mouth.nar && !c.mouth.own ? true : null }, "The narration playing"),
+              h("option", { value: "own", selected: c.mouth.own ? true : null }, "Its own lines (read in its voice)"),
               ...nars.map(x => h("option", { value: x.id, selected: c.mouth.nar === x.id ? true : null }, x.name || x.id)))) : null,
           c.mouth && !Object.keys(this.mouths || {}).length ? h("p", { class: "muted small" },
             "No narration in this edit has word timings yet, so the mouth stays closed. Narration the pipeline made (Use prepared scenes) and Narrate with AI have them; an imported sound gets them with Find the word timings… in its Inspector.") : null,
@@ -2068,10 +2136,10 @@ class Editor {
       }
     }, false, ["preview", "inspector"]);
   }
-  setMouth(id, pid, nar) {
+  setMouth(id, pid, nar, own = false) {
     this.commit(d => {
       const c = d.clips.find(x => x.id === id);
-      if (pid) c.mouth = { part: pid, nar: nar || null }; else delete c.mouth;
+      if (pid) c.mouth = own && !nar ? { part: pid, own: true } : { part: pid, nar: nar || null }; else delete c.mouth;
     }, false, ["preview", "inspector"]);
   }
   setPartParent(aid, pid, parent) {
@@ -2287,7 +2355,7 @@ class Editor {
       ctx.fillText(c.text, 0, 0);
     } else if ((this.asset(c) || {}).kind === "rig") {   // every part, back to front (pose.js rigLayouts, as compose.rig_layouts)
       const a = this.asset(c), sizes = {}, byId = {}, mouth = c.mouth || {};
-      const shape = c.mouth ? mouthShapeAt(this.doc.clips, c, n, this.mouths || {}, !!(this.doc.muted || {}).nar) : "closed";
+      const shape = c.mouth ? mouthShapeAt(this.doc.clips, c, n, this.mouths || {}, !!(this.doc.muted || {}).nar, c.mouth.own ? this.speakerMap() : null) : "closed";
       for (const p of a.parts) { const pa = this.doc.assets[p.asset] || {}; sizes[p.asset] = [pa.width || 4, pa.height || 3]; byId[p.id] = p; }
       for (const lay of rigLayouts(a, c, n, W, H, sizes)) {
         const part = byId[lay.part], pic = (part.id === mouth.part && part.shapes && part.shapes[shape]) || part.asset;
@@ -2651,6 +2719,7 @@ class Editor {
         c.track !== "title" ? h("label", { class: "row", title: "Mirrored left to right: a character faces the other way, its parts and poses with it" },
           h("input", { type: "checkbox", checked: !!c.flip, onchange: e => this.setField(c.id, "flip", e.target.checked) }), "Flip horizontal") : null));
       out.push(this.layerSection(c, section));
+      if (a && c.track === "char" && (a.kind === "rig" || a.kind === "image")) out.push(this.voiceSection(c, a, section));
       if (a && a.kind === "rig") out.push(...this.rigSections(c, a, section, slider));
       if (a && (a.pictures || []).length) out.push(this.flipSection(c, a, section, slider));
       if (c.track === "bg") {
@@ -2675,6 +2744,7 @@ class Editor {
           h("select", { "aria-label": "Track", disabled: followers ? true : null, onchange: e => this.setTrack(c.id, e.target.value) },
             ...TRACKS.filter(t => t.audio).map(t => h("option", { value: t.id, selected: c.track === t.id ? true : null }, t.name)))),
         followers ? h("p", { class: "muted small" }, `${followers} follow${caps + mouths === 1 ? "s" : ""} this narration, so it stays on Narration.`) : null,
+        a && a.speaker ? h("p", { class: "muted small ed-spoken-by" }, `Spoken by ${(this.doc.assets[a.speaker] || {}).name || "a character no longer in the edit"}, in its own voice.`) : null,
         a && a.prov && a.prov.ai && a.prov.ai.text ? h("p", { class: "muted small ed-says" }, `Says: ${a.prov.ai.text}`) : null,
         a && a.prov && a.prov.timings && a.prov.timings.text ? h("p", { class: "muted small ed-says" }, `Heard: ${a.prov.timings.text}`) : null,
         c.track === "nar" && a && a.kind === "audio" && !(this.mouths || {})[c.asset]

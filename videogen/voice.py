@@ -17,13 +17,13 @@ from . import config, common, costs, channels
 
 
 def tts(text: str, mp3: Path, align_path: Path, prev_text: str = "", next_text: str = "",
-        voice_id: str | None = None) -> None:
+        voice_id: str | None = None, speed: float | None = None) -> None:
     body = {
         "text": text,
         "model_id": config.ELEVENLABS_MODEL,
         "voice_settings": {"stability": config.VOICE_STABILITY, "similarity_boost": config.VOICE_SIMILARITY,
                            "style": config.VOICE_STYLE, "use_speaker_boost": config.VOICE_SPEAKER_BOOST,
-                           "speed": config.VOICE_SPEED},
+                           "speed": config.VOICE_SPEED if speed is None else speed},
     }
     # Neighbouring text helps the voice keep a natural flow between separate clips.
     if prev_text:
@@ -50,31 +50,109 @@ def tts(text: str, mp3: Path, align_path: Path, prev_text: str = "", next_text: 
                                "end": align["character_end_times_seconds"]})
 
 
+def as_voice(value, name: str = "", source: str = "") -> dict:
+    """A voice as kept ("provider:id", or an ElevenLabs ID alone) as narration takes it: {"id", "name", "from",
+    "provider", "voice_id" (the provider's own ID)}."""
+    provider, vid = channels.parse_voice(value)
+    return {"id": str(value or "").strip(), "name": str(name or ""), "from": source, "provider": provider,
+            "voice_id": vid}
+
+
+def voice_ready(value) -> bool:
+    """Whether a voice can speak now: its provider's key is set (fal.ai's for MiniMax and Kokoro)."""
+    provider, vid = channels.parse_voice(value)
+    if not vid or provider not in channels.VOICE_PROVIDERS:
+        return False
+    return bool(config.FAL_KEY if provider in FAL_VOICES else config.ELEVENLABS_API_KEY)
+
+
+def voice_name(value) -> str:
+    """A voice's name as the picker shows it, for MiniMax's and Kokoro's own voices ("Calm Woman", "Heart"); ""
+    for another (an ElevenLabs ID says nothing by itself)."""
+    provider, vid = channels.parse_voice(value)
+    if provider == "minimax" and vid in dict(MINIMAX_VOICES):
+        return vid.replace("_", " ")
+    if provider == "kokoro" and vid in KOKORO_VOICES:
+        return vid[3:].capitalize()
+    return ""
+
+
+def voice_label(v: dict) -> str:
+    """A voice for a sentence: "Calm Woman (MiniMax)", or by its ID when it has no name ("ElevenLabs voice
+    tLUy1Fku4wyL")."""
+    provider = channels.VOICE_PROVIDERS.get(v.get("provider") or "", "").replace(" (fal.ai)", "")
+    who = v.get("name") or voice_name(v.get("id"))
+    if who:
+        return f"{who} ({provider})" if provider else who
+    vid = v.get("voice_id") or channels.parse_voice(v.get("id"))[1]
+    return f"{provider or 'the'} voice {vid[:12]}" if vid else "the default voice"
+
+
+def kids_voice() -> str:
+    """The children's narrator (KIDS_VOICE) as kept, when it is a voice that can speak now; else ""."""
+    try:
+        value = channels.clean_voice(config.KIDS_VOICE)
+    except ValueError:
+        return ""
+    return value if voice_ready(value) else ""
+
+
 def video_voice(project: Path) -> dict:
-    """The voice a video is narrated in: its own (chosen on the Video tab, or kept from its first narration), else
-    its channel's, else ELEVENLABS_VOICE_ID. {"id" (as kept), "name", "from" ("video", "channel", "settings" or ""
-    for none), "provider", "voice_id" (the provider's own ID)}."""
-    own = common.load_meta(project).get("voice")
+    """The voice a video's narrator speaks in: its own (chosen on the Video tab, or kept from its first
+    narration); for a video for children (KID_AGES), the children's narrator (KIDS_VOICE) unless its channel is a
+    children's channel with a voice of its own; else its channel's, else ELEVENLABS_VOICE_ID. {"id" (as kept),
+    "name", "from" ("video", "kids", "channel", "settings" or "" for none), "provider", "voice_id" (the provider's
+    own ID), "speed" (KIDS_VOICE_SPEED for a video for children, else VOICE_SPEED)}."""
+    meta = common.load_meta(project)
+    channel = channels.get_channel(meta.get("channel"))
+    kids = channels.video_age(meta, channel) in channels.KID_AGES
+    own, soft = meta.get("voice"), kids_voice() if kids else ""
     if isinstance(own, dict) and own.get("id"):
         v = {"id": str(own["id"]), "name": str(own.get("name") or ""), "from": "video"}
+    elif soft and not (channel.get("voice_id") and channel.get("age") in channels.KID_AGES):
+        v = {"id": soft, "name": voice_name(soft), "from": "kids"}
     else:
-        v = channels.channel_voice(channels.project_channel(project))
+        v = channels.channel_voice(channel)
     provider, vid = channels.parse_voice(v["id"])
-    return dict(v, provider=provider, voice_id=vid)
+    return dict(v, provider=provider, voice_id=vid, speed=config.KIDS_VOICE_SPEED if kids else config.VOICE_SPEED)
+
+
+def character_voice_list() -> list[str]:
+    """CHARACTER_VOICES as kept, each checked (one that is not a voice is skipped), without repeats."""
+    out = []
+    for value in config.CHARACTER_VOICES:
+        try:
+            out.append(channels.clean_voice(value))
+        except ValueError:
+            continue
+    return [v for v in dict.fromkeys(out) if v]
+
+
+def pick_character_voice(narrator: str, taken: list[str]) -> dict | None:
+    """A voice for a character that has none of its own: of CHARACTER_VOICES that can speak now, other than the
+    narrator's, the first that no other character speaks in (`taken`), else the one fewest of them speak in. None
+    when there is none to give."""
+    ready = [v for v in character_voice_list() if voice_ready(v) and v != narrator]
+    if not ready:
+        return None
+    best = min(ready, key=lambda v: (taken.count(v), ready.index(v)))
+    return as_voice(best, voice_name(best), "character")
 
 
 def speak(text: str, mp3: Path, align_path: Path, prev_text: str = "", next_text: str = "", voice: dict | None = None,
           what: str = "Narration", project: Path | None = None, language: str = "en") -> None:
     """Narrate `text` into `mp3`, with its per-character timings in `align_path`, in `voice` (as video_voice gives
-    it; the default voice when none), and record what it cost (to `project`, else the one being charged)."""
+    it, or a character's; the default voice when none) at its speed, and record what it cost (to `project`, else
+    the one being charged)."""
     voice = voice or {}
+    speed = voice.get("speed") or config.VOICE_SPEED
     if voice.get("provider") in FAL_VOICES:
-        fal_speak(text, mp3, align_path, voice["provider"], voice["voice_id"], language, what, project)
+        fal_speak(text, mp3, align_path, voice["provider"], voice["voice_id"], language, what, project, speed=speed)
         return
-    if voice.get("from") in ("video", "channel") and voice.get("voice_id"):
-        tts(text, mp3, align_path, prev_text, next_text, voice_id=voice["voice_id"])
+    if voice.get("from") in ("video", "kids", "channel", "character") and voice.get("voice_id"):
+        tts(text, mp3, align_path, prev_text, next_text, voice_id=voice["voice_id"], speed=speed)
     else:
-        tts(text, mp3, align_path, prev_text, next_text)
+        tts(text, mp3, align_path, prev_text, next_text, speed=speed)
     costs.record_cost("ElevenLabs", "narrate", what, project=project, characters=len(text),
                       model=config.ELEVENLABS_MODEL)   # (only `text` is billed, not its neighbours)
 
@@ -123,19 +201,21 @@ def fal_voice_usd(provider: str, chars: int, seconds: float | None = None, timin
 
 
 def fal_speak(text: str, mp3: Path, align_path: Path | None, provider: str, vid: str, language: str = "en",
-              what: str = "Narration", project: Path | None = None, task: str = "narrate") -> None:
-    """Narrate `text` with a MiniMax or Kokoro voice through fal.ai into `mp3`, and its timings into `align_path`
-    (none when None): heard by speech-to-text and put on the narration's own words (VOICE_TIMINGS exact; the sound
-    is passed by its fal.ai link, nothing is uploaded), else spread evenly over the clip. Each paid call is
-    recorded."""
+              what: str = "Narration", project: Path | None = None, task: str = "narrate",
+              speed: float | None = None) -> None:
+    """Narrate `text` with a MiniMax or Kokoro voice through fal.ai into `mp3` (at `speed`; VOICE_SPEED when None),
+    and its timings into `align_path` (none when None): heard by speech-to-text and put on the narration's own
+    words (VOICE_TIMINGS exact; the sound is passed by its fal.ai link, nothing is uploaded), else spread evenly
+    over the clip. Each paid call is recorded."""
     from . import visuals   # (fal.ai's queue)
     model = fal_voice_model(provider, vid)
+    speed = config.VOICE_SPEED if speed is None else speed
     if provider == "minimax":
-        args = {"prompt": text, "voice_setting": {"voice_id": vid, "speed": config.VOICE_SPEED,
+        args = {"prompt": text, "voice_setting": {"voice_id": vid, "speed": speed,
                                                   "english_normalization": language == "en"},
                 "language_boost": MINIMAX_LANGUAGES.get(language, "auto"), "output_format": "url"}
     else:
-        args = {"prompt": text, "voice": vid, "speed": config.VOICE_SPEED}
+        args = {"prompt": text, "voice": vid, "speed": speed}
     answer = visuals.fal_run(model, args, timeout=600)
     costs.record_cost("fal.ai", task, what, fal_voice_usd(provider, len(text), timings=False), project=project,
                       characters=len(text), model=model, voice=vid)

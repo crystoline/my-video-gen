@@ -95,6 +95,9 @@ label > span { display: block; font-size: .85rem; color: var(--muted); margin-bo
 .chip.warn { color: var(--warn); }
 .chip.bad { color: var(--bad); }
 .chip.accent { color: var(--accent); }
+.voice-chip { display: inline-flex; align-items: center; gap: .3rem; color: var(--ink); }
+.voice-chip .chip-x { border: 0; background: none; padding: 0 .1rem; color: var(--muted); cursor: pointer; font-size: .9rem; line-height: 1; }
+.voice-chip .chip-x:hover { color: var(--bad); }
 
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 1rem; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem; color: inherit; text-decoration: none; display: flex; flex-direction: column; gap: .55rem; }

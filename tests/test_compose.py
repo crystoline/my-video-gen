@@ -451,7 +451,7 @@ def test_the_music_ducks_under_the_narration_in_the_export(tmp_path, monkeypatch
 
 def test_mouth_shapes_match_the_vectors():
     for c in VECTORS["mouth_shape_at"]:
-        assert pl.mouth_shape_at(c["clips"], c["clip"], c["frame"], c["tracks"], c["muted"]) == c["want"], c["name"]
+        assert pl.mouth_shape_at(c["clips"], c["clip"], c["frame"], c["tracks"], c["muted"], c.get("speakers")) == c["want"], c["name"]
 
 
 def test_the_draw_order_is_the_document_order_and_the_chunk_key_follows_it(tmp_path):

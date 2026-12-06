@@ -1382,8 +1382,9 @@ NEEDS = {
 }
 
 
-def setup_problems(p: Path, action: str) -> list[str]:
-    """What has to be set up before `action` can run for project p, each with its fix (empty when ready)."""
+def setup_problems(p: Path, action: str, speaks: dict | None = None) -> list[str]:
+    """What has to be set up before `action` can run for project p, each with its fix (empty when ready); `speaks`
+    is the voice to check instead of the video's (a character's line in the Editor)."""
     needs = NEEDS.get(action, ())
     problems = []
     if "claude" in needs and not os.getenv("ANTHROPIC_API_KEY"):
@@ -1392,15 +1393,17 @@ def setup_problems(p: Path, action: str) -> list[str]:
         script = load_script(p)
         if script and not pl.voiceover_todo(p, script):
             needs = ("ffmpeg",)
-    speaks = pl.video_voice(p) if "voice" in needs else {}
+    speaks = (speaks or pl.video_voice(p)) if "voice" in needs else {}
+    whose = f"{speaks['character']}'s voice" if speaks.get("character") and not speaks.get("narrator") else "this video's voice"
     if speaks and speaks["provider"] in pl.FAL_VOICES:   # (MiniMax and Kokoro speak through fal.ai)
         if not pl.FAL_KEY:
-            problems.append(f"Add your fal.ai key (FAL_KEY) to .env: this video's voice "
+            problems.append(f"Add your fal.ai key (FAL_KEY) to .env: {whose} "
                             f"({pl.VOICE_PROVIDERS[speaks['provider']]}) speaks through fal.ai.")
         language = pl.video_language(p)
         if speaks["provider"] == "kokoro" and language != "en":
             problems.append(f"Kokoro reads English only, and this video is in {pl.LANGUAGES.get(language, language)}: "
-                            "choose another voice on the Video tab (Voice).")
+                            + (f"choose another voice for {speaks['character']} in the Editor's Inspector (Voice)."
+                               if whose != "this video's voice" else "choose another voice on the Video tab (Voice)."))
     elif "elevenlabs" in needs or "voice" in needs:
         if not pl.ELEVENLABS_API_KEY:
             problems.append("Add your ElevenLabs API key (ELEVENLABS_API_KEY) to .env.")
@@ -1462,10 +1465,11 @@ def _cost(service: str, what: str, usd: float | None = None, chars: int = 0) -> 
     return {"service": service, "what": what, "usd": round(usd, 2) if usd else None, "chars": chars}
 
 
-def narration_cost(p: Path, chars: int, what: str) -> dict:
-    """Narrating `chars` characters in the video's voice: ElevenLabs' characters (priced when ELEVENLABS_COST_PER_1K
-    is set), or fal.ai's price for a MiniMax or Kokoro voice, with the word timings (at least a cent shown)."""
-    v = pl.video_voice(p)
+def narration_cost(p: Path, chars: int, what: str, voice: dict | None = None) -> dict:
+    """Narrating `chars` characters in the video's voice (or `voice`, a character's): ElevenLabs' characters
+    (priced when ELEVENLABS_COST_PER_1K is set), or fal.ai's price for a MiniMax or Kokoro voice, with the word
+    timings (at least a cent shown)."""
+    v = voice or pl.video_voice(p)
     if v["provider"] in pl.FAL_VOICES:
         return _cost("fal.ai", f"{what} with {pl.VOICE_PROVIDERS[v['provider']]} ({chars:,} characters)",
                      max(pl.fal_voice_usd(v["provider"], chars), 0.01))
@@ -1646,7 +1650,7 @@ def estimate_summary(items: list[dict]) -> dict:
 # Request fields kept with a job, so "Try again" can repeat the request exactly
 RETRY_FIELDS = ("action", "scene", "minutes", "language", "kind", "prompt", "count", "candidate", "query", "shot",
                 "seconds", "privacy", "publish_at", "synthetic", "source", "layout", "range", "captions", "style", "takes",
-                "export", "title", "description", "confirm", "channel", "clip", "boxes", "text", "name")
+                "export", "title", "description", "confirm", "channel", "clip", "boxes", "text", "name", "speaker")
 
 
 def publish_time(value) -> str | None:
@@ -1820,13 +1824,17 @@ def api_estimate(slug):
     data = body()
     action = str(data.get("action") or "")
     if action in EDITOR_ACTIONS:   # exporting spends nothing; generating spends fal.ai's price per take
+        speaks = narrate_voice(p, data) if action == "editor_narrate" else None
         items = (editor_generate_costs(data) if action == "editor_generate"
                  else [_cost("fal.ai", "remove the background of 1 picture", pl.AI_REMOVE_BG_COST)] if action == "editor_remove_bg"
                  else editor_cut_sheet_costs(data) if action == "editor_cut_sheet"
-                 else editor_narrate_costs(p, data) if action == "editor_narrate"
+                 else editor_narrate_costs(p, data, speaks) if action == "editor_narrate"
                  else editor_align_costs(p, data) if action == "editor_align"
                  else [])
-        return jsonify(dict(estimate_summary(items), spent=spend(pl.load_costs(p))["usd"]))
+        out = dict(estimate_summary(items), spent=spend(pl.load_costs(p))["usd"])
+        if speaks:   # the voice it is read in: the narrator's, or the character's (its own, or the one it gets)
+            out["voice"] = voice_facts(speaks)
+        return jsonify(out)
     script = need_script(p)
     if action in ("revoice", "find_visual", "generate_visual", "animate_visual"):
         i = data.get("scene")
@@ -2215,7 +2223,8 @@ def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
                      "proxy": file_url(slug, proxy) if a["kind"] == "video" and proxy.exists() else None,
                      "waveform": (f"/api/projects/{slug}/editor/waveform/{aid}"
                                   if a["kind"] == "audio" or a.get("audio") else None)}
-    return {"doc": doc, "urls": urls, "mouths": pl.mouth_tracks(p, doc), "frames": pl.timeline_length(doc) if doc else 0,
+    return {"doc": doc, "urls": urls, "mouths": pl.mouth_tracks(p, doc), "voices": pl.editor_voices(p, doc),
+            "frames": pl.timeline_length(doc) if doc else 0,
             "size": list(pl.canvas_size(doc)) if doc else None, "tracks": pl.TRACKS, "state": pl.editor_state(p),
             "preview": pl.import_preview(p), "styles": pl.style_texts(doc),
             # What each of the editor's jobs still needs set up (the checks made before one is queued)
@@ -2438,15 +2447,36 @@ def editor_cut_sheet_costs(data: dict) -> list[dict]:
     return [_cost("fal.ai", f"remove the background of {_count(n, 'picture')}", n * pl.AI_REMOVE_BG_COST)]
 
 
-def editor_narrate_costs(p: Path, data: dict) -> list[dict]:
-    """What a narration made in the Editor spends, in the video's voice: ElevenLabs' characters (priced when
-    ELEVENLABS_COST_PER_1K is set), or fal.ai's price for a MiniMax or Kokoro voice."""
+def narrate_voice(p: Path, data: dict, doc: dict | None = None) -> dict:
+    """The voice an Editor narration is read in: the narrator's, or the `speaker` character's (TASK-081)."""
+    speaker = str(data.get("speaker") or "") or None
+    if not speaker:
+        return pl.video_voice(p)
+    doc = doc if doc is not None else pl.load_document(p)
+    if not doc:
+        raise ValueError("This video has no edit yet; open the editor first")
+    return pl.speaker_voice(p, doc, speaker)[0]
+
+
+def voice_facts(v: dict) -> dict:
+    """What the Narrate dialog and the Assistant's cards say about the voice a narration is read in."""
+    return {"id": v.get("id") or "", "name": v.get("name") or "", "from": v.get("from") or "",
+            "provider": v.get("provider") or "", "label": pl.voice_label(v), "character": v.get("character"),
+            "narrator": bool(v.get("narrator")) or not v.get("character")}
+
+
+def editor_narrate_costs(p: Path, data: dict, v: dict | None = None) -> list[dict]:
+    """What a narration made in the Editor spends, in the voice it is read in (the narrator's, or a character's):
+    ElevenLabs' characters (priced when ELEVENLABS_COST_PER_1K is set), or fal.ai's price for a MiniMax or Kokoro
+    voice."""
     chars = len(" ".join(str(data.get("text") or "").split()))
     if not chars:
         raise ValueError("Type what the voice should say")
     if chars > pl.NARRATION_MAX_CHARS:
         raise ValueError(f"Keep one narration under {pl.NARRATION_MAX_CHARS:,} characters (this one has {chars:,})")
-    return [narration_cost(p, chars, f"narrate {chars:,} characters")]
+    v = v or narrate_voice(p, data)
+    who = f" as {v['character']}" if v.get("character") and not v.get("narrator") else ""
+    return [narration_cost(p, chars, f"narrate {chars:,} characters{who}", v)]
 
 
 def editor_align_costs(p: Path, data: dict) -> list[dict]:
@@ -2467,7 +2497,7 @@ def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
     if not doc:
         abort(409, "This video has no edit yet. Open the Editor tab first.")
     retry = {k: data[k] for k in RETRY_FIELDS if k in data and data[k] is not None}
-    problems = setup_problems(p, action)
+    problems = setup_problems(p, action, narrate_voice(p, data, doc) if action == "editor_narrate" else None)
     if problems:
         abort(409, " ".join(problems))
     if action == "editor_generate":
@@ -2608,9 +2638,12 @@ def start_editor_narrate(p: Path, slug: str, doc: dict, data: dict, retry: dict)
     if len(text) > pl.NARRATION_MAX_CHARS:
         raise ValueError(f"Keep one narration under {pl.NARRATION_MAX_CHARS:,} characters (this one has {len(text):,})")
     name = " ".join(str(data.get("name") or "").split())[:80]
-    by = pl.VOICE_PROVIDERS.get(pl.video_voice(p)["provider"], "ElevenLabs")
-    return enqueue(slug, "editor_narrate", f"Narrate {len(text):,} characters with {by}", job_editor_narrate,
-                   retry=retry, slug=slug, text=text, name=name)
+    speaker = str(data.get("speaker") or "") or None
+    v = narrate_voice(p, data, doc)
+    by = pl.VOICE_PROVIDERS.get(v["provider"], "ElevenLabs")
+    who = f" as {v['character']}" if speaker and not v.get("narrator") else ""
+    return enqueue(slug, "editor_narrate", f"Narrate {len(text):,} characters{who} with {by}", job_editor_narrate,
+                   retry=retry, slug=slug, text=text, name=name, speaker=speaker)
 
 
 def start_editor_align(p: Path, slug: str, doc: dict, data: dict, retry: dict) -> Job:
@@ -2633,10 +2666,10 @@ def job_editor_align(slug: str, source: str, captions: bool) -> None:
                     progress=lambda stage, n, of: set_stage(stage, n, of))
 
 
-def job_editor_narrate(slug: str, text: str, name: str) -> None:
+def job_editor_narrate(slug: str, text: str, name: str, speaker: str | None = None) -> None:
     job = getattr(_current, "job", None)
     aid, _ = pl.editor_narrate(pl.PROJECTS_DIR / slug, text, name, job_id=job.id if job else None,
-                               progress=lambda stage, n, of: set_stage(stage, n, of))
+                               progress=lambda stage, n, of: set_stage(stage, n, of), speaker=speaker)
     pl.log(f"Narration {aid} added to the edit ({len(text):,} characters)")
 
 
@@ -2837,6 +2870,15 @@ def api_library_save():
     item, doc = pl.save_character(p, aid, str(data.get("name") or ""), clip)
     return jsonify({"item": library_item_payload(item), "library": library_payload(),
                     "editor": editor_payload(slug, p, doc) if doc else None})
+
+
+@app.put("/api/library/<item_id>/voice")
+def api_library_voice(item_id):
+    """A library character's voice, kept for the next video it joins (the Inspector's "Keep this voice in the
+    library"); an empty voice takes it away."""
+    data = body()
+    item = pl.set_item_voice(item_id, str(data.get("voice") or ""), str(data.get("name") or ""))
+    return jsonify({"item": library_item_payload(item), "library": library_payload()})
 
 
 @app.delete("/api/library/<item_id>")
@@ -3261,7 +3303,8 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "ELEVENLABS_COST_PER_1K": "float", "ELEVENLABS_STT_COST_PER_HOUR": "float", "EDITOR_REVISIONS": "float", "EDITOR_PROXY_HEIGHT": "float",
     "MINIMAX_MODEL": "text", "MINIMAX_COST_PER_1K": "float", "KOKORO_COST_PER_1K": "float", "VOICE_TIMINGS": "choice",
     "FAL_STT_MODEL": "text", "FAL_STT_COST_PER_MIN": "float",
-    "EDITOR_CHUNK_SECONDS": "float", "EDITOR_DUCK_DB": "float", "CHARACTER_SIZE": "float", "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text",
+    "EDITOR_CHUNK_SECONDS": "float", "EDITOR_DUCK_DB": "float", "CHARACTER_SIZE": "float", "KIDS_VOICE": "voice", "KIDS_VOICE_SPEED": "float", "CHARACTER_VOICES": "voices",
+    "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text",
     "LIBRARY_DIR": "folder", "INSTAGRAM_API": "choice", "INSTAGRAM_UPLOAD": "choice", "INSTAGRAM_API_VERSION": "text",
     "ASSISTANT": "choice", "ASSISTANT_MODEL": "text", "ASSISTANT_EFFORT": "choice", "ASSISTANT_MAX_STEPS": "float",
     "ASSISTANT_FRAMES": "bool", "ASSISTANT_CHIPS": "bool", "ASSISTANT_FALLBACK": "bool", "ASSISTANT_STREAM": "bool",
@@ -3312,7 +3355,8 @@ def current_settings() -> dict:
             "FAL_STT_MODEL": pl.FAL_STT_MODEL, "FAL_STT_COST_PER_MIN": pl.FAL_STT_COST_PER_MIN,
             "EDITOR_REVISIONS": pl.EDITOR_REVISIONS, "EDITOR_PROXY_HEIGHT": pl.EDITOR_PROXY_HEIGHT,
             "EDITOR_CHUNK_SECONDS": pl.EDITOR_CHUNK_SECONDS, "EDITOR_DUCK_DB": pl.EDITOR_DUCK_DB,
-            "CHARACTER_SIZE": pl.CHARACTER_SIZE,
+            "CHARACTER_SIZE": pl.CHARACTER_SIZE, "KIDS_VOICE": pl.KIDS_VOICE, "KIDS_VOICE_SPEED": pl.KIDS_VOICE_SPEED,
+            "CHARACTER_VOICES": pl.CHARACTER_VOICES,
             "AI_STYLE_CARTOON": pl.AI_STYLE_CARTOON,
             "AI_STYLE_ANIME": pl.AI_STYLE_ANIME, "AI_STYLE_REALISTIC": pl.AI_STYLE_REALISTIC,
             "LIBRARY_DIR": rel_to_app(Path(pl.LIBRARY_DIR)), "INSTAGRAM_API": pl.INSTAGRAM_API,
@@ -3521,6 +3565,12 @@ def api_save_settings():
                 raise ValueError("VOICE_TIMINGS is exact or even")
         elif kind == "text":
             updates[key] = " ".join(str(value or "").split())[:200]
+        elif kind == "voice":   # a voice as the pickers keep one, or "" for none
+            updates[key] = pl.clean_voice(value)
+        elif kind == "voices":
+            if not isinstance(value, list) or len(value) > 30:
+                raise ValueError(f"{key} is a list of up to 30 voices")
+            updates[key] = ",".join(dict.fromkeys(v for v in (pl.clean_voice(x) for x in value) if v))
         elif kind == "languages":
             if not isinstance(value, list) or not all(v in pl.LANGUAGES for v in value):
                 raise ValueError("Unknown caption language")

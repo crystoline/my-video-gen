@@ -1195,7 +1195,7 @@ def test_a_plan_keeps_its_checkpoints_and_can_go_step_by_step(client, fakes, on,
         {"action": "render", "scene": 0, "options": {}}, {"action": "upload", "scene": 0, "options": {}}]).startswith(
         'plan: steps[1].action must be one of "factcheck"')
     assert "never part of a plan" in str(pytest.raises(pl.AssistantError, pl.plan_step, None, slug, {"action": "upload"}).value)
-    assert "1 to 8 steps" in tool_error(slug, "plan", project="", title="x", steps=[])
+    assert "1 to 40 steps" in tool_error(slug, "plan", project="", title="x", steps=[])
     assert "Unknown scene" in tool_error(slug, "plan", project="", title="x", steps=[
         {"action": "revoice", "scene": 40, "options": {}}])
     fake = claude_answers(monkeypatch,
@@ -1479,7 +1479,7 @@ def test_a_storyboards_paid_parts_are_placed_at_their_beats_when_their_jobs_fini
                           FakeResponse(say("The outro is at 5 s.")))
     tid = new_thread(client, ani)
     card = card_of(ask(client, tid, "Make the paid parts", ani))
-    assert [s["title"] for s in card["steps"]] == ["Narrate a text in the Editor", "Generate in the Editor"]
+    assert [s["title"] for s in card["steps"]] == ["Narrate “Beat 1” in ElevenLabs voice test-voice", "Generate in the Editor"]
     assert [s["then"] for s in card["steps"]] == ["Then placed on Narration at 0 s, with its captions",
                                                   "Then placed on Background at 3 s for 2 s"]
     assert all("place_at" not in s["data"] for s in card["steps"]), "the job's own request is the button's"

@@ -84,10 +84,14 @@ Editor and ask the creator to watch the preview and say what to change.
 - A cartoon (for children above all) can have characters you draw yourself with draw_character, free beyond your \
 answer: simple bold shapes, a thick dark outline, bright flat colours, big friendly eyes; arms and legs as parts of \
 their own that follow the body and turn about their joint (pivot); a mouth part with its small, open and round shapes \
-so it can speak; and a few poses (wave, step_a and step_b for walking, cheer). Draw each character once (it is kept in \
-the library), then storyboard with it: poses cycling while it moves (step_a, step_b as it walks along a path; wave), \
-speaks during the narration, a transition between beats. Keep the story, the words and the pace right for the \
-video's audience (its age range).
+so it can speak; and a few poses (wave, step_a and step_b for walking, cheer); and a voice that suits it (draw_character's \
+voice: a young lively one for a chick, a deep one for a bear), never another character's or the narrator's (left \
+empty, one is given). Draw each character once (it is kept in the library with its voice), then storyboard with it: \
+poses cycling while it moves (step_a, step_b as it walks along a path; wave), a transition between beats, and what \
+is said as lines in order, the narrator's (speaker empty) and each character's (speaker: its name): every line is \
+read in its speaker's own voice, one after another, and a speaker's mouth moves with its own lines only. A video for \
+children is narrated in the soft children's voice by itself. Keep the story, the words and the pace right for the \
+video's audience (its age range), and each beat long enough for its lines.
 - After each message a note says what the creator is looking at: the page, the selected scene, and in the \
 Editor the selected clip and the playhead. "This scene", "this clip", "here" and "now" mean those.
 - A picture the creator attaches comes after a note naming it (attachment a…): answer about it from what you see, \
@@ -521,7 +525,8 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
     ("voice", "Voice generation", ("VOICE_STABILITY", "VOICE_SIMILARITY", "VOICE_STYLE", "VOICE_SPEED",
                                    "VOICE_SPEAKER_BOOST", "ELEVENLABS_COST_PER_1K", "ELEVENLABS_STT_COST_PER_HOUR",
                                    "MINIMAX_MODEL", "MINIMAX_COST_PER_1K", "KOKORO_COST_PER_1K", "VOICE_TIMINGS",
-                                   "FAL_STT_MODEL", "FAL_STT_COST_PER_MIN")),
+                                   "FAL_STT_MODEL", "FAL_STT_COST_PER_MIN", "KIDS_VOICE", "KIDS_VOICE_SPEED",
+                                   "CHARACTER_VOICES")),
     ("video", "Video", ("TRANSITION", "CROSSFADE", "SCENE_PAUSE", "END_PAUSE", "AUTO_AI_IMAGES", "AUTO_AI_CLIPS",
                         "AUTO_APPLY_FIXES", "CLAUDE_DIRECTION", "CALLOUTS", "AUTO_CHAPTERS", "SHOT_SECONDS")),
     ("sources", "Visual sources", ("VISUAL_PROVIDERS", "AUTO_PICK", "ALLOW_SHARE_ALIKE", "KEEP_UPLOADS")),
@@ -621,8 +626,12 @@ def tool_editor_summary(host, slug, project):
         if effects:
             row["effects"] = effects
         tracks.setdefault(f"{labels.get(c['track'], c['track'])} ({c['track']})", []).append(row)
-    characters = [{"id": aid, "name": a.get("name") or aid, "parts": len(a.get("parts") or []),
-                   "poses": sorted(a.get("poses") or {})} for aid, a in assets.items() if a.get("kind") == "rig"]
+    voices = ed.get("voices") or {}
+    cast = voices.get("characters") or {}
+    characters = [{"id": aid, "name": a.get("name") or aid, "kind": a.get("kind"),
+                   **({"parts": len(a.get("parts") or []), "poses": sorted(a.get("poses") or {})} if a.get("kind") == "rig" else {}),
+                   "voice": (cast.get(aid) or {}).get("label") or "none yet (given one of its own when it first speaks)"}
+                  for aid, a in assets.items() if aid in cast]
     kinds: dict[str, int] = {}
     for a in assets.values():
         kinds[a.get("kind")] = kinds.get(a.get("kind"), 0) + 1
@@ -635,7 +644,8 @@ def tool_editor_summary(host, slug, project):
     return {"canvas": doc.get("canvas"), "size": ed.get("size"), "seconds": assist_seconds(ed.get("frames")),
             "rev": doc.get("rev"), "saved": doc.get("saved"), "style": doc.get("style"),
             "music_dips_db": doc.get("duck"), "muted": [t for t, m in (doc.get("muted") or {}).items() if m],
-            "tracks": tracks, "assets": kinds, "characters": characters, "exports": exports}
+            "tracks": tracks, "assets": kinds, "characters": characters,
+            "narrator_voice": (voices.get("narrator") or {}).get("label"), "exports": exports}
 
 
 @assist_tool("costs_summary", "What has been spent: on one video, per kind of call (Claude, ElevenLabs, fal.ai) with "
@@ -1433,7 +1443,8 @@ ASSIST_ACTIONS = {
                         "options.prompt, options.takes (1 to 3), options.source"),
     "editor_remove_bg": ("Remove a picture's background", "fal.ai; options.source (an asset id), options.clip"),
     "editor_cut_sheet": ("Cut a character sheet", "fal.ai; options.source, options.boxes"),
-    "editor_narrate": ("Narrate a text in the Editor", "ElevenLabs; options.text, options.name"),
+    "editor_narrate": ("Narrate a text in the Editor", "the narrator's voice, or with options.speaker (a character's "
+                       "asset id) that character's own; options.text, options.name, options.speaker"),
     "editor_align": ("Time the captions to a narration", "ElevenLabs; options.source (an audio asset), options.captions"),
     "editor_publish": ("Publish an export to YouTube", "publishing; options.export (its id), options.privacy, "
                        "options.publish_at, options.title, options.description, options.synthetic"),
@@ -1470,6 +1481,15 @@ def assist_job_data(action: str, scene, options) -> dict:
 
 def assist_title(action: str, data: dict) -> str:
     return ASSIST_ACTIONS[action][0].replace("{scene}", str(int(data.get("scene", -1)) + 1))
+
+
+def narrate_title(data: dict, estimate: dict) -> str:
+    """A narration's card title: which line, and the voice it is read in ("Narrate “Beat 2 · Sunny” in Lively Girl
+    (MiniMax)")."""
+    words = str(data.get("text") or "").split()
+    what = data.get("name") or " ".join(words[:6]) + ("…" if len(words) > 6 else "")
+    label = (estimate.get("voice") or {}).get("label")
+    return f"Narrate “{what}”" + (f" in {label}" if label else "")
 
 
 def publish_facts(action: str, data: dict, state: dict) -> dict:
@@ -1538,8 +1558,8 @@ def tool_run_action(host, slug, project, action, scene=0, options=None):
     data, place = story_place(assist_job_data(action, scene, options))
     if place:
         edit_guard(name, editor=True)
-    title = assist_title(action, data)
     estimate = host.call("POST", f"/api/projects/{name}/estimate", data)
+    title = narrate_title(data, estimate) if action == "editor_narrate" else assist_title(action, data)
     if estimate.get("items") or action in ASSIST_PUBLISH:
         state = host.call("GET", f"/api/projects/{name}")
         card = {"id": "k" + uuid.uuid4().hex[:10], "project": name, "action": action, "title": title, "data": data,
@@ -1642,7 +1662,7 @@ def assist_pick(host, slug: str | None, tid: str, tool_use: str, candidate: str)
 ASSIST_BRIEF = {"type": "object", "description": "Who the video is for, its tone and style notes (each may be empty)",
                 "properties": {"audience": {"type": "string"}, "tone": {"type": "string"}, "style": {"type": "string"}},
                 "required": ["audience", "tone", "style"], "additionalProperties": False}
-PLAN_STEPS = 8
+PLAN_STEPS = 40   # (a cartoon's storyboard: a background and a few lines for each of its beats)
 PLAN_ACTIONS = [a for a in ASSIST_ACTIONS if a not in ASSIST_PUBLISH] + ["import_to_editor"]
 PLAN_CHECKPOINTS = ("rewrite",)   # a step that writes the script: the plan stops after it, for the creator's review
 
@@ -1737,7 +1757,8 @@ def plan_step(host, name: str, step: dict) -> dict:
         raise AssistantError(f"There is no action {action!r} for a plan")
     data, place = story_place(assist_job_data(action, step.get("scene"), step.get("options")))
     estimate = host.call("POST", f"/api/projects/{name}/estimate", data)
-    return {"action": action, "title": assist_title(action, data), "data": data, "status": "todo",
+    title = narrate_title(data, estimate) if action == "editor_narrate" else assist_title(action, data)
+    return {"action": action, "title": title, "data": data, "status": "todo",
             "estimate": {k: estimate.get(k) for k in ("items", "usd", "elevenlabs_chars")},
             **({"place": place, "then": place_note(action, place)} if place else {})}
 
@@ -1831,6 +1852,8 @@ def run_plan(host, slug: str | None, tid: str, cid: str, card: dict) -> tuple[st
 # Composing an edit from a brief (TASK-073): what is free laid out at once, the paid parts placed as they arrive
 # ----------------------------------------------------------------------------
 STORY_BEATS = 12             # beats in one storyboard
+STORY_LINES = 8              # lines said in one beat
+LINE_GAP = 0.3               # seconds between one line and the next when the next would overlap it
 STORY_SECONDS = (1, 60)      # a beat's length
 STORY_PLACE = ("place_at", "place_len", "captions")   # where a job's result goes on the timeline
 STORY_PLACED = ("editor_narrate", "editor_generate")  # the jobs whose result can be placed
@@ -1841,7 +1864,7 @@ STORY_PLACED = ("editor_narrate", "editor_generate")  # the jobs whose result ca
              kind="read", says="Reading the library")
 def tool_library_items(host, slug):
     items = host.call("GET", "/api/library").get("items") or []
-    return {"items": [{k: it.get(k) for k in ("id", "kind", "name", "meta", "poses") if it.get(k) not in (None, "", [])}
+    return {"items": [{k: it.get(k) for k in ("id", "kind", "name", "meta", "poses", "voice") if it.get(k) not in (None, "", [])}
                       for it in items],
             "music": [t["name"] for t in host.call("GET", "/api/music").get("tracks") or []]}
 
@@ -1885,11 +1908,12 @@ def story_number(what: str, value, default: float, low: float, high: float) -> f
              "its background ({asset} of the edit or {library} item, or {prompt} to generate one) and how it comes "
              "in (transition), its characters ({asset} or {library}, x and y in percent of the frame, scale in "
              "percent, preset slide_in|bounce|fade|walk, or a path across the beat to to_x, to_y; flip mirrors one; "
-             "a rig's pose held, or poses cycled every pose_seconds, and speaks to move its mouth with the "
-             "narration), and one library music track under it all. What is free is laid out at once as one change "
-             "(Undo brings the edit back). The result's to_make "
-             "lists what is paid (each beat's narration, the backgrounds to generate): propose those as one plan, "
-             "and each result is placed at its beat, narration with its captions, when its job finishes.",
+             "a rig's pose held, or poses cycled every pose_seconds), what is said (lines in order, each the "
+             "narrator's or a character's: every speaker reads in its own voice, a character's given to it when it "
+             "has none, and a rig's mouth moves with its own lines), and one library music track under it all. What "
+             "is free is laid out at once as one change (Undo brings the edit back). The result's to_make lists "
+             "what is paid (each line's narration, the backgrounds to generate): propose those as one plan, and each "
+             "result is placed at its beat when its job finishes, each line after the one before, with its captions.",
              {"project": PROJECT_PROP,
               "beats": {"type": "array", "description": f"1 to {STORY_BEATS} beats in order", "items": {
                   "type": "object", "properties": {
@@ -1902,8 +1926,13 @@ def story_number(what: str, value, default: float, low: float, high: float) -> f
                                      "Each {asset} or {library}, with x, y, scale, preset, to_x, to_y, flip; for a rig "
                                      "also pose (one of its poses held), poses (a list cycled, e.g. step_a, step_b), "
                                      "pose_seconds (each pose's time, default 0.5) and speaks (true: its mouth moves "
-                                     "with the narration)"},
-                      "narration": {"type": "string", "description": "What the voice says in the beat, or empty"}},
+                                     "with any narration; a character with lines moves its mouth with them by itself)"},
+                      "lines": {"type": "array", "items": {"type": "object"}, "description":
+                                f"What is said in the beat, in order (up to {STORY_LINES}): each {{speaker, text}}, the "
+                                "speaker a character's name (placed in the storyboard or in the edit) or empty for "
+                                "the narrator"},
+                      "narration": {"type": "string", "description": "The narrator's words in the beat (said before "
+                                                                     "its lines), or empty"}},
                   "required": ["seconds"]}},
               "music": {"type": "string", "description": "A track's name from library_items, or empty"},
               "style": {"type": "string", "enum": ["cartoon", "anime", "realistic", ""],
@@ -1912,7 +1941,7 @@ def story_number(what: str, value, default: float, low: float, high: float) -> f
                                                          "after what the edit has"}},
              kind="edit", says=lambda a: f"Laying out {len(a.get('beats') or [])} beat(s) in the Editor")
 def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
-    from . import render, editor
+    from . import render, editor, voice
     name = tool_project(host, slug, project)
     edit_guard(name, editor=True)
     if not isinstance(beats, list) or not 1 <= len(beats) <= STORY_BEATS:
@@ -1972,14 +2001,56 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
             people.append(dict(ref, preset=preset, x=x, y=y, path=path, flip=bool(c.get("flip")),
                                scale=story_number(f"{what}'s scale", c.get("scale"), 45.0, 1, 400), poses=names,
                                every=story_number(f"{what}'s pose_seconds", c.get("pose_seconds"), 0.5, 0.1, 10),
-                               mouth=mouth))
+                               mouth=mouth, name=str(rig.get("name") or ref.get("asset") or ref.get("library"))))
         transition = b.get("transition") or None
         if transition not in (None, *editor.EDITOR_TRANSITIONS):
             raise AssistantError(f"Beat {k}'s transition is one of {', '.join(editor.EDITOR_TRANSITIONS)}")
+        said = " ".join(str(b.get("narration") or "").split())
+        lines = [{"speaker": None, "text": said}] if said else []
+        raw = b.get("lines") or []
+        if not isinstance(raw, list) or len(raw) > STORY_LINES:
+            raise AssistantError(f"Beat {k}: lines is a list of up to {STORY_LINES} {{speaker, text}}")
+        for j, line in enumerate(raw, start=1):
+            text = " ".join(str((line or {}).get("text") or "").split()) if isinstance(line, dict) else ""
+            if not text:
+                raise AssistantError(f"Beat {k}'s line {j} needs its text ({{speaker, text}})")
+            if len(text) > editor.NARRATION_MAX_CHARS:
+                raise AssistantError(f"Beat {k}'s line {j} is longer than {editor.NARRATION_MAX_CHARS:,} characters")
+            who = " ".join(str(line.get("speaker") or "").split())
+            lines.append({"speaker": None if who.lower() in ("", "narrator", "the narrator") else who, "text": text})
         plan.append({"seconds": seconds, "title": " ".join(str(b.get("title") or "").split())[:120],
                      "background": story_ref(f"Beat {k}'s background", b.get("background"), doc, library, True),
-                     "transition": transition,
-                     "characters": people, "narration": " ".join(str(b.get("narration") or "").split())})
+                     "transition": transition, "characters": people, "lines": lines})
+    # Who says each line, by name (or asset id): a character of the beat, else one placed in another beat (off
+    # screen here), else one of the edit's
+    placed = [(k, c["name"].lower(), {r: c[r] for r in ("asset", "library") if c.get(r)})
+              for k, p in enumerate(plan, start=1) for c in p["characters"]]
+    in_edit = {}
+    for aid in editor.edit_characters(doc):
+        in_edit.setdefault(str(doc["assets"][aid].get("name") or aid).lower(), {"asset": aid})
+        in_edit.setdefault(aid.lower(), {"asset": aid})
+    for k, p in enumerate(plan, start=1):
+        for j, line in enumerate(p["lines"], start=1):
+            if line["speaker"] is None:
+                continue
+            key = line["speaker"].lower()
+            here = [ref for b, n, ref in placed if b == k and n == key]
+            if len({json.dumps(ref, sort_keys=True) for ref in here}) > 1:
+                raise AssistantError(f"Beat {k}: two of its characters are called {line['speaker']!r}: give each a "
+                                     "name of its own to say who speaks")
+            ref = here[0] if here else next((ref for _, n, ref in placed if n == key), None) or in_edit.get(key)
+            if ref is None:
+                names = sorted({n for _, n, _ in placed} | {n for n in in_edit if n not in doc["assets"]})
+                raise AssistantError(f"Beat {k}'s line {j}: no character is called {line['speaker']!r} (speakers: "
+                                     f"{', '.join(names) or 'none: place or draw the character first'}; or empty "
+                                     "for the narrator)")
+            line["ref"] = ref
+    warnings = []
+    for k, p in enumerate(plan, start=1):   # (about how long the lines take to say, one after another)
+        said = sum(len(line["text"]) for line in p["lines"]) / voice.CHARS_PER_SECOND + LINE_GAP * max(0, len(p["lines"]) - 1)
+        if said > p["seconds"] + 0.5:
+            warnings.append(f"Beat {k}'s lines take about {said:.0f} s to say, longer than its {p['seconds']:g} s: "
+                            "the next beat's lines start after them. Lengthen the beat, or shorten its lines.")
     # Then the library items and the music join the edit (each its own revision; Undo goes back past them)
     used = sorted({r["library"] for p in plan for r in [p["background"], *p["characters"]] if r.get("library")})
     copied = {item: host.call("POST", f"/api/projects/{name}/editor/library", {"item": item})["asset"] for item in used}
@@ -1998,6 +2069,25 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
         def new():
             return f"as{uuid.uuid4().hex[:8]}"
 
+        def edit_id(ref):   # a character's asset in this edit (a library item's copy)
+            return ref.get("asset") or copied[ref["library"]]
+
+        # Each speaker's voice: its own, else one given now that neither the narrator nor another character uses
+        narrator = voice.video_voice(config.PROJECTS_DIR / name)
+        given, speaking = {}, []
+        for p in plan:
+            for line in p["lines"]:
+                if line.get("ref") and edit_id(line["ref"]) not in speaking:
+                    speaking.append(edit_id(line["ref"]))
+        for aid in speaking:
+            a = doc["assets"][aid]
+            if not (a.get("voice") or {}).get("id"):
+                taken = [x["voice"]["id"] for x in doc["assets"].values() if (x.get("voice") or {}).get("id")]
+                picked = voice.pick_character_voice(narrator["id"], taken)
+                if picked:
+                    a["voice"] = {"id": picked["id"], "name": picked["name"]}
+                    given[a.get("name") or aid] = voice.voice_label(picked)
+
         def span(aid, n):   # a clip no longer than its source
             return max(1, min(n, int(doc["assets"][aid].get("frames") or n)))
 
@@ -2015,6 +2105,7 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
                               "start": at, "len": span(aid, n)})
                 if p["transition"] and k > 1:   # (from the last beat's background)
                     clips[-1]["transition"] = {"effect": p["transition"], "frames": min(round(fps / 2), clips[-1]["len"])}
+            speakers_here = {edit_id(line["ref"]) for line in p["lines"] if line.get("ref")}
             for c in p["characters"]:
                 aid = c.get("asset") or copied[c["library"]]
                 m = span(aid, n)
@@ -2028,15 +2119,22 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
                     step = max(1, round(c["every"] * fps))
                     clip["poses"] = [{"f": f, "pose": c["poses"][i % len(c["poses"])], "ease": "ease_in_out"}
                                      for i, f in enumerate(range(0, m, step) if len(c["poses"]) > 1 else [0])]
-                if c["mouth"]:   # (it follows whichever narration plays under it)
+                own = next((q["id"] for q in doc["assets"][aid].get("parts") or [] if q.get("shapes")), None) \
+                    if aid in speakers_here else None
+                if own:   # its mouth moves with its own lines only
+                    clip["mouth"] = {"part": own, "own": True}
+                elif c["mouth"]:   # (it follows whichever narration plays under it)
                     clip["mouth"] = {"part": c["mouth"]}
                 clips.append(clip)
             if p["title"]:
                 clips.append({"id": new(), "track": "title", "text": p["title"], "start": at, "len": n, "y": 14.0,
                               "preset": "fade"})
-            if p["narration"]:
-                to_make.append({"action": "editor_narrate", "scene": 0, "options": {
-                    "text": p["narration"], "name": f"Beat {k}", "place_at": assist_seconds(at), "captions": True}})
+            for line in p["lines"]:   # each in its speaker's voice, placed after the line before it
+                options = {"text": line["text"], "name": f"Beat {k}", "place_at": assist_seconds(at), "captions": True}
+                if line.get("ref"):
+                    aid = edit_id(line["ref"])
+                    options.update(name=f"Beat {k} · {doc['assets'][aid].get('name') or aid}", speaker=aid)
+                to_make.append({"action": "editor_narrate", "scene": 0, "options": options})
             at += n
         if music_asset:
             length = span(music_asset, at - first)
@@ -2054,14 +2152,32 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
             f"{len(clips)} clips" + (f", {len(copied)} from the library" if copied else "") +
             (f", music “{music}”" if music_asset else "") + ")")
     cid = record_change(name, "editor", what, before=before, after_rev=saved["doc"]["rev"])
-    out = {"change": cid, "done": what, "editor_changed": name, "beats": spans}
+    voices = {"narrator": voice.voice_label(narrator)}
+    for aid in speaking:   # who reads which lines
+        a = saved["doc"]["assets"][aid]
+        own = a.get("voice") or {}
+        voices[a.get("name") or aid] = (voice.voice_label(voice.as_voice(own["id"], own.get("name"))) if own.get("id")
+                                        else "the narrator's (no character voice to give: Settings, Character voices)")
+    out = {"change": cid, "done": what, "editor_changed": name, "beats": spans, "voices": voices}
+    if given:
+        out["voices_given"] = given
+    if warnings:
+        out["warnings"] = warnings
     if to_make:
         out["to_make"] = to_make
-        out["next"] = ("These are paid: propose them as one plan with exactly these steps; each result is placed at "
-                       "its beat when its job finishes.")
+        out["next"] = ("These are paid: propose them as one plan with exactly these steps" +
+                       (f" (as plans of up to {PLAN_STEPS} steps, in order)" if len(to_make) > PLAN_STEPS else "") +
+                       "; each result is placed at its beat when its job finishes.")
     return out
 
 
+DRAW_VOICES = (("Lively_Girl", "young lively girl"), ("Exuberant_Girl", "young bubbly girl"),
+               ("Sweet_Girl_2", "young sweet girl"), ("Lovely_Girl", "young girl"), ("Decent_Boy", "young boy"),
+               ("Young_Knight", "young man, brave"), ("Casual_Guy", "relaxed man"), ("Friendly_Person", "friendly"),
+               ("Patient_Man", "kind older man"), ("Wise_Woman", "wise older woman"), ("Calm_Woman", "calm woman"),
+               ("Deep_Voice_Man", "deep man: a bear, a giant"), ("Imposing_Manner", "grand, a king"),
+               ("Elegant_Man", "elegant man"), ("Determined_Man", "determined man"), ("Abbess", "solemn woman"),
+               ("Inspirational_girl", "earnest young woman"))   # (MiniMax's voices, as draw_character offers them)
 DRAW_HELP = ("Each shape is {type, ...}: ellipse (cx, cy, rx, ry), circle (cx, cy, r), rect (x, y, w, h, r: the "
              "corners' radius), polygon (points: [[x, y], ...]) or line (points: an open stroke); with fill (#rrggbb, "
              "#rrggbbaa or a name), stroke and width (an outline), smooth (a curve through a polygon's or line's "
@@ -2072,7 +2188,7 @@ DRAW_HELP = ("Each shape is {type, ...}: ellipse (cx, cy, rx, ry), circle (cx, c
              "character rig (free beyond this answer; it is also kept in the library for any video). Parts go from "
              "back to front; each turns about its pivot and follows its parent, one part can be the mouth (its own "
              "shapes closed, and its small, open and round shapes), and poses turn (rot, degrees clockwise) and move "
-             "(dx, dy) parts. Then place it with storyboard (its pose, poses and speaks). " + DRAW_HELP,
+             "(dx, dy) parts, and its voice. Then place it with storyboard (its pose, poses and lines). " + DRAW_HELP,
              {"project": PROJECT_PROP,
               "name": {"type": "string", "description": "The character's name"},
               "width": {"type": "number", "description": "The drawing's width in its own units, 50 to 4000 (600 "
@@ -2089,24 +2205,33 @@ DRAW_HELP = ("Each shape is {type, ...}: ellipse (cx, cy, rx, ry), circle (cx, c
                                 "a list of shapes in the same place (its own shapes are the closed mouth)"}},
                   "required": ["name", "shapes"]}},
               "poses": {"type": "object", "description": "Named poses, {pose: {part: {rot, dx, dy}}}: wave, step_a, "
-                                                         "step_b, cheer, ..."}},
+                                                         "step_b, cheer, ..."},
+              "voice": {"type": "string", "description": "The voice it speaks in, one no other character or the "
+                        "narrator has: minimax:<id> (MiniMax, through fal.ai: " + "; ".join(
+                            f"{vid} {about}" for vid, about in DRAW_VOICES) + "), kokoro:<id> (af_ and bf_ female, "
+                        "am_ and bm_ male), or empty to be given one"}},
              kind="edit", says=lambda a: f"Drawing {a.get('name') or 'a character'}")
-def tool_draw_character(host, slug, project, parts, name="", width=600, height=800, poses=None):
+def tool_draw_character(host, slug, project, parts, name="", width=600, height=800, poses=None, voice=""):
     name_ = tool_project(host, slug, project)
     edit_guard(name_, editor=True)
     doc = host.call("GET", f"/api/projects/{name_}/editor").get("doc")
     if not doc:
         raise AssistantError(f"{name_} has no edit yet: import_to_editor or the Editor tab starts one")
     before = json.loads(json.dumps(doc))
+    from . import voice as voices
     out = host.call("POST", f"/api/projects/{name_}/editor/draw", {"drawing": {
-        "name": name, "width": width, "height": height, "parts": parts, "poses": poses or {}}})
+        "name": name, "width": width, "height": height, "parts": parts, "poses": poses or {}, "voice": voice or ""}})
     rig = out["doc"]["assets"][out["asset"]]
+    sound = rig.get("voice") or {}
+    label = voices.voice_label(voices.as_voice(sound["id"], sound.get("name"))) if sound.get("id") else None
     what = (f"the edit: {rig['name']} drawn ({len(rig['parts'])} parts"
-            + (f", poses {', '.join(rig['poses'])}" if rig["poses"] else "") + ")")
+            + (f", poses {', '.join(rig['poses'])}" if rig["poses"] else "") + (f", voice {label}" if label else "") + ")")
     cid = record_change(name_, "editor", what, before=before, after_rev=out["doc"]["rev"])
     return {"change": cid, "done": what, "editor_changed": name_, "asset": out["asset"], "library": out.get("library"),
             "poses": list(rig["poses"]), "speaks": any(p.get("shapes") for p in rig["parts"]),
-            "next": "Place it with storyboard: {asset} in this video, or {library} in any video."}
+            "voice": label or "none (no voice to give: it speaks in the narrator's)",
+            "next": "Place it with storyboard: {asset} in this video, or {library} in any video; its lines are read "
+                    "in its voice."}
 
 
 def story_place(data: dict) -> tuple[dict, dict | None]:
@@ -2166,6 +2291,13 @@ def place_result(host, name: str, job_id: str, place: dict) -> dict:
                 raise AssistantError("its result is not in the Editor's media")
             a, fps = doc["assets"][aid], config.FPS
             at = round(float(place.get("place_at") or 0) * fps)
+            if a.get("kind") == "audio":   # a line follows the one before it: after any narration already there
+                n, gap, moved = max(1, int(a.get("frames") or fps)), round(LINE_GAP * fps), True
+                while moved:
+                    moved = False
+                    for c in doc["clips"]:
+                        if c["track"] == "nar" and c["start"] < at + n and at < c["start"] + c["len"]:
+                            at, moved = c["start"] + c["len"] + gap, True
             clip = {"id": f"as{uuid.uuid4().hex[:8]}", "asset": aid, "name": a.get("name") or "", "start": at}
             captions = []
             if a.get("kind") == "audio":

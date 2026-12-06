@@ -1810,7 +1810,7 @@ async function openPicker(i, shot) {
 }
 
 // ---------------------------------------------------------------- voices
-const VOICE_FROM = { video: "this video's", channel: "the channel's", settings: "the default in .env" };
+const VOICE_FROM = { video: "this video's", kids: "the children's narrator in Settings", channel: "the channel's", settings: "the default in .env", character: "this character's" };
 
 const voiceProvider = id => (id || "").includes(":") ? id.split(":")[0] : "elevenlabs";
 const providerName = p => Object.fromEntries((S.status && S.status.voice_providers) || [])[p] || p;
@@ -1907,6 +1907,47 @@ function openVoicePicker({ heading, current, fallback, onPick }) {
   document.addEventListener("keydown", onKey);
   filter.focus();
   load();
+}
+
+// Settings' voices for children's videos and cartoon characters (TASK-081): the children's narrator (KIDS_VOICE),
+// read at its own speed, and the voices a character is given when it first speaks (CHARACTER_VOICES), each one that
+// the narrator and the video's other characters do not use. Kept in vals, saved with the other settings.
+function kidsVoiceFields(v, vals, num) {
+  const names = {};
+  const label = id => voiceLabel({ id, name: names[id] || id.replace(/^[a-z]+:/, "").replace(/_/g, " ") });
+  vals.CHARACTER_VOICES = (v.CHARACTER_VOICES || []).slice();
+  const kidsNow = h("strong", { class: "kids-voice-now" });
+  const clearKids = h("button", { type: "button", class: "small", onclick: () => { vals.KIDS_VOICE = ""; drawKids(); } }, "No children's narrator");
+  const drawKids = () => {
+    kidsNow.textContent = vals.KIDS_VOICE ? label(vals.KIDS_VOICE) : "None: a children's video speaks in its channel's voice";
+    clearKids.hidden = !vals.KIDS_VOICE;
+  };
+  const chips = h("div", { class: "row voice-chips", "aria-label": "Character voices" });
+  const drawChips = () => chips.replaceChildren(...[   // (null would show as text: replaceChildren keeps it)
+    ...vals.CHARACTER_VOICES.map((id, i) => h("span", { class: "chip voice-chip" }, label(id),
+      h("button", { type: "button", class: "chip-x", title: `Take ${label(id)} off the list`, "aria-label": `Remove ${label(id)}`,
+        onclick: () => { vals.CHARACTER_VOICES.splice(i, 1); drawChips(); } }, "×"))),
+    vals.CHARACTER_VOICES.length ? null : h("span", { class: "muted small" }, "None: a character without a voice of its own speaks in the narrator's."),
+    vals.CHARACTER_VOICES.length >= 30 ? null : h("button", { type: "button", class: "small", onclick: () => openVoicePicker({
+      heading: "Add a character voice", current: null,
+      onPick: ({ id, name }) => { if (!id) return; names[id] = name; if (!vals.CHARACTER_VOICES.includes(id)) vals.CHARACTER_VOICES.push(id); drawChips(); } }) }, "Add a voice…")].filter(Boolean));
+  drawKids();
+  drawChips();
+  return [
+    h("h3", { style: "margin:.5rem 0 0" }, "For children and characters"),
+    h("div", { class: "field-grid" },
+      h("div", { class: "stack", style: "gap:.25rem" }, h("span", {}, "Children's narrator: reads every video for ages 4-7 and 8-12, unless the video has a voice of its own, or its children's channel has one"),
+        h("div", { class: "row" }, kidsNow,
+          h("button", { type: "button", class: "small", onclick: () => openVoicePicker({
+            heading: "Children's narrator", current: vals.KIDS_VOICE ? { id: vals.KIDS_VOICE, name: names[vals.KIDS_VOICE] || "" } : null,
+            fallback: "No children's narrator", onPick: ({ id, name }) => { names[id] = name; vals.KIDS_VOICE = id; drawKids(); } }) }, "Choose…"),
+          clearKids)),
+      h("label", {}, h("span", {}, "Speed for children's videos (0.7-1.2; a little slower than the usual pace is easier to follow)"), num("KIDS_VOICE_SPEED", 0.7, 1.2, 0.05))),
+    h("div", { class: "stack", style: "gap:.25rem" },
+      h("span", {}, "Character voices: a cartoon character without a voice of its own is given the first of these that the narrator and the video's other characters do not use. Choose one character's voice in the Editor's Inspector (Voice)."),
+      chips),
+    h("p", { class: "muted small", style: "margin:0" }, "MiniMax and Kokoro voices need FAL_KEY, ElevenLabs' need ELEVENLABS_API_KEY: a voice whose key is missing is skipped."),
+  ];
 }
 
 // The Video tab's voice: the one the narration is made in, and Change… (scenes in another voice are narrated again)
@@ -2260,7 +2301,7 @@ function editorTab(p) {
   const slug = p.slug;
   (editorModule ||= import("/static/editor.js")).then(m => {
     if (S.view !== "project" || S.slug !== slug || S.tab !== "editor" || S.editor) return;
-    S.editor = m.mountEditor(root, { slug, project: p, api, h, toast, status: S.status });
+    S.editor = m.mountEditor(root, { slug, project: p, api, h, toast, status: S.status, voicePicker: openVoicePicker, voiceLabel });
   }).catch(e => { editorModule = null; root.replaceChildren(h("p", { class: "muted" }, `The editor could not load (${e.message}).`)); });
   return root;
 }
@@ -2448,6 +2489,7 @@ function renderSettings(voiced) {
         h("label", {}, h("span", {}, "Speech-to-text model on fal.ai (for exact timings)"),
           h("input", { value: v.FAL_STT_MODEL || "", maxlength: 200, style: "width:100%", oninput: e => { vals.FAL_STT_MODEL = e.target.value; } })),
         h("label", {}, h("span", {}, "What a minute of speech-to-text costs, USD (fal.ai's price)"), num("FAL_STT_COST_PER_MIN", 0, 1, 0.005))),
+      ...kidsVoiceFields(v, vals, num),
       h("p", { class: "muted small" }, "These only affect narration generated after you save. To hear them on an existing scene, use Re-voice on the Script tab (it costs that scene's characters). A scene keeps the voice it was narrated in until it is narrated again.")),
     h("div", { class: "panel stack", id: "set-video" }, h("h2", {}, "Video"),
       h("div", { class: "field-grid" },

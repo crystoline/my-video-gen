@@ -333,16 +333,20 @@ def chunk_clip_ids(doc: dict, first: int, last: int, captions: bool) -> set[str]
     return ids
 
 
-def mouth_shape_at(clips: list, clip: dict, frame: int, tracks: dict, muted: bool = False) -> str:
+def mouth_shape_at(clips: list, clip: dict, frame: int, tracks: dict, muted: bool = False,
+                   speakers: dict | None = None) -> str:
     """Which mouth a speaking rig shows at a frame: the letter at the frame's offset into the mouth track of the
-    narration playing (the clip it follows, or else the first narration clip with word timings under the frame),
-    as a shape name: "closed", "small", "open" or "round". Closed when the clip has no mouth, nothing with
-    timings is playing, or the narration is muted."""
+    narration playing (the clip it follows, or else the first narration clip with word timings under the frame;
+    with `own`, only a narration whose speaker is the clip's rig, from `speakers`: narration asset -> speaker), as
+    a shape name: "closed", "small", "open" or "round". Closed when the clip has no mouth, nothing with timings
+    is playing, or the narration is muted."""
     m = clip.get("mouth")
     if not m or muted:
         return "closed"
     for c in clips:
         if c["track"] != "nar" or (m.get("nar") and c["id"] != m["nar"]) or c.get("asset") not in tracks:
+            continue
+        if m.get("own") and (speakers or {}).get(c.get("asset")) != clip.get("asset"):
             continue
         if c["start"] <= frame < c["start"] + c["len"]:
             i = c.get("in", 0) + frame - c["start"]
@@ -777,8 +781,9 @@ def draw_clip(canvas, doc: dict, clip: dict, n: int, sources: Sources, W: int, H
         if asset["kind"] == "rig":   # every part, back to front, each with the clip's effects; a mouth by the narration
             parts = {p["id"]: p for p in asset["parts"]}
             mouth = clip.get("mouth") or {}
-            shape = (mouth_shape_at(doc["clips"], clip, n, sources.mouths(), bool((doc.get("muted") or {}).get("nar")))
-                     if mouth else "closed")
+            speakers = {aid: a["speaker"] for aid, a in doc["assets"].items() if a.get("speaker")} if mouth.get("own") else None
+            shape = (mouth_shape_at(doc["clips"], clip, n, sources.mouths(), bool((doc.get("muted") or {}).get("nar")),
+                                    speakers) if mouth else "closed")
             for lay in rig_layouts(asset, clip, n, W, H, rig_sizes(doc, asset)):
                 part = parts[lay["part"]]
                 pic = (part.get("shapes") or {}).get(shape) if part["id"] == mouth.get("part") else None
@@ -890,6 +895,8 @@ def asset_signature(project: Path, doc: dict, aid: str):
     sig = [a["file"], *render._file_sig(project / a["file"])]
     if a.get("align") and (project / a["align"]).is_file():   # a narration's word timings move mouths
         sig += [a["align"], *render._file_sig(project / a["align"])]
+    if a.get("speaker"):   # (a character's line: its mouth may follow only its own lines)
+        sig += ["speaker", a["speaker"]]
     return sig
 
 

@@ -25,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from . import channels, common, config, costs, render, visuals, voice
 
@@ -129,10 +129,25 @@ class PoseKey(BaseModel):
 
 class Mouth(BaseModel):
     """A rig's clip speaks: the part whose pictures switch with the narration's word timings, and the narration
-    clip it follows (none: whatever narration is playing)."""
+    clip it follows (none: whatever narration is playing), or with `own` only its own lines (the narration spoken
+    in its voice, whose `speaker` is the clip's rig)."""
     model_config = ConfigDict(extra="forbid")
     part: str = Field(min_length=1, max_length=32)
     nar: str | None = None
+    own: bool | None = None
+
+
+class CharacterVoice(BaseModel):
+    """The voice a character (a picture or a rig) speaks in, kept as the voice pickers keep one: an ElevenLabs ID,
+    or "minimax:..." / "kokoro:...", with its name."""
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=100)
+    name: str = Field("", max_length=80)
+
+    @field_validator("id")
+    @classmethod
+    def _voice(cls, value: str) -> str:
+        return channels.clean_voice(value)
 
 
 class Asset(BaseModel):
@@ -153,9 +168,15 @@ class Asset(BaseModel):
     added: str | None = None    # when it joined the edit (ISO time); the bin lists the newest first
     pictures: list[str] = []    # a flip-book (TASK-056): pictures of this edit shown in turn at `rate`; `file` copies the first
     rate: float | None = None   # a flip-book: pictures a second
+    voice: CharacterVoice | None = None   # a character (a picture or a rig): the voice it speaks in (TASK-081)
+    speaker: str | None = Field(None, max_length=40)   # a narration: the character whose line it is (none: the narrator)
 
     @model_validator(mode="after")
     def _check(self):
+        if self.voice is not None and self.kind not in ("image", "rig"):
+            raise ValueError(f"{self.kind} {self.name or self.file!r}: only a character (a picture or a rig) has a voice")
+        if self.speaker is not None and self.kind != "audio":
+            raise ValueError(f"{self.kind} {self.name or self.file!r}: only a narration has a speaker")
         if self.pictures or self.rate is not None:
             self._check_flip()
         if self.kind == "rig":
@@ -349,6 +370,8 @@ class Document(BaseModel):
                             raise ValueError(f"clip {c.id}: the mouth {c.mouth.part} is not a part of {a.name or c.asset}")
                         if c.mouth.nar and (c.mouth.nar not in by_id or by_id[c.mouth.nar].track != "nar"):
                             raise ValueError(f"clip {c.id} speaks with {c.mouth.nar}, which is not a narration clip")
+                        if c.mouth.nar and c.mouth.own:
+                            raise ValueError(f"clip {c.id}: a mouth follows one narration clip or its own lines, not both")
                 elif c.poses or c.mouth:
                     raise ValueError(f"clip {c.id}: only a character rig has poses and a mouth")
                 if a.kind in ("image", "rig") and c.in_:
@@ -772,20 +795,71 @@ def narration_name(text: str, name: str = "") -> str:
     return name if name.startswith("Narration") else f"Narration · {name}"
 
 
-def editor_narrate(project: Path, text: str, name: str = "", job_id: str | None = None, progress=None) -> tuple[str, dict]:
-    """Narration made in the Editor (TASK-057): ElevenLabs reads `text` in the channel's voice (or the default),
-    the MP3 and its word timings join editor/media/ as a narration asset (its waveform made behind), and the
-    spend is recorded in characters. The timings move a speaking character's mouth and let captions follow, as
-    the pipeline's narration does. Returns the asset id and the saved document."""
+CHARACTER_KINDS = ("image", "rig")   # what can speak with a voice of its own (a picture or a rig on Characters)
+
+
+def edit_characters(doc: dict) -> list[str]:
+    """The edit's characters, in the bin's order: its rigs, and the pictures on Characters or with a voice."""
+    on_stage = {c.get("asset") for c in doc.get("clips") or [] if c.get("track") == "char"}
+    return [aid for aid, a in (doc.get("assets") or {}).items()
+            if a.get("kind") == "rig" or a.get("kind") == "image" and (aid in on_stage or a.get("voice"))]
+
+
+def speaker_voice(project: Path, doc: dict, speaker: str | None) -> tuple[dict, bool]:
+    """The voice a narration of the edit is read in, as voice.speak takes it, and whether it was picked just now:
+    without a speaker the narrator's (the video's voice); a character's own voice; else one picked for it from
+    CHARACTER_VOICES that neither the narrator nor another character speaks in (kept on the character once it
+    has spoken); else, with none to give, the narrator's. A character speaks at VOICE_SPEED."""
+    narrator = voice.video_voice(project)
+    if not speaker:
+        return narrator, False
+    a = (doc.get("assets") or {}).get(speaker)
+    if not a or a.get("kind") not in CHARACTER_KINDS:
+        raise ValueError("The speaker must be a character of this edit (a picture or a rig)")
+    who = {"character": a.get("name") or speaker, "speed": config.VOICE_SPEED}
+    own = a.get("voice") or {}
+    if own.get("id"):
+        return dict(voice.as_voice(own["id"], own.get("name") or voice.voice_name(own["id"]), "character"), **who), False
+    taken = [x["voice"]["id"] for x in doc["assets"].values() if (x.get("voice") or {}).get("id")]
+    picked = voice.pick_character_voice(narrator["id"], taken)
+    if picked:
+        return dict(picked, **who), True
+    return dict(narrator, character=who["character"], narrator=True), False
+
+
+def editor_voices(project: Path, doc: dict | None) -> dict:
+    """The voices of an edit, for the Narrate dialog and the Inspector: the narrator's, and each character's own
+    (None: it gets one of its own when it first speaks)."""
+    keep = ("id", "name", "from", "provider")
+    narrator = voice.video_voice(project)
+    out = {"narrator": dict({k: narrator[k] for k in keep}, label=voice.voice_label(narrator)), "characters": {}}
+    for aid in edit_characters(doc or {}):
+        own = doc["assets"][aid].get("voice") or {}
+        if own.get("id"):
+            v = voice.as_voice(own["id"], own.get("name") or voice.voice_name(own["id"]), "character")
+            out["characters"][aid] = dict({k: v[k] for k in keep}, label=voice.voice_label(v))
+        else:
+            out["characters"][aid] = None
+    return out
+
+
+def editor_narrate(project: Path, text: str, name: str = "", job_id: str | None = None, progress=None,
+                   speaker: str | None = None) -> tuple[str, dict]:
+    """Narration made in the Editor (TASK-057): the narrator's voice (the video's), or with `speaker` a
+    character's (TASK-081: its own, or one picked for it and kept on it), reads `text`; the MP3 and its word
+    timings join editor/media/ as a narration asset (its waveform made behind) that names its speaker, and the
+    spend is recorded. The timings move a speaking character's mouth and let captions follow, as the pipeline's
+    narration does. Returns the asset id and the saved document."""
     text = " ".join(str(text or "").split())
     if not text:
         raise ValueError("Type what the voice should say")
     if len(text) > NARRATION_MAX_CHARS:
         raise ValueError(f"Keep one narration under {NARRATION_MAX_CHARS:,} characters (this one has {len(text):,})")
     name = narration_name(text, name)
-    if load_document(project) is None:
+    doc = load_document(project)
+    if doc is None:
         raise ValueError("This video has no edit yet; open the editor first")
-    spoken_in = voice.video_voice(project)   # (the video's voice, as its scenes are narrated)
+    spoken_in, picked = speaker_voice(project, doc, speaker)
     by = channels.VOICE_PROVIDERS.get(spoken_in["provider"], "ElevenLabs")
     aid = new_id()
     dest_dir = project / EDITOR_DIR / "media"
@@ -818,6 +892,12 @@ def editor_narrate(project: Path, text: str, name: str = "", job_id: str | None 
         asset["prov"] = {"provider": by, "chosen": "ai", "text": f"{by} narration · AI voice",
                          "ai": {"job": job_id, "model": model,
                                 "voice": spoken_in["id"] or config.ELEVENLABS_VOICE_ID, "text": text}}
+        who = doc["assets"].get(speaker) if speaker else None
+        if who is not None:   # a character's line: it names its speaker, whose mouth can follow its own lines
+            asset["speaker"] = speaker
+            asset["meta"] = f"{who.get('name') or 'A character'} · {asset['meta']}"
+            if picked and not (who.get("voice") or {}).get("id"):   # the voice picked for it stays its own
+                who["voice"] = {"id": spoken_in["id"], "name": spoken_in["name"]}
         doc["assets"][aid] = asset
         doc = save_document(project, doc, None)
     start_derived(project, aid, "audio")

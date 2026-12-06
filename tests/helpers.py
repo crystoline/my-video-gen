@@ -37,6 +37,7 @@ class Fakes:
         self.factchecks = 0
         self.channels_used: list = []
         self.voices: list = []
+        self.speeds: list = []
         self.prompt_calls: list = []
         self.direction_calls: list = []
         self.plan_calls: list = []
@@ -97,10 +98,11 @@ class Fakes:
         shade = (self.visuals * 37) % 255
         dest.write_bytes(png_bytes((shade, 100, 255 - shade)))
 
-    def tts(self, text, mp3, align_path, prev_text="", next_text="", voice_id=None):
+    def tts(self, text, mp3, align_path, prev_text="", next_text="", voice_id=None, speed=None):
         """A sine tone as long as the text would take to say, with evenly spread character timing."""
         self.tts_calls.append(mp3.name)
         self.voices.append(voice_id)
+        self.speeds.append(speed)
         dur = 0.8 + 0.035 * len(text)
         pl.run(["ffmpeg", "-y", "-f", "lavfi", "-i", f"sine=frequency=330:duration={dur:.2f}",
                 "-ar", "44100", "-ac", "1", mp3])

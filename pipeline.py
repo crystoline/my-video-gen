@@ -56,6 +56,14 @@ def settings_problems() -> list[str]:
             problems.append(f"{name} is {value:g}; use a value from 0 to 1")
     if not 0.7 <= config.VOICE_SPEED <= 1.2:
         problems.append(f"VOICE_SPEED is {config.VOICE_SPEED:g}; ElevenLabs accepts 0.7 to 1.2")
+    if not 0.7 <= config.KIDS_VOICE_SPEED <= 1.2:
+        problems.append(f"KIDS_VOICE_SPEED is {config.KIDS_VOICE_SPEED:g}; use 0.7 to 1.2 (1 reads at the usual pace)")
+    for name, values in (("KIDS_VOICE", [config.KIDS_VOICE]), ("CHARACTER_VOICES", config.CHARACTER_VOICES)):
+        for value in values:
+            try:
+                channels.clean_voice(value)
+            except ValueError as e:
+                problems.append(f"{name} has {value[:40]!r}, which is not a voice ({e})")
     if config.CROSSFADE < 0 or config.CROSSFADE > 2:
         problems.append(f"CROSSFADE is {config.CROSSFADE:g}; use 0 (hard cuts) up to 2 seconds")
     if not 0 <= config.SCENE_PAUSE <= 3:

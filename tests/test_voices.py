@@ -38,7 +38,8 @@ def test_a_voice_is_kept_as_an_elevenlabs_id_or_as_provider_and_id():
 def test_a_video_takes_its_own_voice_else_its_channels_else_the_default(client, fakes):
     slug, P = new_project(client)
     p = project(client, slug)
-    assert p["voice"] == {"id": "test-voice", "name": "", "from": "settings", "provider": "elevenlabs", "voice_id": "test-voice"}
+    assert p["voice"] == {"id": "test-voice", "name": "", "from": "settings", "provider": "elevenlabs", "voice_id": "test-voice",
+                          "speed": 1.0}
     channel_voice("ChannelVoice123", "Adam")
     p = project(client, slug)
     assert (p["voice"]["id"], p["voice"]["name"], p["voice"]["from"]) == ("ChannelVoice123", "Adam", "channel")

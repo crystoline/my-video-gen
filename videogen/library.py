@@ -92,6 +92,32 @@ def _project_title(project: Path) -> str:
     return " ".join((title or str(meta.get("topic") or project.name)).split())[:120]
 
 
+def _voice_of(thing: dict) -> dict:
+    """A character's voice to keep beside it (TASK-081): {"voice": {id, name}} when it has one, else {}."""
+    v = thing.get("voice") if isinstance(thing.get("voice"), dict) else {}
+    return {"voice": {"id": str(v["id"]), "name": str(v.get("name") or "")}} if v.get("id") else {}
+
+
+def set_item_voice(item_id: str, voice_id: str, name: str = "") -> dict:
+    """A library character's voice (a picture or a rig), as the Inspector keeps it for the next video; "" takes
+    it away. Returns the item."""
+    from . import channels
+    value = channels.clean_voice(voice_id)
+    with _library_lock:
+        index = library_index()
+        item = next((it for it in index if it.get("id") == item_id), None)
+        if not item:
+            raise ValueError("That library item no longer exists")
+        if item.get("kind") not in ("character", "rig"):
+            raise ValueError("Only a character has a voice")
+        if value:
+            item["voice"] = {"id": value, "name": " ".join(str(name or "").split())[:80]}
+        else:
+            item.pop("voice", None)
+        save_library_index(index)
+    return dict(item)
+
+
 def _save_picture(project: Path, asset: dict, name: str) -> dict:
     """A picture of the edit copied into the library with a thumbnail (save_character's plain case)."""
     src = project / asset["file"]
@@ -116,7 +142,7 @@ def _save_picture(project: Path, asset: dict, name: str) -> dict:
                 "height": asset.get("height"), "alpha": alpha, "frames": None,
                 "note": "" if alpha else NO_ALPHA_NOTE, "project": project.name,
                 "project_title": _project_title(project), "prov": dict(asset.get("prov") or {}),
-                "created": datetime.now().isoformat(timespec="seconds")}
+                "created": datetime.now().isoformat(timespec="seconds")} | _voice_of(asset)
         index.append(item)
         save_library_index(index)
     return item
@@ -183,7 +209,7 @@ def _save_rig(project: Path, doc: dict, rig: dict, name: str) -> dict:
                 "width": rig.get("width"), "height": rig.get("height"), "alpha": True, "frames": None,
                 "parts": parts, "poses": dict(rig.get("poses") or {}), "note": "", "project": project.name,
                 "project_title": _project_title(project), "prov": dict(rig.get("prov") or {}),
-                "created": datetime.now().isoformat(timespec="seconds")}
+                "created": datetime.now().isoformat(timespec="seconds")} | _voice_of(rig)
         index.append(item)
         save_library_index(index)
     return item
@@ -230,7 +256,8 @@ def _add_rig(project: Path, item: dict) -> tuple[str, dict]:
         doc["assets"][rid] = {"kind": "rig", "added": editor.now_stamp(), "file": "", "name": item["name"], "width": item.get("width"),
                               "height": item.get("height"), "alpha": True, "meta": editor.rig_meta(len(parts), f"from {origin}"),
                               "parts": parts, "poses": dict(item.get("poses") or {}),
-                              "prov": dict(item.get("prov") or {}, library=item["id"], from_project=item.get("project"))}
+                              "prov": dict(item.get("prov") or {}, library=item["id"], from_project=item.get("project"))
+                              } | _voice_of(item)
         doc = editor.save_document(project, doc, None)
     return rid, doc
 
@@ -366,6 +393,8 @@ def add_library_item(project: Path, item_id: str) -> tuple[str, dict]:
             asset["meta"] = (f"{LIBRARY_KINDS.get(item['kind'], 'Item')}{length} · from "
                              f"{item.get('project_title') or item.get('project') or 'the library'}")
             asset["prov"] = dict(item.get("prov") or {}, library=item_id, from_project=item.get("project"))
+            if kind == "image":   # a character keeps its voice
+                asset.update(_voice_of(item))
             doc["assets"][aid] = asset
             doc = editor.save_document(project, doc, None)
     editor.start_derived(project, aid, kind)   # a render's proxy for the preview

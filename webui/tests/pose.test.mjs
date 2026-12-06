@@ -56,5 +56,5 @@ test("duck_envelope", () => {
 });
 
 test("mouth_shape_at", () => {
-  for (const c of vectors.mouth_shape_at) assert.equal(mouthShapeAt(c.clips, c.clip, c.frame, c.tracks, c.muted), c.want, c.name);
+  for (const c of vectors.mouth_shape_at) assert.equal(mouthShapeAt(c.clips, c.clip, c.frame, c.tracks, c.muted, c.speakers), c.want, c.name);
 });

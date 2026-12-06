@@ -210,12 +210,14 @@ export const MOUTH_LETTERS = { c: "closed", s: "small", o: "open", r: "round" };
 
 // Which mouth a speaking rig shows at a frame (as compose.mouth_shape_at): the letter at the frame's offset into the
 // mouth track of the narration playing (the clip it follows, or else the first narration clip with word timings under
-// the frame), as a shape name. Closed when the clip has no mouth, nothing with timings is playing, or narration is muted.
-export function mouthShapeAt(clips, clip, frame, tracks, muted = false) {
+// the frame; with `own`, only a narration whose speaker is the clip's rig, from `speakers`: narration asset -> speaker),
+// as a shape name. Closed when the clip has no mouth, nothing with timings is playing, or narration is muted.
+export function mouthShapeAt(clips, clip, frame, tracks, muted = false, speakers = null) {
   const m = clip.mouth;
   if (!m || muted) return "closed";
   for (const c of clips) {
     if (c.track !== "nar" || (m.nar && c.id !== m.nar) || typeof tracks[c.asset] !== "string") continue;
+    if (m.own && (speakers || {})[c.asset] !== clip.asset) continue;
     if (c.start <= frame && frame < c.start + c.len) {
       const i = (c.in || 0) + frame - c.start, track = tracks[c.asset];
       return MOUTH_LETTERS[i >= 0 && i < track.length ? track[i] : "c"] || "closed";

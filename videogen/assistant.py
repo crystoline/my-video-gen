@@ -81,6 +81,13 @@ editor_summary for what there is, then lay it out beat by beat. It places what i
 it back) and lists in to_make what is paid (each beat's narration, the backgrounds to generate): propose those as one \
 plan with exactly those steps, and each result is placed at its beat when its job finishes. Then open_page to the \
 Editor and ask the creator to watch the preview and say what to change.
+- A cartoon (for children above all) can have characters you draw yourself with draw_character, free beyond your \
+answer: simple bold shapes, a thick dark outline, bright flat colours, big friendly eyes; arms and legs as parts of \
+their own that follow the body and turn about their joint (pivot); a mouth part with its small, open and round shapes \
+so it can speak; and a few poses (wave, step_a and step_b for walking, cheer). Draw each character once (it is kept in \
+the library), then storyboard with it: poses cycling while it moves (step_a, step_b as it walks along a path; wave), \
+speaks during the narration, a transition between beats. Keep the story, the words and the pace right for the \
+video's audience (its age range).
 - After each message a note says what the creator is looking at: the page, the selected scene, and in the \
 Editor the selected clip and the playhead. "This scene", "this clip", "here" and "now" mean those.
 - A picture the creator attaches comes after a note naming it (attachment a…): answer about it from what you see, \
@@ -522,7 +529,8 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
                                             "AI_VIDEO_COST", "AI_ANIMATE_MODEL", "AI_ANIMATE_COST", "AI_REMOVE_BG_MODEL",
                                             "AI_REMOVE_BG_COST", "AI_TAKES", "CLAUDE_IMAGE_PROMPTS")),
     ("editor", "Editor", ("LIBRARY_DIR", "EDITOR_PROXY_HEIGHT", "EDITOR_REVISIONS", "EDITOR_CHUNK_SECONDS",
-                          "EDITOR_DUCK_DB", "AI_STYLE_CARTOON", "AI_STYLE_ANIME", "AI_STYLE_REALISTIC")),
+                          "EDITOR_DUCK_DB", "AI_STYLE_CARTOON", "AI_STYLE_ANIME", "AI_STYLE_REALISTIC",
+                          "CHARACTER_SIZE")),
     ("instagram", "Instagram Reels (Editor)", ("INSTAGRAM_API", "INSTAGRAM_UPLOAD", "INSTAGRAM_API_VERSION")),
     ("assistant", "Assistant", ("ASSISTANT", "ASSISTANT_MODEL", "ASSISTANT_EFFORT", "ASSISTANT_MAX_STEPS",
                                 "ASSISTANT_FRAMES", "ASSISTANT_CHIPS", "ASSISTANT_FALLBACK", "ASSISTANT_STREAM",
@@ -1874,10 +1882,12 @@ def story_number(what: str, value, default: float, low: float, high: float) -> f
 
 @assist_tool("storyboard", "Lay out an animation from a brief in the Editor, beat by beat (a beat is a few seconds "
              "with one picture behind and what happens in front): its title (on Titles, near the top, fading in), "
-             "its background ({asset} of the edit or {library} item, or {prompt} to generate one), its characters "
-             "({asset} or {library}, x and y in percent of the frame, scale in percent, preset slide_in|bounce|fade|"
-             "walk, or a path across the beat to to_x, to_y; flip mirrors one), and one library music track under it "
-             "all. What is free is laid out at once as one change (Undo brings the edit back). The result's to_make "
+             "its background ({asset} of the edit or {library} item, or {prompt} to generate one) and how it comes "
+             "in (transition), its characters ({asset} or {library}, x and y in percent of the frame, scale in "
+             "percent, preset slide_in|bounce|fade|walk, or a path across the beat to to_x, to_y; flip mirrors one; "
+             "a rig's pose held, or poses cycled every pose_seconds, and speaks to move its mouth with the "
+             "narration), and one library music track under it all. What is free is laid out at once as one change "
+             "(Undo brings the edit back). The result's to_make "
              "lists what is paid (each beat's narration, the backgrounds to generate): propose those as one plan, "
              "and each result is placed at its beat, narration with its captions, when its job finishes.",
              {"project": PROJECT_PROP,
@@ -1886,7 +1896,13 @@ def story_number(what: str, value, default: float, low: float, high: float) -> f
                       "seconds": {"type": "number", "description": "The beat's length, 1 to 60"},
                       "title": {"type": "string", "description": "Text on Titles during the beat, or empty"},
                       "background": {"type": "object", "description": "{asset}, {library} or {prompt}; {} for none"},
-                      "characters": {"type": "array", "items": {"type": "object"}},
+                      "transition": {"type": "string", "description": "How the beat's background comes in from the "
+                                     "last one's: fade, fadeblack, fadewhite, wipeleft, wiperight, slideleft, slideright"},
+                      "characters": {"type": "array", "items": {"type": "object"}, "description":
+                                     "Each {asset} or {library}, with x, y, scale, preset, to_x, to_y, flip; for a rig "
+                                     "also pose (one of its poses held), poses (a list cycled, e.g. step_a, step_b), "
+                                     "pose_seconds (each pose's time, default 0.5) and speaks (true: its mouth moves "
+                                     "with the narration)"},
                       "narration": {"type": "string", "description": "What the voice says in the beat, or empty"}},
                   "required": ["seconds"]}},
               "music": {"type": "string", "description": "A track's name from library_items, or empty"},
@@ -1896,7 +1912,7 @@ def story_number(what: str, value, default: float, low: float, high: float) -> f
                                                          "after what the edit has"}},
              kind="edit", says=lambda a: f"Laying out {len(a.get('beats') or [])} beat(s) in the Editor")
 def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
-    from . import render
+    from . import render, editor
     name = tool_project(host, slug, project)
     edit_guard(name, editor=True)
     if not isinstance(beats, list) or not 1 <= len(beats) <= STORY_BEATS:
@@ -1937,10 +1953,32 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
             if c.get("to_x") is not None or c.get("to_y") is not None:
                 path = (story_number(f"{what}'s to_x", c.get("to_x"), x, -50, 150),
                         story_number(f"{what}'s to_y", c.get("to_y"), y, -50, 150))
+            rig = (library.get(ref["library"]) if ref.get("library") else doc["assets"].get(ref["asset"])) or {}
+            names = c.get("poses") if c.get("poses") is not None else ([c["pose"]] if c.get("pose") else [])
+            if not isinstance(names, list) or len(names) > 16 or not all(isinstance(n, str) for n in names):
+                raise AssistantError(f"{what}: poses is a list of up to 16 pose names")
+            if names:
+                known = set(rig.get("poses") or {}) | {editor.REST_POSE}
+                if rig.get("kind") != "rig":
+                    raise AssistantError(f"{what}: only a character rig has poses")
+                bad = next((n for n in names if n not in known), None)
+                if bad is not None:
+                    raise AssistantError(f"{what}: {bad!r} is not one of its poses ({', '.join(sorted(known))})")
+            mouth = None
+            if c.get("speaks"):
+                mouth = next((p["id"] for p in rig.get("parts") or [] if p.get("shapes")), None)
+                if rig.get("kind") != "rig" or not mouth:
+                    raise AssistantError(f"{what}: it has no mouth to speak with (a rig with a mouth part)")
             people.append(dict(ref, preset=preset, x=x, y=y, path=path, flip=bool(c.get("flip")),
-                               scale=story_number(f"{what}'s scale", c.get("scale"), 45.0, 1, 400)))
+                               scale=story_number(f"{what}'s scale", c.get("scale"), 45.0, 1, 400), poses=names,
+                               every=story_number(f"{what}'s pose_seconds", c.get("pose_seconds"), 0.5, 0.1, 10),
+                               mouth=mouth))
+        transition = b.get("transition") or None
+        if transition not in (None, *editor.EDITOR_TRANSITIONS):
+            raise AssistantError(f"Beat {k}'s transition is one of {', '.join(editor.EDITOR_TRANSITIONS)}")
         plan.append({"seconds": seconds, "title": " ".join(str(b.get("title") or "").split())[:120],
                      "background": story_ref(f"Beat {k}'s background", b.get("background"), doc, library, True),
+                     "transition": transition,
                      "characters": people, "narration": " ".join(str(b.get("narration") or "").split())})
     # Then the library items and the music join the edit (each its own revision; Undo goes back past them)
     used = sorted({r["library"] for p in plan for r in [p["background"], *p["characters"]] if r.get("library")})
@@ -1975,6 +2013,8 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
                 aid = bg.get("asset") or copied[bg["library"]]
                 clips.append({"id": new(), "track": "bg", "asset": aid, "name": doc["assets"][aid].get("name") or "",
                               "start": at, "len": span(aid, n)})
+                if p["transition"] and k > 1:   # (from the last beat's background)
+                    clips[-1]["transition"] = {"effect": p["transition"], "frames": min(round(fps / 2), clips[-1]["len"])}
             for c in p["characters"]:
                 aid = c.get("asset") or copied[c["library"]]
                 m = span(aid, n)
@@ -1984,6 +2024,12 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
                 if c["path"]:   # across the beat, facing the way it goes
                     clip.update(face=True, kfs=[{"f": 0, "x": c["x"], "y": c["y"], "scale": c["scale"]},
                                                 {"f": m, "x": c["path"][0], "y": c["path"][1], "scale": c["scale"]}])
+                if c["poses"]:   # one pose held, or several in turn, each easing into the next
+                    step = max(1, round(c["every"] * fps))
+                    clip["poses"] = [{"f": f, "pose": c["poses"][i % len(c["poses"])], "ease": "ease_in_out"}
+                                     for i, f in enumerate(range(0, m, step) if len(c["poses"]) > 1 else [0])]
+                if c["mouth"]:   # (it follows whichever narration plays under it)
+                    clip["mouth"] = {"part": c["mouth"]}
                 clips.append(clip)
             if p["title"]:
                 clips.append({"id": new(), "track": "title", "text": p["title"], "start": at, "len": n, "y": 14.0,
@@ -2014,6 +2060,53 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
         out["next"] = ("These are paid: propose them as one plan with exactly these steps; each result is placed at "
                        "its beat when its job finishes.")
     return out
+
+
+DRAW_HELP = ("Each shape is {type, ...}: ellipse (cx, cy, rx, ry), circle (cx, cy, r), rect (x, y, w, h, r: the "
+             "corners' radius), polygon (points: [[x, y], ...]) or line (points: an open stroke); with fill (#rrggbb, "
+             "#rrggbbaa or a name), stroke and width (an outline), smooth (a curve through a polygon's or line's "
+             "points) and rotate (degrees about its centre). x grows right and y down, in the drawing's units.")
+
+
+@assist_tool("draw_character", "Draw a cartoon character yourself, in simple shapes, into the video's Editor as a "
+             "character rig (free beyond this answer; it is also kept in the library for any video). Parts go from "
+             "back to front; each turns about its pivot and follows its parent, one part can be the mouth (its own "
+             "shapes closed, and its small, open and round shapes), and poses turn (rot, degrees clockwise) and move "
+             "(dx, dy) parts. Then place it with storyboard (its pose, poses and speaks). " + DRAW_HELP,
+             {"project": PROJECT_PROP,
+              "name": {"type": "string", "description": "The character's name"},
+              "width": {"type": "number", "description": "The drawing's width in its own units, 50 to 4000 (600 "
+                                                         "suits a standing character)"},
+              "height": {"type": "number", "description": "Its height, 50 to 4000 (800 for a standing character)"},
+              "parts": {"type": "array", "description": "1 to 24 parts, from back to front", "items": {
+                  "type": "object", "properties": {
+                      "name": {"type": "string", "description": "Its own name: body, head, left arm, ..."},
+                      "shapes": {"type": "array", "items": {"type": "object"}, "description": DRAW_HELP},
+                      "pivot": {"type": "array", "items": {"type": "number"},
+                                "description": "[x, y] it turns about (a shoulder, a hip, the neck); default its centre"},
+                      "parent": {"type": "string", "description": "The part it follows (an arm follows the body)"},
+                      "mouth": {"type": "object", "description": "For the part that speaks: {small, open, round}, each "
+                                "a list of shapes in the same place (its own shapes are the closed mouth)"}},
+                  "required": ["name", "shapes"]}},
+              "poses": {"type": "object", "description": "Named poses, {pose: {part: {rot, dx, dy}}}: wave, step_a, "
+                                                         "step_b, cheer, ..."}},
+             kind="edit", says=lambda a: f"Drawing {a.get('name') or 'a character'}")
+def tool_draw_character(host, slug, project, parts, name="", width=600, height=800, poses=None):
+    name_ = tool_project(host, slug, project)
+    edit_guard(name_, editor=True)
+    doc = host.call("GET", f"/api/projects/{name_}/editor").get("doc")
+    if not doc:
+        raise AssistantError(f"{name_} has no edit yet: import_to_editor or the Editor tab starts one")
+    before = json.loads(json.dumps(doc))
+    out = host.call("POST", f"/api/projects/{name_}/editor/draw", {"drawing": {
+        "name": name, "width": width, "height": height, "parts": parts, "poses": poses or {}}})
+    rig = out["doc"]["assets"][out["asset"]]
+    what = (f"the edit: {rig['name']} drawn ({len(rig['parts'])} parts"
+            + (f", poses {', '.join(rig['poses'])}" if rig["poses"] else "") + ")")
+    cid = record_change(name_, "editor", what, before=before, after_rev=out["doc"]["rev"])
+    return {"change": cid, "done": what, "editor_changed": name_, "asset": out["asset"], "library": out.get("library"),
+            "poses": list(rig["poses"]), "speaks": any(p.get("shapes") for p in rig["parts"]),
+            "next": "Place it with storyboard: {asset} in this video, or {library} in any video."}
 
 
 def story_place(data: dict) -> tuple[dict, dict | None]:

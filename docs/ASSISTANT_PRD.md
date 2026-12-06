@@ -1,6 +1,6 @@
 # MyVideoGen Assistant — Product Requirements Document
 
-Last updated: 2026-12-04 · Status: approved 2026-12-04 (decisions at the end); TASK-066 to TASK-072 done (the first release), TASK-073 and TASK-074 done · Implementation: [ASSISTANT_PLAN.md](ASSISTANT_PLAN.md) · Builds on [PRD.md](PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)
+Last updated: 2026-12-06 · Status: approved 2026-12-04 (decisions at the end); TASK-066 to TASK-072 done (the first release), TASK-073, TASK-074 and TASK-080 done · Implementation: [ASSISTANT_PLAN.md](ASSISTANT_PLAN.md) · Builds on [PRD.md](PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)
 
 Where this document goes beyond what was asked for ("a chat that performs most tasks, stays open across pages, and talks about the current video") it says so with "(addition)".
 
@@ -12,7 +12,7 @@ The Assistant is a chat panel that stays open while the creator moves between th
 
 **What stays the same.** Every page and button keeps working as it does. The Assistant is a second way in, not a replacement: it is off until switched on in Settings, it never spends money or publishes without the creator's click, and it never changes Settings.
 
-**Status.** Approved; being built. TASK-066 (the dock, threads and the first answer: FR-A1 to FR-A8, FR-A10 to FR-A14, and of the tools `list_projects`, `project_brief`, `scene_details`, `open_page`), TASK-067 (the read tools of FR-A15 and FR-A17, `settings_values` for FR-A20, and the health check of FR-A16 and FR-A31), TASK-068 (the edit tools of FR-A18 and FR-A19, FR-A20 to FR-A22: undo, the change cards, the refresh, unsaved work first), TASK-069 (FR-A23 to FR-A27: `run_action`, the estimate and publishing cards, the wait for a job's outcome, the picker), TASK-070 (the review of FR-A29 and FR-A30: stills of the render, fix chips), TASK-071 (FR-A32 to FR-A35: plans, a new video from the chat with its brief, the Editor) and TASK-072 (FR-A9 and FR-A36 to FR-A38: the Editor's context, quick-action chips, pictures, notes) are done, which completes the first release. TASK-073 (FR-A39 and FR-A40: an animation composed from a brief) followed it, and TASK-074 (FR-A41: the answer streamed word by word) the first real use.
+**Status.** Approved; being built. TASK-066 (the dock, threads and the first answer: FR-A1 to FR-A8, FR-A10 to FR-A14, and of the tools `list_projects`, `project_brief`, `scene_details`, `open_page`), TASK-067 (the read tools of FR-A15 and FR-A17, `settings_values` for FR-A20, and the health check of FR-A16 and FR-A31), TASK-068 (the edit tools of FR-A18 and FR-A19, FR-A20 to FR-A22: undo, the change cards, the refresh, unsaved work first), TASK-069 (FR-A23 to FR-A27: `run_action`, the estimate and publishing cards, the wait for a job's outcome, the picker), TASK-070 (the review of FR-A29 and FR-A30: stills of the render, fix chips), TASK-071 (FR-A32 to FR-A35: plans, a new video from the chat with its brief, the Editor) and TASK-072 (FR-A9 and FR-A36 to FR-A38: the Editor's context, quick-action chips, pictures, notes) are done, which completes the first release. TASK-073 (FR-A39 and FR-A40: an animation composed from a brief) followed it, and TASK-074 (FR-A41: the answer streamed word by word) the first real use. TASK-080 (FR-A42 and FR-A43: characters Claude draws, and storyboards that animate them) answers the creator's wish for children's cartoons.
 
 ## Goals and non-goals
 
@@ -156,6 +156,11 @@ FR-A1 to FR-A41 are new.
 
 - **FR-A39** `storyboard(project, beats, music, style, start)` lays out an animation from a brief in the Editor, beat by beat: a title, a background (a picture or clip of the edit, a library item, or a prompt to generate), characters from the edit or the library placed with a preset or a path across the beat, the narration, and one library music track under it all. What is free is saved at once as one change with one Undo; a mistake anywhere changes nothing. `library_items` lists what the library holds. The paid parts (each narration, each background to generate) are returned for one plan card.
 - **FR-A40** `editor_narrate` and `editor_generate`, started from a card or a plan, may say where their result goes (`place_at`, `place_len`, `captions`); the card shows it, and when the job finishes the result is put there: a narration on Narration with caption clips from its word timings, a still on Background for its beat. A result that cannot be placed stays in the Editor's media and the outcome says so.
+
+### Characters Claude draws (TASK-080)
+
+- **FR-A42** `draw_character(project, name, width, height, parts, poses)` draws a character into the open animation as a rig, and into the library. Claude writes the drawing: a box in its own units and the parts from back to front, each made of simple shapes (ellipses, circles, rounded rectangles, polygons, lines; filled, outlined, smoothed, turned), with the point it turns about, the part it follows and, for one part, the mouth's small, open and round shapes. The drawing also gives named poses. The app draws it ([EDITOR_PRD.md](EDITOR_PRD.md) FR-E65); it is an edit with Undo and costs nothing beyond the turn. A mistake is refused with the part and shape it is in.
+- **FR-A43** `storyboard` animates a rig: a `pose` held, or `poses` cycled every `pose_seconds`, each easing into the next (a walk from step_a and step_b, a wave from rest and wave); `speaks` gives its clip the mouth part, which follows the narration's word timings. A beat's `transition` brings its background in from the last one's (fade, dips, wipes and slides, over half a second). The system prompt makes a children's cartoon with characters of its own: one `draw_character` for each, then the storyboard, then the narration as one plan.
 
 ## Non-functional requirements
 

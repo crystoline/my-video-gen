@@ -67,7 +67,7 @@ def configure() -> None:
     global INSTAGRAM_ACCESS_TOKEN, INSTAGRAM_USER_ID, INSTAGRAM_API, INSTAGRAM_UPLOAD, INSTAGRAM_API_VERSION
     global CLAUDE_IMAGE_PROMPTS, CLAUDE_DIRECTION, AUTO_AI_IMAGES, AUTO_AI_CLIPS, AUTO_APPLY_FIXES
     global SCENE_PAUSE, END_PAUSE, EDITOR_REVISIONS, EDITOR_PROXY_HEIGHT, EDITOR_CHUNK_SECONDS, EDITOR_DUCK_DB, LIBRARY_DIR
-    global AI_STYLE_CARTOON, AI_STYLE_ANIME, AI_STYLE_REALISTIC
+    global AI_STYLE_CARTOON, AI_STYLE_ANIME, AI_STYLE_REALISTIC, CHARACTER_SIZE
     global ASSISTANT, ASSISTANT_MODEL, ASSISTANT_EFFORT, ASSISTANT_MAX_STEPS, ASSISTANT_FRAMES, ASSISTANT_FALLBACK, ASSISTANT_DIR
     global ASSISTANT_CHIPS, ASSISTANT_STREAM, KEEP_UPLOADS
     global RENDER_JOBS, SHOT_SECONDS, AUTO_CHAPTERS, CAPTION_LANGUAGES, CALLOUTS, YT_CLIENT_SECRETS, YT_TOKEN, THUMB_FONT, PROJECTS_DIR, MAX_ATTEMPTS
@@ -148,6 +148,8 @@ def configure() -> None:
     # How far the music dips while the narration speaks in a new edit, in dB (0 = no ducking; each edit can change
     # it in the Inspector of a music clip). An edit imported from prepared scenes ducks only with MUSIC_DUCKING on.
     EDITOR_DUCK_DB = float(os.getenv("EDITOR_DUCK_DB") or 6)
+    # A character Claude draws (the Assistant's draw_character): the longer side of its box in pixels
+    CHARACTER_SIZE = int(float(os.getenv("CHARACTER_SIZE") or 1024))
     # The shared library of characters and rendered clips saved from the Editor (index.json, the files, thumbs/);
     # relative to the MyVideoGen folder unless absolute
     LIBRARY_DIR = _path("LIBRARY_DIR", "library")

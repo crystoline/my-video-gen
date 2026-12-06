@@ -2376,6 +2376,21 @@ def api_editor_rig(slug):
     return jsonify(dict(editor_payload(slug, p, doc), asset=aid))
 
 
+@app.post("/api/projects/<slug>/editor/draw")
+def api_editor_draw(slug):
+    """A character Claude drew (the Assistant's draw_character): its parts drawn into the edit as a character rig,
+    and kept in the library for any video unless `library` is false. Free: the drawing came with Claude's answer."""
+    p = project_dir(slug)
+    require_idle(slug)
+    data = body()
+    aid, doc = pl.draw_character(p, data.get("drawing"))
+    item = None
+    if data.get("library", True) is not False:
+        item, saved = pl.save_character(p, aid, "")
+        doc = saved or doc
+    return jsonify(dict(editor_payload(slug, p, doc), asset=aid, library=item["id"] if item else None))
+
+
 @app.post("/api/projects/<slug>/editor/flip")
 def api_editor_flip(slug):
     """A flip-book made from pictures of the edit, in the order given (the bin's Make a flip-book)."""
@@ -3246,7 +3261,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "ELEVENLABS_COST_PER_1K": "float", "ELEVENLABS_STT_COST_PER_HOUR": "float", "EDITOR_REVISIONS": "float", "EDITOR_PROXY_HEIGHT": "float",
     "MINIMAX_MODEL": "text", "MINIMAX_COST_PER_1K": "float", "KOKORO_COST_PER_1K": "float", "VOICE_TIMINGS": "choice",
     "FAL_STT_MODEL": "text", "FAL_STT_COST_PER_MIN": "float",
-    "EDITOR_CHUNK_SECONDS": "float", "EDITOR_DUCK_DB": "float", "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text",
+    "EDITOR_CHUNK_SECONDS": "float", "EDITOR_DUCK_DB": "float", "CHARACTER_SIZE": "float", "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text",
     "LIBRARY_DIR": "folder", "INSTAGRAM_API": "choice", "INSTAGRAM_UPLOAD": "choice", "INSTAGRAM_API_VERSION": "text",
     "ASSISTANT": "choice", "ASSISTANT_MODEL": "text", "ASSISTANT_EFFORT": "choice", "ASSISTANT_MAX_STEPS": "float",
     "ASSISTANT_FRAMES": "bool", "ASSISTANT_CHIPS": "bool", "ASSISTANT_FALLBACK": "bool", "ASSISTANT_STREAM": "bool",
@@ -3297,6 +3312,7 @@ def current_settings() -> dict:
             "FAL_STT_MODEL": pl.FAL_STT_MODEL, "FAL_STT_COST_PER_MIN": pl.FAL_STT_COST_PER_MIN,
             "EDITOR_REVISIONS": pl.EDITOR_REVISIONS, "EDITOR_PROXY_HEIGHT": pl.EDITOR_PROXY_HEIGHT,
             "EDITOR_CHUNK_SECONDS": pl.EDITOR_CHUNK_SECONDS, "EDITOR_DUCK_DB": pl.EDITOR_DUCK_DB,
+            "CHARACTER_SIZE": pl.CHARACTER_SIZE,
             "AI_STYLE_CARTOON": pl.AI_STYLE_CARTOON,
             "AI_STYLE_ANIME": pl.AI_STYLE_ANIME, "AI_STYLE_REALISTIC": pl.AI_STYLE_REALISTIC,
             "LIBRARY_DIR": rel_to_app(Path(pl.LIBRARY_DIR)), "INSTAGRAM_API": pl.INSTAGRAM_API,

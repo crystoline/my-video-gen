@@ -1841,11 +1841,15 @@ class Editor {
   }
 
   // An item from the bin becomes a clip at the playhead on its natural track
-  // A picture for an asset's thumbnail: its own file, or a rig's first part
+  // A picture for an asset's thumbnail: its own file, or a rig's widest part (its body, as a rule: the first part is
+  // the one at the back, such as a drawn character's leg)
   thumbUrl(aid) {
     const a = this.doc.assets[aid];
     if (!a) return null;
-    if (a.kind === "rig") { const first = a.parts[0]; return first && this.urls[first.asset] ? this.urls[first.asset].file : null; }
+    if (a.kind === "rig") {
+      const big = a.parts.filter(p => this.urls[p.asset]).reduce((b, p) => (!b || p.w > b.w ? p : b), null);
+      return big ? this.urls[big.asset].file : null;
+    }
     return a.kind === "image" && this.urls[aid] ? this.urls[aid].file : null;
   }
 

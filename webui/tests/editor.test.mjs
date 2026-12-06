@@ -668,6 +668,10 @@ test("a character assembled from pictures: parts, a parent, poses set along the 
   ed.setPartParent("rig1", "p2", "p1");
   ed.movePart("rig1", "p2", -1);
   assert.deepEqual(ed.doc.assets.rig1.parts.map(p => [p.id, p.parent]), [["p2", "p1"], ["p1", null]]);
+  assert.equal(ed.thumbUrl("rig1"), ed.urls.bg.file, "parts as wide: the thumbnail is the first");
+  ed.doc.assets.rig1.parts[0].w = 40;   // the part at the back narrower (as a drawn character's leg)
+  assert.equal(ed.thumbUrl("rig1"), ed.urls.rover.file, "a rig's thumbnail is its widest part, not the one at the back");
+  ed.doc.assets.rig1.parts[0].w = 100;
   ed.newPose("rig1", REST_POSE);
   assert.deepEqual(Object.keys(ed.doc.assets.rig1.poses), ["Pose 1"]);
   assert.deepEqual(ed.clip(id).poses, [{ f: 0, pose: "Pose 1" }], "a new pose is set at the playhead");

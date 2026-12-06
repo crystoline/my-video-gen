@@ -1809,6 +1809,83 @@ async function openPicker(i, shot) {
   search(1);
 }
 
+// ---------------------------------------------------------------- voices
+const VOICE_FROM = { video: "this video's", channel: "the channel's", settings: "the default in .env" };
+
+// Choose a voice: the provider's voices with a sample to play, a filter, or an ID pasted. onPick({ id, name }); with
+// `fallback` (a button's text) the choice can also be cleared (id "").
+function openVoicePicker({ heading, current, fallback, onPick }) {
+  const overlay = h("div", { class: "modal-back", onclick: e => { if (e.target === overlay) close(); } });
+  const onKey = e => { if (e.key === "Escape") close(); };
+  let player = null, voices = [];
+  function close() { if (player) player.pause(); overlay.remove(); document.removeEventListener("keydown", onKey); }
+  const providers = S.status.voice_providers || [["elevenlabs", "ElevenLabs"]];
+  const provider = (current && current.provider) || providers[0][0];
+  const list = h("div", { class: "voice-list" });
+  const status = h("p", { class: "muted small" });
+  const filter = h("input", { class: "grow", placeholder: "Filter by name, accent, age…", oninput: () => draw() });
+  const pasted = h("input", { placeholder: "…or paste a voice ID", maxlength: 80, style: "width:16rem" });
+  const pick = (id, name) => { close(); onPick({ id, name }); };
+  const nowName = h("strong", {}, current ? current.name || current.id || "" : "");
+  const draw = () => {
+    const q = filter.value.trim().toLowerCase();
+    const shown = voices.filter(v => !q || `${v.name} ${v.about} ${v.group}`.toLowerCase().includes(q));
+    list.replaceChildren(...shown.map(v => {
+      const now = !!current && current.id === v.id;
+      return h("div", { class: "voice-row" + (now ? " current" : "") },
+        h("div", { class: "grow" }, h("strong", {}, v.name), v.about || v.group ? h("div", { class: "muted small" }, v.about || v.group) : null),
+        v.preview ? h("button", { class: "small", title: `Play a sample of ${v.name}`, onclick: () => {
+          if (player) player.pause();
+          player = new Audio(v.preview);
+          player.play().catch(e => toast(`The sample could not play (${e.message})`, true));
+        } }, "▶ Sample") : null,
+        now ? chip("current", "ok") : h("button", { class: "small primary", onclick: () => pick(v.id, v.name) }, "Use"));
+    }));
+    if (voices.length) status.textContent = q ? `${shown.length} of ${voices.length} voices` : `${voices.length} voices`;
+  };
+  overlay.append(h("div", { class: "modal panel", role: "dialog", "aria-label": heading, style: "max-width:760px" },
+    h("div", { class: "row between" }, h("h2", { style: "margin:0" }, heading), h("button", { class: "small", onclick: close }, "Close")),
+    current && current.id ? h("p", { class: "small", style: "margin:0" }, "Now: ", nowName,
+      current.from ? h("span", { class: "muted" }, ` (${VOICE_FROM[current.from] || current.from})`) : null) : null,
+    h("div", { class: "row" }, filter),
+    status, list,
+    h("div", { class: "row" }, pasted,
+      h("button", { class: "small", onclick: () => { const v = pasted.value.trim(); if (v) pick(provider === "elevenlabs" ? v : `${provider}:${v}`, ""); } }, "Use this ID"),
+      h("span", { class: "grow" }),
+      fallback ? h("button", { class: "small", onclick: () => pick("", "") }, fallback) : null)));
+  document.body.append(overlay);
+  document.addEventListener("keydown", onKey);
+  filter.focus();
+  list.replaceChildren(h("span", { class: "row muted small" }, h("span", { class: "spinner" }), "Loading the voices…"));
+  api("GET", `/api/voices?provider=${encodeURIComponent(provider)}`).catch(e => ({ voices: [], error: e.message })).then(r => {
+    voices = r.voices || [];
+    const known = current && !current.name && voices.find(v => v.id === current.id);
+    if (known) nowName.textContent = known.name;   // (a voice known only by its ID, e.g. the default in .env)
+    status.textContent = r.error || (voices.length ? "" : "No voices found.");
+    if (!voices.length) list.replaceChildren();
+    else draw();
+  });
+}
+
+// The Video tab's voice: the one the narration is made in, and Change… (scenes in another voice are narrated again)
+function voiceCell(p) {
+  const v = p.voice || {}, ch = p.channel_voice || {};
+  return h("span", { class: "row", style: "gap:.5rem" },
+    h("span", {}, v.id ? (v.name || v.id) : "None chosen", v.id ? h("span", { class: "muted small" }, ` · ${VOICE_FROM[v.from] || ""}`) : null),
+    h("button", { class: "small", disabled: active(p.job), onclick: () => openVoicePicker({
+      heading: "Voice for this video", current: v,
+      fallback: v.from === "video" ? `Use the channel's voice${ch.id ? ` (${ch.name || ch.id})` : ""}` : null,
+      onPick: async ({ id, name }) => {
+        try {
+          const before = p.voice_todo.length;
+          S.project = await api("PUT", `/api/projects/${encodeURIComponent(p.slug)}/voice`, { voice: id, name });
+          renderProject();
+          const n = S.project.voice_todo.length, now = S.project.voice;
+          toast(`Voice: ${now.name || now.id || "none"}.` + (n > before ? ` ${n} scene${n === 1 ? "" : "s"} will be narrated again in it at the next voiceover or build, which shows the cost first.` : ""));
+        } catch (e) { toast(e.message, true); }
+      } }) }, "Change…"));
+}
+
 // ---------------------------------------------------------------- video tab
 function videoTab(p) {
   if (!p.script) return h("p", { class: "muted" }, "Prepare a script to begin.");
@@ -1824,6 +1901,7 @@ function videoTab(p) {
     h("section", { class: "panel stack" },
       h("h2", {}, "Render and sound"),
       h("table", { class: "kv" },
+        h("tr", {}, h("td", {}, "Voice"), h("td", {}, voiceCell(p))),
         h("tr", {}, h("td", {}, "Voiceover"), h("td", {}, voiceText)),
         h("tr", {}, h("td", {}, "Visuals"), h("td", {}, `${p.visuals_ready} of ${p.scenes} scenes`)),
         h("tr", {}, h("td", {}, "Music"), h("td", {}, musicPicker(p))),
@@ -2378,7 +2456,7 @@ function channelsPanel(voiced) {
       h("div", { class: "row" }, list.map(c => h("button", { class: "small" + (c.id === open ? " primary" : ""), onclick: () => { open = c.id; S.openChannel = c.id; draw(); } },
         c.name || "New channel", c.id === def ? " ★" : "")),
         h("button", { class: "small", onclick: () => {
-          const c = Object.assign({}, list[0], { id: "", name: "New channel", about: "", voice: "", accuracy: "", visuals: "", voice_id: "", music: "" });
+          const c = Object.assign({}, list[0], { id: "", name: "New channel", about: "", voice: "", accuracy: "", visuals: "", voice_id: "", voice_name: "", music: "" });
           c.id = `new-${Date.now()}`; list.push(c); open = c.id; draw();
         } }, "+ Add channel")),
       ...list.filter(c => c.id === open).map(c => h("div", { class: "stack" },
@@ -2392,7 +2470,14 @@ function channelsPanel(voiced) {
           field(c, "voice", "Writing voice and style", { rows: 3, max: 1500, wide: true }),
           field(c, "accuracy", "Accuracy rules and sources to prefer", { rows: 2, max: 800, wide: true }),
           field(c, "visuals", "Tips for choosing visuals (optional), e.g. “prefer archive photos of the period”", { rows: 2, max: 800, wide: true }),
-          field(c, "voice_id", "ElevenLabs voice ID for this channel (empty = the one in .env)", { max: 64 }),
+          h("div", {}, h("span", { class: "field-label" }, "Voice for this channel's videos"),
+            h("div", { class: "row", style: "gap:.5rem" },
+              h("span", {}, c.voice_id ? (c.voice_name || c.voice_id) : "The default in .env (ELEVENLABS_VOICE_ID)"),
+              h("button", { type: "button", class: "small", onclick: () => openVoicePicker({
+                heading: `Voice for ${c.name || "this channel"}`,
+                current: c.voice_id ? { id: c.voice_id, name: c.voice_name, from: "channel", provider: c.voice_id.includes(":") ? c.voice_id.split(":")[0] : "elevenlabs" } : null,
+                fallback: c.voice_id ? "Use the default in .env" : null,
+                onPick: ({ id, name }) => { c.voice_id = id; c.voice_name = name; draw(); } }) }, "Choose…"))),
           select(c, "music", "Music for this channel's videos", [["", "The default music"], ["none", "No music"], ...data.tracks.map(t => [t, t])])),
         h("div", { class: "row" },
           h("label", { class: "row" }, h("input", { type: "radio", name: "defch", checked: c.id === def, onchange: () => { def = c.id; draw(); } }),

@@ -785,7 +785,7 @@ def editor_narrate(project: Path, text: str, name: str = "", job_id: str | None 
     name = narration_name(text, name)
     if load_document(project) is None:
         raise ValueError("This video has no edit yet; open the editor first")
-    voice_id = channels.project_channel(project).get("voice_id") or None
+    spoken_in = voice.video_voice(project)   # (the video's voice, as its scenes are narrated)
     aid = new_id()
     dest_dir = project / EDITOR_DIR / "media"
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -793,7 +793,7 @@ def editor_narrate(project: Path, text: str, name: str = "", job_id: str | None 
     if progress:
         progress("Asking ElevenLabs for the narration", 1, 2)
     try:
-        voice.tts(text, mp3, align, voice_id=voice_id)
+        voice.speak(text, mp3, align, voice=spoken_in)
     except Exception:
         mp3.unlink(missing_ok=True)
         align.unlink(missing_ok=True)
@@ -815,7 +815,7 @@ def editor_narrate(project: Path, text: str, name: str = "", job_id: str | None 
         asset["meta"] = f"Narration · {clock_text(asset['frames'])} · ElevenLabs"
         asset["prov"] = {"provider": "ElevenLabs", "chosen": "ai", "text": "ElevenLabs narration · AI voice",
                          "ai": {"job": job_id, "model": config.ELEVENLABS_MODEL,
-                                "voice": voice_id or config.ELEVENLABS_VOICE_ID, "text": text}}
+                                "voice": spoken_in["id"] or config.ELEVENLABS_VOICE_ID, "text": text}}
         doc["assets"][aid] = asset
         doc = save_document(project, doc, None)
     start_derived(project, aid, "audio")

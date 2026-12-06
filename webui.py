@@ -469,6 +469,7 @@ def project_state(slug: str, detail: bool = False) -> dict:
         "step": step, "scenes": n, "words": words, "chars": chars,
         "minutes": round(words / pl.WORDS_PER_MINUTE, 1),
         "voice_todo": todo, "voice_todo_chars": todo_chars,
+        "voice": pl.video_voice(p), "channel_voice": pl.channel_voice(channel),
         "visuals_ready": sum(have_asset), "video": video, "approved": approved,
         "thumbnail_url": file_url(slug, thumb),
         "youtube": youtube,
@@ -1395,9 +1396,9 @@ def setup_problems(p: Path, action: str) -> list[str]:
         if not pl.ELEVENLABS_API_KEY:
             problems.append("Add your ElevenLabs API key (ELEVENLABS_API_KEY) to .env.")
         channel = pl.project_channel(p)
-        if not (channel.get("voice_id") or pl.ELEVENLABS_VOICE_ID):
-            problems.append(f"Choose an ElevenLabs voice: set ELEVENLABS_VOICE_ID in .env, or give the channel "
-                            f"“{channel['name']}” its own voice in Settings.")
+        if not pl.video_voice(p)["id"]:
+            problems.append(f"Choose an ElevenLabs voice: on the Video tab (Voice), for the channel “{channel['name']}” "
+                            f"in Settings, or ELEVENLABS_VOICE_ID in .env.")
     if "ffmpeg" in needs and not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
         problems.append("Install FFmpeg (with ffprobe) and restart the web interface.")
     if "fal" in needs and not pl.ai_enabled():
@@ -1865,6 +1866,35 @@ def api_project_channel(slug):
     require_idle(slug)
     meta = pl.load_meta(p)
     meta["channel"] = channel_id(body())
+    pl.save_meta(p, meta)
+    return jsonify(project_state(slug, detail=True))
+
+
+@app.get("/api/voices")
+def api_voices():
+    """The voices to choose from for one provider; an error (no key, the service down) comes as its message."""
+    provider = request.args.get("provider") or "elevenlabs"
+    if provider not in pl.VOICE_PROVIDERS:
+        raise ValueError("Unknown voice provider")
+    try:
+        return jsonify({"provider": provider, "voices": pl.list_voices(provider), "error": None})
+    except (RuntimeError, OSError, ValueError) as e:   # (requests' errors are OSErrors)
+        return jsonify({"provider": provider, "voices": [], "error": str(e)[:300]})
+
+
+@app.put("/api/projects/<slug>/voice")
+def api_project_voice(slug):
+    """The video's own voice, or "" for its channel's. Scenes narrated in another voice are narrated again at the
+    next voiceover or build, which shows the cost first."""
+    p = project_dir(slug)
+    require_idle(slug)
+    data = body()
+    voice = pl.clean_voice(data.get("voice"))
+    meta = pl.load_meta(p)
+    if voice:
+        meta["voice"] = {"id": voice, "name": " ".join(str(data.get("name") or "").split())[:80]}
+    else:
+        meta.pop("voice", None)
     pl.save_meta(p, meta)
     return jsonify(project_state(slug, detail=True))
 
@@ -3384,6 +3414,7 @@ def api_status():
                      "list": [{"id": c["id"], "name": c["name"], "minutes": c["minutes"], "age": pl.video_age({}, c)}
                               for c in ch["channels"]]},
         "languages": pl.LANGUAGES, "ages": list(pl.AGES.items()),   # (in order)
+        "voice_providers": list(pl.VOICE_PROVIDERS.items()),
         "assistant": {"on": pl.ASSISTANT == "on", "model": pl.ASSISTANT_MODEL, "chips": pl.ASSISTANT_CHIPS},
     })
 

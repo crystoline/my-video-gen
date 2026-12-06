@@ -17,8 +17,12 @@ DEFAULT_CHANNEL = {
              "comparisons and real numbers with units. Open with a hook in the first two sentences (a question or a "
              "surprising fact), then pay it off by the end.",
     "accuracy": "Prefer figures from NASA, ESA, USGS, NOAA and peer-reviewed consensus. Round numbers sensibly.",
-    "visuals": "", "category": "28", "language": "en", "voice_id": "", "music": "", "minutes": 6, "age": "18+",
+    "visuals": "", "category": "28", "language": "en", "voice_id": "", "voice_name": "", "music": "", "minutes": 6,
+    "age": "18+",
 }
+# The voices a video can be narrated in (FR-7a): a voice is kept as an ElevenLabs voice ID alone, or as
+# "provider:id" for another provider's.
+VOICE_PROVIDERS = {"elevenlabs": "ElevenLabs"}
 # Who a video is for (FR-1a): an age range per video, its channel's by default (adults unless the channel says
 # otherwise). It guides the writer, the fact-checker, the visual plans and the AI images, and YouTube's "made for
 # kids" starts ticked for a video under 13.
@@ -72,6 +76,36 @@ def project_channel(project: Path) -> dict:
     return dict(channel, brief=meta["brief"]) if isinstance(meta.get("brief"), dict) and meta["brief"] else channel
 
 
+def parse_voice(value) -> tuple[str, str]:
+    """(provider, the provider's own voice ID) of a voice as kept: "provider:id", or an ElevenLabs ID alone."""
+    v = str(value or "").strip()
+    provider, sep, vid = v.partition(":")
+    return (provider, vid) if sep else ("elevenlabs" if v else "", v)
+
+
+def clean_voice(value) -> str:
+    """A voice as it is kept in channels.json and project.json ("" for none), checked."""
+    provider, vid = parse_voice(value)
+    if not vid:
+        return ""
+    if provider not in VOICE_PROVIDERS:
+        raise ValueError(f"Unknown voice provider {provider[:30]!r}")
+    if provider == "elevenlabs":
+        if not re.fullmatch(r"[A-Za-z0-9]{8,64}", vid):
+            raise ValueError("An ElevenLabs voice ID is letters and digits only")
+        return vid
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", vid):
+        raise ValueError("A voice ID is letters, digits, dots, dashes and underscores only")
+    return f"{provider}:{vid}"
+
+
+def channel_voice(channel: dict) -> dict:
+    """The voice a channel's videos start with: its own, else ELEVENLABS_VOICE_ID ({"id", "name", "from"})."""
+    if channel.get("voice_id"):
+        return {"id": str(channel["voice_id"]), "name": str(channel.get("voice_name") or ""), "from": "channel"}
+    return {"id": config.ELEVENLABS_VOICE_ID, "name": "", "from": "settings" if config.ELEVENLABS_VOICE_ID else ""}
+
+
 def video_age(meta: dict, channel: dict) -> str:
     """Who a video is for: its own age range, else its channel's (adults when neither says)."""
     return next((a for a in (meta.get("age"), channel.get("age")) if a in AGES), DEFAULT_AGE)
@@ -93,7 +127,7 @@ def clean_channel(c: dict) -> dict:
         return value
     cid = common.slugify(str(c.get("id") or c.get("name") or ""), 40)
     out = {"id": cid, "name": text("name", 60, True), "about": text("about", 300, True), "voice": text("voice", 1500),
-           "accuracy": text("accuracy", 800), "visuals": text("visuals", 800), "voice_id": text("voice_id", 64),
+           "accuracy": text("accuracy", 800), "visuals": text("visuals", 800), "voice_id": text("voice_id", 90),
            "music": text("music", 200)}
     out["category"] = str(c.get("category") or "28")
     out["language"] = str(c.get("language") or "en")
@@ -104,8 +138,8 @@ def clean_channel(c: dict) -> dict:
         raise ValueError("Unknown YouTube category")
     if out["language"] not in LANGUAGES:
         raise ValueError("Unknown language")
-    if out["voice_id"] and not re.fullmatch(r"[A-Za-z0-9]{8,64}", out["voice_id"]):
-        raise ValueError("An ElevenLabs voice ID is letters and digits only")
+    out["voice_id"] = clean_voice(out["voice_id"])
+    out["voice_name"] = text("voice_name", 80) if out["voice_id"] else ""
     try:
         out["minutes"] = float(c.get("minutes") or 6)
     except (TypeError, ValueError):

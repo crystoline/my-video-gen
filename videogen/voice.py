@@ -5,6 +5,7 @@ changed scenes are narrated again.
 from __future__ import annotations
 
 import base64
+import time
 from pathlib import Path
 
 import requests
@@ -44,6 +45,60 @@ def tts(text: str, mp3: Path, align_path: Path, prev_text: str = "", next_text: 
         common.save_json(align_path, {"characters": align["characters"],
                                "start": align["character_start_times_seconds"],
                                "end": align["character_end_times_seconds"]})
+
+
+def video_voice(project: Path) -> dict:
+    """The voice a video is narrated in: its own (chosen on the Video tab, or kept from its first narration), else
+    its channel's, else ELEVENLABS_VOICE_ID. {"id" (as kept), "name", "from" ("video", "channel", "settings" or ""
+    for none), "provider", "voice_id" (the provider's own ID)}."""
+    own = common.load_meta(project).get("voice")
+    if isinstance(own, dict) and own.get("id"):
+        v = {"id": str(own["id"]), "name": str(own.get("name") or ""), "from": "video"}
+    else:
+        v = channels.channel_voice(channels.project_channel(project))
+    provider, vid = channels.parse_voice(v["id"])
+    return dict(v, provider=provider, voice_id=vid)
+
+
+def speak(text: str, mp3: Path, align_path: Path, prev_text: str = "", next_text: str = "", voice: dict | None = None) -> None:
+    """Narrate `text` into `mp3`, with its per-character timings in `align_path`, in `voice` (as video_voice gives
+    it; the default voice when none)."""
+    voice = voice or {}
+    if voice.get("from") in ("video", "channel") and voice.get("voice_id"):
+        tts(text, mp3, align_path, prev_text, next_text, voice_id=voice["voice_id"])
+    else:
+        tts(text, mp3, align_path, prev_text, next_text)
+
+
+_VOICE_LISTS: dict = {}   # provider -> (key, when, voices)
+
+
+def list_voices(provider: str = "elevenlabs") -> list[dict]:
+    """The voices to choose from, each {"id" (as kept), "name", "provider", "about", "preview" (a sample's URL),
+    "group"}: ElevenLabs' are those of your account (a free request, kept for ten minutes)."""
+    if provider not in channels.VOICE_PROVIDERS:
+        raise ValueError("Unknown voice provider")
+    if not config.ELEVENLABS_API_KEY:
+        raise RuntimeError("Add your ElevenLabs API key (ELEVENLABS_API_KEY) to .env to list its voices; you can "
+                           "still paste a voice ID.")
+    hit = _VOICE_LISTS.get(provider)
+    if hit and hit[0] == config.ELEVENLABS_API_KEY and time.time() - hit[1] < 600:
+        return hit[2]
+    r = common.HTTP.get("https://api.elevenlabs.io/v1/voices", headers={"xi-api-key": config.ELEVENLABS_API_KEY},
+                        timeout=30)
+    if r.status_code != 200:
+        raise RuntimeError(f"ElevenLabs error {r.status_code}: {r.text[:300]}")
+    out = []
+    for v in r.json().get("voices") or []:
+        if not isinstance(v, dict) or not v.get("voice_id"):
+            continue
+        labels = v.get("labels") if isinstance(v.get("labels"), dict) else {}
+        about = " · ".join(str(labels[k]) for k in ("gender", "age", "accent", "description", "use_case") if labels.get(k))
+        out.append({"id": str(v["voice_id"]), "name": str(v.get("name") or v["voice_id"]), "provider": "elevenlabs",
+                    "about": about, "preview": str(v.get("preview_url") or ""), "group": str(v.get("category") or "")})
+    out.sort(key=lambda x: x["name"].lower())
+    _VOICE_LISTS[provider] = (config.ELEVENLABS_API_KEY, time.time(), out)
+    return out
 
 
 def stt(path: Path) -> dict:
@@ -112,7 +167,9 @@ def stt_cues(answer: dict, words_per_cue: int = 7, max_seconds: float = 4.0) -> 
 
 
 def audio_files(project: Path, i: int) -> dict:
-    return {ext: project / "audio" / f"scene_{i:02d}.{ext}" for ext in ("mp3", "wav", "txt", "json")}
+    """A scene's narration files: the clip, the clip padded to the scene, its text, its timings, and the voice it
+    was made in."""
+    return {ext: project / "audio" / f"scene_{i:02d}.{ext}" for ext in ("mp3", "wav", "txt", "json", "voice")}
 
 
 SILENT_SECONDS, SILENT_MIN, SILENT_MAX = 3.0, 1.0, 15.0   # a silent scene's length: by default, at least, at most
@@ -130,14 +187,24 @@ def silent_seconds(scene: dict) -> float | None:
 
 
 def voiceover_todo(project: Path, script: dict) -> list[int]:
-    """Scenes whose narration has no clip yet or was edited since its clip was made (silent scenes need none)."""
+    """Scenes whose narration has no clip yet, was edited since its clip was made, or whose clip is in another
+    voice than the video's (silent scenes need none). A clip from before voices were recorded counts as made in the
+    channel's voice."""
     todo = []
+    current = earlier = None
     for i, scene in enumerate(script["scenes"]):
         if silent_seconds(scene) is not None:
             continue
         f = audio_files(project, i)
         if (not f["mp3"].exists() or not f["txt"].exists()
                 or f["txt"].read_text(encoding="utf-8") != scene["narration"].strip()):
+            todo.append(i)
+            continue
+        if current is None:
+            current = video_voice(project)["id"]
+            earlier = channels.channel_voice(channels.project_channel(project))["id"]
+        made = f["voice"].read_text(encoding="utf-8").strip() if f["voice"].exists() else earlier
+        if current and made != current:
             todo.append(i)
     return todo
 
@@ -149,11 +216,12 @@ def make_voiceover(project: Path, script: dict) -> list[dict]:
     files = [audio_files(project, i) for i in range(len(scenes))]
     # Regenerate a clip only if the narration was edited since the last run.
     todo = voiceover_todo(project, script)
-    voice_id = None
+    voice = None
     if todo:
         chars = sum(len(scenes[i]["narration"].strip()) for i in todo)
-        common.log(f"Voiceover: {len(todo)} scene(s) to synthesize, {chars} characters")
-        voice_id = channels.project_channel(project).get("voice_id") or None   # a channel can have its own voice
+        voice = video_voice(project)   # the video's own, its channel's or the default
+        common.log(f"Voiceover: {len(todo)} scene(s) to synthesize, {chars} characters, voice "
+                   f"{voice['name'] or voice['id'] or 'the default'}")
     tl_path = project / "timeline.json"
     before = common.load_json(tl_path) if tl_path.exists() else []   # (what the narration files were padded to)
     before = before if isinstance(before, list) else []
@@ -164,13 +232,11 @@ def make_voiceover(project: Path, script: dict) -> list[dict]:
             common.log(f"Voiceover {i + 1}/{len(scenes)}")
             prev_text = scenes[i - 1]["narration"] if i > 0 else ""
             next_text = scenes[i + 1]["narration"] if i + 1 < len(scenes) else ""
-            if voice_id:
-                tts(text, f["mp3"], f["json"], prev_text, next_text, voice_id=voice_id)
-            else:
-                tts(text, f["mp3"], f["json"], prev_text, next_text)
+            speak(text, f["mp3"], f["json"], prev_text, next_text, voice)
             costs.record_cost("ElevenLabs", "narrate", f"Narration of scene {i + 1}", project=project,
                               characters=len(text), model=config.ELEVENLABS_MODEL)   # only `text` is billed
             f["txt"].write_text(text, encoding="utf-8")
+            f["voice"].write_text(voice["id"], encoding="utf-8")
             f["wav"].unlink(missing_ok=True)
         silent = silent_seconds(scene) is not None
         entry = scene_entry(scene, 0.0 if silent else common.media_duration(f["mp3"]), i, len(scenes))
@@ -182,6 +248,8 @@ def make_voiceover(project: Path, script: dict) -> list[dict]:
             common.run(["ffmpeg", "-y", *source, "-t", f"{entry['duration']:.4f}", "-ar", "44100", "-ac", "2", f["wav"]])
         timeline.append(entry)
     common.save_json(tl_path, timeline)
+    if voice and voice["id"] and voice["from"] != "video":   # the video keeps the voice it was narrated in
+        common.save_meta(project, dict(common.load_meta(project), voice={"id": voice["id"], "name": voice["name"]}))
     common.log(f"Narration length: {sum(t['duration'] for t in timeline) / 60:.1f} min")
     return timeline
 

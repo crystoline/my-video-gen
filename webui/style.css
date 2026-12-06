@@ -264,6 +264,10 @@ audio.mini { height: 32px; max-width: 280px; }
 }
 .modal { width: 100%; max-width: 1180px; margin: 0; display: flex; flex-direction: column; gap: .7rem; }
 .modal .narr { max-height: 4.5em; overflow: auto; }
+.voice-list { display: flex; flex-direction: column; gap: .35rem; max-height: 55vh; overflow: auto; }
+.voice-row { display: flex; align-items: center; gap: .6rem; padding: .45rem .6rem; border: 1px solid var(--line); border-radius: 8px; }
+.voice-row.current { border-color: var(--ok); border-width: 2px; }
+.field-label { display: block; font-size: .85rem; color: var(--muted); margin-bottom: .2rem; }
 .pgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: .75rem; }
 .pcard {
   padding: 0; text-align: left; display: flex; flex-direction: column; overflow: hidden;

@@ -486,7 +486,7 @@ def make_dub(project: Path, language: str) -> Path:
     new.pop("chapters", None)   # chapter titles are suggested again in the new language
     common.save_json(dest / "script.json", new)
     meta = common.load_meta(project)
-    common.save_meta(dest, {k: v for k, v in meta.items() if k in ("channel", "age", "music", "music_auto")} |
+    common.save_meta(dest, {k: v for k, v in meta.items() if k in ("channel", "age", "voice", "music", "music_auto")} |
               {"topic": tr["title"], "language": language, "translation_of": project.name, "source": "translation",
                "created": datetime.now().isoformat()})
     write_review(dest, new, {})

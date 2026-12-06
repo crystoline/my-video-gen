@@ -68,7 +68,7 @@ def configure() -> None:
     global SCENE_PAUSE, END_PAUSE, EDITOR_REVISIONS, EDITOR_PROXY_HEIGHT, EDITOR_CHUNK_SECONDS, EDITOR_DUCK_DB, LIBRARY_DIR
     global AI_STYLE_CARTOON, AI_STYLE_ANIME, AI_STYLE_REALISTIC
     global ASSISTANT, ASSISTANT_MODEL, ASSISTANT_EFFORT, ASSISTANT_MAX_STEPS, ASSISTANT_FRAMES, ASSISTANT_FALLBACK, ASSISTANT_DIR
-    global ASSISTANT_CHIPS, ASSISTANT_STREAM
+    global ASSISTANT_CHIPS, ASSISTANT_STREAM, KEEP_UPLOADS
     global RENDER_JOBS, SHOT_SECONDS, AUTO_CHAPTERS, CAPTION_LANGUAGES, CALLOUTS, YT_CLIENT_SECRETS, YT_TOKEN, THUMB_FONT, PROJECTS_DIR, MAX_ATTEMPTS
     ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
     FACTCHECK_MODEL = os.getenv("ANTHROPIC_FACTCHECK_MODEL", "claude-opus-5-5")
@@ -97,6 +97,8 @@ def configure() -> None:
     VISUAL_PROVIDERS = [p.strip().lower() for p in (os.getenv("VISUAL_PROVIDERS") or DEFAULT_PROVIDERS).split(",")
                         if p.strip() and p.strip().lower() != "none"]
     ALLOW_SHARE_ALIKE = _flag("ALLOW_SHARE_ALIKE", False)
+    # Pictures and clips uploaded for scenes are kept in the video's mine/ folder, for the picker's My own
+    KEEP_UPLOADS = _flag("KEEP_UPLOADS", True)
     # Claude looks at the search results' previews: off, rank (in the picker) or auto (also automatic fetches)
     AUTO_PICK = (os.getenv("AUTO_PICK") or "off").strip().lower()
     VISION_MODEL = os.getenv("ANTHROPIC_VISION_MODEL") or ANTHROPIC_MODEL

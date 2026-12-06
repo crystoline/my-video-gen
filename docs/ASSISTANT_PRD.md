@@ -111,7 +111,7 @@ FR-A1 to FR-A41 are new.
 
 - **FR-A15** `list_projects` (stage, title, last change, spend), `project_brief` (title, target length, channel, scenes with narration, word count and seconds, visual source and query, shots with kind, length and provenance, silent scenes, pauses, music cues, render record and what changed since, thumbnail state, Short state, translations, setup problems per stage, recent jobs, spend), `scene_details(scene)`, `editor_summary` (tracks, clips with names, times and assets, rigs, exports), `costs_summary`, `setup_status`, `job_status(job)` with the log tail, `activity_tail`, `settings_values` (never keys), `retention` (per scene, when YouTube has reported it).
 - **FR-A16** `health_check` runs the deterministic checks of the fix catalogue (below) and returns each finding with the fix tools that would address it.
-- **FR-A17** `search_visuals(scene, query?)` searches the configured providers as the Visuals tab does (free) and returns candidates by id; only ids the server found can be used afterwards (as `pick_visual` already requires).
+- **FR-A17** `search_visuals(scene, query?)` searches the configured providers as the Visuals tab does (free), or lists the creator's own uploads (source `mine`, TASK-075), and returns candidates by id; only ids the server found can be used afterwards (as `pick_visual` already requires).
 
 ### Tools: editing (free, undoable)
 

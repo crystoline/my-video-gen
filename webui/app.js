@@ -1422,7 +1422,8 @@ function visualCard({ s, i, slots, auto, filled }) {
       S.project = result;
       makeDraft();
       renderProject();
-      toast(`Uploaded your file for scene ${i + 1}, ${number(shot).toLowerCase()}.`);
+      toast(`Uploaded your file for scene ${i + 1}, ${number(shot).toLowerCase()}.` +
+        (S.status.settings.KEEP_UPLOADS ? " It is kept in My own, to use again." : ""));
     } catch (err) { toast(err.message, true); }
   }
 
@@ -1558,7 +1559,9 @@ async function openPicker(i, shot) {
   const slug = S.slug;
   let page = 1, sceneSeconds = null, closed = false;
   const q = h("input", { class: "grow", value: s.visual.query, maxlength: 100, placeholder: "Search words, e.g. molten lava" });
-  const src = h("select", {}, Object.entries(SOURCES).map(([k, label]) => h("option", { value: k, selected: s.visual.source === k ? true : null }, label)));
+  // The sources, then My own: the pictures and clips you uploaded (never a scene's source)
+  const src = h("select", {}, Object.entries(Object.assign({}, SOURCES, { mine: "My own" }))
+    .map(([k, label]) => h("option", { value: k, selected: s.visual.source === k ? true : null }, label)));
   const grid = h("div", { class: "pgrid" });
   const status = h("div", { class: "muted small" });
   const more = h("button", { hidden: true, onclick: () => search(page + 1) }, "More results");
@@ -1612,11 +1615,29 @@ async function openPicker(i, shot) {
       h("div", { class: "row" }, aiKind, h("label", { class: "row" }, h("span", { class: "muted small", style: "margin:0" }, "How many"), aiCount), aiButton,
         h("span", { class: "muted small" }, "AI visuals are disclosed to YouTube automatically when the video is uploaded.")))
       : h("div", { class: "callout warn panel" }, S.status.keys.fal ? "AI visuals are switched off. Turn them on in Settings." : "Add FAL_KEY (from fal.ai) to .env and turn AI visuals on in Settings to generate images here."));
-  // Which AI visuals to list: this video's, or also those made for your other videos (copied in when used, free)
-  const aiScope = h("select", { title: "AI visuals made for your other videos can be used here too, at no cost: they are copied into this video" },
-    h("option", { value: "" }, "This video's"), h("option", { value: "all" }, "All my videos"));
-  aiScope.addEventListener("change", () => search(1));
-  const showAi = () => { aiBox.hidden = src.value !== "ai"; q.hidden = src.value === "ai"; aiScope.hidden = src.value !== "ai"; };
+  // Which AI visuals or files of your own to list: this video's, or also your other videos' (copied in when used, free).
+  // Your own files start with all your videos: they are most often wanted again in another video.
+  const scope = h("select", {}, h("option", { value: "" }, "This video's"), h("option", { value: "all" }, "All my videos"));
+  const scopes = { ai: "", mine: "all" };
+  scope.addEventListener("change", () => { scopes[src.value] = scope.value; search(1); });
+  const mineBox = h("p", { class: "muted small", hidden: true },
+    "Pictures and clips you upload for scenes (Upload file) are kept here to use again; one from another video is copied into this one when you use it.",
+    st.KEEP_UPLOADS ? null : h("span", { class: "warn-text" }, " Keeping uploads is switched off in Settings → Visual sources, so new uploads are not added."));
+  // The box holds search words, or for My own a filter by name; each keeps its own text
+  const texts = { search: s.visual.query, mine: "" };
+  let qMode = "search";
+  const submit = h("button", { type: "submit" }, "Search");
+  const showAi = () => {
+    const mode = src.value === "mine" ? "mine" : "search";
+    if (mode !== qMode) { texts[qMode] = q.value; q.value = texts[mode]; qMode = mode; }
+    q.placeholder = mode === "mine" ? "Filter by name or credit (empty = all)" : "Search words, e.g. molten lava";
+    aiBox.hidden = src.value !== "ai"; q.hidden = src.value === "ai"; mineBox.hidden = src.value !== "mine";
+    scope.hidden = !(src.value in scopes);
+    if (src.value in scopes) scope.value = scopes[src.value];
+    scope.title = src.value === "mine" ? "Files you uploaded for your other videos can be used here too: they are copied into this video"
+      : "AI visuals made for your other videos can be used here too, at no cost: they are copied into this video";
+    submit.textContent = src.value === "ai" ? "Refresh" : src.value === "mine" ? "Filter" : "Search";
+  };
   src.addEventListener("change", () => { showAi(); search(1); });
 
   const claudeNote = h("div", { class: "small" });
@@ -1644,7 +1665,7 @@ async function openPicker(i, shot) {
     try {
       const r = await api("GET", `/api/projects/${encodeURIComponent(slug)}/scenes/${i}/candidates?` +
         new URLSearchParams(Object.assign({ q: q.value, source: src.value, page: p },
-          src.value === "ai" && aiScope.value ? { scope: aiScope.value } : {})));
+          src.value in scopes && scope.value ? { scope: scope.value } : {})));
       if (closed) return;
       page = p; sceneSeconds = r.scene_seconds;
       if (p === 1) { grid.replaceChildren(); cards.clear(); claudeNote.replaceChildren(); }
@@ -1657,9 +1678,20 @@ async function openPicker(i, shot) {
         promptNote.textContent = r.ai_prompt_written ? "Written by Claude from the narration; edit it here before generating if you like."
           : S.status.keys.anthropic ? "From the search words. Claude can write a fuller description from the narration." : "";
         const mine = r.results.filter(c => !c.project).length;
-        status.replaceChildren(!shown ? (aiScope.value ? "Nothing generated for any of your videos yet." : "Nothing generated for this video yet.")
-          : `${mine} generated for this video` + (aiScope.value ? `, ${shown - mine} for your other videos (free to use here)` : " so far")
+        status.replaceChildren(!shown ? (scope.value ? "Nothing generated for any of your videos yet." : "Nothing generated for this video yet.")
+          : `${mine} generated for this video` + (scope.value ? `, ${shown - mine} for your other videos (free to use here)` : " so far")
             + `. Click one to use it for scene ${i + 1}.`);
+        more.hidden = true;
+        return;
+      }
+      if (src.value === "mine") {
+        const own = r.results.filter(c => !c.project).length, filter = r.query;
+        status.replaceChildren(!shown
+          ? (filter ? `None of your files match “${filter}”.`
+            : scope.value ? "Nothing uploaded for any of your videos yet: a file you upload for a scene appears here."
+            : "Nothing uploaded for this video yet. Choose All my videos to see your other videos' files.")
+          : `${own} uploaded for this video` + (scope.value ? `, ${shown - own} for your other videos (copied in when used)` : "")
+            + (filter ? `, matching “${filter}”` : "") + `. Click one to use it for scene ${i + 1}.`);
         more.hidden = true;
         return;
       }
@@ -1699,6 +1731,9 @@ async function openPicker(i, shot) {
         c.used_in ? chip(`in scene ${c.used_in}`, "warn") : null,
         c.rejected && !c.current ? chip("skipped before") : null),
       h("div", { class: "pcredit muted small" }, c.title || c.credit));
+    // One of this video's own files can be taken out of My own (the scenes that show it keep their copy)
+    if (src.value === "mine" && !c.project) return h("div", { class: "pwrap" }, el,
+      h("button", { class: "small", type: "button", title: "Take it out of My own (scenes that show it keep their copy)", onclick: () => removeMine(c) }, "Remove"));
     // One of this video's AI images can be animated into a 5-second clip (image-to-video)
     if (src.value !== "ai" || c.kind !== "image" || st.AI_VISUALS !== "images_and_video") return el;
     return h("div", { class: "pwrap" }, el,
@@ -1717,11 +1752,19 @@ async function openPicker(i, shot) {
     } catch (e) { toast(e.message, true); }
   }
 
+  async function removeMine(c) {
+    if (!confirm(`Remove “${c.title}” from this video's My own? Scenes that show it keep their copy.`)) return;
+    try {
+      await api("DELETE", `/api/projects/${encodeURIComponent(slug)}/mine/${encodeURIComponent(c.id)}`);
+      if (!closed) search(1);
+    } catch (e) { toast(e.message, true); }
+  }
+
   function pick(c) {
     if (c.current && shot === 1) { toast("That is already this scene's visual"); return; }
     if (c.used_in && !confirm(`Scene ${c.used_in} already uses this. Use it for scene ${i + 1} too?`)) return;
-    close();
-    startJob("pick_visual", { scene: i, candidate: c.id, query: q.value.trim(), shot });
+    close();   // (a filter of My own is not a search: the scene's search words stay)
+    startJob("pick_visual", { scene: i, candidate: c.id, query: src.value === "mine" ? "" : q.value.trim(), shot });
   }
 
   const heading = shot > 1 ? `Choose shot ${shot} for scene ${i + 1}` : `Choose a visual for scene ${i + 1}`;
@@ -1730,8 +1773,8 @@ async function openPicker(i, shot) {
       h("button", { class: "small", onclick: close }, "Close")),
     h("div", { class: "narr muted small" }, s.narration),
     h("form", { class: "row", onsubmit: e => { e.preventDefault(); search(1); } },
-      src, aiScope, q, h("button", { type: "submit" }, src.value === "ai" ? "Refresh" : "Search")),
-    aiBox, status, claudeNote, grid, h("div", { class: "row", style: "justify-content:center" }, more)));
+      src, scope, q, submit),
+    aiBox, mineBox, status, claudeNote, grid, h("div", { class: "row", style: "justify-content:center" }, more)));
   document.body.append(overlay);
   document.addEventListener("keydown", onKey);
   showAi();
@@ -2367,7 +2410,10 @@ function providersPanel(vals) {
           .map(([k, label]) => h("option", { value: k, selected: vals.AUTO_PICK === k ? true : null }, label)))),
     h("label", { class: "row" }, h("input", { type: "checkbox", checked: vals.ALLOW_SHARE_ALIKE, onchange: e => { vals.ALLOW_SHARE_ALIKE = e.target.checked; } }),
       h("span", { style: "margin:0" }, "Also use CC BY-SA (share-alike) images and footage from Wikimedia Commons and Openverse. ",
-        h("span", { class: "muted small" }, "Many more results, but share-alike can require your video to carry the same licence. Public domain, CC0 and CC BY are always allowed; everything is credited in the description."))));
+        h("span", { class: "muted small" }, "Many more results, but share-alike can require your video to carry the same licence. Public domain, CC0 and CC BY are always allowed; everything is credited in the description."))),
+    h("label", { class: "row" }, h("input", { type: "checkbox", checked: vals.KEEP_UPLOADS, onchange: e => { vals.KEEP_UPLOADS = e.target.checked; } }),
+      h("span", { style: "margin:0" }, "Keep the pictures and clips you upload for scenes in My own, to use again in any of your videos. ",
+        h("span", { class: "muted small" }, "The picker's My own lists them; a copy of each stays in the video's mine folder, and one from another video is copied in when you use it."))));
 }
 
 function aiPanel(vals) {

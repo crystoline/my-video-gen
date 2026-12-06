@@ -5,6 +5,7 @@ AI visuals with fal.ai, and records each choice in assets.json with its provider
 from __future__ import annotations
 
 import base64
+import hashlib
 import html
 import io
 import math
@@ -12,6 +13,7 @@ import itertools
 import os
 import re
 import shutil
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -34,7 +36,7 @@ PROVIDER_LICENSES = {"Pexels": "Pexels License", "Pixabay": "Pixabay Content Lic
                      "NASA": "NASA media guidelines (check partner credits)", "AI (fal.ai)": "AI-generated (fal.ai terms)"}
 # How a visual was chosen, kept in assets.json as "chosen": auto (first search result), fallback (a broader or
 # other search after the planned one found nothing), claude (Claude's pick), you (picked in the web UI),
-# upload (your own file), ai (generated for a scene set to AI-generated), chart
+# upload (your own file, uploaded or picked from My own), ai (generated for a scene set to AI-generated), chart
 PER_PAGE = 15
 
 
@@ -906,9 +908,10 @@ def refetch_visual(project: Path, script: dict, timeline: list[dict], i: int) ->
 def use_visual(project: Path, i: int, picked: dict, manifest: list | None = None, shot: int = 1,
                chosen: str = "you") -> dict:
     """Use a picked result for scene i (shot 1 = its main visual, 2 to MAX_SHOTS = an extra shot): a search result
-    (downloaded; NASA results get their full-size image looked up first) or an AI-generated file in ai/.
+    (downloaded; NASA results get their full-size image looked up first) or a file of the video's own: an
+    AI-generated one in ai/, or one of the creator's in mine/ (picked["folder"]).
     `chosen` records who picked it (see ASSET_FIELDS): the creator unless said otherwise."""
-    local = project / "ai" / picked["file"] if picked.get("file") else None
+    local = project / picked.get("folder", "ai") / picked["file"] if picked.get("file") else None
     url = None if local else picked.get("url") or (
         nasa_image_url(picked["collection"]) if picked.get("collection") else None)
     if not url and not (local and local.is_file()):
@@ -1379,18 +1382,30 @@ def uses_ai(assets: list) -> bool:
                for a in assets)
 
 
-def set_custom_visual(project: Path, i: int, path: Path, credit: str = "", shot: int = 1, via: str = "") -> dict:
+def upload_kind(path: Path) -> str:
+    return "video" if Path(path).suffix.lower() in (".mp4", ".mov", ".webm", ".mkv") else "image"
+
+
+def set_custom_visual(project: Path, i: int, path: Path, credit: str = "", shot: int = 1, via: str = "",
+                      name: str = "") -> dict:
     """Use your own image or video for a scene: as its main visual (shot 1), or as extra shot `shot`. `via`: how
-    the file came in ("the Assistant"), for its provenance."""
-    kind = "video" if path.suffix.lower() in (".mp4", ".mov", ".webm", ".mkv") else "image"
+    the file came in ("the Assistant"), for its provenance. With KEEP_UPLOADS on, the file is also kept in the
+    video's mine/ folder (as `name`, the file's name on the creator's computer), so My own offers it again."""
+    kind = upload_kind(path)
     if kind == "image":
         from PIL import Image
         with Image.open(path) as img:   # fail early on a broken or unsupported file
             img.verify()
     else:
         common.media_duration(path)
+    kept = None
+    if config.KEEP_UPLOADS:
+        try:
+            kept = keep_upload(project, path, name or path.name, credit)
+        except OSError as e:   # (the scene still gets the file)
+            common.log(f"Your file could not be kept in My own ({type(e).__name__}: {e})")
     manifest = common.load_manifest(project)
-    asset = {"kind": kind, "url": "", "id": f"custom:{path.name}", "credit": credit,
+    asset = {"kind": kind, "url": "", "id": kept["id"] if kept else f"custom:{path.name}", "credit": credit,
              "query": "", "source": "custom", "provider": f"Your file via {via}" if via else "Your file",
              "chosen": "upload"}
     if shot > 1:
@@ -1457,3 +1472,213 @@ def import_ai_item(project: Path, item_id: str) -> dict | None:
     common.save_json(folder / "index.json", ai_items(project) + [item])
     common.log(f"Copied an AI {item['kind']} made for {d.name} into this video")
     return item
+
+
+# ----------------------------------------------------------------------------
+# My own (TASK-075): the pictures and clips the creator uploads for scenes are kept in the video's mine/ folder
+# (mine/index.json), so the picker offers them again, in this video or another one (copied in when used there,
+# like AI visuals, so every video keeps working on its own). A file is kept once: its id comes from its content.
+# A scene's own copy in assets/ is separate, so a scene's visual can change without losing the upload.
+# ----------------------------------------------------------------------------
+MINE = "mine"
+_mine_lock = threading.RLock()
+
+
+def _content_id(path: Path) -> str:
+    digest = hashlib.sha1()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()[:16]
+
+
+def _upload_thumb(src: Path, kind: str, dest: Path) -> str | None:
+    """A small JPEG preview of a picture (at most 640 px, transparency laid on white) or of a clip (its frame at
+    1 s, or its first when it is shorter); its file name, or None when none could be made."""
+    try:
+        if kind == "image":
+            from PIL import Image, ImageOps
+            with Image.open(src) as img:
+                img = ImageOps.exif_transpose(img)
+                img.thumbnail((640, 640))
+                if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+                    rgba = img.convert("RGBA")
+                    flat = Image.new("RGB", rgba.size, (255, 255, 255))
+                    flat.paste(rgba, mask=rgba.getchannel("A"))
+                    img = flat
+                img.convert("RGB").save(dest, "JPEG", quality=85)
+        else:
+            try:
+                at = "1" if common.media_duration(src) > 1.5 else "0"
+            except (RuntimeError, ValueError):
+                at = "0"
+            common.run(["ffmpeg", "-y", "-ss", at, "-i", src, "-frames:v", "1", "-vf", "scale=640:-2", dest])
+        return dest.name if dest.is_file() else None
+    except Exception:   # (a preview is optional: Pillow, FFmpeg and disk errors alike leave it out)
+        dest.unlink(missing_ok=True)
+        return None
+
+
+def _upload_index(project: Path) -> list[dict]:
+    path = Path(project) / MINE / "index.json"
+    try:
+        items = common.load_json(path) if path.exists() else []
+    except (OSError, ValueError):
+        return []   # (a broken index in one video does not stop the picker)
+    return [x for x in items if isinstance(x, dict)] if isinstance(items, list) else []
+
+
+def _add_upload(project: Path, items: list[dict], src: Path, revive: bool = True, **fields) -> tuple[dict, bool]:
+    """Keep a file in mine/ and record it in `items` (saved), unless the same content is there already; the entry
+    and whether it is new. A removed one comes back only with `revive` (a new upload of it). Under _mine_lock."""
+    folder = Path(project) / MINE
+    item_id = f"mine:{_content_id(src)}"
+    old = next((x for x in items if x.get("id") == item_id), None)
+    if old and (old.get("removed") and not revive or not old.get("removed") and _ai_file(folder, old.get("file"))):
+        return old, False
+    kind = upload_kind(src)
+    folder.mkdir(parents=True, exist_ok=True)
+    gid = item_id.split(":", 1)[1]
+    dest = folder / f"{gid}{src.suffix.lower()}"
+    shutil.copyfile(src, dest)
+    item = {"id": item_id, "kind": kind, "file": dest.name, "thumb": _upload_thumb(dest, kind, folder / f"{gid}_thumb.jpg"),
+            "created": datetime.now().isoformat(timespec="seconds"), **fields}
+    if kind == "video":
+        try:
+            item["duration"] = round(common.media_duration(dest))   # (whole seconds, as search results have)
+        except (RuntimeError, ValueError):
+            pass
+    if old and old.get("was"):   # (the earlier uploads it stands for stay known, so they are not kept again)
+        item["was"] = sorted(set(old["was"]) | set(item.get("was") or []))
+    items[:] = [x for x in items if x.get("id") != item_id] + [item]
+    common.save_json(folder / "index.json", items)
+    return item, True
+
+
+def _backfill_uploads(project: Path, items: list[dict]) -> None:
+    """Scene uploads made before My own existed (ids "custom:..."), still in assets/, are kept in mine/ the first
+    time this video's uploads are listed or added to, so they outlive the scene's visual. Under _mine_lock."""
+    seen = {w for x in items for w in x.get("was") or []}
+    try:
+        manifest = common.load_manifest(project)
+    except (OSError, ValueError):
+        return
+    changed = False
+    for k, a in enumerate(manifest if isinstance(manifest, list) else []):
+        for n, slot in enumerate([a, *(a.get("shots") or [])] if isinstance(a, dict) else [], 1):
+            sid = str((slot or {}).get("id") or "")
+            if not sid.startswith("custom:") or sid in seen or slot.get("kind") not in ("image", "video"):
+                continue
+            path = Path(slot.get("path") or "")
+            if not path.is_file():
+                continue
+            # Named by where it was used; dated when it was uploaded (the upload's file name has the time)
+            stamp = re.search(r"_(\d{9,11})\.\w+$", sid)
+            when = {"created": datetime.fromtimestamp(int(stamp.group(1))).isoformat(timespec="seconds")} if stamp else {}
+            try:
+                item, _ = _add_upload(project, items, path, revive=False, credit=slot.get("credit") or "",
+                                      name=f"Uploaded for scene {k + 1}" + (f", shot {n}" if n > 1 else ""), **when)
+            except OSError:
+                continue
+            item["was"] = sorted(set(item.get("was") or []) | {sid})
+            seen.add(sid)
+            changed = True
+    if changed:
+        common.save_json(Path(project) / MINE / "index.json", items)
+
+
+def upload_items(project: Path) -> list[dict]:
+    """The pictures and clips kept in this video's mine/ folder, oldest first (none removed, each file there).
+    With KEEP_UPLOADS on, the video's scene uploads from before My own are kept there first."""
+    project = Path(project)
+    with _mine_lock:
+        items = _upload_index(project)
+        if config.KEEP_UPLOADS:
+            _backfill_uploads(project, items)
+    return [x for x in items if not x.get("removed") and str(x.get("id", "")).startswith("mine:")
+            and x.get("kind") in ("image", "video") and _ai_file(project / MINE, x.get("file"))]
+
+
+def keep_upload(project: Path, src: Path, name: str = "", credit: str = "") -> dict:
+    """Keep a file the creator uploaded for a scene in this video's mine/ folder (once: the same file again only
+    takes the new name, and the new credit when one is given); its entry."""
+    project = Path(project)
+    name = " ".join(str(name or "").split())[:120]
+    with _mine_lock:
+        items = _upload_index(project)
+        _backfill_uploads(project, items)
+        item, new = _add_upload(project, items, Path(src), name=name, credit=credit)
+        if not new and (name or item.get("name", ""), credit or item.get("credit", "")) != (item.get("name"), item.get("credit")):
+            item.update(name=name or item.get("name", ""), credit=credit or item.get("credit", ""))
+            common.save_json(project / MINE / "index.json", items)
+    if new:
+        common.log(f"Kept your {item['kind']} in My own, to use again")
+    return item
+
+
+def other_uploads(project: Path) -> list[tuple[Path, dict]]:
+    """The pictures and clips kept for the other videos, as (their project folder, entry), newest first. Each
+    appears once (where it was first kept, when it has been copied around), and none this video has."""
+    have = {x["id"] for x in upload_items(project)}
+    found: dict[str, tuple[Path, dict]] = {}
+    root = config.PROJECTS_DIR
+    for d in sorted(root.iterdir()) if root.is_dir() else []:
+        if not d.is_dir() or d.resolve() == Path(project).resolve():
+            continue
+        for x in reversed(upload_items(d)):   # (newest first, also among those kept in the same second)
+            if x["id"] in have:
+                continue
+            if x["id"] not in found or (found[x["id"]][1].get("copied_from") and not x.get("copied_from")):
+                found[x["id"]] = (d, x)
+    return sorted(found.values(), key=lambda dx: str(dx[1].get("created") or ""), reverse=True)
+
+
+def import_upload(project: Path, item_id: str) -> dict | None:
+    """This video's own picture or clip with this id: its own, or one kept for another video, copied in (file and
+    preview) and recorded with the video it came from. None when no video has it."""
+    project = Path(project)
+    own = next((x for x in upload_items(project) if x["id"] == item_id), None)
+    if own:
+        return own
+    match = next(((d, x) for d, x in other_uploads(project) if x["id"] == item_id), None)
+    if not match:
+        return None
+    d, x = match
+    folder = project / MINE
+    with _mine_lock:
+        folder.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(_ai_file(d / MINE, x["file"]), folder / x["file"])
+        thumb = _ai_file(d / MINE, x.get("thumb"))
+        if thumb:
+            shutil.copyfile(thumb, folder / thumb.name)
+        item = {k: v for k, v in x.items() if k != "was"}
+        item.update(thumb=thumb.name if thumb else None, copied_from=d.name)
+        items = [y for y in _upload_index(project) if y.get("id") != item_id] + [item]
+        common.save_json(folder / "index.json", items)
+    common.log(f"Copied your {item['kind']} kept for {d.name} into this video")
+    return item
+
+
+def upload_candidate(item: dict) -> dict:
+    """What use_visual takes for an entry of My own: the video's file in mine/, credited as the creator's."""
+    return dict(item, folder=MINE, source="custom", provider="Your file", credit=item.get("credit") or "",
+                query="")
+
+
+def remove_upload(project: Path, item_id: str) -> None:
+    """Take a picture or clip out of this video's My own (its files in mine/ are deleted). Scenes that show it keep
+    their own copy; a copy kept for another video stays there."""
+    project = Path(project)
+    with _mine_lock:
+        items = _upload_index(project)
+        x = next((y for y in items if y.get("id") == item_id and not y.get("removed")), None)
+        if not x:
+            raise ValueError("That file is not in this video's My own")
+        for name in {x.get("file"), x.get("thumb")}:
+            f = _ai_file(project / MINE, name)
+            if f:
+                f.unlink()
+        was = x.get("was")
+        x.clear()   # (kept as removed, so an earlier scene upload it stood for is not kept again)
+        x.update(id=item_id, removed=True, **({"was": was} if was else {}))
+        common.save_json(project / MINE / "index.json", items)

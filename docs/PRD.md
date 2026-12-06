@@ -1,6 +1,6 @@
 # MyVideoGen — Product Requirements Document
 
-Last updated: 2026-12-02
+Last updated: 2026-12-06
 
 ## Overview
 
@@ -90,6 +90,7 @@ FR-1 through FR-32 describe existing pipeline capabilities.
 - **FR-11** Search visual providers in a configurable order: Pexels, Pixabay, Unsplash, Wikimedia Commons, Openverse, Smithsonian, NASA.
 - **FR-12** Filter archive results by licence, including public domain, CC0 and CC BY. Offer CC BY-SA when `ALLOW_SHARE_ALIKE` is on. Generate description credits from the selected assets.
 - **FR-13** Show a picker of about a dozen results with previews; download only the one chosen. Support next result, upload your own image or clip, and reject a result.
+- **FR-13a** Keep every picture or clip uploaded for a scene in the video's `mine` folder (`KEEP_UPLOADS`, on), and list it in the picker's **My own** with the other videos' uploads, filtered by name. One from another video is copied in when used, and one can be removed. (Addition, TASK-075.)
 - **FR-14** Let Claude rank up to 12 previews against the narration (`AUTO_PICK`: off, rank in the picker, or auto for every fetch).
 - **FR-15** Generate AI images or clips through fal.ai (`AI_VISUALS`), show the price first, keep results in the project's `ai` folder, and mark the upload as synthetic media. Each model family gets the input it understands (16:9, at least 1080p, clips without sound), and an AI image can be animated into a clip (`AI_ANIMATE_MODEL`). Claude writes each AI scene's image prompt from the narration, with one style for the whole video (`CLAUDE_IMAGE_PROMPTS`), and with `AI_TAKES` above 1 looks at that many takes of a scene's image and keeps the best.
 - **FR-16** Give long scenes extra shots, one about every `SHOT_SECONDS`, at most 3 per scene. A scene can instead set its own number of visuals, 1 to 6, shown one after another and split evenly.

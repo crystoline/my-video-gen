@@ -515,7 +515,7 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
                                                 "ELEVENLABS_STT_COST_PER_HOUR")),
     ("video", "Video", ("TRANSITION", "CROSSFADE", "SCENE_PAUSE", "END_PAUSE", "AUTO_AI_IMAGES", "AUTO_AI_CLIPS",
                         "AUTO_APPLY_FIXES", "CLAUDE_DIRECTION", "CALLOUTS", "AUTO_CHAPTERS", "SHOT_SECONDS")),
-    ("sources", "Visual sources", ("VISUAL_PROVIDERS", "AUTO_PICK", "ALLOW_SHARE_ALIKE")),
+    ("sources", "Visual sources", ("VISUAL_PROVIDERS", "AUTO_PICK", "ALLOW_SHARE_ALIKE", "KEEP_UPLOADS")),
     ("ai", "AI-generated visuals (fal.ai)", ("AI_VISUALS", "AI_IMAGE_MODEL", "AI_IMAGE_COST", "AI_VIDEO_MODEL",
                                             "AI_VIDEO_COST", "AI_ANIMATE_MODEL", "AI_ANIMATE_COST", "AI_REMOVE_BG_MODEL",
                                             "AI_REMOVE_BG_COST", "AI_TAKES", "CLAUDE_IMAGE_PROMPTS")),
@@ -753,11 +753,12 @@ def tool_retention(host, slug, project):
 
 
 @assist_tool("search_visuals", "Search for a scene's visual as the Visuals tab's picker does (free: stock, archive "
-             "and NASA searches; source ai lists the AI pictures and clips already made for this video). Returns "
-             "candidates by id with a thumbnail; nothing is downloaded or changed.",
+             "and NASA searches; source ai lists the AI pictures and clips already made for this video; source mine "
+             "lists the creator's own uploaded pictures and clips, this video's and their other videos', the query "
+             "filtering them by name). Returns candidates by id with a thumbnail; nothing is downloaded or changed.",
              {"project": PROJECT_PROP, "scene": {"type": "integer", "description": "The scene's number, from 1"},
               "query": {"type": "string", "description": "Search words, or empty for the scene's own query"},
-              "source": {"type": "string", "enum": ["", "nasa", "stock_video", "stock_photo", "archive", "ai"],
+              "source": {"type": "string", "enum": ["", "nasa", "stock_video", "stock_photo", "archive", "ai", "mine"],
                          "description": "Where to search, or empty for the scene's own source"}},
              says=lambda a: f"Searching visuals for scene {a['scene']}")
 def tool_search_visuals(host, slug, project, scene, query, source):
@@ -765,7 +766,8 @@ def tool_search_visuals(host, slug, project, scene, query, source):
     name = tool_project(host, slug, project)
     if int(scene) < 1:
         raise AssistantError("Scenes are numbered from 1")
-    q = {k: v for k, v in (("q", " ".join(str(query or "").split())[:100]), ("source", str(source or ""))) if v}
+    q = {k: v for k, v in (("q", " ".join(str(query or "").split())[:100]), ("source", str(source or "")),
+                           ("scope", "all" if source == "mine" else "")) if v}
     r = host.call("GET", f"/api/projects/{name}/scenes/{int(scene) - 1}/candidates" + (f"?{urlencode(q)}" if q else ""))
     results = []
     for c in r.get("results") or []:

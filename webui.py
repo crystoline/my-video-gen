@@ -39,6 +39,7 @@ AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv"}
 SOURCES = ("nasa", "stock_video", "stock_photo", "archive", "ai")
+PICKER_SOURCES = SOURCES + ("mine",)   # mine: the creator's own uploads (My own), never a scene's source
 MANUAL_TEXT = "my_script.txt"   # narration pasted in "I have the script", as typed
 
 app = Flask(__name__, static_folder=None)
@@ -903,10 +904,12 @@ def job_animate_visual(slug: str, scene: int, shot: int, motion: str) -> None:
 def job_pick_visual(slug: str, scene: int, candidate: dict, query: str, shot: int = 1) -> None:
     p = pl.PROJECTS_DIR / slug
     script = need_script(p)
-    pl.use_visual(p, scene, dict(candidate, query=query), shot=shot)
+    mine = candidate.get("folder") == pl.MINE
+    pl.use_visual(p, scene, dict(candidate, query="" if mine else query), shot=shot, chosen="upload" if mine else "you")
     # Remember the search that found the main visual, so "Next result" continues from there
     visual = script["scenes"][scene].setdefault("visual", {})
-    if shot == 1 and query and (visual.get("query") != query or visual.get("source") != candidate["source"]):
+    if (shot == 1 and query and candidate["source"] in SOURCES
+            and (visual.get("query") != query or visual.get("source") != candidate["source"])):
         visual.update(source=candidate["source"], query=query)
         pl.save_json(p / "script.json", script)
 
@@ -1719,8 +1722,15 @@ def api_start_job(slug):
         shot = data.get("shot") or 1
         if isinstance(shot, bool) or not isinstance(shot, int) or not 1 <= shot <= pl.MAX_SHOTS:
             raise ValueError("Unknown shot")
-        # An AI visual: this video's, or one made for another video (copied into this one first)
-        candidate = pl.import_ai_item(p, cid) if cid.startswith("ai:") else CANDIDATES.get(cid)
+        # An AI visual or one of your own files: this video's, or one made or kept for another video (copied
+        # into this one first)
+        if cid.startswith("ai:"):
+            candidate = pl.import_ai_item(p, cid)
+        elif cid.startswith("mine:"):
+            candidate = pl.import_upload(p, cid)
+            candidate = candidate and pl.upload_candidate(candidate)
+        else:
+            candidate = CANDIDATES.get(cid)
         if not candidate:   # only results this server found are used, never a URL sent by the browser
             raise ValueError("That search result has expired (the web UI may have restarted). Search again.")
         query = " ".join(str(data.get("query") or "").split())[:100]
@@ -1899,24 +1909,40 @@ def api_candidates(slug, scene):
         abort(404, "Unknown scene")
     visual = script["scenes"][scene].get("visual") or {}
     source = request.args.get("source") or pl.SOURCE_ALIASES.get(visual.get("source"), visual.get("source"))
-    if source not in SOURCES:
+    if source not in PICKER_SOURCES:
         raise ValueError("Unknown source")
     query = " ".join((request.args.get("q") or visual.get("query") or "").split())[:100]
     try:
         page = min(max(int(request.args.get("page", 1)), 1), 20)
     except ValueError:
         page = 1
-    if source == "ai":   # the images and clips generated for this video, newest first; with scope=all, then other videos'
-        titles: dict = {}
+    titles: dict = {}
 
-        def title_of(d: Path) -> str:   # (the other video's title, read once per request)
-            if d.name not in titles:
-                try:
-                    titles[d.name] = pl.load_json(d / "script.json").get("title") or d.name
-                except (OSError, ValueError, AttributeError):
-                    titles[d.name] = d.name
-            return titles[d.name]
+    def title_of(d: Path) -> str:   # (another video's title, read once per request)
+        if d.name not in titles:
+            try:
+                titles[d.name] = pl.load_json(d / "script.json").get("title") or d.name
+            except (OSError, ValueError, AttributeError):
+                titles[d.name] = d.name
+        return titles[d.name]
 
+    if source == "mine":   # your own uploads, this video's newest first; with scope=all, then other videos'
+        query = " ".join((request.args.get("q") or "").split())[:100]   # (q filters them by name and credit)
+
+        def mine_result(d: Path, item: dict, origin: str | None) -> dict:
+            f = d / pl.MINE / item["file"]
+            thumb = file_url(d.name, d / pl.MINE / item["thumb"]) if item.get("thumb") else None
+            return dict(item, thumb=thumb or (file_url(d.name, f) if item["kind"] == "image" else None),
+                        preview=file_url(d.name, f) if item["kind"] == "video" else None, provider="Your file",
+                        source="custom", title=item.get("name") or item.get("credit") or "Your file", project=origin)
+
+        results = [] if page > 1 else [mine_result(p, item, None) for item in reversed(pl.upload_items(p))]
+        if page == 1 and request.args.get("scope") == "all":
+            results += [mine_result(d, item, title_of(d)) for d, item in pl.other_uploads(p)]
+        words = query.lower().split()
+        results = [c for c in results if all(w in f"{c['title']} {c.get('credit') or ''}".lower() for w in words)]
+        errors = []
+    elif source == "ai":   # the images and clips generated for this video, newest first; with scope=all, then other videos'
         def ai_result(d: Path, item: dict, origin: str | None) -> dict:
             return dict(item, thumb=file_url(d.name, d / "ai" / item["thumb"]) if item.get("thumb") else None,
                         preview=file_url(d.name, d / "ai" / item["file"]) if item["kind"] == "video" else None,
@@ -1943,7 +1969,7 @@ def api_candidates(slug, scene):
         item = {k: c.get(k) for k in PUBLIC_FIELDS}
         k = used.get(c["id"])
         item.update(current=k == scene, used_in=None if k is None or k == scene else k + 1,
-                    rejected=c["id"] in rejected)
+                    rejected=c["id"] in rejected and source != "mine")   # (your own file is never "skipped")
         out.append(item)
     timeline = timeline_for(p, script)
     return jsonify({"query": query, "source": source, "page": page, "results": out, "errors": errors,
@@ -2039,14 +2065,23 @@ def api_upload_visual(slug, scene):
     tmp = upload_dir / f"scene_{scene:02d}_{int(time.time())}{suffix}"
     f.save(tmp)
     credit = (request.form.get("credit") or "").strip()[:200]
-    try:
-        pl.set_custom_visual(p, scene, tmp, credit, shot=shot,
+    try:   # (kept in My own as well, with KEEP_UPLOADS on)
+        pl.set_custom_visual(p, scene, tmp, credit, shot=shot, name=Path(f.filename).name,
                              via="the Assistant" if request.form.get("via") == "assistant" else "")
     except (OSError, RuntimeError, ValueError) as e:
         abort(400, f"Could not read that file as an image or video ({type(e).__name__})")
     finally:
         tmp.unlink(missing_ok=True)
     return jsonify(project_state(slug, detail=True))
+
+
+@app.delete("/api/projects/<slug>/mine/<item_id>")
+def api_remove_upload(slug, item_id):
+    """Take one of your files out of this video's My own (scenes that show it keep their copy)."""
+    p = project_dir(slug)
+    require_idle(slug)
+    pl.remove_upload(p, item_id)
+    return jsonify({"removed": item_id})
 
 
 # ----------------------------------------------------------------------------
@@ -3086,7 +3121,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "SCENE_PAUSE": "float", "END_PAUSE": "float",
     "SHOT_SECONDS": "float",
     "AUTO_CHAPTERS": "bool", "CAPTION_LANGUAGES": "languages", "CALLOUTS": "bool",
-    "VISUAL_PROVIDERS": "providers", "ALLOW_SHARE_ALIKE": "bool", "AUTO_PICK": "choice",
+    "VISUAL_PROVIDERS": "providers", "ALLOW_SHARE_ALIKE": "bool", "KEEP_UPLOADS": "bool", "AUTO_PICK": "choice",
     "AI_VISUALS": "choice", "AI_IMAGE_MODEL": "text", "AI_VIDEO_MODEL": "text", "AI_IMAGE_COST": "float",
     "AI_VIDEO_COST": "float", "AI_ANIMATE_MODEL": "text", "AI_ANIMATE_COST": "float", "CLAUDE_IMAGE_PROMPTS": "bool",
     "AI_REMOVE_BG_MODEL": "text", "AI_REMOVE_BG_COST": "float", "AI_TAKES": "float",
@@ -3127,7 +3162,8 @@ def current_settings() -> dict:
             "SHOT_SECONDS": pl.SHOT_SECONDS, "AUTO_CHAPTERS": pl.AUTO_CHAPTERS,
             "CAPTION_LANGUAGES": pl.CAPTION_LANGUAGES, "CALLOUTS": pl.CALLOUTS,
             "VISUAL_PROVIDERS": pl.VISUAL_PROVIDERS,
-            "ALLOW_SHARE_ALIKE": pl.ALLOW_SHARE_ALIKE, "AUTO_PICK": pl.AUTO_PICK, "AI_VISUALS": pl.AI_VISUALS,
+            "ALLOW_SHARE_ALIKE": pl.ALLOW_SHARE_ALIKE, "KEEP_UPLOADS": pl.KEEP_UPLOADS, "AUTO_PICK": pl.AUTO_PICK,
+            "AI_VISUALS": pl.AI_VISUALS,
             "AI_IMAGE_MODEL": pl.AI_IMAGE_MODEL, "AI_VIDEO_MODEL": pl.AI_VIDEO_MODEL,
             "AI_IMAGE_COST": pl.AI_IMAGE_COST, "AI_VIDEO_COST": pl.AI_VIDEO_COST,
             "AI_ANIMATE_MODEL": pl.AI_ANIMATE_MODEL, "AI_ANIMATE_COST": pl.AI_ANIMATE_COST,

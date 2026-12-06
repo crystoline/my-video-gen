@@ -20,9 +20,9 @@ DEFAULT_CHANNEL = {
     "visuals": "", "category": "28", "language": "en", "voice_id": "", "voice_name": "", "music": "", "minutes": 6,
     "age": "18+",
 }
-# The voices a video can be narrated in (FR-7a): a voice is kept as an ElevenLabs voice ID alone, or as
-# "provider:id" for another provider's.
-VOICE_PROVIDERS = {"elevenlabs": "ElevenLabs"}
+# The voices a video can be narrated in (FR-7a, FR-7b): a voice is kept as an ElevenLabs voice ID alone, or as
+# "provider:id" for another provider's. MiniMax and Kokoro speak through fal.ai.
+VOICE_PROVIDERS = {"elevenlabs": "ElevenLabs", "minimax": "MiniMax (fal.ai)", "kokoro": "Kokoro (fal.ai)"}
 # Who a video is for (FR-1a): an age range per video, its channel's by default (adults unless the channel says
 # otherwise). It guides the writer, the fact-checker, the visual plans and the AI images, and YouTube's "made for
 # kids" starts ticked for a video under 13.
@@ -94,7 +94,14 @@ def clean_voice(value) -> str:
         if not re.fullmatch(r"[A-Za-z0-9]{8,64}", vid):
             raise ValueError("An ElevenLabs voice ID is letters and digits only")
         return vid
-    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", vid):
+    if provider == "minimax":   # (MiniMax's own IDs can have spaces and brackets: "Chinese (Mandarin)_Gentleman")
+        if not re.fullmatch(r"[A-Za-z0-9_.() -]{1,80}", vid):
+            raise ValueError("A MiniMax voice ID is letters, digits, spaces, brackets, dots, dashes and underscores only")
+    elif provider == "kokoro":
+        if not re.fullmatch(r"[ab][fm]_[a-z]{2,20}", vid):
+            raise ValueError("A Kokoro voice is af_, am_ (American English) or bf_, bm_ (British English) and a name, "
+                             "such as af_heart")
+    elif not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", vid):
         raise ValueError("A voice ID is letters, digits, dots, dashes and underscores only")
     return f"{provider}:{vid}"
 

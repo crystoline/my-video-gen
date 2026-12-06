@@ -83,6 +83,7 @@ FR-1 through FR-32 describe existing pipeline capabilities.
 
 - **FR-7** Narrate each scene with ElevenLabs in the channel's voice, keeping word timings for captions. Only scenes whose text changed are re-voiced.
 - **FR-7a** Choose the voice per channel and per video from the provider's list, with a sample to hear, or a pasted ID. A video keeps the voice it was first narrated in; changing it marks the scenes narrated in another voice for narration again, with the cost shown first. (Addition, TASK-078.)
+- **FR-7b** Narrate in MiniMax Speech (recommended) or Kokoro voices through fal.ai as well as ElevenLabs', with word timings heard by speech-to-text and put on the narration's own words (or spread evenly, free), their costs estimated and recorded, and samples made on request at the creator's confirmation. (Addition, TASK-079.)
 - **FR-8** Apply ElevenLabs voice settings (stability, similarity, style, speaker boost, speed 0.7–1.2) to new narration, and a voice tone (`natural`, `soft`, `warm`) at mix time.
 - **FR-9** Mix music from one track or a library folder (each new video gets the least-used track), with a per-video override, a loudness-matched level (`MUSIC_VOLUME` 0.10 = 20 dB under the voice) and ducking of about 6 dB under speech. A scene can cue another track or silence from that scene on, cross-fading over 2 seconds; each track is levelled on its own.
 - **FR-10** Normalise narration to -14 LUFS, YouTube's reference level.

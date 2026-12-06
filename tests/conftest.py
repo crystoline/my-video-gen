@@ -37,6 +37,8 @@ TEST_ENV = {
     "LIBRARY_DIR": str(TMP / "library"), "AI_STYLE_CARTOON": "", "AI_STYLE_ANIME": "", "AI_STYLE_REALISTIC": "",
     "ANTHROPIC_API_KEY": "test-not-a-real-key", "ELEVENLABS_API_KEY": "test-not-a-real-key",
     "ELEVENLABS_VOICE_ID": "test-voice", "ELEVENLABS_COST_PER_1K": "", "ANTHROPIC_MODEL": "claude-sonnet-5-5",
+    "MINIMAX_MODEL": "", "MINIMAX_COST_PER_1K": "", "KOKORO_COST_PER_1K": "", "VOICE_TIMINGS": "", "FAL_STT_MODEL": "",
+    "FAL_STT_COST_PER_MIN": "",
     "ANTHROPIC_FACTCHECK_MODEL": "claude-opus-5-5",
     "YT_CLIENT_SECRETS": str(TMP / "client_secret.json"), "YT_TOKEN": str(TMP / "youtube_token.json"),
     "INSTAGRAM_ACCESS_TOKEN": "", "INSTAGRAM_USER_ID": "", "INSTAGRAM_API": "", "INSTAGRAM_UPLOAD": "", "INSTAGRAM_API_VERSION": "",

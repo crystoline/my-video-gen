@@ -786,20 +786,22 @@ def editor_narrate(project: Path, text: str, name: str = "", job_id: str | None 
     if load_document(project) is None:
         raise ValueError("This video has no edit yet; open the editor first")
     spoken_in = voice.video_voice(project)   # (the video's voice, as its scenes are narrated)
+    by = channels.VOICE_PROVIDERS.get(spoken_in["provider"], "ElevenLabs")
     aid = new_id()
     dest_dir = project / EDITOR_DIR / "media"
     dest_dir.mkdir(parents=True, exist_ok=True)
     mp3, align = dest_dir / f"{aid}.mp3", dest_dir / f"{aid}.align.json"
     if progress:
-        progress("Asking ElevenLabs for the narration", 1, 2)
-    try:
-        voice.speak(text, mp3, align, voice=spoken_in)
+        progress(f"Asking {by} for the narration", 1, 2)
+    try:   # (the spend is recorded as it is made)
+        voice.speak(text, mp3, align, voice=spoken_in, what=f"Narration in the Editor: {name}", project=project,
+                    language=channels.video_language(project))
     except Exception:
         mp3.unlink(missing_ok=True)
         align.unlink(missing_ok=True)
         raise
-    costs.record_cost("ElevenLabs", "narrate", f"Narration in the Editor: {name}", project=project,
-                      characters=len(text), model=config.ELEVENLABS_MODEL)
+    model = (voice.fal_voice_model(spoken_in["provider"], spoken_in["voice_id"])
+             if spoken_in["provider"] in voice.FAL_VOICES else config.ELEVENLABS_MODEL)
     if progress:
         progress("Adding the narration to the edit", 2, 2)
     with editor_lock(project):
@@ -812,9 +814,9 @@ def editor_narrate(project: Path, text: str, name: str = "", job_id: str | None 
             raise ValueError(f"The narration could not be read ({type(e).__name__}: {str(e)[:120]})") from None
         asset["file"] = mp3.relative_to(project).as_posix()
         asset["align"] = align.relative_to(project).as_posix() if align.is_file() else None
-        asset["meta"] = f"Narration · {clock_text(asset['frames'])} · ElevenLabs"
-        asset["prov"] = {"provider": "ElevenLabs", "chosen": "ai", "text": "ElevenLabs narration · AI voice",
-                         "ai": {"job": job_id, "model": config.ELEVENLABS_MODEL,
+        asset["meta"] = f"Narration · {clock_text(asset['frames'])} · {by}"
+        asset["prov"] = {"provider": by, "chosen": "ai", "text": f"{by} narration · AI voice",
+                         "ai": {"job": job_id, "model": model,
                                 "voice": spoken_in["id"] or config.ELEVENLABS_VOICE_ID, "text": text}}
         doc["assets"][aid] = asset
         doc = save_document(project, doc, None)
@@ -1162,10 +1164,12 @@ def import_scenes(project: Path, canvas: str = "16:9") -> dict:
         if voice.silent_seconds(scene) is None and files["mp3"].exists():
             frames = max(1, int(common.media_duration(files["mp3"]) * fps))
             aid = f"n{i:02d}"
+            made_in = files["voice"].read_text(encoding="utf-8").strip() if files["voice"].exists() else ""
+            by = channels.VOICE_PROVIDERS.get(channels.parse_voice(made_in)[0], "ElevenLabs")
             assets[aid] = {"kind": "audio", "file": _relative(project, files["mp3"]), "name": f"Narration · scene {i + 1}",
                            "frames": frames, "align": _relative(project, files["json"]) if files["json"].exists() else None,
                            "meta": f"Narration · {clock_text(frames)}",
-                           "prov": {"provider": "ElevenLabs", "text": "ElevenLabs narration · AI voice"}}
+                           "prov": {"provider": by, "text": f"{by} narration · AI voice"}}
             clips.append({"id": f"nar{i:02d}", "track": "nar", "asset": aid, "name": assets[aid]["name"], "start": starts[i],
                           "len": min(frames, max(1, round(tl["speech"] * fps))), "vol": NARRATION_VOL})
     # Music, as the cues run it, at the mix's level under the narration

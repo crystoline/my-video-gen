@@ -5,8 +5,11 @@ changed scenes are narrated again.
 from __future__ import annotations
 
 import base64
+import difflib
+import re
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 import requests
 
@@ -60,14 +63,239 @@ def video_voice(project: Path) -> dict:
     return dict(v, provider=provider, voice_id=vid)
 
 
-def speak(text: str, mp3: Path, align_path: Path, prev_text: str = "", next_text: str = "", voice: dict | None = None) -> None:
+def speak(text: str, mp3: Path, align_path: Path, prev_text: str = "", next_text: str = "", voice: dict | None = None,
+          what: str = "Narration", project: Path | None = None, language: str = "en") -> None:
     """Narrate `text` into `mp3`, with its per-character timings in `align_path`, in `voice` (as video_voice gives
-    it; the default voice when none)."""
+    it; the default voice when none), and record what it cost (to `project`, else the one being charged)."""
     voice = voice or {}
+    if voice.get("provider") in FAL_VOICES:
+        fal_speak(text, mp3, align_path, voice["provider"], voice["voice_id"], language, what, project)
+        return
     if voice.get("from") in ("video", "channel") and voice.get("voice_id"):
         tts(text, mp3, align_path, prev_text, next_text, voice_id=voice["voice_id"])
     else:
         tts(text, mp3, align_path, prev_text, next_text)
+    costs.record_cost("ElevenLabs", "narrate", what, project=project, characters=len(text),
+                      model=config.ELEVENLABS_MODEL)   # (only `text` is billed, not its neighbours)
+
+
+# ---------------------------------------------------------------------------- voices through fal.ai (FR-7b)
+FAL_VOICES = ("minimax", "kokoro")   # the providers that speak through fal.ai (FAL_KEY)
+KOKORO_MODELS = {"a": "fal-ai/kokoro/american-english", "b": "fal-ai/kokoro/british-english"}
+# MiniMax reads a language better when told it (language_boost); the others are left to it ("auto")
+MINIMAX_LANGUAGES = {"en": "English", "es": "Spanish", "pt": "Portuguese", "fr": "French", "de": "German",
+                     "it": "Italian", "nl": "Dutch", "pl": "Polish", "tr": "Turkish", "ru": "Russian",
+                     "uk": "Ukrainian", "ar": "Arabic", "hi": "Hindi", "id": "Indonesian", "vi": "Vietnamese",
+                     "th": "Thai", "ja": "Japanese", "ko": "Korean", "zh-Hans": "Chinese"}
+# The voices fal.ai documents (there is no list to ask for): MiniMax's system voices, and Kokoro's English ones
+MINIMAX_VOICES = (("Wise_Woman", "female"), ("Friendly_Person", "friendly"), ("Inspirational_girl", "female · young"),
+                  ("Deep_Voice_Man", "male · deep"), ("Calm_Woman", "female · calm"), ("Casual_Guy", "male · casual"),
+                  ("Lively_Girl", "female · young · lively"), ("Patient_Man", "male · patient"),
+                  ("Young_Knight", "male · young"), ("Determined_Man", "male · determined"),
+                  ("Lovely_Girl", "female · young"), ("Decent_Boy", "male · young"), ("Imposing_Manner", "imposing"),
+                  ("Elegant_Man", "male · elegant"), ("Abbess", "female"), ("Sweet_Girl_2", "female · young · sweet"),
+                  ("Exuberant_Girl", "female · young · exuberant"))
+KOKORO_VOICES = ("af_heart", "af_alloy", "af_aoede", "af_bella", "af_jessica", "af_kore", "af_nicole", "af_nova",
+                 "af_river", "af_sarah", "af_sky", "am_adam", "am_echo", "am_eric", "am_fenrir", "am_liam", "am_michael",
+                 "am_onyx", "am_puck", "am_santa", "bf_alice", "bf_emma", "bf_isabella", "bf_lily", "bm_daniel",
+                 "bm_fable", "bm_george", "bm_lewis")
+SAMPLE_TEXT = "Hello! This is how I sound reading the narration of your video."
+CHARS_PER_SECOND = 15   # about how fast a narrator reads (estimates of the sound to time)
+
+
+def fal_voice_model(provider: str, vid: str) -> str:
+    """The fal.ai model a MiniMax or Kokoro voice speaks through."""
+    if provider == "minimax":
+        return config.MINIMAX_MODEL
+    model = KOKORO_MODELS.get(vid[:1])
+    if provider != "kokoro" or not model:
+        raise ValueError(f"No fal.ai voice {provider}:{vid}")
+    return model
+
+
+def fal_voice_usd(provider: str, chars: int, seconds: float | None = None, timings: bool = True) -> float:
+    """What fal.ai charges to read `chars` characters (Settings' prices), with the word timings of the sound
+    (`seconds` of it; guessed from the characters when None) when they are heard (VOICE_TIMINGS exact)."""
+    usd = chars / 1000 * (config.MINIMAX_COST_PER_1K if provider == "minimax" else config.KOKORO_COST_PER_1K)
+    if timings and config.VOICE_TIMINGS == "exact":
+        usd += (chars / CHARS_PER_SECOND if seconds is None else seconds) / 60 * config.FAL_STT_COST_PER_MIN
+    return usd
+
+
+def fal_speak(text: str, mp3: Path, align_path: Path | None, provider: str, vid: str, language: str = "en",
+              what: str = "Narration", project: Path | None = None, task: str = "narrate") -> None:
+    """Narrate `text` with a MiniMax or Kokoro voice through fal.ai into `mp3`, and its timings into `align_path`
+    (none when None): heard by speech-to-text and put on the narration's own words (VOICE_TIMINGS exact; the sound
+    is passed by its fal.ai link, nothing is uploaded), else spread evenly over the clip. Each paid call is
+    recorded."""
+    from . import visuals   # (fal.ai's queue)
+    model = fal_voice_model(provider, vid)
+    if provider == "minimax":
+        args = {"prompt": text, "voice_setting": {"voice_id": vid, "speed": config.VOICE_SPEED,
+                                                  "english_normalization": language == "en"},
+                "language_boost": MINIMAX_LANGUAGES.get(language, "auto"), "output_format": "url"}
+    else:
+        args = {"prompt": text, "voice": vid, "speed": config.VOICE_SPEED}
+    answer = visuals.fal_run(model, args, timeout=600)
+    costs.record_cost("fal.ai", task, what, fal_voice_usd(provider, len(text), timings=False), project=project,
+                      characters=len(text), model=model, voice=vid)
+    url = str(((answer or {}).get("audio") or {}).get("url") or "")
+    if not url:
+        raise RuntimeError(f"fal.ai answered without the sound ({model}: {str(answer)[:160]})")
+    fetch_sound(url, mp3)
+    if align_path is None:
+        return
+    align_path.unlink(missing_ok=True)
+    seconds = common.media_duration(mp3)
+    if config.VOICE_TIMINGS == "exact":
+        try:
+            heard = visuals.fal_run(config.FAL_STT_MODEL, {"audio_url": url, "diarize": False, "tag_audio_events": False},
+                                    timeout=300)
+        except RuntimeError as e:
+            common.log(f"Note: the word timings could not be heard ({str(e)[:160]}); they are spread over the clip")
+        else:
+            costs.record_cost("fal.ai", task, f"{what}: word timings", seconds / 60 * config.FAL_STT_COST_PER_MIN,
+                              project=project, seconds=round(seconds, 1), model=config.FAL_STT_MODEL)
+            try:
+                common.save_json(align_path, text_alignment(text, heard))
+                return
+            except ValueError as e:
+                common.log(f"Note: {e}; the word timings are spread over the clip")
+    common.save_json(align_path, even_alignment(text, seconds))
+
+
+def fetch_sound(url: str, mp3: Path) -> None:
+    """Download a sound fal.ai made into `mp3` (converted by FFmpeg when it is another format, as Kokoro's WAV)."""
+    r = common.HTTP.get(url, timeout=120)
+    if r.status_code != 200:
+        raise RuntimeError(f"The sound could not be downloaded from fal.ai ({r.status_code})")
+    suffix = Path(urlparse(url).path).suffix.lower()
+    if suffix == ".mp3":
+        mp3.write_bytes(r.content)
+        return
+    part = mp3.with_name(f"{mp3.stem}.download{suffix or '.audio'}")
+    part.write_bytes(r.content)
+    try:
+        common.run(["ffmpeg", "-y", "-i", part, "-ar", "44100", "-ac", "1", "-b:a", "128k", mp3])
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def _word_key(word: str) -> str:
+    return "".join(ch for ch in word.lower() if ch.isalnum())
+
+
+def spread_alignment(words: list[tuple[str, float, float]]) -> dict:
+    """The per-character timings file ({characters, start, end}) from (word, start, end): each word's characters
+    spread over its time, and one space between words."""
+    chars, starts, ends = [], [], []
+    for word, start, end in words:
+        if chars:
+            chars.append(" ")
+            starts.append(ends[-1])
+            ends.append(max(ends[-1], start))
+        step = max(0.0, end - start) / len(word)
+        for i, ch in enumerate(word):
+            chars.append(ch)
+            starts.append(start + i * step)
+            ends.append(start + (i + 1) * step)
+    return {"characters": chars, "start": starts, "end": ends}
+
+
+def _spread(words: list[str], start: float, end: float) -> list[tuple[float, float]]:
+    """Times for `words` read one after another from `start` to `end`, each as long as its letters."""
+    total, t, out = sum(len(w) for w in words) or 1, start, []
+    for w in words:
+        d = max(0.0, end - start) * len(w) / total
+        out.append((t, t + d))
+        t += d
+    return out
+
+
+def even_alignment(text: str, seconds: float) -> dict:
+    """Timings for `text` read evenly over `seconds` (a fal.ai voice's, when they are not heard: VOICE_TIMINGS even)."""
+    words = text.split()
+    if not words:
+        raise ValueError("No words to time")
+    return spread_alignment([(w, s, e) for w, (s, e) in zip(words, _spread(words, 0.0, seconds))])
+
+
+def text_alignment(text: str, answer: dict) -> dict:
+    """The timings of the narration's own words, so the captions show them as written, from what speech-to-text
+    heard: a word heard as written takes its time; words heard otherwise ("1969" as "nineteen sixty-nine") share
+    the time of what was heard in their place; a word not heard at all is fitted between its neighbours."""
+    words = text.split()
+    heard = [(_word_key(str(w.get("text") or "")), float(w.get("start") or 0), float(w.get("end") or 0))
+             for w in answer.get("words") or [] if w.get("type", "word") == "word"]
+    heard = [h for h in heard if h[0]]
+    if not words:
+        raise ValueError("No words to time")
+    if not heard:
+        raise ValueError("No speech was found in the sound")
+    times: list = [None] * len(words)
+    matcher = difflib.SequenceMatcher(None, [_word_key(w) for w in words], [h[0] for h in heard], autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            for k in range(i2 - i1):
+                times[i1 + k] = heard[j1 + k][1:]
+        elif tag == "replace":
+            times[i1:i2] = _spread(words[i1:i2], heard[j1][1], heard[j2 - 1][2])
+    k = 0
+    while k < len(words):   # the words not heard: fitted between their neighbours
+        if times[k] is not None:
+            k += 1
+            continue
+        j = k
+        while j < len(words) and times[j] is None:
+            j += 1
+        start = times[k - 1][1] if k else 0.0
+        end = times[j][0] if j < len(words) else max(start, heard[-1][2])
+        times[k:j] = _spread(words[k:j], start, max(start, end))
+        k = j
+    return spread_alignment([(w, s, e) for w, (s, e) in zip(words, times)])
+
+
+def samples_dir() -> Path:
+    """Where the samples made of MiniMax and Kokoro voices are kept (in the library folder)."""
+    return Path(config.LIBRARY_DIR) / "voice-samples"
+
+
+def sample_path(provider: str, vid: str) -> Path:
+    return samples_dir() / f"{provider}-{re.sub(r'[^A-Za-z0-9_.-]', '_', vid)}.mp3"
+
+
+def voice_sample(value: str) -> Path:
+    """A sample of a MiniMax or Kokoro voice: one sentence read through fal.ai (paid, less than a cent), made the
+    first time it is asked for and kept."""
+    provider, vid = channels.parse_voice(channels.clean_voice(value))
+    if provider not in FAL_VOICES:
+        raise ValueError("ElevenLabs gives its voices' samples itself")
+    path = sample_path(provider, vid)
+    if path.is_file():
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(f"{path.stem}.part.mp3")
+    try:
+        fal_speak(SAMPLE_TEXT, part, None, provider, vid, what=f"Voice sample: {provider}:{vid}")
+        part.replace(path)
+    finally:
+        part.unlink(missing_ok=True)
+    return path
+
+
+def fal_voice_list(provider: str) -> list[dict]:
+    """MiniMax's or Kokoro's voices, with a sample to play when one was made."""
+    if provider == "minimax":
+        rows = [(vid, vid.replace("_", " "), about, "MiniMax system voices") for vid, about in MINIMAX_VOICES]
+    else:
+        rows = [(vid, vid[3:].capitalize(), f"{'female' if vid[1] == 'f' else 'male'} · {accent} English",
+                 f"{accent} English") for vid in KOKORO_VOICES for accent in [("American", "British")[vid[0] == "b"]]]
+    out = []
+    for vid, name, about, group in rows:
+        sample = sample_path(provider, vid)
+        out.append({"id": f"{provider}:{vid}", "name": name, "provider": provider, "about": about, "group": group,
+                    "preview": f"/api/voices/sample/{sample.name}" if sample.is_file() else "", "sample": True})
+    return out
 
 
 _VOICE_LISTS: dict = {}   # provider -> (key, when, voices)
@@ -75,9 +303,12 @@ _VOICE_LISTS: dict = {}   # provider -> (key, when, voices)
 
 def list_voices(provider: str = "elevenlabs") -> list[dict]:
     """The voices to choose from, each {"id" (as kept), "name", "provider", "about", "preview" (a sample's URL),
-    "group"}: ElevenLabs' are those of your account (a free request, kept for ten minutes)."""
+    "group"}: ElevenLabs' are those of your account (a free request, kept for ten minutes); MiniMax's and Kokoro's
+    are the ones fal.ai documents, each with a sample made on request ("sample")."""
     if provider not in channels.VOICE_PROVIDERS:
         raise ValueError("Unknown voice provider")
+    if provider in FAL_VOICES:
+        return fal_voice_list(provider)
     if not config.ELEVENLABS_API_KEY:
         raise RuntimeError("Add your ElevenLabs API key (ELEVENLABS_API_KEY) to .env to list its voices; you can "
                            "still paste a voice ID.")
@@ -221,7 +452,8 @@ def make_voiceover(project: Path, script: dict) -> list[dict]:
         chars = sum(len(scenes[i]["narration"].strip()) for i in todo)
         voice = video_voice(project)   # the video's own, its channel's or the default
         common.log(f"Voiceover: {len(todo)} scene(s) to synthesize, {chars} characters, voice "
-                   f"{voice['name'] or voice['id'] or 'the default'}")
+                   f"{voice['name'] or voice['id'] or 'the default'} ({channels.VOICE_PROVIDERS.get(voice['provider'], '?')})")
+    language = channels.video_language(project)
     tl_path = project / "timeline.json"
     before = common.load_json(tl_path) if tl_path.exists() else []   # (what the narration files were padded to)
     before = before if isinstance(before, list) else []
@@ -232,9 +464,8 @@ def make_voiceover(project: Path, script: dict) -> list[dict]:
             common.log(f"Voiceover {i + 1}/{len(scenes)}")
             prev_text = scenes[i - 1]["narration"] if i > 0 else ""
             next_text = scenes[i + 1]["narration"] if i + 1 < len(scenes) else ""
-            speak(text, f["mp3"], f["json"], prev_text, next_text, voice)
-            costs.record_cost("ElevenLabs", "narrate", f"Narration of scene {i + 1}", project=project,
-                              characters=len(text), model=config.ELEVENLABS_MODEL)   # only `text` is billed
+            speak(text, f["mp3"], f["json"], prev_text, next_text, voice, what=f"Narration of scene {i + 1}",
+                  project=project, language=language)
             f["txt"].write_text(text, encoding="utf-8")
             f["voice"].write_text(voice["id"], encoding="utf-8")
             f["wav"].unlink(missing_ok=True)

@@ -105,7 +105,8 @@ def test_the_voices_are_listed_from_elevenlabs_and_kept_for_ten_minutes(client, 
     client.get("/api/voices?provider=elevenlabs")
     assert len(asked) == 1, "kept for ten minutes"
     assert client.get("/api/voices?provider=nosuch").status_code == 400
-    assert client.get("/api/status").get_json()["voice_providers"] == [["elevenlabs", "ElevenLabs"]]
+    assert client.get("/api/status").get_json()["voice_providers"] == [
+        ["elevenlabs", "ElevenLabs"], ["minimax", "MiniMax (fal.ai)"], ["kokoro", "Kokoro (fal.ai)"]]
     # Without a key: a message, and nothing asked; a refusal is shown as ElevenLabs gave it
     monkeypatch.setattr(pl, "ELEVENLABS_API_KEY", "")
     r = client.get("/api/voices").get_json()

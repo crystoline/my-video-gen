@@ -40,7 +40,7 @@ class SmokeSkipped(Exception):
 
 
 def smoke_voice() -> str:
-    """The voice the narration check uses: the default channel's, else ELEVENLABS_VOICE_ID."""
+    """The voice the narration check uses (as kept): the default channel's, else ELEVENLABS_VOICE_ID."""
     return channels.get_channel().get("voice_id") or config.ELEVENLABS_VOICE_ID
 
 
@@ -58,6 +58,21 @@ def smoke_checks() -> list[dict]:
     tts_price, stt_price = config.ELEVENLABS_COST_PER_1K, config.ELEVENLABS_STT_COST_PER_HOUR
     voice_id = smoke_voice() if config.ELEVENLABS_API_KEY else ""
     el_missing = "" if config.ELEVENLABS_API_KEY else "ELEVENLABS_API_KEY is missing from .env"
+    provider, vid = channels.parse_voice(smoke_voice())
+    if provider in voice.FAL_VOICES:   # the default channel speaks through fal.ai (MiniMax or Kokoro)
+        narrate = {"id": "narrate", "service": "fal.ai",
+                   "what": f"read “{SMOKE_TEXT}” aloud ({voice.fal_voice_model(provider, vid)}, voice {vid})",
+                   "usd": voice.fal_voice_usd(provider, len(SMOKE_TEXT), timings=False),
+                   "unit": f"{len(SMOKE_TEXT)} characters",
+                   "blocked": "" if config.FAL_KEY else "FAL_KEY is missing from .env (the default channel's voice "
+                                                        "speaks through fal.ai)"}
+    else:
+        narrate = {"id": "narrate", "service": "ElevenLabs",
+                   "what": f"read “{SMOKE_TEXT}” aloud ({config.ELEVENLABS_MODEL}, voice {voice_id or '?'})",
+                   "usd": len(SMOKE_TEXT) / 1000 * tts_price if tts_price > 0 else None,
+                   "unit": f"{len(SMOKE_TEXT)} characters",
+                   "blocked": el_missing or ("" if voice_id else "No voice: set ELEVENLABS_VOICE_ID in .env, or give "
+                                                                 "the default channel a voice in Settings")}
     return [
         {"id": "claude", "service": "Claude", "what": f"ask {model} for a one-word answer",
          "usd": claude.claude_usd(model, SMOKE_TOKENS), "unit": "about 70 tokens",
@@ -72,11 +87,7 @@ def smoke_checks() -> list[dict]:
          "what": f"remove the background of a 16-pixel picture ({config.AI_REMOVE_BG_MODEL})",
          "usd": config.AI_REMOVE_BG_COST, "unit": "1 picture",
          "blocked": "" if visuals.ai_enabled() else "FAL_KEY is missing from .env, or AI visuals are off (AI_VISUALS)"},
-        {"id": "narrate", "service": "ElevenLabs",
-         "what": f"read “{SMOKE_TEXT}” aloud ({config.ELEVENLABS_MODEL}, voice {voice_id or '?'})",
-         "usd": len(SMOKE_TEXT) / 1000 * tts_price if tts_price > 0 else None, "unit": f"{len(SMOKE_TEXT)} characters",
-         "blocked": el_missing or ("" if voice_id else "No voice: set ELEVENLABS_VOICE_ID in .env, or give the default "
-                                                      "channel a voice in Settings")},
+        narrate,
         {"id": "transcribe", "service": "ElevenLabs", "what": f"transcribe that sound ({config.ELEVENLABS_STT_MODEL})",
          "usd": SMOKE_SECONDS / 3600 * stt_price if stt_price > 0 else None, "unit": "about a second of sound",
          "blocked": el_missing},
@@ -136,6 +147,18 @@ def smoke_fal(state: dict) -> str:
 
 def smoke_narrate(state: dict) -> str:
     mp3, align = state["tmp"] / "smoke.mp3", state["tmp"] / "smoke.align.json"
+    provider, vid = channels.parse_voice(smoke_voice())
+    if provider in voice.FAL_VOICES:   # (fal_speak records the spend)
+        voice.fal_speak(SMOKE_TEXT, mp3, None, provider, vid, what=f"Live check: “{SMOKE_TEXT}” read aloud",
+                        task=SMOKE_TASK)
+        if not mp3.exists() or mp3.stat().st_size == 0:
+            raise RuntimeError("fal.ai answered without a sound")
+        try:
+            seconds = common.media_duration(mp3)
+        except (RuntimeError, OSError, ValueError):
+            seconds = 0.0
+        state["sound"], state["seconds"] = mp3, seconds or SMOKE_SECONDS
+        return f"{mp3.stat().st_size:,} bytes of sound from {voice.fal_voice_model(provider, vid)}"
     voice.tts(SMOKE_TEXT, mp3, align, voice_id=smoke_voice())
     costs.record_cost("ElevenLabs", SMOKE_TASK, f"Live check: “{SMOKE_TEXT}” read aloud", characters=len(SMOKE_TEXT),
                       model=config.ELEVENLABS_MODEL)

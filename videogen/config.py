@@ -59,6 +59,7 @@ def configure() -> None:
     global ANTHROPIC_MODEL, FACTCHECK_MODEL, FACTCHECK_SEARCHES, ELEVENLABS_API_KEY, ELEVENLABS_VOICE_ID
     global ELEVENLABS_MODEL, ELEVENLABS_COST_PER_1K, ELEVENLABS_STT_MODEL, ELEVENLABS_STT_COST_PER_HOUR
     global VOICE_STABILITY, VOICE_SIMILARITY, VOICE_STYLE, VOICE_SPEAKER_BOOST, VOICE_SPEED
+    global MINIMAX_MODEL, MINIMAX_COST_PER_1K, KOKORO_COST_PER_1K, VOICE_TIMINGS, FAL_STT_MODEL, FAL_STT_COST_PER_MIN
     global VOICE_TONE, PEXELS_API_KEY, PIXABAY_API_KEY, MUSIC_PATH, MUSIC_VOLUME, MUSIC_DUCKING, CROSSFADE, TRANSITION
     global UNSPLASH_ACCESS_KEY, SMITHSONIAN_API_KEY, VISUAL_PROVIDERS, ALLOW_SHARE_ALIKE, AUTO_PICK, VISION_MODEL
     global FAL_KEY, AI_VISUALS, AI_IMAGE_MODEL, AI_VIDEO_MODEL, AI_IMAGE_COST, AI_VIDEO_COST, AI_ANIMATE_MODEL, AI_ANIMATE_COST
@@ -82,6 +83,15 @@ def configure() -> None:
     # costs on your plan in USD; 0 = count minutes only
     ELEVENLABS_STT_MODEL = os.getenv("ELEVENLABS_STT_MODEL", "scribe_v1")
     ELEVENLABS_STT_COST_PER_HOUR = float(os.getenv("ELEVENLABS_STT_COST_PER_HOUR") or 0)
+    # Voices through fal.ai (FAL_KEY): MiniMax Speech (the model, and what 1,000 characters cost in USD) and Kokoro
+    MINIMAX_MODEL = (os.getenv("MINIMAX_MODEL") or "fal-ai/minimax/speech-2.8-hd").strip()
+    MINIMAX_COST_PER_1K = float(os.getenv("MINIMAX_COST_PER_1K") or 0.10)
+    KOKORO_COST_PER_1K = float(os.getenv("KOKORO_COST_PER_1K") or 0.02)
+    # A fal.ai voice's word timings (captions, a speaking character's mouth): exact = heard by speech-to-text
+    # (FAL_STT_MODEL, priced per minute of sound), even = the words spread over the clip (free)
+    VOICE_TIMINGS = (os.getenv("VOICE_TIMINGS") or "exact").strip().lower()
+    FAL_STT_MODEL = (os.getenv("FAL_STT_MODEL") or "fal-ai/elevenlabs/speech-to-text").strip()
+    FAL_STT_COST_PER_MIN = float(os.getenv("FAL_STT_COST_PER_MIN") or 0.03)
     # ElevenLabs voice settings; they only affect narration generated after a change
     VOICE_STABILITY = float(os.getenv("VOICE_STABILITY", "0.5"))
     VOICE_SIMILARITY = float(os.getenv("VOICE_SIMILARITY", "0.75"))

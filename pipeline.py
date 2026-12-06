@@ -100,11 +100,17 @@ def settings_problems() -> list[str]:
         problems.append(f"AI_TAKES is {config.AI_TAKES}; use 1 (one image, no pick) to {visuals.MAX_AI_TAKES} takes per AI scene")
     if config.AI_IMAGE_COST < 0 or config.AI_VIDEO_COST < 0 or config.AI_ANIMATE_COST < 0 or config.AI_REMOVE_BG_COST < 0:
         problems.append("AI_IMAGE_COST, AI_VIDEO_COST, AI_ANIMATE_COST and AI_REMOVE_BG_COST cannot be negative")
+    if config.VOICE_TIMINGS not in ("exact", "even"):
+        problems.append(f"VOICE_TIMINGS is '{config.VOICE_TIMINGS}'; use exact (heard by speech-to-text) or even "
+                        "(spread over the clip)")
+    if config.MINIMAX_COST_PER_1K < 0 or config.KOKORO_COST_PER_1K < 0 or config.FAL_STT_COST_PER_MIN < 0:
+        problems.append("MINIMAX_COST_PER_1K, KOKORO_COST_PER_1K and FAL_STT_COST_PER_MIN cannot be negative")
     if not 0 <= config.ELEVENLABS_COST_PER_1K <= 5:
         problems.append(f"ELEVENLABS_COST_PER_1K is {config.ELEVENLABS_COST_PER_1K:g}; use the price of 1,000 characters "
                         "in USD (e.g. 0.22), or 0 to count characters only")
     for name, model in (("AI_IMAGE_MODEL", config.AI_IMAGE_MODEL), ("AI_VIDEO_MODEL", config.AI_VIDEO_MODEL),
-                        ("AI_ANIMATE_MODEL", config.AI_ANIMATE_MODEL), ("AI_REMOVE_BG_MODEL", config.AI_REMOVE_BG_MODEL)):
+                        ("AI_ANIMATE_MODEL", config.AI_ANIMATE_MODEL), ("AI_REMOVE_BG_MODEL", config.AI_REMOVE_BG_MODEL),
+                        ("MINIMAX_MODEL", config.MINIMAX_MODEL), ("FAL_STT_MODEL", config.FAL_STT_MODEL)):
         if not re.fullmatch(r"[a-z0-9][a-z0-9._/-]{2,120}", model):
             problems.append(f"{name} '{model}' does not look like a fal.ai model id (e.g. fal-ai/flux/dev)")
     bad_langs = [c for c in config.CAPTION_LANGUAGES if c not in channels.LANGUAGES]
@@ -121,7 +127,11 @@ def preflight(upload_enabled: bool, unattended: bool) -> None:
     for tool in ("ffmpeg", "ffprobe"):
         if not shutil.which(tool):
             problems.append(f"{tool} is not installed or not on PATH")
-    for name in ("ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID"):
+    # The default channel's voice says which keys narration needs: fal.ai's for MiniMax and Kokoro
+    speaks_in = channels.channel_voice(channels.get_channel())
+    keys = ("ANTHROPIC_API_KEY", "FAL_KEY") if channels.parse_voice(speaks_in["id"])[0] in voice.FAL_VOICES else \
+        ("ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY") + (() if speaks_in["id"] else ("ELEVENLABS_VOICE_ID",))
+    for name in keys:
         if not os.getenv(name):
             problems.append(f"{name} is missing from .env")
     providers = visuals.stock_providers()

@@ -91,8 +91,10 @@ def test_a_turn_reads_the_brief_and_answers(client, fakes, on, monkeypatch):
 
     first, second = fake.requests
     assert first["model"] == "claude-opus-5-5" and first["output_config"] == {"effort": "medium"}
-    assert first["fallbacks"] == "default" and first["betas"] == ["server-side-fallback-2026-07-01"]
-    assert "thinking" not in first and "tool_choice" not in first and first["cache_control"] == {"type": "ephemeral"}
+    assert first["fallbacks"] == "default"
+    assert first["betas"] == ["server-side-fallback-2026-07-01", "thinking-binding-controls-2026-08-01"]
+    assert first["thinking"] == {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
+    assert "tool_choice" not in first and first["cache_control"] == {"type": "ephemeral"}
     tools = {t["name"]: t for t in first["tools"]}
     assert {"list_projects", "project_brief", "scene_details", "open_page"} <= set(tools)
     assert not any("strict" in t for t in first["tools"]), "no strict tools: the API refuses their grammar as too large"
@@ -330,6 +332,93 @@ def test_open_page_knows_an_animation_has_only_the_editor_and_log():
             pl.page_route(Host(), bad)
 
 
+def think(text: str) -> dict:
+    return {"type": "thinking", "thinking": text, "signature": "sig-" + text}
+
+
+def thought(request) -> list[str]:
+    """The thinking a request sends back, in order."""
+    return [b["thinking"] for m in request["messages"] if m["role"] == "assistant" and isinstance(m["content"], list)
+            for b in m["content"] if b["type"] == "thinking"]
+
+
+def test_thinking_is_sent_back_only_with_the_instructions_and_tools_it_was_made_with(client, on, monkeypatch):
+    fake = claude_answers(monkeypatch, *(FakeResponse(think(f"t{k}"), say(f"Answer {k}.")) for k in range(1, 7)))
+    tid = new_thread(client)
+    ask(client, tid, "One")
+    ask(client, tid, "Two")
+    assert thought(fake.requests[1]) == ["t1"]   # same instructions and tools: the thinking goes back
+    path = pl.ASSISTANT_DIR / f"{tid}.json"
+    saved = json.loads(path.read_text())
+    first_answer = [m["role"] for m in saved["messages"]].index("assistant")
+    assert set(saved["binding"]) == {"print", "since"} and saved["binding"]["since"] == first_answer
+    del saved["binding"]   # a thread from before the binding, made with other instructions
+    path.write_text(json.dumps(saved))
+    ask(client, tid, "Three")
+    assert thought(fake.requests[2]) == []   # left out: the API would refuse it as bound elsewhere
+    ask(client, tid, "Four")
+    assert thought(fake.requests[3]) == ["t3"]   # the thinking made since goes back
+    monkeypatch.setattr(pl.assistant, "ASSIST_SYSTEM", pl.assistant.ASSIST_SYSTEM + " Changed.")
+    ask(client, tid, "Five")
+    assert thought(fake.requests[4]) == []   # the instructions changed (an update of the app)
+    monkeypatch.setattr(pl.assistant, "assist_definitions",
+                        lambda real=pl.assistant.assist_definitions: list(reversed(real())))
+    ask(client, tid, "Six")
+    assert thought(fake.requests[5]) == ["t5"]   # the same tools in another order are the same tools
+    stored = pl.thread_load(None, tid)["messages"]
+    assert [b["thinking"] for m in stored if m["role"] == "assistant" for b in m["content"]
+            if b["type"] == "thinking"] == ["t1", "t2", "t3", "t4", "t5", "t6"]   # the thread itself is never edited
+    assert all(len([m for m in r["messages"] if m["role"] == "assistant"]) == k for k, r in enumerate(fake.requests))
+
+
+def test_thinking_the_api_drops_as_bound_elsewhere_is_not_sent_again(client, on, monkeypatch):
+    dropped = FakeResponse(think("t2"), say("Answer 2."))
+    dropped.input_transformations = [{"type": "thinking_dropped", "reason": "prefix_binding_mismatch",
+                                      "path": "messages.1.content.0"},
+                                     {"type": "something_new", "reason": "prefix_binding_mismatch"}]
+    fake = claude_answers(monkeypatch, FakeResponse(think("t1"), say("Answer 1.")), dropped,
+                          FakeResponse(think("t3"), say("Answer 3.")))
+    tid = new_thread(client)
+    ask(client, tid, "One")
+    ask(client, tid, "Two")
+    first, second = fake.requests[:2]
+    assert second["thinking"] == {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
+    assert pl.ASSIST_BINDING_BETA in second["betas"] and thought(second) == ["t1"]
+    assert pl.assistant.binding_drops(dropped) == 1
+    ask(client, tid, "Three")
+    assert thought(fake.requests[2]) == ["t2"]   # t1 was dropped: not sent again; t2 was made without it
+
+
+def test_thinking_bound_elsewhere_is_left_out_and_the_request_sent_again(client, on, monkeypatch):
+    bound = RuntimeError('messages.2.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to "drop_block".')
+    bound.status_code = 400
+    monkeypatch.setattr(pl.assistant, "_assist_unsupported", {("claude-opus-5-5", "thinking_binding")})
+    fake = claude_answers(monkeypatch, FakeResponse(think("t1"), say("Answer 1.")), bound,
+                          FakeResponse(think("t2"), say("Answer 2.")), FakeResponse(think("t3"), say("Answer 3.")))
+    tid = new_thread(client)
+    ask(client, tid, "One")
+    view = ask(client, tid, "Two")
+    assert turn_of(view)["status"] == "done" and len(fake.requests) == 3
+    assert "thinking" not in fake.requests[1] and thought(fake.requests[1]) == ["t1"]
+    assert thought(fake.requests[2]) == []   # sent again without the thinking made before
+    assert ("claude-opus-5-5", "fallbacks") not in pl.assistant._assist_unsupported   # nothing else turned off
+    ask(client, tid, "Three")
+    assert thought(fake.requests[3]) == ["t2"]
+
+
+def test_a_refused_thinking_binding_is_left_out_and_remembered(client, on, monkeypatch):
+    refused = RuntimeError("thinking.block_binding: Extra inputs are not permitted")
+    refused.status_code = 400
+    monkeypatch.setattr(pl.assistant, "_assist_unsupported", set())
+    fake = claude_answers(monkeypatch, refused, FakeResponse(say("Hello.")), FakeResponse(say("Again.")))
+    tid = new_thread(client)
+    ask(client, tid, "Hi")
+    assert "thinking" in fake.requests[0] and pl.ASSIST_BINDING_BETA in fake.requests[0]["betas"]
+    assert "thinking" not in fake.requests[1] and fake.requests[1]["betas"] == [pl.ASSIST_FALLBACK_BETA]
+    ask(client, tid, "Hi again")
+    assert "thinking" not in fake.requests[2]   # remembered for the model
+
+
 def test_a_refused_optional_part_is_left_out_and_remembered(client, on, monkeypatch):
     refused = RuntimeError("fallbacks: this beta is not enabled for your organization")
     refused.status_code = 400
@@ -339,7 +428,8 @@ def test_a_refused_optional_part_is_left_out_and_remembered(client, on, monkeypa
     fake = claude_answers(monkeypatch, refused, FakeResponse(say("Hello.")), FakeResponse(say("Again.")), other)
     tid = new_thread(client)
     assert turn_of(ask(client, tid, "Hi"))["status"] == "done"
-    assert "fallbacks" in fake.requests[0] and "fallbacks" not in fake.requests[1] and "betas" not in fake.requests[1]
+    assert "fallbacks" in fake.requests[0] and "fallbacks" not in fake.requests[1]
+    assert fake.requests[1]["betas"] == [pl.ASSIST_BINDING_BETA]
     assert fake.requests[1]["cache_control"] == {"type": "ephemeral"}
     ask(client, tid, "Hi again")
     assert "fallbacks" not in fake.requests[2]   # remembered for the model
@@ -1662,6 +1752,7 @@ def test_a_streamed_answer_through_the_sdk_is_kept_as_the_api_sent_it(client, on
     pl.run_turn(wu.ASSISTANT_HOST, None, tid, "Why do stars twinkle?", live=lambda text, n: seen.append(text))
     beta, request = sent[0]
     assert request["stream"] is True and request["fallbacks"] == "default" and pl.ASSIST_FALLBACK_BETA in beta
+    assert pl.ASSIST_BINDING_BETA in beta and request["thinking"]["block_binding"] == {"prefix_mismatch_behavior": "drop_block"}
     assert seen == ["", "I would rather", "", "Stars twinkle ", "Stars twinkle because moving ",
                     "Stars twinkle because moving air bends their light."]
     kept = pl.thread_load(None, tid)["messages"][-1]

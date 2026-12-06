@@ -2,7 +2,9 @@
 
 A thread is a JSON file holding the messages exactly as the Claude API saw them: every response's content is stored
 unchanged (thinking and fallback blocks included) and sent back unchanged, since the model ties its thinking to the
-conversation that produced it. Beside the messages, a record per turn says what it cost and how it ended; the dock's
+conversation that produced it: its messages, the system prompt and the tools. When the system prompt or the tools
+change (the app was updated, the video's brief or the notes changed), the thinking made before is no longer sent
+(the thread's `binding`); the messages themselves always are. Beside the messages, a record per turn says what it cost and how it ended; the dock's
 view (texts, tool lines, notices, costs) is derived from both, never stored separately. A project's threads live in
 its folder (assistant/), the general ones in ASSISTANT_DIR.
 
@@ -30,6 +32,7 @@ from . import config, common, claude, channels
 
 ASSIST_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 ASSIST_COMPACT_BETA = "compact-2026-01-12"
+ASSIST_BINDING_BETA = "thinking-binding-controls-2026-08-01"   # (thinking.block_binding: drop, not refuse, a stale block)
 ASSIST_COMPACT_AT = 120_000   # prompt tokens of a thread's last request past which the next one asks for compaction
 ASSIST_MAX_TOKENS = 16000
 ASSIST_RESULT_CHARS = 60_000   # a tool result longer than this is cut (the model is told so)
@@ -2471,9 +2474,13 @@ def live_blocks(content) -> list[dict]:
     return content[last + 1:] if last >= 0 else content
 
 
-def outgoing(messages: list[dict], system_role: bool) -> list[dict]:
+THINKING = ("thinking", "redacted_thinking")
+
+
+def outgoing(messages: list[dict], system_role: bool, since: int = 0) -> list[dict]:
     """The thread as it is sent: unchanged, but for the API's rule for an answer that fell back midway (the declined
-    model's thinking and tool calls before the last fallback block are left out), and, for a model without
+    model's thinking and tool calls before the last fallback block are left out), the thinking of the answers before
+    message `since` (made with another system prompt or other tools: see rebind), and, for a model without
     mid-conversation system messages, each such message folded into the user message before it. A system note that
     no answer followed (its turn failed or was cut off by a restart) is left out: the API wants one followed by an
     answer or last."""
@@ -2485,10 +2492,14 @@ def outgoing(messages: list[dict], system_role: bool) -> list[dict]:
         if role == "assistant" and not content:   # a bare refusal stored by an older version: nothing to send back
             continue
         if role == "assistant" and isinstance(content, list):
-            last = max((k for k, b in enumerate(content) if b.get("type") == "fallback"), default=-1)
+            last = max((j for j, b in enumerate(content) if b.get("type") == "fallback"), default=-1)
             if last >= 0:
-                content = [b for k, b in enumerate(content)
-                           if k >= last or b.get("type") not in ("thinking", "redacted_thinking", "tool_use")]
+                content = [b for j, b in enumerate(content)
+                           if j >= last or b.get("type") not in (*THINKING, "tool_use")]
+            if k < since:   # (removing every block before a point keeps the later ones valid)
+                content = [b for b in content if b.get("type") not in THINKING]
+                if not content:
+                    continue
         elif role == "system" and not system_role:
             note = {"type": "text", "text": f"{ASSIST_NOTE}{content}</app-note>"}
             if out and out[-1]["role"] == "user":
@@ -2687,6 +2698,44 @@ def context_text(context, slug: str | None) -> str:
     return " ".join(parts)
 
 
+def binding_print(system: list[dict], tools: list[dict]) -> str:
+    """What the API ties a thinking block to besides the messages before it: the system prompt and the set of tools
+    (their order does not count)."""
+    import hashlib
+    tools_set = sorted(json.dumps(t, sort_keys=True) for t in tools)
+    return hashlib.sha256(json.dumps([system, tools_set], sort_keys=True).encode()).hexdigest()[:20]
+
+
+def rebind(binding: dict, print_: str, messages: list[dict], why: str = "") -> None:
+    """A thread's `binding`: the print of the system prompt and tools its thinking was made with, and the message
+    from which that thinking is sent back (`since`). When the print changes (the app was updated; the video's brief
+    or the notes changed), the thinking made before is left out from then on: a block replayed under another system
+    prompt or other tools is refused by the API ("bound to a different conversation"). The messages stay as they
+    are, and so do the tool calls and results."""
+    if binding.get("print") == print_ and not why:
+        return
+    stale = any(b.get("type") in THINKING for m in messages[binding.get("since", 0):]
+                if m["role"] == "assistant" and isinstance(m["content"], list) for b in m["content"])
+    if stale:
+        common.log(f"Assistant: {why or 'the instructions or tools changed since this thread last ran'}: its earlier "
+                   "thinking is no longer sent back (its messages are)")
+    binding.update(print=print_, since=max(int(binding.get("since") or 0), len(messages)))
+
+
+def binding_drops(resp) -> int:
+    """How many thinking blocks the API left out of a request because the thread had changed before them."""
+    out = 0
+    for t in getattr(resp, "input_transformations", None) or []:
+        get = t.get if isinstance(t, dict) else (lambda k, t=t: getattr(t, k, None))
+        out += get("type") == "thinking_dropped" and get("reason") == "prefix_binding_mismatch"
+    return out
+
+
+def bound_elsewhere(error) -> bool:
+    """A 400 for a thinking block that no longer matches its conversation."""
+    return getattr(error, "status_code", None) == 400 and "bound to a different conversation" in str(error)
+
+
 def system_blocks(slug: str | None, host) -> list[dict]:
     blocks = [{"type": "text", "text": ASSIST_SYSTEM}]
     if slug:
@@ -2710,24 +2759,34 @@ def system_blocks(slug: str | None, host) -> list[dict]:
     return blocks
 
 
-def assist_request(host, slug: str | None, messages: list[dict], last_input: int, final: bool):
+def assist_request(host, slug: str | None, messages: list[dict], last_input: int, final: bool,
+                   binding: dict | None = None):
     """One request to Claude for this thread (see docs/ASSISTANT_PLAN.md, D4), streamed when ASSISTANT_STREAM is on
     (streamed()). An optional part of the request the API refuses with a 400 (the server-side fallback, automatic
-    caching, compaction, the mid-conversation system note) is left out from then on for this model, and the request
-    is sent again without it."""
+    caching, compaction, the mid-conversation system note, the thinking binding control) is left out from then on
+    for this model, and the request is sent again without it. `binding` (the thread's, updated here) says from which
+    message thinking is sent back; a block the API still finds bound elsewhere is dropped by the API
+    (prefix_mismatch_behavior "drop_block"), or, where that control is refused, all of it before now is left out
+    and the request sent once more."""
     model = config.ASSISTANT_MODEL
     client = claude.anthropic_client()
-    for _ in range(5):
+    binding = {} if binding is None else binding
+    system, tools = system_blocks(slug, host), assist_definitions()
+    rebind(binding, binding_print(system, tools), messages)
+    for _ in range(6):
         off = {feature for m, feature in _assist_unsupported if m == model}
         betas = []
-        call = {"model": model, "max_tokens": ASSIST_MAX_TOKENS, "system": system_blocks(slug, host),
-                "tools": assist_definitions(), "output_config": {"effort": config.ASSISTANT_EFFORT},
-                "messages": outgoing(messages, "system_role" not in off)}
+        call = {"model": model, "max_tokens": ASSIST_MAX_TOKENS, "system": system,
+                "tools": tools, "output_config": {"effort": config.ASSISTANT_EFFORT},
+                "messages": outgoing(messages, "system_role" not in off, int(binding.get("since") or 0))}
         if "cache_control" not in off:
             call["cache_control"] = {"type": "ephemeral"}
         if config.ASSISTANT_FALLBACK and "fallbacks" not in off:
             betas.append(ASSIST_FALLBACK_BETA)
             call["fallbacks"] = "default"
+        if "thinking_binding" not in off:   # (a stale thinking block is dropped instead of failing the request)
+            betas.append(ASSIST_BINDING_BETA)
+            call["thinking"] = {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
         if last_input > ASSIST_COMPACT_AT and "context_management" not in off:
             betas.append(ASSIST_COMPACT_BETA)
             call["context_management"] = {"edits": [{"type": "compact_20260112"}]}
@@ -2738,6 +2797,10 @@ def assist_request(host, slug: str | None, messages: list[dict], last_input: int
         try:
             return streamed(client, call) if config.ASSISTANT_STREAM else client.beta.messages.create(**call)
         except Exception as e:   # noqa: BLE001 - only a refused optional part is retried; the rest is the turn's error
+            if bound_elsewhere(e) and int(binding.get("since") or 0) < len(messages):
+                rebind(binding, binding["print"], messages, "Claude found its earlier thinking bound to another "
+                       "version of this thread")
+                continue
             feature = refused_feature(e, call)
             if feature is None:
                 raise
@@ -2804,6 +2867,7 @@ def refused_feature(error, call: dict) -> str | None:
     text = str(error).lower()
     system_note = any(m["role"] == "system" for m in call["messages"])
     for feature, words, sent in (("system_role", ("role 'system'", "role \"system\"", "system role"), system_note),
+                                 ("thinking_binding", ("block_binding", "thinking-binding", "adaptive"), "thinking" in call),
                                  ("fallbacks", ("fallback",), "fallbacks" in call),
                                  ("context_management", ("context_management", "compact"), "context_management" in call),
                                  ("cache_control", ("cache_control",), "cache_control" in call)):
@@ -2864,6 +2928,7 @@ def run_turn(host, slug: str | None, tid: str, text: str = "", context=None, tur
                           project=decision.get("project") or cards[cid].get("project"))
     title = t.get("title") or " ".join(text.split()[:8])[:80] or ("A picture" if attachments else "")
     thread_update(slug, tid, messages=messages, turns=turns, title=title, cards=cards, pending=None)
+    binding = dict(t.get("binding") or {})   # (from which message thinking is sent back: rebind)
     last_input = int((turns[-2] if len(turns) > 1 else {}).get("input") or 0)
     max_steps = max(1, int(config.ASSISTANT_MAX_STEPS))
     status, note = "done", None
@@ -2904,7 +2969,11 @@ def run_turn(host, slug: str | None, tid: str, text: str = "", context=None, tur
             if final:
                 messages.append({"role": "system", "content": f"This turn has used its {max_steps} tool calls. "
                                  "Without calling tools, say what you did and what is left to do."})
-            resp = assist_request(host, slug, messages, last_input, final)
+            resp = assist_request(host, slug, messages, last_input, final, binding)
+            if binding_drops(resp):   # (the API dropped thinking bound to another version of the thread: not sent again)
+                common.log(f"Assistant: Claude left out {binding_drops(resp)} thinking block(s) bound to another "
+                           "version of this thread; they are not sent again")
+                binding["since"] = max(int(binding.get("since") or 0), len(messages))
             usd = claude.record_usage(config.ASSISTANT_MODEL, "assistant", [resp])
             usage = getattr(resp, "usage", None)
             if usage is not None:   # (none when Stop came before the answer began)
@@ -2919,7 +2988,7 @@ def run_turn(host, slug: str | None, tid: str, text: str = "", context=None, tur
             content = [b if isinstance(b, dict) else b.to_dict() for b in resp.content]
             if content and reason != "refusal":   # (what a declined answer had begun is neither kept nor sent back)
                 messages.append({"role": "assistant", "content": content})
-            thread_update(slug, tid, messages=messages, turns=turns)
+            thread_update(slug, tid, messages=messages, turns=turns, binding=binding)
             if reason == "stopped":   # (Stop while the answer streamed: what it had written is kept)
                 status = "stopped"
                 break

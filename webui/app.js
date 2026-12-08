@@ -1612,7 +1612,8 @@ async function openPicker(i, shot) {
     if (!confirm(`Generate ${what} with fal.ai for about $${aiCost().toFixed(2)}?`)) return;
     try {
       const job = await api("POST", `/api/projects/${encodeURIComponent(slug)}/jobs`,
-        { action: "generate_visual", scene: i, prompt: aiPrompt.value, kind: aiKind.value, count: Number(aiCount.value) });
+        { action: "generate_visual", scene: i, prompt: aiPrompt.value, kind: aiKind.value,
+          count: aiKind.value === "video" ? 1 : Number(aiCount.value) });
       aiButton.disabled = true;
       status.replaceChildren(h("span", { class: "row" }, h("span", { class: "spinner" }), "Generating… (images take seconds, video clips minutes)"));
       follow(job, null, j => { aiButton.disabled = false; if (!closed && j.status === "done") search(1); else if (!closed) status.textContent = j.error || ""; });

@@ -416,13 +416,15 @@ def test_a_generated_visual_goes_where_it_was_asked_for(client, fakes, fal):
         assert client.post(url, headers=H, json={"action": "generate_visual", "scene": 1, "prompt": "x",
                                                  "shot": bad}).status_code == 400
     assert not fal.calls["posts"]
-    # Shot 1: the first of two becomes the main visual; the other is only kept
+    # Shot 1 with two: the main visual and shot 2, and the scene (Automatic gives it one visual: SHOT_SECONDS is
+    # off) set to show both
     run_job(client, slug, action="generate_visual", scene=1, prompt="a lava river", count=2, shot=1)
     first, second = pl.ai_items(P)
     a = pl.load_json(P / "assets.json")[1]
-    assert a["id"] == first["id"] and a["source"] == "ai" and a["chosen"] == "ai" and not a.get("shots")
-    assert "shots" not in pl.load_json(P / "script.json")["scenes"][1]
-    # Shot 2: placed beside it, and the scene (Automatic gives it one visual: SHOT_SECONDS is off) set to show it
+    assert a["id"] == first["id"] and a["source"] == "ai" and a["chosen"] == "ai"
+    assert [s["id"] for s in a["shots"]] == [second["id"]]
+    assert pl.load_json(P / "script.json")["scenes"][1]["shots"] == 2
+    # Shot 2: placed beside the main visual, in place of the one there
     fal.state["result"] = {"images": [{"url": "https://v3.fal.media/files/c.jpg"}]}
     job = run_job(client, slug, action="generate_visual", scene=1, prompt="the lava cools", shot=2)
     third = pl.ai_items(P)[-1]
@@ -441,3 +443,41 @@ def test_a_generated_visual_goes_where_it_was_asked_for(client, fakes, fal):
     before = pl.load_json(P / "assets.json")
     run_job(client, slug, action="generate_visual", scene=2, prompt="a cold rock")
     assert pl.load_json(P / "assets.json") == before and len(pl.ai_items(P)) == 5
+
+
+def test_clips_that_cover_a_scene_in_one_go(client, fakes, fal, monkeypatch, tmp_path):
+    monkeypatch.setattr(pl, "AI_VISUALS", "images_and_video")
+    monkeypatch.setattr(pl, "AI_VIDEO_COST", 0.35)
+    slug, P = new_project(client)
+    script = project(client, slug)["script"]
+    script["scenes"][1]["narration"] = " ".join(["Lava flows slowly down the side of the mountain at night."] * 4)
+    assert client.put(f"/api/projects/{slug}/script", headers=H, json={"script": script}).status_code == 200
+    seconds = pl.current_timeline(P, pl.load_json(P / "script.json"))[1]["duration"]
+    estimate = lambda **d: client.post(f"/api/projects/{slug}/estimate", headers=H,
+                                       json=dict({"action": "generate_visual", "scene": 1, "prompt": "lava", "kind": "video"}, **d)).get_json()
+    # One clip in a long scene plays again and again; three fill it with a few seconds each
+    one = estimate(shot=1)
+    assert one["placement"]["seconds"] == round(seconds, 1) and one["placement"]["visuals"] == 1
+    assert one["placement"]["shots"] == [{"shot": 1, "seconds": round(seconds, 1), "plays": round(seconds / 5, 1)}]
+    three = estimate(shot=1, count=3)
+    assert [(i["what"], i["usd"]) for i in three["items"]] == [("3 5-second AI video clips", 1.05)]
+    assert [s["shot"] for s in three["placement"]["shots"]] == [1, 2, 3]
+    assert sum(s["seconds"] for s in three["placement"]["shots"]) == pytest.approx(seconds, abs=0.2)
+    assert estimate(count=9)["items"][0]["usd"] == 1.05 and "placement" not in estimate(count=3)   # (at most 3; no shot)
+    assert estimate(source="ai:x", count=3)["items"][0]["usd"] == pl.AI_ANIMATE_COST   # (animating makes one)
+    # Three clips made (one request each) and placed as shots 1 to 3; the scene set to show them
+    clip = tmp_path / "clip.mp4"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=2:size=640x360:rate=24",
+                    "-pix_fmt", "yuv420p", str(clip)], check=True)
+    fal.state["result"] = {"video": {"url": "https://v3.fal.media/files/clip.mp4"}}
+    monkeypatch.setattr(pl, "download", lambda url, dest: dest.write_bytes(clip.read_bytes()))
+    job = run_job(client, slug, action="generate_visual", scene=1, prompt="lava", kind="video", count=3, shot=1)
+    assert job["label"] == "Generate AI clips for scene 2" and len(fal.calls["posts"]) == 3
+    made = [x["id"] for x in pl.ai_items(P)]
+    a = pl.load_json(P / "assets.json")[1]
+    assert len(made) == 3 and [a["id"]] + [s["id"] for s in a["shots"]] == made
+    # (Automatic already shows all three: these clips last 2 s each in a scene of about 16 s, so none is set)
+    assert "shots" not in pl.load_json(P / "script.json")["scenes"][1]
+    assert project(client, slug)["scene_info"][1]["shots_wanted"] >= 3
+    # The Visuals tab's own dialog still makes one clip
+    assert 'count: aiKind.value === "video" ? 1 : Number(aiCount.value)' in (pl.SCRIPT_DIR / "webui" / "app.js").read_text()

@@ -90,6 +90,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-084 | Assistant: a thread's fix chips kept as a list of suggestions, each ticked off, marked failed or declined, or skipped | Assistant | P1 | 2 | DONE |
 | TASK-085 | Assistant: a generated picture or clip, or a chart, placed in the scene and shot it was asked for, and nothing changed before Confirm | Assistant | P1 | 1 | DONE |
 | TASK-086 | Assistant: looks at a scene's visuals (a clip as three frames) and at search results, for free, before it judges or picks | Assistant | P1 | 2 | DONE |
+| TASK-087 | Assistant: one card covers a scene (up to 3 clips or 4 pictures in shots one after another), and says how long each is on screen | Assistant | P1 | 1 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -1073,3 +1074,18 @@ Verification: VERIFIED by `tests/test_assistant.py` (2 new tests) and in headles
 
 - The first test checks a scene without a visual, then a scene showing a 3-second clip and a picture as its second shot: the order, the kinds, the seconds on screen adding up to the scene, the captions with the clip's frame times, the strip's size (three 200 × 112 frames) and the picture's (320 pixels), and that each copy is small. Search results go as their links, in the order asked, with captions. An id not searched, or searched in another video, is refused, and the tool refuses when the setting is off. The second test follows a turn where the API cannot fetch a result's link: the request is sent again with the note in its place, the answer arrives, and the thread no longer holds the link.
 - Walkthrough w35 ran against a fake Claude, so nothing was called or paid. Settings → Assistant shows the new switch, ticked; nothing was saved. On the stars copy's Visuals tab, "Look at scene 2" sent scene 2's picture as a 21 KB copy (base64, in the request) with its caption ("a picture from Your file, on screen 10.4 s of 10.4 s"). "Find pictures for scene 2" searched NASA (free), and "Look at the results" sent three results by link. The page started no job and saved nothing, and the console stayed clean. The walkthrough found that copies at 384 pixels and quality 72 came to 36 KB, so they were made smaller before this commit.
+
+## TASK-087: Assistant: the whole scene in one card
+
+In a review of "Earth Is Closest to the Sun in January, So Why Is It Winter?", the Assistant offered one 5-second AI clip for a 14.7-second scene. The clip would play about three times, and the Assistant only noticed after the clip was paid for. Covering the scene meant one card per clip ([ASSISTANT_PRD.md](ASSISTANT_PRD.md) FR-A50).
+
+- [x] `generate_visual` makes 1 to 3 clips (`AI_MAX_CLIPS`), one fal.ai request each, each kept before the next. The estimate prices them together ("3 5-second AI video clips"), and the job's label says "clips".
+- [x] With a shot, every result is placed in turn from that shot on, up to the last shot (TASK-085 placed only the first). The scene is set to show the last one when needed, and a failure names the results not yet placed.
+- [x] With a shot, the estimate returns `placement`: the scene's length, and for each new visual its shot, its seconds on screen and, for a clip, how many times it plays. It is worked out with the render's own rules (`shots_wanted`, `split_frames`) and what the scene has now.
+- [x] The card's line says where each result goes and how the scene is filled: a clip that would play again ("about 2 times"), clips cut short ("about 3.5 s of its 5 s"), or pictures' seconds on screen. The action's help and the system prompt ask for enough to cover the scene in one card.
+- [x] The Visuals tab sends a count of 1 for a clip, since its count list is for images and is only disabled for a clip.
+
+Verification: VERIFIED by `tests/test_ai.py` and `tests/test_assistant.py` (1 new test each, and the TASK-085 tests following every result being placed) and in headless Edge.
+
+- The route tests lengthen a scene to about 16 s. One clip's placement plays about 3.2 times, and three clips are priced at $1.05 and split the scene between them. The count is capped at 3, a request without a shot has no placement, and animating makes one clip. Three clips are made in three requests and placed as shots 1 to 3; Automatic already shows them all, so no setting is written. Two images with shot 1 become the main visual and shot 2. The Assistant's test reads the one-clip card ("would play about 3 times") and the three-clip card, whose line matches the seconds each clip is on screen.
+- Walkthrough w36 ran against a fake Claude on the stars copy's Visuals tab, and every card was answered **Not now**. For scene 2 (10.4 s), one clip: "with what it has now, the 5-second clip would play about 2 times to fill it". Three clips ($1.05): "each new clip is on screen about 3.5 s of its 5 s". Two pictures beside the picture: "Then used as shot 2 and shot 3 of scene 2 … each new picture is on screen 3.5 s". Scene 2's setting was unchanged afterwards, no job started, and the console stayed clean. The walkthrough found that three clips cut short read "each new clip plays once"; this was fixed before this commit.

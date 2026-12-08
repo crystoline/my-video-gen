@@ -1339,6 +1339,10 @@ def animation_prompt(motion: str, picture: str) -> str:
     return " ".join((f"{move}. The picture: {picture}" if picture.strip() else move).split())[:1500]
 
 
+AI_MAX_CLIPS = 3     # clips made in one go (each one a request of its own)
+AI_CLIP_SECONDS = 5  # how long a generated clip is
+
+
 def generate_ai_visual(project: Path, prompt: str, kind: str = "image", count: int = 1,
                        source: str | None = None, picture: dict | None = None) -> list[dict]:
     """Generate images (or one video clip) for a project and keep them in ai/. Returns the new items. `source` is
@@ -1366,10 +1370,12 @@ def generate_ai_visual(project: Path, prompt: str, kind: str = "image", count: i
                    f"(about ${price:.2f}); this can take minutes")
         url = fal_image_url(project, still) if still else picture["fal_url"]
         args, rounds = fal_video_request(model, prompt, url), 1
-    else:
+    else:   # (a clip per request: several clips are as many requests, each kept before the next)
         model, price = config.AI_VIDEO_MODEL, config.AI_VIDEO_COST
-        args, rounds = fal_video_request(model, prompt), 1
-        common.log(f"Generating a 5-second AI video clip with {model} (about ${price:.2f}); this can take minutes")
+        rounds = min(max(int(count or 1), 1), AI_MAX_CLIPS)
+        args = fal_video_request(model, prompt)
+        common.log(f"Generating {rounds} 5-second AI video clip{'s' if rounds > 1 else ''} with {model} "
+                   f"(about ${price * rounds:.2f}); this can take minutes")
     folder = project / "ai"
     folder.mkdir(parents=True, exist_ok=True)
     new = []
@@ -1397,7 +1403,7 @@ def generate_ai_visual(project: Path, prompt: str, kind: str = "image", count: i
                     thumb = None
             item = {"id": f"ai:{gid}", "kind": kind, "file": dest.name, "thumb": thumb, "prompt": prompt, "model": model,
                     "created": datetime.now().isoformat(timespec="seconds"), "source": "ai", "provider": "AI (fal.ai)",
-                    "credit": f"AI-generated {kind} ({model} via fal.ai)", **({"duration": 5} if kind == "video" else {}),
+                    "credit": f"AI-generated {kind} ({model} via fal.ai)", **({"duration": AI_CLIP_SECONDS} if kind == "video" else {}),
                     **({"from": still["id"]} if still else {}), **(animated_from(picture, model) if picture else {}),
                     "fal_url": url}   # (where fal.ai keeps it: animating it later needs no upload)
             items.append(item)

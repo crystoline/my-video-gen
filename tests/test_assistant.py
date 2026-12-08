@@ -1937,7 +1937,8 @@ def test_a_generated_visual_goes_where_the_card_says(client, fakes, on, quick, f
     view = ask(client, tid, "Make two pictures for scene 2 and use one", slug)
     card = card_of(view)
     assert card["title"] == "Generate 2 AI images for scene 2"
-    assert card["then"] == "Then the first is used as scene 2's main visual; the others are kept in the AI visuals"
+    assert card["then"].startswith("Then used as scene 2's main visual and shot 2. Scene 2 lasts ")
+    assert ": each new picture is on screen " in card["then"]
     out = decide(client, tid, card["id"], "confirm", slug)
     wait(client, out["started"]["id"])
     outcome = json.loads(fake.requests[3]["messages"][-1]["content"][0]["content"])
@@ -1948,9 +1949,10 @@ def test_a_generated_visual_goes_where_the_card_says(client, fakes, on, quick, f
     script = (p / "script.json").read_text()
     card = card_of(ask(client, tid, "And a second shot for it", slug))
     assert card["title"] == "Generate an AI image for scene 2"
-    assert card["then"] == "Then used as shot 2 of scene 2, beside its main visual"
+    assert card["then"].startswith("Then used as shot 2 of scene 2, beside its main visual. Scene 2 lasts ")
     decide(client, tid, card["id"], "decline", slug)
     assert (p / "script.json").read_text() == script and len(pl.ai_items(p)) == 2
+    assert [s["id"] for s in pl.load_json(p / "assets.json")[1]["shots"]] == [pl.ai_items(p)[1]["id"]]
     # No shot: the card says the video does not change
     card = card_of(ask(client, tid, "Make a picture for scene 3 to look at", slug))
     assert card["then"] == "Kept in the AI visuals: nothing in the video changes until one is picked"
@@ -2048,3 +2050,38 @@ def test_a_picture_the_api_cannot_fetch_is_left_out_and_the_turn_goes_on(client,
     other.status_code = 400
     assert not pl.assistant.unfetched_picture(other) and pl.assistant.unfetched_picture(unfetched)
 
+
+def test_a_clip_card_says_how_it_fills_the_scene(client, fakes, on, quick, monkeypatch):
+    import re
+    monkeypatch.setattr(pl, "FAL_KEY", "fal-secret")
+    monkeypatch.setattr(pl, "AI_VISUALS", "images_and_video")
+    slug, p = new_project(client, "Covered scene topic")
+    script = project(client, slug)["script"]
+    script["scenes"][1]["narration"] = " ".join(["Lava flows slowly down the side of the mountain at night."] * 4)
+    assert client.put(f"/api/projects/{slug}/script", headers=H, json={"script": script}).status_code == 200
+    claude_answers(monkeypatch,
+                   FakeResponse(use("run_action", "tu1", project="", action="generate_visual", scene=2,
+                                    options={"prompt": "lava", "kind": "video", "shot": 1}), stop="tool_use"),
+                   FakeResponse(say("Not now, then.")),
+                   FakeResponse(use("run_action", "tu2", project="", action="generate_visual", scene=2,
+                                    options={"prompt": "lava", "kind": "video", "count": 3, "shot": 1}), stop="tool_use"),
+                   FakeResponse(say("Not now, then.")))
+    tid = new_thread(client, slug)
+    card = card_of(ask(client, tid, "Make a clip for scene 2", slug))
+    assert card["title"] == "Generate an AI clip for scene 2"
+    m = re.fullmatch(r"Then used as scene 2's main visual\. Scene 2 lasts ([\d.]+) s: with what it has now, the "
+                     r"5-second clip would play about (\d+) times to fill it; more shots would cover it without repeats",
+                     card["then"])
+    assert m and int(m[2]) == round(float(m[1]) / 5)
+    decide(client, tid, card["id"], "decline", slug)
+    card = card_of(ask(client, tid, "Make clips that cover scene 2", slug))
+    assert card["title"] == "Generate 3 AI clips for scene 2" and card["estimate"]["items"][0]["what"] == "3 5-second AI video clips"
+    assert card["then"].startswith("Then used as scene 2's main visual, shot 2 and shot 3. Scene 2 lasts ")
+    m = re.search(r"Scene 2 lasts ([\d.]+) s: (.*)", card["then"])
+    each = float(m[1]) / 3
+    assert m[2] == (f"each new clip is on screen about {round(each, 1):g} s of its 5 s" if each < 4.9 else
+                    "each new clip plays once" if each <= 5.25 else
+                    f"each new clip is on screen about {round(each, 1):g} s, a little longer than its 5 s, so it starts "
+                    "again briefly" if each < 7.5 else m[2])
+    decide(client, tid, card["id"], "decline", slug)
+    assert "Cover the whole scene" in pl.assistant.ASSIST_SYSTEM and "1 to 3 clips" in pl.assistant.ASSIST_ACTIONS["generate_visual"][1]

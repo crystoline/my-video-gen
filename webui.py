@@ -906,12 +906,18 @@ def job_generate_visual(slug: str, prompt: str, kind: str, count: int, source: s
     if not shot or scene is None:
         return
     what = "clip" if kind == "video" else "image"
+    at = shot
     try:
-        pl.use_visual(p, scene, new[0], shot=shot, chosen="ai")
-        show_shot(p, scene, shot)
+        for item in new[:pl.MAX_SHOTS - shot + 1]:   # (each in the next shot; any beyond the last shot stays kept)
+            pl.use_visual(p, scene, item, shot=at, chosen="ai")
+            at += 1
+        show_shot(p, scene, at - 1)
     except (RuntimeError, OSError, ValueError) as e:
-        raise RuntimeError(f"The AI {what} was made and kept in the AI visuals ({new[0]['id']}), but could not be "
-                           f"used as {placed_where(scene, shot)}: {e}") from e
+        left = ", ".join(item["id"] for item in new[at - shot:])
+        raise RuntimeError(f"The AI {what}s were made and kept in the AI visuals ({left}), but could not be "
+                           f"used from {placed_where(scene, at)} on: {e}" if len(new) > 1 else
+                           f"The AI {what} was made and kept in the AI visuals ({left}), but could not be "
+                           f"used as {placed_where(scene, at)}: {e}") from e
 
 
 def job_animate_visual(slug: str, scene: int, shot: int, motion: str) -> None:
@@ -1046,6 +1052,50 @@ def check_shot(p: Path, i: int, shot) -> int:
     if shot > 1 and (i >= len(manifest) or not manifest[i]):
         raise ValueError(f"Scene {i + 1} needs its main visual before extra shots")
     return shot
+
+
+def visual_count(data: dict) -> int:
+    """How many AI visuals a request makes: 1 to 4 images, 1 to AI_MAX_CLIPS clips, one clip from an image."""
+    if data.get("source"):
+        return 1
+    most = pl.AI_MAX_CLIPS if data.get("kind") == "video" else 4
+    try:
+        return min(max(int(data.get("count") or 1), 1), most)
+    except (TypeError, ValueError):
+        return 1
+
+
+def placement(p: Path, script: dict, i: int, shot: int, kind: str, count: int) -> dict | None:
+    """What scene i would show once `count` new visuals of a kind are placed from shot `shot` on (FR-A50), with what
+    the scene has now: its length, and for each new one its shot, the seconds it is on screen, and for a clip how
+    many times it plays to fill them. None when the scene's length is not known."""
+    timeline = timeline_for(p, script)
+    if i >= len(timeline) or not timeline[i].get("duration"):
+        return None
+    seconds = float(timeline[i]["duration"])
+    manifest = pl.load_manifest(p)
+    asset = manifest[i] if i < len(manifest) else None
+    stored = [asset] + list((asset or {}).get("shots") or [])
+    n = min(count, pl.MAX_SHOTS - shot + 1)
+    stored += [None] * max(0, shot - 1 + n - len(stored))
+    for k in range(n):
+        stored[shot - 1 + k] = {"kind": kind, "new": shot + k,
+                                **({"seconds": float(pl.AI_CLIP_SECONDS)} if kind == "video" else {})}
+    visuals = [v for k, v in enumerate(stored)
+               if v and (k == 0 or v.get("new") or Path(v.get("path", "")).exists())]
+    setting, last = pl.shot_setting(script["scenes"][i]), shot + n - 1
+    if not (setting and setting >= last) and (setting or pl.shots_wanted(seconds, None, visuals) < last):
+        setting = last   # (as show_shot sets it)
+    shown = visuals[:pl.shots_wanted(seconds, setting, visuals)]
+    out = []
+    for v, frames in zip(shown, pl.split_frames(round(seconds * pl.FPS), shown)):
+        if v.get("new"):
+            on = frames / pl.FPS
+            row = {"shot": v["new"], "seconds": round(on, 1)}
+            if kind == "video":
+                row["plays"] = round(on / pl.AI_CLIP_SECONDS, 1)
+            out.append(row)
+    return {"seconds": round(seconds, 1), "visuals": len(shown), "shots": out}
 
 
 def placed_where(scene: int, shot: int) -> str:
@@ -1645,12 +1695,13 @@ def estimate_costs(p: Path, script: dict, action: str, data: dict) -> list[dict]
         items.append(_cost("Claude", f"write the image prompt for scene {scene + 1}", claude_cost("prompts", recorded)))
     elif action == "generate_visual":
         video = data.get("kind") == "video"
-        count = 1 if video else min(max(int(data.get("count") or 1), 1), 4)
+        count = visual_count(data)
         if data.get("source"):
             items.append(_cost("fal.ai", "animate an AI image into a 5-second clip", pl.AI_ANIMATE_COST))
         else:
-            items.append(_cost("fal.ai", "a 5-second AI video clip" if video else _count(count, "AI image"),
-                               pl.AI_VIDEO_COST if video else count * pl.AI_IMAGE_COST))
+            items.append(_cost("fal.ai", (_count(count, "5-second AI video clip") if count > 1 else "a 5-second AI video clip")
+                               if video else _count(count, "AI image"),
+                               count * (pl.AI_VIDEO_COST if video else pl.AI_IMAGE_COST)))
     elif action == "animate_visual":
         items.append(_cost("fal.ai", f"animate the picture of scene {scene + 1} into a 5-second clip", pl.AI_ANIMATE_COST))
     elif action in ("factcheck", "rewrite"):
@@ -1786,11 +1837,12 @@ def api_start_job(slug):
                                          still.get("prompt") or "")
         if not prompt:
             raise ValueError("Describe what the AI should make")
-        count = 1 if kind == "video" else min(max(int(data.get("count") or 1), 1), 4)
-        # (a shot: the first result is then used there; none: it is only kept in the AI visuals, to pick later)
+        count = visual_count(dict(data, kind=kind))
+        # (a shot: the results are then used from there on; none: they are only kept in the AI visuals, to pick later)
         shot = check_shot(p, i, data["shot"]) if data.get("shot") else 0
         label = (f"Animate an AI image for scene {i + 1}" if source else
-                 f"Generate AI {kind}{'s' if count > 1 else ''} for scene {i + 1}") + (f", shot {shot}" if shot > 1 else "")
+                 f"Generate AI {'clip' if kind == 'video' else kind}{'s' if count > 1 else ''} for scene {i + 1}") + \
+            (f", shot {shot}" if shot > 1 else "")
         job = start(label, job_generate_visual, slug=slug, prompt=prompt, kind=kind, count=count,
                     source=source or None, scene=i, shot=shot)
     elif action == "animate_visual":   # the picture a scene shows, from any source, becomes a clip in its place
@@ -1896,7 +1948,12 @@ def api_estimate(slug):
         if not isinstance(i, int) or not 0 <= i < len(script["scenes"]):
             raise ValueError("Unknown scene")
         if action in ("generate_visual", "use_chart") and data.get("shot"):
-            check_shot(p, i, data["shot"])
+            shot = check_shot(p, i, data["shot"])
+            where = placement(p, script, i, shot, "video" if action == "generate_visual" and (
+                data.get("kind") == "video" or data.get("source")) else "image",
+                visual_count(data) if action == "generate_visual" else 1)
+            if where:   # (what the scene would show then: the Assistant's card says it)
+                return jsonify(dict(estimate_summary(estimate_costs(p, script, action, data)), placement=where))
     return jsonify(estimate_summary(estimate_costs(p, script, action, data)))
 
 

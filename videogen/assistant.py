@@ -80,7 +80,10 @@ start paid work they did not ask for; suggest it instead. You get the job's outc
 declined: report it, and do not start a declined action again unless asked. Make no edit in preparation for paid \
 work (no set_shots before a card): if they decline, nothing should have changed. A new AI picture or clip for a \
 scene goes where it is wanted through generate_visual's options.shot (1 replaces the main visual, 2 or more adds \
-a shot), which places it, and shows it, once it is made.
+a shot), which places it, and shows it, once it is made. Cover the whole scene in that one card: compare the scene's \
+length (the brief gives it) with what is made (a clip lasts 5 s and plays again to fill a longer scene; a picture \
+stays as long as it is given), and ask for enough (options.count: up to 3 clips or 4 pictures, placed in shots \
+one after another). The card says how long each is on screen; never offer a clip that would repeat without saying so.
 - Several jobs for one video (narrate, fetch visuals, render, put it in the Editor) are one plan: call plan with \
 the steps, and the creator confirms them all, step by step, or not now. A new video is create_project (with a brief \
 when the creator says who it is for or how it should feel); its script is a checkpoint: once written, ask the \
@@ -1712,10 +1715,11 @@ ASSIST_ACTIONS = {
     "pick_visual": ("Use the picked visual for scene {scene}",
                     "scene; options.candidate (an id search_visuals returned), options.query, options.shot (1 to 4)"),
     "generate_visual": ("Generate AI visuals for scene {scene}",
-                        "fal.ai; scene; options.prompt, options.kind (image or video), options.count (1 to 4), "
-                        "options.source (an AI image's id to animate), options.shot (where the first result goes: "
-                        "1 = the scene's main visual, 2 or more = an extra shot, which the scene is then set to show; "
-                        "0 = only kept in the AI visuals, to pick later)"),
+                        "fal.ai; scene; options.prompt, options.kind (image or video), options.count (1 to 4 "
+                        "images, 1 to 3 clips of 5 s each), options.source (an AI image's id to animate into one "
+                        "clip), options.shot (where the results go: the first in that shot, the next in the shots "
+                        "after it; 1 = the scene's main visual, 2 or more = extra shots, which the scene is then set "
+                        "to show; 0 = only kept in the AI visuals, to pick later)"),
     "animate_visual": ("Animate the picture of scene {scene}", "fal.ai; scene; options.prompt (how it moves), options.shot"),
     "write_prompt": ("Write the image prompt for scene {scene}", "Claude; scene"),
     "use_chart": ("Use the chart for scene {scene}", "scene; options.shot (1 = the main visual, the default; "
@@ -1777,31 +1781,66 @@ def assist_job_data(action: str, scene, options) -> dict:
 def assist_title(action: str, data: dict) -> str:
     scene = int(data.get("scene", -1)) + 1
     if action == "generate_visual":
-        count = data.get("count") if isinstance(data.get("count"), int) and not isinstance(data.get("count"), bool) else 1
-        what = "Animate an AI image into a clip" if data.get("source") else "Generate an AI clip" \
-            if data.get("kind") == "video" else f"Generate {min(max(count, 1), 4)} AI images" if count > 1 \
-            else "Generate an AI image"
+        count = made_count(data)
+        what = "Animate an AI image into a clip" if data.get("source") else \
+            (f"Generate {count} AI clips" if count > 1 else "Generate an AI clip") if data.get("kind") == "video" \
+            else f"Generate {count} AI images" if count > 1 else "Generate an AI image"
         return f"{what} for scene {scene}"
     return ASSIST_ACTIONS[action][0].replace("{scene}", str(scene))
 
 
-def placed_note(action: str, data: dict) -> str | None:
-    """Where a visual the job makes ends up, as the card says it."""
+def made_count(data: dict) -> int:
+    """How many visuals a generate_visual request makes (as the route counts them)."""
+    count = data.get("count")
+    from . import visuals
+    if data.get("source") or isinstance(count, bool) or not isinstance(count, int):
+        return 1
+    return min(max(count, 1), visuals.AI_MAX_CLIPS if data.get("kind") == "video" else 4)
+
+
+def placed_note(action: str, data: dict, placement: dict | None = None) -> str | None:
+    """Where a visual the job makes ends up, and how long each is on screen in its scene, as the card says it."""
     shot = data.get("shot")
     shot = shot if isinstance(shot, int) and not isinstance(shot, bool) and shot >= 1 else 0
     scene = int(data.get("scene", -1)) + 1
-    where = f"scene {scene}'s main visual" if shot == 1 else f"shot {shot} of scene {scene}, beside its main visual"
     if action == "use_chart":
-        return f"Then shown as {where}" if shot > 1 else None
+        return f"Then shown as shot {shot} of scene {scene}, beside its main visual" if shot > 1 else None
     if action != "generate_visual":
         return None
-    count = data.get("count") if isinstance(data.get("count"), int) and data.get("kind") != "video" \
-        and not data.get("source") and not isinstance(data.get("count"), bool) else 1
     if not shot:
         return "Kept in the AI visuals: nothing in the video changes until one is picked"
-    if count > 1:
-        return f"Then the first is used as {where}; the others are kept in the AI visuals"
-    return f"Then used as {where}"
+    from . import visuals
+    count, clip = made_count(data), data.get("kind") == "video" or bool(data.get("source"))
+    last = min(shot + count - 1, visuals.MAX_SHOTS)
+    shots = [f"scene {scene}'s main visual" if k == 1 else f"shot {k}" for k in range(shot, last + 1)]
+    where = shots[0] if len(shots) == 1 else ", ".join(shots[:-1]) + " and " + shots[-1] + \
+        ("" if shot == 1 else f" of scene {scene}")
+    note = f"Then used as {where}" + ("" if shot == 1 or len(shots) > 1 else f" of scene {scene}, beside its main visual")
+    if shot + count - 1 > visuals.MAX_SHOTS:
+        note += f"; {shot + count - 1 - visuals.MAX_SHOTS} more kept in the AI visuals"
+    return note + (". " + cover_note(scene, clip, placement) if placement and placement.get("shots") else "")
+
+
+def cover_note(scene: int, clip: bool, placement: dict) -> str:
+    """How the new visuals fill their scene (FR-A50): how long each is on screen, and a clip that would play again."""
+    secs, new = placement["seconds"], placement["shots"]
+    head, many = f"Scene {scene} lasts {secs:g} s", len(new) > 1
+    if clip:
+        most = max(s.get("plays") or 0 for s in new)
+        if most >= 1.5:
+            return (f"{head}: with what it has now, the 5-second clip{'s' if many else ''} would play about "
+                    f"{round(most)} times to fill it; more shots would cover it without repeats")
+        if most > 1.05:
+            on = max(s["seconds"] for s in new)
+            return (f"{head}: {'each new clip' if many else 'the new clip'} is on screen about {on:g} s, a little "
+                    "longer than its 5 s, so it starts again briefly")
+        short = min(s["seconds"] for s in new)
+        if short < 4.9:   # (cut short: the scene has less time for it than it lasts)
+            return f"{head}: {'each new clip' if many else 'the new clip'} is on screen about {short:g} s of its 5 s"
+        return f"{head}: {'each new clip plays' if many else 'the new clip plays'} once" +             ("" if placement["visuals"] == len(new) else ", and the scene's other visuals fill the rest")
+    each = sorted({s["seconds"] for s in new})
+    long = f"{each[0]:g} s" if len(each) == 1 else f"{each[0]:g} to {each[-1]:g} s"
+    return f"{head}: " + (f"each new picture is on screen {long}" if many else f"the new picture is on screen {long}")
 
 
 def narrate_title(data: dict, estimate: dict) -> str:
@@ -1892,7 +1931,7 @@ def tool_run_action(host, slug, project, action, scene=0, options=None):
         if place:
             card.update(place=place, then=place_note(action, place))
         elif placed_note(action, data):
-            card["then"] = placed_note(action, data)
+            card["then"] = placed_note(action, data, estimate.get("placement"))
         raise CardNeeded(card)
     job = host.call("POST", f"/api/projects/{name}/jobs", data)
     out = assist_wait(host, name, job)

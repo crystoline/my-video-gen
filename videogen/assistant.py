@@ -77,7 +77,10 @@ that still holds.
 narration, fal.ai pictures and clips) and publishing show the creator a card with the estimate and wait for their \
 Confirm: call run_action when they ask for the work, and the card is the question (do not also ask in words). Never \
 start paid work they did not ask for; suggest it instead. You get the job's outcome when it finishes, or that they \
-declined: report it, and do not start a declined action again unless asked.
+declined: report it, and do not start a declined action again unless asked. Make no edit in preparation for paid \
+work (no set_shots before a card): if they decline, nothing should have changed. A new AI picture or clip for a \
+scene goes where it is wanted through generate_visual's options.shot (1 replaces the main visual, 2 or more adds \
+a shot), which places it, and shows it, once it is made.
 - Several jobs for one video (narrate, fetch visuals, render, put it in the Editor) are one plan: call plan with \
 the steps, and the creator confirms them all, step by step, or not now. A new video is create_project (with a brief \
 when the creator says who it is for or how it should feel); its script is a checkpoint: once written, ask the \
@@ -1530,10 +1533,13 @@ ASSIST_ACTIONS = {
                     "scene; options.candidate (an id search_visuals returned), options.query, options.shot (1 to 4)"),
     "generate_visual": ("Generate AI visuals for scene {scene}",
                         "fal.ai; scene; options.prompt, options.kind (image or video), options.count (1 to 4), "
-                        "options.source (an AI image's id to animate)"),
+                        "options.source (an AI image's id to animate), options.shot (where the first result goes: "
+                        "1 = the scene's main visual, 2 or more = an extra shot, which the scene is then set to show; "
+                        "0 = only kept in the AI visuals, to pick later)"),
     "animate_visual": ("Animate the picture of scene {scene}", "fal.ai; scene; options.prompt (how it moves), options.shot"),
     "write_prompt": ("Write the image prompt for scene {scene}", "Claude; scene"),
-    "use_chart": ("Use the chart for scene {scene}", "scene"),
+    "use_chart": ("Use the chart for scene {scene}", "scene; options.shot (1 = the main visual, the default; "
+                  "2 or more = an extra shot beside the scene's picture)"),
     "extras": ("Suggest on-screen text and charts", "Claude"),
     "direction": ("Suggest transitions, picture motion and pauses", "Claude"),
     "render": ("Render the video", "fetches missing visuals first"),
@@ -1589,7 +1595,33 @@ def assist_job_data(action: str, scene, options) -> dict:
 
 
 def assist_title(action: str, data: dict) -> str:
-    return ASSIST_ACTIONS[action][0].replace("{scene}", str(int(data.get("scene", -1)) + 1))
+    scene = int(data.get("scene", -1)) + 1
+    if action == "generate_visual":
+        count = data.get("count") if isinstance(data.get("count"), int) and not isinstance(data.get("count"), bool) else 1
+        what = "Animate an AI image into a clip" if data.get("source") else "Generate an AI clip" \
+            if data.get("kind") == "video" else f"Generate {min(max(count, 1), 4)} AI images" if count > 1 \
+            else "Generate an AI image"
+        return f"{what} for scene {scene}"
+    return ASSIST_ACTIONS[action][0].replace("{scene}", str(scene))
+
+
+def placed_note(action: str, data: dict) -> str | None:
+    """Where a visual the job makes ends up, as the card says it."""
+    shot = data.get("shot")
+    shot = shot if isinstance(shot, int) and not isinstance(shot, bool) and shot >= 1 else 0
+    scene = int(data.get("scene", -1)) + 1
+    where = f"scene {scene}'s main visual" if shot == 1 else f"shot {shot} of scene {scene}, beside its main visual"
+    if action == "use_chart":
+        return f"Then shown as {where}" if shot > 1 else None
+    if action != "generate_visual":
+        return None
+    count = data.get("count") if isinstance(data.get("count"), int) and data.get("kind") != "video" \
+        and not data.get("source") and not isinstance(data.get("count"), bool) else 1
+    if not shot:
+        return "Kept in the AI visuals: nothing in the video changes until one is picked"
+    if count > 1:
+        return f"Then the first is used as {where}; the others are kept in the AI visuals"
+    return f"Then used as {where}"
 
 
 def narrate_title(data: dict, estimate: dict) -> str:
@@ -1679,6 +1711,8 @@ def tool_run_action(host, slug, project, action, scene=0, options=None):
             card["publish"] = publish_facts(action, data, state)
         if place:
             card.update(place=place, then=place_note(action, place))
+        elif placed_note(action, data):
+            card["then"] = placed_note(action, data)
         raise CardNeeded(card)
     job = host.call("POST", f"/api/projects/{name}/jobs", data)
     out = assist_wait(host, name, job)

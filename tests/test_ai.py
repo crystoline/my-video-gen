@@ -402,3 +402,42 @@ def test_animating_without_words_uses_the_scenes_suggested_motion(client, fakes,
     monkeypatch.setattr(pl, "download", lambda u, dest: dest.write_bytes(clip.read_bytes()))
     run_job(client, slug, action="animate_visual", scene=0)
     assert fal.calls["posts"][-1][2]["prompt"] == "Slow pan across the craters as dust drifts"
+
+
+def test_a_generated_visual_goes_where_it_was_asked_for(client, fakes, fal):
+    slug, P = new_project(client)
+    url = f"/api/projects/{slug}/jobs"
+    # An extra shot needs the scene's main visual: refused (estimate too) before anything is paid for
+    for route in ("jobs", "estimate"):
+        r = client.post(f"/api/projects/{slug}/{route}", headers=H,
+                        json={"action": "generate_visual", "scene": 1, "prompt": "a lava river", "shot": 2})
+        assert r.status_code == 400 and "Scene 2 needs its main visual" in r.get_json()["error"]
+    for bad in (True, 7, "2", -1):
+        assert client.post(url, headers=H, json={"action": "generate_visual", "scene": 1, "prompt": "x",
+                                                 "shot": bad}).status_code == 400
+    assert not fal.calls["posts"]
+    # Shot 1: the first of two becomes the main visual; the other is only kept
+    run_job(client, slug, action="generate_visual", scene=1, prompt="a lava river", count=2, shot=1)
+    first, second = pl.ai_items(P)
+    a = pl.load_json(P / "assets.json")[1]
+    assert a["id"] == first["id"] and a["source"] == "ai" and a["chosen"] == "ai" and not a.get("shots")
+    assert "shots" not in pl.load_json(P / "script.json")["scenes"][1]
+    # Shot 2: placed beside it, and the scene (Automatic gives it one visual: SHOT_SECONDS is off) set to show it
+    fal.state["result"] = {"images": [{"url": "https://v3.fal.media/files/c.jpg"}]}
+    job = run_job(client, slug, action="generate_visual", scene=1, prompt="the lava cools", shot=2)
+    third = pl.ai_items(P)[-1]
+    assert job["label"] == "Generate AI image for scene 2, shot 2"
+    a = pl.load_json(P / "assets.json")[1]
+    assert a["id"] == first["id"] and a["shots"][0]["id"] == third["id"] and second["id"] != third["id"]
+    assert pl.load_json(P / "script.json")["scenes"][1]["shots"] == 2
+    assert project(client, slug)["scene_info"][1]["shots_wanted"] == 2
+    # A scene already set to show more keeps its setting
+    script = project(client, slug)["script"]
+    script["scenes"][1]["shots"] = 3
+    assert client.put(f"/api/projects/{slug}/script", headers=H, json={"script": script}).status_code == 200
+    run_job(client, slug, action="generate_visual", scene=1, prompt="the lava cools", shot=2)
+    assert pl.load_json(P / "script.json")["scenes"][1]["shots"] == 3
+    # No shot: only kept in the AI visuals, as before
+    before = pl.load_json(P / "assets.json")
+    run_job(client, slug, action="generate_visual", scene=2, prompt="a cold rock")
+    assert pl.load_json(P / "assets.json") == before and len(pl.ai_items(P)) == 5

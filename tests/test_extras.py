@@ -108,3 +108,19 @@ def test_charts_and_callouts_through_the_web_ui(client, fakes):
 
 
 from pathlib import Path  # noqa: E402
+
+
+def test_a_chart_can_be_shown_as_an_extra_shot(client, fakes):
+    slug, P = new_project(client)
+    script = project(client, slug)["script"]
+    script["scenes"][2]["chart"] = {"title": "Distances", "unit": "km",
+                                    "items": [{"label": "A", "value": 1}, {"label": "B", "value": 2}]}
+    assert client.put(f"/api/projects/{slug}/script", headers=H, json={"script": script}).status_code == 200
+    r = client.post(f"/api/projects/{slug}/jobs", headers=H, json={"action": "use_chart", "scene": 2, "shot": 2})
+    assert r.status_code == 400 and "needs its main visual" in r.get_json()["error"]
+    run_job(client, slug, action="use_chart", scene=2)
+    run_job(client, slug, action="use_chart", scene=2, shot=2)
+    a = pl.load_json(P / "assets.json")[2]
+    assert a["source"] == "chart" and a["shots"][0]["source"] == "chart" and a["shots"][0]["id"] != a["id"]
+    assert Path(a["shots"][0]["path"]).name.startswith("scene_02_s2")
+    assert pl.load_json(P / "script.json")["scenes"][2]["shots"] == 2

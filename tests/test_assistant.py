@@ -1910,3 +1910,48 @@ def test_a_suggestion_key_ignores_case_spaces_and_the_full_stop(client):
         ["do these: - use the chart for scene 3 2. narrate scene 4 thanks", "use the chart for scene 3", "narrate scene 4"]
     assert pl.assistant.ASSIST_TOOLS["suggestions"].kind == "read"
     assert "call suggestions when they ask what is left" in pl.assistant.ASSIST_SYSTEM
+
+
+def test_a_generated_visual_goes_where_the_card_says(client, fakes, on, quick, fal, monkeypatch):
+    slug, p = new_project(client, "Placed visual topic")
+    fake = claude_answers(monkeypatch,
+                          FakeResponse(use("run_action", "tu1", project="", action="generate_visual", scene=2,
+                                           options={"prompt": "the lava cools", "shot": 2}), stop="tool_use"),
+                          FakeResponse(say("Scene 2 needs a picture first.")),
+                          FakeResponse(use("run_action", "tu2", project="", action="generate_visual", scene=2,
+                                           options={"prompt": "a lava river", "count": 2, "shot": 1}),
+                                       stop="tool_use"),
+                          FakeResponse(say("Scene 2 shows it now.")),
+                          FakeResponse(use("run_action", "tu3", project="", action="generate_visual", scene=2,
+                                           options={"prompt": "the lava cools", "shot": 2}), stop="tool_use"),
+                          FakeResponse(say("Not now, then.")),
+                          FakeResponse(use("run_action", "tu4", project="", action="generate_visual", scene=3,
+                                           options={"prompt": "a cold rock", "kind": "image"}), stop="tool_use"),
+                          FakeResponse(say("Not now, then.")))
+    tid = new_thread(client, slug)
+    view = ask(client, tid, "Make a second picture for scene 2", slug)
+    result = fake.requests[1]["messages"][-1]["content"][0]
+    assert result["is_error"] and "Scene 2 needs its main visual before extra shots" in result["content"]
+    assert not [i for i in view["items"] if i.get("card")] and not fal.calls["posts"]   # (no card: refused first)
+    view = ask(client, tid, "Make two pictures for scene 2 and use one", slug)
+    card = card_of(view)
+    assert card["title"] == "Generate 2 AI images for scene 2"
+    assert card["then"] == "Then the first is used as scene 2's main visual; the others are kept in the AI visuals"
+    out = decide(client, tid, card["id"], "confirm", slug)
+    wait(client, out["started"]["id"])
+    outcome = json.loads(fake.requests[3]["messages"][-1]["content"][0]["content"])
+    assert outcome["status"] == "done" and any(line.startswith("Scene 2 now uses") for line in outcome["log"])
+    assert any(line.startswith("Kept in the AI visuals: ai:") for line in outcome["log"])
+    assert pl.load_json(p / "assets.json")[1]["id"] == pl.ai_items(p)[0]["id"]
+    # Declined: nothing was set beforehand, so nothing changes
+    script = (p / "script.json").read_text()
+    card = card_of(ask(client, tid, "And a second shot for it", slug))
+    assert card["title"] == "Generate an AI image for scene 2"
+    assert card["then"] == "Then used as shot 2 of scene 2, beside its main visual"
+    decide(client, tid, card["id"], "decline", slug)
+    assert (p / "script.json").read_text() == script and len(pl.ai_items(p)) == 2
+    # No shot: the card says the video does not change
+    card = card_of(ask(client, tid, "Make a picture for scene 3 to look at", slug))
+    assert card["then"] == "Kept in the AI visuals: nothing in the video changes until one is picked"
+    decide(client, tid, card["id"], "decline", slug)
+    assert "options.shot" in pl.assistant.ASSIST_SYSTEM and "no set_shots before a card" in pl.assistant.ASSIST_SYSTEM

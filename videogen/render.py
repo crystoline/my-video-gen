@@ -1070,8 +1070,9 @@ def render_chart(chart: dict, out: Path, size: tuple[int, int] = (1920, 1080)) -
     return out
 
 
-def use_chart(project: Path, i: int, chart: dict) -> dict:
-    """Make scene i's chart its visual (the picture gets the usual slow zoom)."""
+def use_chart(project: Path, i: int, chart: dict, shot: int = 1) -> dict:
+    """Make scene i's chart its visual (the picture gets the usual slow zoom): its main visual, or extra shot
+    number `shot`."""
     chart = writer.clean_chart(chart)
     if not chart:
         raise ValueError("A chart needs at least two bars with numbers")
@@ -1081,8 +1082,13 @@ def use_chart(project: Path, i: int, chart: dict) -> dict:
     manifest = common.load_manifest(project)
     asset = {"kind": "image", "url": "", "id": f"chart:{png.stem}", "credit": "", "query": chart["title"],
              "source": "chart", "provider": "MyVideoGen chart", "license": "Made from your numbers", "chosen": "chart"}
-    visuals.store_asset(project, manifest, i, asset, copy_from=png)
-    common.log(f"Scene {i + 1} now shows the chart “{chart['title']}”")
+    if shot > 1:
+        if i >= len(manifest) or not manifest[i]:
+            raise RuntimeError(f"Scene {i + 1} needs its main visual before extra shots")
+        visuals.store_shot(project, manifest, i, shot, asset, copy_from=png)
+    else:
+        visuals.store_asset(project, manifest, i, asset, copy_from=png)
+    common.log(f"Scene {i + 1} now shows the chart “{chart['title']}”" + (f" as shot {shot}" if shot > 1 else ""))
     return asset
 
 

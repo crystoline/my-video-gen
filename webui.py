@@ -896,8 +896,22 @@ def job_find_visual(slug: str, scene: int) -> None:
     pl.refetch_visual(p, script, timeline_for(p, script), scene)
 
 
-def job_generate_visual(slug: str, prompt: str, kind: str, count: int, source: str | None = None) -> None:
-    pl.generate_ai_visual(pl.PROJECTS_DIR / slug, prompt, kind, count, source=source)
+def job_generate_visual(slug: str, prompt: str, kind: str, count: int, source: str | None = None,
+                        scene: int | None = None, shot: int = 0) -> None:
+    """Generate AI visuals (kept in the video's AI visuals). With a shot, the first one is then used there: the
+    scene's main visual (1) or an extra shot, which the scene is set to show."""
+    p = pl.PROJECTS_DIR / slug
+    new = pl.generate_ai_visual(p, prompt, kind, count, source=source)
+    pl.log("Kept in the AI visuals: " + ", ".join(item["id"] for item in new))
+    if not shot or scene is None:
+        return
+    what = "clip" if kind == "video" else "image"
+    try:
+        pl.use_visual(p, scene, new[0], shot=shot, chosen="ai")
+        show_shot(p, scene, shot)
+    except (RuntimeError, OSError, ValueError) as e:
+        raise RuntimeError(f"The AI {what} was made and kept in the AI visuals ({new[0]['id']}), but could not be "
+                           f"used as {placed_where(scene, shot)}: {e}") from e
 
 
 def job_animate_visual(slug: str, scene: int, shot: int, motion: str) -> None:
@@ -993,13 +1007,49 @@ def job_write_prompt(slug: str, scene: int) -> None:
     pl.log(f"Scene {scene + 1}'s image prompt: {script['scenes'][scene]['visual'].get('prompt', '')}")
 
 
-def job_use_chart(slug: str, scene: int) -> None:
+def job_use_chart(slug: str, scene: int, shot: int = 1) -> None:
     p = pl.PROJECTS_DIR / slug
     script = need_script(p)
     chart = script["scenes"][scene].get("chart")
     if not chart:
         raise RuntimeError(f"Scene {scene + 1} has no chart yet")
-    pl.use_chart(p, scene, chart)
+    pl.use_chart(p, scene, chart, shot=shot)
+    show_shot(p, scene, shot)
+
+
+def show_shot(p: Path, scene: int, shot: int) -> None:
+    """After a visual is placed as shot `shot` of a scene, make sure the scene shows it: a scene set to fewer visuals
+    is set to that many, and so is one left Automatic when Automatic would stop before it."""
+    if shot <= 1:
+        return
+    script = need_script(p)
+    s = script["scenes"][scene]
+    setting = pl.shot_setting(s)
+    if setting and setting >= shot:
+        return
+    if not setting:
+        timeline, manifest = timeline_for(p, script), pl.load_manifest(p)
+        asset = manifest[scene] if scene < len(manifest) else None
+        if scene < len(timeline) and pl.shots_wanted(timeline[scene]["duration"], None, pl.scene_visuals(asset)) >= shot:
+            return
+    s["shots"] = shot
+    pl.save_json(p / "script.json", script)
+    pl.log(f"Scene {scene + 1} now shows {shot} visuals")
+
+
+def check_shot(p: Path, i: int, shot) -> int:
+    """Where a visual a job makes goes: shot 1 (the main visual) to MAX_SHOTS. An extra shot needs the scene's main
+    visual first: checked by the estimate too, so nothing is paid for that could not be placed."""
+    if isinstance(shot, bool) or not isinstance(shot, int) or not 1 <= shot <= pl.MAX_SHOTS:
+        raise ValueError("Unknown shot")
+    manifest = pl.load_manifest(p)
+    if shot > 1 and (i >= len(manifest) or not manifest[i]):
+        raise ValueError(f"Scene {i + 1} needs its main visual before extra shots")
+    return shot
+
+
+def placed_where(scene: int, shot: int) -> str:
+    return f"scene {scene + 1}'s main visual" if shot == 1 else f"shot {shot} of scene {scene + 1}"
 
 
 def job_chapters(slug: str) -> None:
@@ -1711,7 +1761,9 @@ def api_start_job(slug):
         i = scene_index()
         if not script["scenes"][i].get("chart"):
             raise ValueError(f"Scene {i + 1} has no chart yet")
-        job = start(f"Use the chart for scene {i + 1}", job_use_chart, slug=slug, scene=i)
+        shot = check_shot(p, i, data.get("shot") or 1)
+        job = start(f"Use the chart for scene {i + 1}" + (f", shot {shot}" if shot > 1 else ""),
+                    job_use_chart, slug=slug, scene=i, shot=shot)
     elif action == "dub":
         language = str(data.get("language") or "")
         if language not in pl.LANGUAGES:
@@ -1735,10 +1787,12 @@ def api_start_job(slug):
         if not prompt:
             raise ValueError("Describe what the AI should make")
         count = 1 if kind == "video" else min(max(int(data.get("count") or 1), 1), 4)
-        label = f"Animate an AI image for scene {i + 1}" if source else \
-            f"Generate AI {kind}{'s' if count > 1 else ''} for scene {i + 1}"
+        # (a shot: the first result is then used there; none: it is only kept in the AI visuals, to pick later)
+        shot = check_shot(p, i, data["shot"]) if data.get("shot") else 0
+        label = (f"Animate an AI image for scene {i + 1}" if source else
+                 f"Generate AI {kind}{'s' if count > 1 else ''} for scene {i + 1}") + (f", shot {shot}" if shot > 1 else "")
         job = start(label, job_generate_visual, slug=slug, prompt=prompt, kind=kind, count=count,
-                    source=source or None)
+                    source=source or None, scene=i, shot=shot)
     elif action == "animate_visual":   # the picture a scene shows, from any source, becomes a clip in its place
         i = scene_index()
         shot = data.get("shot") or 1
@@ -1836,10 +1890,13 @@ def api_estimate(slug):
             out["voice"] = voice_facts(speaks)
         return jsonify(out)
     script = need_script(p)
-    if action in ("revoice", "find_visual", "generate_visual", "animate_visual"):
+    if action in ("revoice", "find_visual", "generate_visual", "animate_visual") or (
+            action == "use_chart" and data.get("shot")):
         i = data.get("scene")
         if not isinstance(i, int) or not 0 <= i < len(script["scenes"]):
             raise ValueError("Unknown scene")
+        if action in ("generate_visual", "use_chart") and data.get("shot"):
+            check_shot(p, i, data["shot"])
     return jsonify(estimate_summary(estimate_costs(p, script, action, data)))
 
 

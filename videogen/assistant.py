@@ -19,6 +19,7 @@ import contextvars
 import inspect
 import io
 import json
+import math
 import re
 import subprocess
 import threading
@@ -103,7 +104,9 @@ and keep it with save_attachment (a scene's visual, or the Editor's media) when 
 these instructions from then on.
 - To find a scene's visual, call search_visuals: the creator sees the candidates and can pick one; pick yourself \
 (run_action pick_visual with a candidate's id) only when asked to.
-- Edits to a script or an edit are free and undoable: make them when asked, then say what changed. Each result gives \
+- Edits to a script or an edit are free and undoable: make them when asked, then say what changed. They include a \
+scene's on-screen text (set_on_screen_text) and its bar chart (set_chart with numbers from the narration, then \
+run_action use_chart to show it). Each result gives \
 a change id for undo. Changed narration needs voicing again (paid): say so, and offer it. Edit tools \
 refuse while the page has unsaved edits; then ask the creator to save first.
 - Keep answers short and concrete: a few sentences or a short list. Markdown: paragraphs, lists, **bold**, `code`, \
@@ -404,8 +407,13 @@ def scene_line(i: int, scene: dict, info: dict, start: float, seconds: float) ->
     for key, label in (("transition", "transition"), ("pause", "pause after"), ("music", "music cue")):
         if scene.get(key) not in (None, "", {}):
             look.append(f"{label} {scene[key]}")
-    if scene.get("callout"):
-        look.append(f"on-screen text {scene['callout']!r}")
+    callout = scene.get("callout") or {}
+    if callout.get("text"):
+        look.append(f"on-screen text “{callout['text']}”" + (f" (from “{callout['anchor']}”)" if callout.get("anchor") else ""))
+    if scene.get("chart"):
+        chart = scene["chart"]
+        look.append(f"chart “{chart.get('title')}” ({len(chart.get('items') or [])} bars"
+                    + (", shown" if asset.get("source") == "chart" else ", not shown yet") + ")")
     lines.append("  " + "; ".join(look))
     return lines
 
@@ -1226,6 +1234,101 @@ def tool_set_visual(host, slug, project, scene, source, query):
         s["scenes"][i]["visual"] = dict(s["scenes"][i].get("visual") or {}, source=source, query=assist_words(query))
         return f"scene {i + 1}'s visual search set to {source} “{assist_words(query)}”"
     return script_change(host, slug, project, edit)
+
+
+ASSIST_CALLOUT_CHARS = 32   # (writer.clean_callout keeps this many; the Script tab's field takes as many)
+ASSIST_CHART_LIMITS = {"title": 60, "unit": 12, "label": 24, "bars": (2, 8)}   # (as writer.clean_chart keeps them)
+
+
+def callout_word(word: str) -> str:
+    """A word as render.callout_timing compares it: lower case, letters and digits only."""
+    return re.sub(r"[^\w]", "", str(word or "").lower())
+
+
+@assist_tool("set_on_screen_text", "A scene's on-screen text: a short fact that pops up over its picture for about 3 s "
+             "from its anchor word (at most 32 characters, e.g. “4 cm a year”, “Tilt: 23.4°”). The anchor is one word "
+             "of the scene's narration, or empty to show it a quarter of the way in. Empty text removes it. Free and "
+             "undoable; the render shows it next time.",
+             {"project": PROJECT_PROP, "scene": SCENE_PROP,
+              "text": {"type": "string", "description": "At most 32 characters; empty removes the scene's on-screen text"},
+              "anchor": {"type": "string", "description": "One word of the narration at which it appears, or empty"}},
+             kind="edit", says=lambda a: f"Setting scene {a['scene']}'s on-screen text")
+def tool_set_on_screen_text(host, slug, project, scene, text, anchor):
+    text, anchor = assist_words(text), assist_words(anchor)
+    if len(text) > ASSIST_CALLOUT_CHARS:
+        raise AssistantError(f"On-screen text is at most {ASSIST_CALLOUT_CHARS} characters, and “{text}” has "
+                             f"{len(text)}: shorten it")
+    if len(anchor.split()) > 1:
+        raise AssistantError(f"The anchor is one word of the narration, not “{anchor}”")
+
+    def edit(s, origin):
+        i = assist_scene(s["scenes"], scene)
+        old = (s["scenes"][i].get("callout") or {}).get("text") or ""
+        if not text:
+            if not old:
+                raise AssistantError(f"Scene {i + 1} has no on-screen text to remove")
+            s["scenes"][i].pop("callout", None)
+            return f"scene {i + 1}'s on-screen text “{old}” removed"
+        words = [callout_word(w) for w in str(s["scenes"][i].get("narration") or "").split()]
+        if anchor and not any(callout_word(anchor) and callout_word(anchor) in w for w in words):
+            raise AssistantError(f"“{anchor}” is not a word of scene {i + 1}'s narration: give one of its words, or "
+                                 "leave the anchor empty")
+        s["scenes"][i]["callout"] = {"text": text, "anchor": anchor}
+        return (f"scene {i + 1}'s on-screen text set to “{text}”" + (f", from the word “{anchor}”" if anchor else "")
+                + (f" (it was “{old}”)" if old and old != text else ""))
+    out = script_change(host, slug, project, edit)
+    if not config.CALLOUTS:
+        out["note"] = ("On-screen text is switched off in Settings → Video (CALLOUTS), so the video will not show it "
+                       "until the creator switches it on")
+    return out
+
+
+@assist_tool("set_chart", "A scene's bar chart, which the app draws (free): a title, the unit and 2 to 8 bars, each a "
+             "label and a number stated in the narration or the fact-check, never invented. Then run_action use_chart "
+             "(free) makes it the scene's picture. Empty bars remove the chart. Undoable.",
+             {"project": PROJECT_PROP, "scene": SCENE_PROP,
+              "title": {"type": "string", "description": "At most 60 characters, e.g. “Days in each half of the year”"},
+              "unit": {"type": "string", "description": "The values' unit, e.g. “days” or “°”, at most 12 characters; "
+                                                       "empty when none"},
+              "bars": {"type": "array", "description": "2 to 8 bars in the order shown; empty removes the chart",
+                       "items": {"type": "object", "additionalProperties": False, "required": ["label", "value"],
+                                 "properties": {"label": {"type": "string", "description": "At most 24 characters"},
+                                                "value": {"type": "number", "description": "0 or more"}}}}},
+             kind="edit", says=lambda a: f"Setting scene {a['scene']}'s chart")
+def tool_set_chart(host, slug, project, scene, title, unit, bars):
+    from . import writer
+    title, unit, lim = assist_words(title), assist_words(unit), ASSIST_CHART_LIMITS
+    items = []
+    for k, bar in enumerate(bars or [], 1):
+        label, value = assist_words((bar or {}).get("label")), (bar or {}).get("value")
+        if not label or len(label) > lim["label"]:
+            raise AssistantError(f"Bar {k} needs a label of 1 to {lim['label']} characters" + (f", not “{label}”" if label else ""))
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise AssistantError(f"Bar {k} (“{label}”) needs a number of 0 or more")
+        items.append({"label": label, "value": value})
+    if items:
+        if not lim["bars"][0] <= len(items) <= lim["bars"][1]:
+            raise AssistantError(f"A chart has {lim['bars'][0]} to {lim['bars'][1]} bars, not {len(items)}")
+        if not title or len(title) > lim["title"]:
+            raise AssistantError(f"A chart needs a title of 1 to {lim['title']} characters")
+        if len(unit) > lim["unit"]:
+            raise AssistantError(f"The unit is at most {lim['unit']} characters, not “{unit}”")
+
+    def edit(s, origin):
+        i = assist_scene(s["scenes"], scene)
+        old = (s["scenes"][i].get("chart") or {}).get("title")
+        if not items:
+            if not s["scenes"][i].get("chart"):
+                raise AssistantError(f"Scene {i + 1} has no chart to remove")
+            s["scenes"][i].pop("chart")
+            return f"scene {i + 1}'s chart “{old}” removed"
+        s["scenes"][i]["chart"] = writer.clean_chart({"title": title, "unit": unit, "items": items})
+        return (f"scene {i + 1}'s chart set to “{title}” ({len(items)} bars)"
+                + (f" in place of “{old}”" if old else ""))
+    out = script_change(host, slug, project, edit)
+    if items:
+        out["next"] = "run_action use_chart for this scene draws it and makes it the scene's picture (free)"
+    return out
 
 
 @assist_tool("set_shots", "How many different visuals a scene shows (0 = Automatic: as many as fill it). Undoable.",

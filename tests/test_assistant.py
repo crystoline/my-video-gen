@@ -12,7 +12,7 @@ import pytest
 
 import pipeline as pl
 import webui as wu
-from helpers import H, FakeAnthropic, FakeResponse, fake_usage, new_project, say, use, wait
+from helpers import H, FakeAnthropic, FakeResponse, fake_usage, new_project, run_job, say, use, wait
 from test_ai import fal  # noqa: F401  (the fake fal.ai)
 
 
@@ -1763,3 +1763,64 @@ def test_a_streamed_answer_through_the_sdk_is_kept_as_the_api_sent_it(client, on
     assert turn_of(view)["model"] == "claude-sonnet-5-5" and turn_of(view)["fallback"] is True
     charged = {e["model"]: e["output_tokens"] for e in pl.load_costs(None) if e["task"] == "assistant"}
     assert charged == {"claude-opus-5-5": 10, "claude-sonnet-5-5": 30}
+
+
+def test_on_screen_text_is_set_replaced_and_removed(client, fakes, on, monkeypatch):
+    slug, p = new_project(client, "On-screen text topic")
+    scenes = lambda: pl.load_json(p / "script.json")["scenes"]
+    out = tool(slug, "set_on_screen_text", project="", scene=2, text="  Narration   no. 1 ", anchor="number")
+    assert out["done"] == "scene 2's on-screen text set to “Narration no. 1”, from the word “number”"
+    assert scenes()[1]["callout"] == {"text": "Narration no. 1", "anchor": "number"} and "note" not in out
+    assert "; on-screen text “Narration no. 1” (from “number”)" in tool(slug, "project_brief", project="")
+    out = tool(slug, "set_on_screen_text", project="", scene=2, text="Tilt: 23.4°", anchor="")
+    assert out["done"] == "scene 2's on-screen text set to “Tilt: 23.4°” (it was “Narration no. 1”)"
+    assert scenes()[1]["callout"] == {"text": "Tilt: 23.4°", "anchor": ""}
+    assert tool(slug, "undo", project="", change=out["change"])["undone"] == out["change"]
+    assert scenes()[1]["callout"]["text"] == "Narration no. 1"
+    out = tool(slug, "set_on_screen_text", project="", scene=2, text="", anchor="")
+    assert out["done"] == "scene 2's on-screen text “Narration no. 1” removed" and "callout" not in scenes()[1]
+    for args, why in (({"text": "x" * 33, "anchor": ""}, "at most 32 characters, and “xxx"),
+                      ({"text": "Fine", "anchor": "blue sky"}, "one word of the narration, not “blue sky”"),
+                      ({"text": "Fine", "anchor": "Uranus"}, "“Uranus” is not a word of scene 3's narration"),
+                      ({"text": "", "anchor": ""}, "Scene 3 has no on-screen text to remove")):
+        assert why in tool_error(slug, "set_on_screen_text", project="", scene=3, **args)
+    assert "There is no scene 9" in tool_error(slug, "set_on_screen_text", project="", scene=9, text="A", anchor="")
+    monkeypatch.setattr("videogen.config.CALLOUTS", False)
+    out = tool(slug, "set_on_screen_text", project="", scene=1, text="Off for now", anchor="video.")
+    assert scenes()[0]["callout"]["anchor"] == "video." and "Settings → Video (CALLOUTS)" in out["note"]
+
+
+def test_a_chart_is_set_from_the_chat_and_drawn_as_the_scene_picture(client, fakes, on):
+    slug, p = new_project(client, "Chart from chat topic")
+    bars = [{"label": "Northern winter", "value": 89}, {"label": "Northern summer", "value": 93.6}]
+    out = tool(slug, "set_chart", project="", scene=3, title="Days in each half", unit="days", bars=bars)
+    assert out["done"] == "scene 3's chart set to “Days in each half” (2 bars)" and "use_chart" in out["next"]
+    chart = pl.load_json(p / "script.json")["scenes"][2]["chart"]
+    assert chart == {"title": "Days in each half", "unit": "days", "items": [{"label": "Northern winter", "value": 89.0},
+                                                                             {"label": "Northern summer", "value": 93.6}]}
+    assert "chart “Days in each half” (2 bars, not shown yet)" in tool(slug, "project_brief", project="")
+    run_job(client, slug, action="use_chart", scene=2)   # (what run_action use_chart starts: free, no card)
+    assert pl.load_manifest(p)[2]["source"] == "chart"
+    assert "chart “Days in each half” (2 bars, shown)" in tool(slug, "project_brief", project="")
+    for kw, why in ((dict(bars=bars[:1]), "2 to 8 bars, not 1"),
+                    (dict(bars=bars * 5), "2 to 8 bars, not 10"),
+                    (dict(bars=[bars[0], {"label": "", "value": 1}]), "Bar 2 needs a label"),
+                    (dict(bars=[bars[0], {"label": "x" * 25, "value": 1}]), "Bar 2 needs a label of 1 to 24 characters"),
+                    (dict(bars=[bars[0], {"label": "Less", "value": -1}]), "Bar 2 (“Less”) needs a number of 0 or more"),
+                    (dict(bars=[bars[0], {"label": "Yes", "value": True}]), "bars[1].value must be a number"),
+                    (dict(bars=bars, title=""), "needs a title of 1 to 60 characters"),
+                    (dict(bars=bars, unit="light-seconds"), "The unit is at most 12 characters")):
+        args = {"title": "T", "unit": "", **kw}
+        assert why in tool_error(slug, "set_chart", project="", scene=3, **args)
+    out = tool(slug, "set_chart", project="", scene=3, title="", unit="", bars=[])
+    assert out["done"] == "scene 3's chart “Days in each half” removed" and "next" not in out
+    assert "chart" not in pl.load_json(p / "script.json")["scenes"][2]
+    assert tool(slug, "undo", project="", change=out["change"])["undone"] == out["change"]
+    assert pl.load_json(p / "script.json")["scenes"][2]["chart"]["title"] == "Days in each half"
+    assert "Scene 1 has no chart to remove" in tool_error(slug, "set_chart", project="", scene=1, title="", unit="", bars=[])
+
+
+def test_the_assistant_is_told_it_can_set_on_screen_text_and_charts(client, on):
+    names = {t["name"] for t in pl.assistant.assist_definitions()}
+    assert {"set_on_screen_text", "set_chart"} <= names
+    assert "set_on_screen_text" in pl.assistant.ASSIST_SYSTEM and "run_action use_chart" in pl.assistant.ASSIST_SYSTEM

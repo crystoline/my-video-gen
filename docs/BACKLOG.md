@@ -86,6 +86,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-080 | Characters Claude draws: a drawing in simple shapes becomes a rig with joints, a mouth and poses; the Assistant's cartoons walk, speak, wave and fade between beats | Editor | P1 | 3 | DONE |
 | TASK-081 | Voices for children and characters: a soft children's narrator read a little slower, a voice of its own for each cartoon character, and lines said by the character they belong to | Narration | P1 | 3 | DONE |
 | TASK-082 | Assistant: a thread keeps working after an update; Claude's earlier thinking is sent back only with the instructions and tools it was made with | Assistant | P0 | 1 | DONE |
+| TASK-083 | Assistant: on-screen text and bar charts set from the chat | Assistant | P1 | 1 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -1015,3 +1016,15 @@ Verification: VERIFIED by `tests/test_assistant.py` (4 new tests, 3 updated), an
 
 - The tests check that the thinking goes back while the instructions and tools stay the same, also with the tools in another order. A thread without a binding, or one whose instructions changed, sends no earlier thinking and then sends the thinking made since, while its file keeps all six blocks. A block the API reports dropped is not sent again, but the answer made without it is. A 400 "bound to a different conversation" is sent once more without the earlier thinking, and nothing else is turned off. A refused `block_binding` is left out and remembered. The request carries the control and its beta, streamed through the SDK too.
 - Read-only on the creator's thread (19 messages, 5 thinking blocks, no binding): the next request sends all 19 messages and none of the 5 blocks. No request was made: `python pipeline.py --smoke --yes --only assistant` sends one real request of the new shape.
+
+## TASK-083: Assistant: on-screen text and charts from the chat
+
+The creator asked the Assistant to review "Earth Is Closest to the Sun in January, So Why Is It Winter?" with text, charts and scene directions. It suggested on-screen text for six scenes but said "I can't add text with my tools, so put these in on the Script tab", and offered chart chips for scenes 22, 25 and 26. Each chip failed with "Scene N has no chart yet", four times in all: `use_chart` only draws a chart already in the script, and only the video's preparation wrote charts ([ASSISTANT_PRD.md](ASSISTANT_PRD.md) FR-A46).
+
+- [x] `set_on_screen_text`: a scene's on-screen text, up to 32 characters, from one word of its narration (or a quarter of the way in); empty text removes it. A text that is too long, an anchor of several words or not in the narration, and removing text that is not there are refused with the reason. When on-screen text is switched off (`CALLOUTS`), the result says so.
+- [x] `set_chart`: a scene's bar chart (a title, a unit, 2 to 8 bars of a label and a number of 0 or more), stored as the Script tab's chart editor stores it; empty bars remove it. Then `run_action use_chart` (free) draws it as the scene's picture, which the result says.
+- [x] Both are undoable edits through the Script tab's save. The brief lists on-screen text as text with its anchor (it was a raw record), and each chart with whether it is shown. The system prompt names both.
+
+Verification: VERIFIED by `tests/test_assistant.py` (3 new tests).
+
+- The tests set, replace (saying what it was), undo and remove a scene's on-screen text, and check each refusal and the note when on-screen text is off. They set a chart, see it in the brief, draw it with `use_chart`, and see it marked shown. Each refusal is checked (1 or 10 bars, an empty or long label, a negative or non-number value, no title, a long unit), and a chart is removed and brought back with Undo. The Assistant's tool list and system prompt name both.

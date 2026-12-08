@@ -110,6 +110,10 @@ and keep it with save_attachment (a scene's visual, or the Editor's media) when 
 these instructions from then on.
 - To find a scene's visual, call search_visuals: the creator sees the candidates and can pick one; pick yourself \
 (run_action pick_visual with a candidate's id) only when asked to.
+- You can see visuals for free with look_at_visuals: what a scene shows now (a clip as three frames), or how \
+search results look. Look before you judge or replace a scene's visual, before you pick or recommend a search \
+result (never by its title alone), and after an AI picture or clip is made, instead of asking the creator to \
+check what you can see.
 - Edits to a script or an edit are free and undoable: make them when asked, then say what changed. They include a \
 scene's on-screen text (set_on_screen_text) and its bar chart (set_chart with numbers from the narration, then \
 run_action use_chart to show it). Each result gives \
@@ -364,9 +368,10 @@ def run_tool(host, slug: str | None, name: str, args) -> tuple[str | list, bool]
     if not images:
         return text, False
     blocks = [{"type": "text", "text": text}]
-    for caption, jpeg in images:
-        blocks += [{"type": "text", "text": caption}, {"type": "image", "source": {
-            "type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(jpeg).decode("ascii")}}]
+    for caption, picture in images:
+        source = {"type": "url", "url": picture["url"]} if isinstance(picture, dict) else \
+            {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(picture).decode("ascii")}
+        blocks += [{"type": "text", "text": caption}, {"type": "image", "source": source}]
     return blocks, False
 
 
@@ -555,7 +560,7 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
                           "CHARACTER_SIZE")),
     ("instagram", "Instagram Reels (Editor)", ("INSTAGRAM_API", "INSTAGRAM_UPLOAD", "INSTAGRAM_API_VERSION")),
     ("assistant", "Assistant", ("ASSISTANT", "ASSISTANT_MODEL", "ASSISTANT_EFFORT", "ASSISTANT_MAX_STEPS",
-                                "ASSISTANT_FRAMES", "ASSISTANT_CHIPS", "ASSISTANT_SUGGESTIONS", "ASSISTANT_FALLBACK", "ASSISTANT_STREAM",
+                                "ASSISTANT_FRAMES", "ASSISTANT_LOOK", "ASSISTANT_CHIPS", "ASSISTANT_SUGGESTIONS", "ASSISTANT_FALLBACK", "ASSISTANT_STREAM",
                                 "ASSISTANT_DIR")),
     ("captions", "Caption languages", ("CAPTION_LANGUAGES",)),
     ("setup", "Setup (keys, sign-ins, FFmpeg; the models below are set in .env)", ("ELEVENLABS_MODEL", "ELEVENLABS_STT_MODEL")),
@@ -819,6 +824,7 @@ def tool_search_visuals(host, slug, project, scene, query, source):
             row["credit"] = str(c["credit"])[:80]
         row.update({k: c[k] for k in ("current", "used_in", "rejected") if c.get(k)})
         results.append(row)
+    remember_seen(name, results[:24])
     return {"scene": int(scene), "query": r.get("query"), "source": r.get("source"), "scene_seconds": r.get("scene_seconds"),
             "results": results[:24], "errors": r.get("errors") or []}
 
@@ -959,9 +965,10 @@ ASSIST_STILL_WIDTH = 320
 
 
 class ToolImages:
-    """A tool result with pictures: the data, then each picture (JPEG bytes) after its caption."""
+    """A tool result with pictures: the data, then each picture after its caption: JPEG bytes, or {"url": ...} for
+    one the API fetches itself (nothing uploaded)."""
 
-    def __init__(self, data, images: list[tuple[str, bytes]]):
+    def __init__(self, data, images: list[tuple[str, bytes | dict]]):
         self.data, self.images = data, images
 
 
@@ -1017,6 +1024,179 @@ def tool_review_video(host, slug, project):
                + (f", scene {s['scene']}" if s["scene"] else ""), s["jpeg"]) for k, s in enumerate(stills)]
     return ToolImages(data, images) if images else data
 
+
+
+# ----------------------------------------------------------------------------
+# Looking at visuals (FR-A49): what a scene shows now, and how search results look, for Claude's own judgement.
+# Free: a scene's pictures are sent as small copies made here (a clip as three frames in one strip); a search
+# result's picture is sent as its link, which the API fetches, so nothing is uploaded for it.
+# ----------------------------------------------------------------------------
+ASSIST_LOOK_SIDE = 320    # the longest side of a scene's picture as Claude is sent it
+ASSIST_LOOK_FRAME = 200   # the width of each of a clip's three frames
+ASSIST_LOOK_MAX = 6       # search results looked at in one call
+ASSIST_LOOK_QUALITY = 60  # JPEG quality of the copies (about 10 to 20 KB each: the upload is small)
+_assist_seen: dict[str, dict] = {}   # search results Claude was given (id -> the row and its video), newest last
+_assist_seen_lock = threading.Lock()
+
+
+def remember_seen(name: str, rows: list[dict]) -> None:
+    with _assist_seen_lock:
+        for r in rows:
+            if r.get("id"):
+                _assist_seen.pop(r["id"], None)
+                _assist_seen[r["id"]] = dict(r, video=name)
+        for old in list(_assist_seen)[:max(0, len(_assist_seen) - 5000)]:
+            del _assist_seen[old]
+
+
+def local_file(url) -> Path | None:
+    """The file behind one of the app's /files/<video>/... links (None for any other link, or one outside it)."""
+    from urllib.parse import unquote
+    m = re.match(r"^/files/([a-z0-9][a-z0-9-]{0,80})/([^?#]+)", str(url or ""))
+    if not m:
+        return None
+    root = (config.PROJECTS_DIR / m[1]).resolve()
+    path = (root / unquote(m[2])).resolve()
+    return path if path.is_relative_to(root) and path.is_file() else None
+
+
+def small_jpeg(path: Path, side: int = ASSIST_LOOK_SIDE) -> bytes:
+    """A small copy of a picture for Claude: at most `side` pixels a side, JPEG, transparency on white."""
+    from PIL import Image
+    with Image.open(path) as src:
+        im = src.convert("RGBA")
+    flat = Image.new("RGB", im.size, "white")
+    flat.paste(im, mask=im.getchannel("A"))
+    flat.thumbnail((side, side))
+    buf = io.BytesIO()
+    flat.save(buf, "JPEG", quality=ASSIST_LOOK_QUALITY)
+    return buf.getvalue()
+
+
+def clip_strip(path: Path, start: float, end: float) -> tuple[bytes, list[float]] | None:
+    """Three frames of the part of a clip that is used (near its start, its middle and near its end) side by side
+    in one small picture, and their times in the clip."""
+    from PIL import Image
+    times = [round(start + (end - start) * f, 2) for f in (0.08, 0.5, 0.92)]
+    frames, kept = [], []
+    for at in times:
+        r = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{at}", "-i", str(path), "-frames:v", "1",
+                            "-vf", f"scale={ASSIST_LOOK_FRAME}:-2", "-f", "image2pipe", "-vcodec", "png", "-"],
+                           capture_output=True, timeout=120)
+        if r.returncode == 0 and r.stdout:
+            frames.append(Image.open(io.BytesIO(r.stdout)).convert("RGB"))
+            kept.append(at)
+    if not frames:
+        return None
+    strip = Image.new("RGB", (sum(f.width for f in frames) + 6 * (len(frames) - 1), max(f.height for f in frames)),
+                      "white")
+    x = 0
+    for f in frames:
+        strip.paste(f, (x, 0))
+        x += f.width + 6
+    buf = io.BytesIO()
+    strip.save(buf, "JPEG", quality=ASSIST_LOOK_QUALITY)
+    return buf.getvalue(), kept
+
+
+def look_scene(host, name: str, scene) -> ToolImages | dict:
+    """What a scene shows now: each visual on screen, in order, with its picture (a clip's three frames)."""
+    p = host.call("GET", f"/api/projects/{name}")
+    scenes = (p.get("script") or {}).get("scenes") or []
+    i = assist_scene(scenes, scene)
+    info = (p.get("scene_info") or [{}] * len(scenes))[i] or {}
+    plan = info.get("shot_plan") or []
+    lengths = (p.get("short") or {}).get("scene_seconds") or []
+    seconds = round(float(lengths[i]), 1) if i < len(lengths) else round(sum(s["seconds"] for s in plan), 1)
+    data = {"scene": i + 1, "seconds": seconds, "narration": str(scenes[i].get("narration") or "")[:400]}
+    asset = info.get("asset")
+    if not asset:
+        return dict(data, visuals=[], note="The scene has no visual yet.")
+    stored = [(1, asset)] + [(k + 2, s) for k, s in enumerate(asset.get("shots") or []) if s and s.get("url")]
+    shown = stored[:max(1, int(info.get("shots_wanted") or 1))]
+    rows, images = [], []
+    for (shot, v), on in zip(shown, plan + [{}] * len(shown)):
+        row = {"shot": shot, "kind": v.get("kind"), "source": v.get("source"), "provider": v.get("provider"),
+               "credit": str(v.get("credit") or "")[:80], "on_screen": on.get("seconds")}
+        what = f"Scene {i + 1}, shot {shot} ({'its main visual' if shot == 1 else 'an extra shot'}): " \
+               f"{'a clip' if v.get('kind') == 'video' else 'a picture'}" + \
+               (f" from {v['provider']}" if v.get("provider") else "") + \
+               (f", on screen {on['seconds']:g} s of {seconds:g} s" if on.get("seconds") is not None else "")
+        path = local_file(v.get("url"))
+        try:
+            if v.get("kind") == "video" and path:
+                length = float(v.get("length") or 0) or common.media_duration(path)
+                start = float(v.get("start") or 0)
+                end = float(v.get("end") or length) if v.get("end") is not None else length
+                row.update(clip_seconds=round(end - start, 1), loops=bool(on.get("loops")))
+                made = clip_strip(path, start, end)
+                if made:
+                    images.append((f"{what}. The clip lasts {end - start:.1f} s"
+                                   + (" and plays again to fill its time" if on.get("loops") else "")
+                                   + "; frames at " + ", ".join(f"{t:g} s" for t in made[1]) + " of the file", made[0]))
+            elif path:
+                images.append((what, small_jpeg(path)))
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as e:
+            row["error"] = f"could not be read: {e}"[:160]
+        rows.append(row)
+    data["visuals"] = rows
+    if len(stored) > len(shown):
+        data["not_shown"] = [shot for shot, _ in stored[len(shown):]]   # (kept, but the scene shows fewer visuals)
+    return ToolImages(data, images) if images else data
+
+
+def look_results(name: str, scene, ids: list) -> ToolImages | dict:
+    """How search results look: each one's picture (a clip's poster), by its link when it is on the web, else as a
+    small copy of the video's own file."""
+    if not isinstance(ids, list) or not all(isinstance(c, str) for c in ids):
+        raise AssistantError("candidates is a list of ids from a search_visuals result")
+    rows, images = [], []
+    for cid in list(dict.fromkeys(ids))[:ASSIST_LOOK_MAX]:
+        with _assist_seen_lock:
+            seen = _assist_seen.get(cid)
+        if not seen or seen.get("video") != name:
+            rows.append({"id": cid, "error": "not in a search result for this video: call search_visuals again"})
+            continue
+        thumb = str(seen.get("thumb") or "")
+        what = f"{cid}: {'a clip (its first frame)' if seen.get('kind') == 'video' else 'a picture'}" + \
+               (f" from {seen['provider']}" if seen.get("provider") else "") + \
+               (f", {seen['seconds']:g} s" if seen.get("seconds") else "") + \
+               (f", “{seen['title']}”" if seen.get("title") else "")
+        path = local_file(thumb)
+        if thumb.startswith("https://"):
+            images.append((what, {"url": thumb}))
+        elif path:
+            try:
+                images.append((what, small_jpeg(path)))
+            except OSError as e:
+                rows.append({"id": cid, "error": f"its picture could not be read: {e}"[:160]})
+                continue
+        else:
+            rows.append({"id": cid, "error": "it has no picture to look at"})
+            continue
+        rows.append({"id": cid, "looked": True})
+    if len(ids) > ASSIST_LOOK_MAX:
+        rows.append({"note": f"Only the first {ASSIST_LOOK_MAX} are shown: ask for the others in another call."})
+    data = {"scene": scene, "results": rows}
+    return ToolImages(data, images) if images else data
+
+
+@assist_tool("look_at_visuals", "See pictures for your own judgement; free, and nothing changes. With candidates []: "
+             "what the scene shows now, each visual on screen in order (a clip as three frames from its start, middle "
+             "and end) with how long it is on screen and whether a clip plays again to fill its time. With ids from a "
+             f"search_visuals result: how those results look (up to {ASSIST_LOOK_MAX}), to choose by what they show "
+             "rather than their titles.",
+             {"project": PROJECT_PROP, "scene": {"type": "integer", "description": "The scene's number, from 1"},
+              "candidates": {"type": "array", "items": {"type": "string"},
+                             "description": "ids from a search_visuals result, or [] for the scene's own visuals"}},
+             says=lambda a: "Looking at the search results" if a.get("candidates")
+             else f"Looking at scene {a.get('scene')}'s visuals")
+def tool_look_at_visuals(host, slug, project, scene, candidates):
+    name = tool_project(host, slug, project)
+    if not config.ASSISTANT_LOOK:
+        raise AssistantError("Settings → Assistant does not allow pictures to be sent to Claude (ASSISTANT_LOOK): "
+                             "judge from the brief, and say that you have not seen it.")
+    return look_results(name, scene, candidates) if candidates else look_scene(host, name, scene)
 
 
 # ----------------------------------------------------------------------------
@@ -2937,6 +3117,9 @@ def assist_request(host, slug: str | None, messages: list[dict], last_input: int
         try:
             return streamed(client, call) if config.ASSISTANT_STREAM else client.beta.messages.create(**call)
         except Exception as e:   # noqa: BLE001 - only a refused optional part is retried; the rest is the turn's error
+            if unfetched_picture(e) and drop_linked_pictures(messages):
+                common.log("Claude could not fetch a picture by its link; asking again with a note in its place")
+                continue
             if bound_elsewhere(e) and int(binding.get("since") or 0) < len(messages):
                 rebind(binding, binding["print"], messages, "Claude found its earlier thinking bound to another "
                        "version of this thread")
@@ -2998,6 +3181,30 @@ def stopped_answer(stream, received: int):
     kept = [b for b in live_blocks(content) if b.get("type") == "text" and str(b.get("text") or "").strip()]
     return SimpleNamespace(content=kept, stop_reason="stopped", usage=usage,
                            model=getattr(snap, "model", None) or config.ASSISTANT_MODEL)
+
+
+def unfetched_picture(error) -> bool:
+    """A 400 about a picture the API was to fetch by its link (a search result's, seen with look_at_visuals)."""
+    text = str(error).lower()
+    return getattr(error, "status_code", None) == 400 and "url" in text and any(
+        w in text for w in ("image", "download", "fetch", "retriev"))
+
+
+def drop_linked_pictures(messages: list[dict]) -> bool:
+    """Put a note in place of every picture of the thread sent by its link (kept so: the thread is sent again with
+    each request). Whether there was one."""
+    found = False
+    for m in messages:
+        if m["role"] != "user" or not isinstance(m["content"], list):
+            continue
+        for block in m["content"]:
+            inner = block.get("content") if block.get("type") == "tool_result" else None
+            for k, b in enumerate(inner if isinstance(inner, list) else []):
+                if b.get("type") == "image" and (b.get("source") or {}).get("type") == "url":
+                    inner[k] = {"type": "text", "text": f"[The picture at {b['source'].get('url')} could not be "
+                                                        "fetched, so it is not shown.]"}
+                    found = True
+    return found
 
 
 def refused_feature(error, call: dict) -> str | None:

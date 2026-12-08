@@ -12,7 +12,8 @@ import pytest
 
 import pipeline as pl
 import webui as wu
-from helpers import H, FakeAnthropic, FakeResponse, fake_usage, new_project, run_job, say, use, wait
+from helpers import (H, FakeAnthropic, FakeResponse, fake_usage, new_project, png_bytes, project, run_job,
+                     say, use, wait)
 from test_ai import fal  # noqa: F401  (the fake fal.ai)
 
 
@@ -1955,3 +1956,95 @@ def test_a_generated_visual_goes_where_the_card_says(client, fakes, on, quick, f
     assert card["then"] == "Kept in the AI visuals: nothing in the video changes until one is picked"
     decide(client, tid, card["id"], "decline", slug)
     assert "options.shot" in pl.assistant.ASSIST_SYSTEM and "no set_shots before a card" in pl.assistant.ASSIST_SYSTEM
+
+
+LOOK_FOUND = [{"id": "pexels-7", "kind": "image", "provider": "pexels", "source": "stock_photo", "title": "Sun",
+               "thumb": "https://example.org/sun.jpg", "url": "https://example.org/sun-big.jpg", "credit": "Someone"},
+              {"id": "pexels-8", "kind": "video", "provider": "pexels", "source": "stock_video", "title": "Orbit",
+               "thumb": "https://example.org/orbit.jpg", "url": "https://example.org/orbit.mp4", "duration": 8,
+               "credit": "Someone"}]
+
+
+def blocks_of(out) -> tuple[dict, list[str], list[dict]]:
+    """A tool result with pictures: its data, the captions and the image blocks."""
+    assert isinstance(out, list) and out[0]["type"] == "text"
+    return (json.loads(out[0]["text"]), [b["text"] for b in out[1:] if b["type"] == "text"],
+            [b for b in out if b["type"] == "image"])
+
+
+def test_the_assistant_looks_at_a_scenes_visuals_and_at_search_results(client, fakes, on, quick, monkeypatch):
+    import base64
+    import io
+    from PIL import Image
+    slug, p = new_project(client, "Look topic")
+    assert tool(slug, "look_at_visuals", project="", scene=2, candidates=[])["note"] == "The scene has no visual yet."
+    # Scene 2 shows a 3-second clip, then a picture as its second shot
+    (p / "ai").mkdir(exist_ok=True)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=3:size=640x360:rate=24",
+                    "-pix_fmt", "yuv420p", str(p / "ai" / "clip.mp4")], check=True)
+    (p / "ai" / "pic.png").write_bytes(png_bytes())
+    pl.use_visual(p, 1, {"kind": "video", "file": "clip.mp4", "id": "ai:clip", "credit": "AI clip", "source": "ai",
+                         "provider": "AI (fal.ai)"})
+    pl.use_visual(p, 1, {"kind": "image", "file": "pic.png", "id": "ai:pic", "credit": "AI picture", "source": "ai",
+                         "provider": "AI (fal.ai)"}, shot=2)
+    script = project(client, slug)["script"]
+    script["scenes"][1]["shots"] = 2
+    assert client.put(f"/api/projects/{slug}/script", headers=H, json={"script": script}).status_code == 200
+    out, bad = pl.run_tool(wu.ASSISTANT_HOST, slug, "look_at_visuals", {"project": "", "scene": 2, "candidates": []})
+    assert not bad
+    data, captions, images = blocks_of(out)
+    assert data["scene"] == 2 and data["narration"] and [v["shot"] for v in data["visuals"]] == [1, 2]
+    clip, pic = data["visuals"]
+    assert clip["kind"] == "video" and abs(clip["clip_seconds"] - 3) < 0.2 and pic["kind"] == "image"
+    assert clip["on_screen"] + pic["on_screen"] == pytest.approx(data["seconds"], abs=0.2)
+    assert captions[0].startswith("Scene 2, shot 1 (its main visual): a clip from AI (fal.ai), on screen ")
+    assert "The clip lasts 3.0 s" in captions[0] and "frames at 0.24 s, 1.5 s, 2.76 s of the file" in captions[0]
+    assert captions[1].startswith("Scene 2, shot 2 (an extra shot): a picture from AI (fal.ai)")
+    assert [b["source"]["type"] for b in images] == ["base64", "base64"]   # (the video's own files: small copies)
+    strip, still = (Image.open(io.BytesIO(base64.b64decode(b["source"]["data"]))) for b in images)
+    assert strip.size == (3 * 200 + 2 * 6, 112) and max(still.size) == 320   # (an even height: 200 x 112)
+    assert all(len(b["source"]["data"]) < 40000 for b in images)   # (small: the upload stays short)
+    # Search results: by their links (nothing uploaded); one not found in this video's searches says so
+    monkeypatch.setattr(pl, "search_candidates", lambda source, query, page: (LOOK_FOUND, []))
+    tool(slug, "search_visuals", project="", scene=2, query="sun", source="stock_photo")
+    out, bad = pl.run_tool(wu.ASSISTANT_HOST, slug, "look_at_visuals",
+                           {"project": "", "scene": 2, "candidates": ["pexels-8", "pexels-7", "pexels-99"]})
+    data, captions, images = blocks_of(out)
+    assert [b["source"] for b in images] == [{"type": "url", "url": "https://example.org/orbit.jpg"},
+                                             {"type": "url", "url": "https://example.org/sun.jpg"}]
+    assert captions == ["pexels-8: a clip (its first frame) from pexels, 8 s, “Orbit”", "pexels-7: a picture from pexels, “Sun”"]
+    assert data["results"][2] == {"id": "pexels-99", "error": "not in a search result for this video: call search_visuals again"}
+    other, _ = new_project(client, "Another look topic")
+    assert "not in a search result" in tool(other, "look_at_visuals", project="", scene=1, candidates=["pexels-7"])["results"][0]["error"]
+    # Switched off in Settings: refused, with what to do instead
+    monkeypatch.setattr("videogen.config.ASSISTANT_LOOK", False)
+    assert "does not allow pictures" in tool_error(slug, "look_at_visuals", project="", scene=2, candidates=[])
+    assert "look_at_visuals" in pl.assistant.ASSIST_SYSTEM and "never by its title alone" in pl.assistant.ASSIST_SYSTEM
+
+
+def test_a_picture_the_api_cannot_fetch_is_left_out_and_the_turn_goes_on(client, fakes, on, quick, monkeypatch):
+    slug, p = new_project(client, "Unfetched topic")
+    monkeypatch.setattr(pl, "search_candidates", lambda source, query, page: (LOOK_FOUND, []))
+    unfetched = RuntimeError("messages.3.content.0.content.2.image.source.url: Unable to download the file. "
+                             "Please verify the URL and try again.")
+    unfetched.status_code = 400
+    fake = claude_answers(monkeypatch,
+                          FakeResponse(use("search_visuals", "tu1", project="", scene=2, query="sun", source="stock_photo"),
+                                       stop="tool_use"),
+                          FakeResponse(use("look_at_visuals", "tu2", project="", scene=2, candidates=["pexels-7"]),
+                                       stop="tool_use"),
+                          unfetched,
+                          FakeResponse(say("I could not see that one.")))
+    tid = new_thread(client, slug)
+    view = ask(client, tid, "Which sun picture suits scene 2?", slug)
+    assert turn_of(view)["status"] == "done" and view["items"][-2]["text"] == "I could not see that one."
+    sent, again = (fake.requests[k]["messages"][-1]["content"][0] for k in (2, 3))
+    assert sent["tool_use_id"] == again["tool_use_id"] == "tu2"
+    assert sent["content"][2] == {"type": "image", "source": {"type": "url", "url": "https://example.org/sun.jpg"}}
+    assert again["content"][2] == {"type": "text", "text": "[The picture at https://example.org/sun.jpg could not be "
+                                                           "fetched, so it is not shown.]"}
+    assert '"type": "url"' not in (p / "assistant" / f"{tid}.json").read_text()   # (kept so: not sent again)
+    other = RuntimeError("messages.1: some other problem")
+    other.status_code = 400
+    assert not pl.assistant.unfetched_picture(other) and pl.assistant.unfetched_picture(unfetched)
+

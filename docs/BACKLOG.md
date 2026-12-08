@@ -89,6 +89,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-083 | Assistant: on-screen text and bar charts set from the chat | Assistant | P1 | 1 | DONE |
 | TASK-084 | Assistant: a thread's fix chips kept as a list of suggestions, each ticked off, marked failed or declined, or skipped | Assistant | P1 | 2 | DONE |
 | TASK-085 | Assistant: a generated picture or clip, or a chart, placed in the scene and shot it was asked for, and nothing changed before Confirm | Assistant | P1 | 1 | DONE |
+| TASK-086 | Assistant: looks at a scene's visuals (a clip as three frames) and at search results, for free, before it judges or picks | Assistant | P1 | 2 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -1058,3 +1059,17 @@ Verification: VERIFIED by `tests/test_ai.py`, `tests/test_extras.py` and `tests/
 
 - The route tests refuse a second shot before the main visual, in the estimate and at the start, and refuse bad shots, with nothing sent to the fake fal.ai. They generate two images as shot 1: the first becomes the main visual and the second is only kept. Then they generate shot 2: it is placed beside the main visual, and the scene, which Automatic gave one visual, is set to show 2. A scene set to 3 keeps 3, and a generation without a shot changes no asset. A chart is drawn as an extra shot, with the scene set to show it.
 - The Assistant's test follows one thread. Shot 2 before a main visual is refused before any card. Two images for shot 1 show a card titled "Generate 2 AI images for scene 2" that says where the first goes; once confirmed, the outcome's log names the placement and the kept ids. The card for a second shot is declined, and the script is unchanged. A card without a shot says the video does not change. No dock code changed: the card's line is shown as a storyboard's is.
+
+## TASK-086: Assistant: looking at a scene's visuals and at search results
+
+In a review of "Earth Is Closest to the Sun in January, So Why Is It Winter?", the Assistant could not see a scene's visual before a render ("I can't see it until there's a render"). It picked NASA pictures by their titles, and it asked the creator to check whether an AI clip's physics looked right ([ASSISTANT_PRD.md](ASSISTANT_PRD.md) FR-A49).
+
+- [x] `look_at_visuals` with no candidates: the scene's visuals on screen, in order, each with its shot, kind, provider, credit and seconds on screen. A clip also has its length and whether it plays again. Pictures go as copies at most 320 pixels a side (JPEG quality 60, about 15 to 20 KB). A clip goes as one strip of three frames, each 200 pixels wide. Visuals the scene keeps but does not show are listed by shot.
+- [x] With candidate ids: `search_visuals` remembers the results it gave, for this video. Up to 6 are shown, a picture on the web by its link (nothing uploaded) and one of the video's own files as a small copy. An unknown id, or one from another video's search, says to search again.
+- [x] A tool result's pictures can be links (`ToolImages`). If the API cannot fetch a link, every picture the thread sent by link is replaced by a note, the request is sent again, and the thread keeps the notes.
+- [x] The system prompt asks Claude to look before judging, replacing, picking or recommending a visual, and to check an AI result itself. `ASSISTANT_LOOK` in Settings → Assistant (on by default) and `.env.example`; switched off, the tool refuses and Claude judges from the brief, saying so.
+
+Verification: VERIFIED by `tests/test_assistant.py` (2 new tests) and in headless Edge.
+
+- The first test checks a scene without a visual, then a scene showing a 3-second clip and a picture as its second shot: the order, the kinds, the seconds on screen adding up to the scene, the captions with the clip's frame times, the strip's size (three 200 × 112 frames) and the picture's (320 pixels), and that each copy is small. Search results go as their links, in the order asked, with captions. An id not searched, or searched in another video, is refused, and the tool refuses when the setting is off. The second test follows a turn where the API cannot fetch a result's link: the request is sent again with the note in its place, the answer arrives, and the thread no longer holds the link.
+- Walkthrough w35 ran against a fake Claude, so nothing was called or paid. Settings → Assistant shows the new switch, ticked; nothing was saved. On the stars copy's Visuals tab, "Look at scene 2" sent scene 2's picture as a 21 KB copy (base64, in the request) with its caption ("a picture from Your file, on screen 10.4 s of 10.4 s"). "Find pictures for scene 2" searched NASA (free), and "Look at the results" sent three results by link. The page started no job and saved nothing, and the console stayed clean. The walkthrough found that copies at 384 pixels and quality 72 came to 36 KB, so they were made smaller before this commit.

@@ -3374,7 +3374,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text",
     "LIBRARY_DIR": "folder", "INSTAGRAM_API": "choice", "INSTAGRAM_UPLOAD": "choice", "INSTAGRAM_API_VERSION": "text",
     "ASSISTANT": "choice", "ASSISTANT_MODEL": "text", "ASSISTANT_EFFORT": "choice", "ASSISTANT_MAX_STEPS": "float",
-    "ASSISTANT_FRAMES": "bool", "ASSISTANT_CHIPS": "bool", "ASSISTANT_SUGGESTIONS": "bool", "ASSISTANT_FALLBACK": "bool",
+    "ASSISTANT_FRAMES": "bool", "ASSISTANT_LOOK": "bool", "ASSISTANT_CHIPS": "bool", "ASSISTANT_SUGGESTIONS": "bool", "ASSISTANT_FALLBACK": "bool",
     "ASSISTANT_STREAM": "bool",
     "ASSISTANT_DIR": "folder",
 }
@@ -3432,6 +3432,7 @@ def current_settings() -> dict:
             "ASSISTANT": pl.ASSISTANT, "ASSISTANT_MODEL": pl.ASSISTANT_MODEL, "ASSISTANT_EFFORT": pl.ASSISTANT_EFFORT,
             "ASSISTANT_MAX_STEPS": pl.ASSISTANT_MAX_STEPS, "ASSISTANT_FRAMES": pl.ASSISTANT_FRAMES,
             "ASSISTANT_CHIPS": pl.ASSISTANT_CHIPS, "ASSISTANT_SUGGESTIONS": pl.ASSISTANT_SUGGESTIONS,
+            "ASSISTANT_LOOK": pl.ASSISTANT_LOOK,
             "ASSISTANT_FALLBACK": pl.ASSISTANT_FALLBACK,
             "ASSISTANT_STREAM": pl.ASSISTANT_STREAM, "ASSISTANT_DIR": rel_to_app(Path(pl.ASSISTANT_DIR))}
 

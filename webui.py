@@ -3186,6 +3186,16 @@ def api_assistant_undo(tid):
     return jsonify(dict(out, thread=assistant_view(slug, tid)))
 
 
+@app.post("/api/assistant/threads/<tid>/suggestions")
+def api_assistant_suggestion(tid):
+    """The list of suggestions' Skip, Done and Reopen: the creator's mark on one of them (FR-A47)."""
+    slug = assistant_scope()
+    data = body()
+    assistant_call(pl.mark_suggestion, slug, tid, str(data.get("label") or ""), str(data.get("state") or ""),
+                   str(data.get("note") or ""))
+    return jsonify(thread=assistant_view(slug, tid))
+
+
 @app.post("/api/assistant/threads/<tid>/stop")
 def api_assistant_stop(tid):
     """Stop the running turn: an answer that streams where it is (what it wrote is kept), otherwise after the request
@@ -3307,7 +3317,8 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text",
     "LIBRARY_DIR": "folder", "INSTAGRAM_API": "choice", "INSTAGRAM_UPLOAD": "choice", "INSTAGRAM_API_VERSION": "text",
     "ASSISTANT": "choice", "ASSISTANT_MODEL": "text", "ASSISTANT_EFFORT": "choice", "ASSISTANT_MAX_STEPS": "float",
-    "ASSISTANT_FRAMES": "bool", "ASSISTANT_CHIPS": "bool", "ASSISTANT_FALLBACK": "bool", "ASSISTANT_STREAM": "bool",
+    "ASSISTANT_FRAMES": "bool", "ASSISTANT_CHIPS": "bool", "ASSISTANT_SUGGESTIONS": "bool", "ASSISTANT_FALLBACK": "bool",
+    "ASSISTANT_STREAM": "bool",
     "ASSISTANT_DIR": "folder",
 }
 FOLDER_DEFAULTS = {"LIBRARY_DIR": "library", "ASSISTANT_DIR": "assistant"}
@@ -3363,7 +3374,7 @@ def current_settings() -> dict:
             "INSTAGRAM_UPLOAD": pl.INSTAGRAM_UPLOAD, "INSTAGRAM_API_VERSION": pl.INSTAGRAM_API_VERSION,
             "ASSISTANT": pl.ASSISTANT, "ASSISTANT_MODEL": pl.ASSISTANT_MODEL, "ASSISTANT_EFFORT": pl.ASSISTANT_EFFORT,
             "ASSISTANT_MAX_STEPS": pl.ASSISTANT_MAX_STEPS, "ASSISTANT_FRAMES": pl.ASSISTANT_FRAMES,
-            "ASSISTANT_CHIPS": pl.ASSISTANT_CHIPS,
+            "ASSISTANT_CHIPS": pl.ASSISTANT_CHIPS, "ASSISTANT_SUGGESTIONS": pl.ASSISTANT_SUGGESTIONS,
             "ASSISTANT_FALLBACK": pl.ASSISTANT_FALLBACK,
             "ASSISTANT_STREAM": pl.ASSISTANT_STREAM, "ASSISTANT_DIR": rel_to_app(Path(pl.ASSISTANT_DIR))}
 

@@ -67,8 +67,10 @@ export function usdText(usd) {
 // ---------------------------------------------------------------- a safe Markdown subset
 // Paragraphs, bullet and numbered lists, headings shown as bold lines, **bold**, `code`, and links: to the app's
 // pages (#/...) and to http(s) pages in a new tab. A link to #fix is a fix chip: a button whose label the dock sends
-// as the creator's message. Everything else is text: nothing is ever parsed as HTML.
-export function markdown(h, text) {
+// as the creator's message; `fixState(label)` gives what became of it ({state, note}), shown on the chip.
+// Everything else is text: nothing is ever parsed as HTML.
+export function markdown(h, text, fixState = null) {
+  const inline = (h, t) => inlineParts(h, t, fixState);
   const out = [];
   let para = [], list = null;
   const flush = () => { if (para.length) { out.push(h("p", {}, inline(h, para.join(" ")))); para = []; } };
@@ -87,7 +89,15 @@ export function markdown(h, text) {
   flush();
   return out;
 }
-function inline(h, text) {
+// How a suggestion is told apart (as the server's suggestion_key): its words in lower case, without a full stop.
+export function fixKey(label) {
+  return String(label || "").toLowerCase().split(/\s+/).filter(Boolean).join(" ").replace(/[ .!?:;]+$/, "");
+}
+const FIX_WORDS = { asked: "Asked", done: "Done", answered: "Answered", failed: "Failed", declined: "Not now", skipped: "Skipped" };
+function fixTitle(s) {
+  return `${FIX_WORDS[s.state] || "Open"}${s.note ? `: ${s.note}` : ""}${s.by === "assistant" ? " (marked by the Assistant)" : ""}`;
+}
+function inlineParts(h, text, fixState) {
   const parts = [];
   const re = /\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)/g;
   let last = 0, m;
@@ -96,7 +106,11 @@ function inline(h, text) {
     if (m[1] != null) parts.push(h("strong", {}, m[1]));
     else if (m[2] != null) parts.push(h("code", {}, m[2]));
     else if (/^#\//.test(m[4])) parts.push(h("a", { href: m[4], "data-route": m[4] }, m[3]));
-    else if (m[4] === "#fix") parts.push(h("button", { type: "button", class: "as-chip as-fix", "data-fix": m[3] }, m[3]));
+    else if (m[4] === "#fix") {
+      const s = fixState ? fixState(m[3]) : null, shown = s && s.state !== "open";
+      parts.push(h("button", { type: "button", class: "as-chip as-fix" + (shown ? ` as-fix-${s.state}` : ""), "data-fix": m[3],
+        title: shown ? fixTitle(s) : null }, m[3]));
+    }
     else if (/^https?:\/\//i.test(m[4])) parts.push(h("a", { href: m[4], target: "_blank", rel: "noopener noreferrer" }, m[3]));
     else parts.push(`${m[3]} (${m[4]})`);
     last = re.lastIndex;
@@ -116,6 +130,7 @@ export function mountAssistant(ctx) {
     open: !!saved.open, width: clampW(saved.width), active: saved.active || {}, pinned: null,
     scope: undefined, threads: [], tid: null, view: null, watch: null, timer: null, unread: 0, hold: false, gone: false,
     working: "", files: [], notes: null, live: null, revealTimer: null, liveIn: false, sending: false,
+    ticked: new Set(), todoOpen: false, todoTid: null, fixes: new Map(),
   };
   const q = scope => (scope ? `?project=${encodeURIComponent(scope)}` : "");
   const key = scope => scope || "";
@@ -170,9 +185,14 @@ export function mountAssistant(ctx) {
   const notesPanel = h("div", { class: "as-notes", hidden: true });
   const chipRow = h("div", { class: "as-chips", hidden: true, "aria-label": "Quick questions" });
   const attachRow = h("div", { class: "as-attachments", hidden: true, "aria-label": "Pictures to send" });
+  const todoSummary = h("summary", {});
+  const todoList = h("ul", { class: "as-todo-list", "aria-label": "Suggested fixes" });
+  const todoAsk = h("button", { type: "button", class: "small", onclick: () => askTicked() }, "Ask for the ticked");
+  const todo = h("details", { class: "as-todo", hidden: true, ontoggle: () => { st.todoOpen = !!todo.open; } },
+    todoSummary, todoList, h("div", { class: "as-todo-actions" }, todoAsk));
   const resize = h("div", { class: "as-resize", title: "Drag to resize", "aria-hidden": "true" });
   ctx.dock.replaceChildren(resize, head, contextChip, notesPanel, transcript, working,
-    h("div", { class: "as-composer" }, chipRow, attachRow, form));
+    h("div", { class: "as-composer" }, todo, chipRow, attachRow, form));
   const hasFiles = e => !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files"));
   ctx.dock.addEventListener("dragover", e => { if (hasFiles(e)) { e.preventDefault(); ctx.dock.classList.add("as-drop"); } });
   ctx.dock.addEventListener("dragleave", e => { if (e.target === ctx.dock) ctx.dock.classList.remove("as-drop"); });
@@ -282,6 +302,60 @@ export function mountAssistant(ctx) {
     st.chipSignature = signature;
     chipRow.hidden = !list.length;
     chipRow.replaceChildren(...list.map(label => h("button", { type: "button", class: "as-chip as-quick", onclick: () => send(label) }, label)));
+  }
+
+  // ----- the list of suggestions (FR-A47): every fix chip of the thread, with what became of it
+  const ASKABLE = new Set(["open", "answered", "failed", "declined", "skipped"]);
+  const TODO_MARK = { asked: "…", done: "✓" };
+  function showTodo() {
+    const list = (st.view && st.view.suggestions) || [];
+    if (st.todoTid !== st.tid) { st.ticked.clear(); st.todoTid = st.tid; }
+    for (const key of [...st.ticked]) if (!ASKABLE.has(st.fixes.get(key)?.state)) st.ticked.delete(key);
+    todo.hidden = !list.length;
+    if (!list.length) { todoList.replaceChildren(); return; }
+    const busy = st.sending || runningHere() || !!(st.view && st.view.waiting);
+    const count = state => list.filter(s => s.state === state).length;
+    const parts = [`${count("done")} of ${list.length} done`];
+    for (const state of ["open", "asked", "answered", "failed", "declined", "skipped"]) {
+      if (count(state)) parts.push(`${count(state)} ${state === "declined" ? "not now" : state}`);
+    }
+    todoSummary.textContent = `Suggestions: ${parts.join(" · ")}`;
+    todo.open = st.todoOpen;
+    todoList.replaceChildren(...list.map(s => todoRow(s, busy)));
+    todoAsk.disabled = busy || !st.ticked.size;
+    todoAsk.textContent = st.ticked.size > 1 ? `Ask for the ${st.ticked.size} ticked` : "Ask for the ticked";
+  }
+  function todoRow(s, busy) {
+    const button = (label, title, fn) => h("button", { type: "button", class: "as-todo-btn", title, disabled: busy ? true : null, onclick: fn }, label);
+    const actions = s.state === "open" ? [button("Ask", "Ask the Assistant for this", () => send(s.label)),
+      button("Done", "Tick it off: it is done", () => mark(s, "done")), button("Skip", "Set it aside", () => mark(s, "skipped"))]
+      : s.state === "answered" ? [button("Ask again", "Ask the Assistant for this again", () => send(s.label)),
+        button("Done", "Tick it off: it is done", () => mark(s, "done")), button("Skip", "Set it aside", () => mark(s, "skipped"))]
+      : s.state === "failed" || s.state === "declined" ? [button("Ask again", "Ask the Assistant for this again", () => send(s.label)),
+        button("Skip", "Set it aside", () => mark(s, "skipped"))]
+      : s.state === "done" || s.state === "skipped" ? [button("Reopen", "Put it back on the list", () => mark(s, "open"))] : [];
+    const tick = ASKABLE.has(s.state)
+      ? h("input", { type: "checkbox", checked: st.ticked.has(s.key), disabled: busy ? true : null, "aria-label": `Tick “${s.label}”`,
+        onchange: e => { if (e.target.checked) st.ticked.add(s.key); else st.ticked.delete(s.key); showTodo(); } })
+      : h("span", { class: "as-todo-mark", "aria-hidden": "true" }, TODO_MARK[s.state] || "");
+    return h("li", { class: `as-todo-item as-todo-${s.state}` }, tick,
+      h("div", { class: "as-todo-text" }, h("span", { class: "as-todo-label" }, s.label),
+        s.state === "open" || (s.state === "done" && !s.note) ? null : h("span", { class: "as-todo-state" }, fixTitle(s))),
+      actions.length ? h("div", { class: "as-todo-buttons" }, actions) : null);
+  }
+  function askTicked() {
+    const labels = ((st.view && st.view.suggestions) || []).filter(s => st.ticked.has(s.key)).map(s => s.label);
+    if (!labels.length) return;
+    st.ticked.clear();
+    send(labels.length === 1 ? labels[0] : `Please do these, one after another:\n${labels.map(l => `- ${l}`).join("\n")}`);
+  }
+  async function mark(s, state) {
+    if (!st.tid) return;
+    try {
+      const r = await api("POST", `/api/assistant/threads/${st.tid}/suggestions${q(st.scope)}`, { label: s.label, state });
+      st.view = r.thread;
+      render();
+    } catch (e) { ctx.toast(e.message, true); }
   }
 
   // ----- pictures sent with a message (FR-A37)
@@ -641,6 +715,7 @@ export function mountAssistant(ctx) {
   function updateJump() { jumpButton.hidden = atLatest(); }
 
   function render(forceLatest = false) {
+    st.fixes = new Map(((st.view && st.view.suggestions) || []).map(s => [s.key, s]));
     const followLatest = forceLatest || atLatest();
     const scroll = messages.scrollTop || 0;
     const items = (st.view && st.view.items) || [];
@@ -663,6 +738,7 @@ export function mountAssistant(ctx) {
     workingText.textContent = running ? st.working : "";
     syncComposer();
     showChips();
+    showTodo();
     layout();
     messages.scrollTo?.(0, followLatest ? messages.scrollHeight : scroll);
     updateJump();
@@ -675,7 +751,7 @@ export function mountAssistant(ctx) {
       return h("div", { class: "as-msg as-user" }, pictures.length ? h("div", { class: "as-pics" }, pictures) : null, item.text || null);
     }
     if (item.type === "assistant") {
-      const el = h("div", { class: "as-msg as-answer" }, markdown(h, item.text));
+      const el = h("div", { class: "as-msg as-answer" }, markdown(h, item.text, label => st.fixes.get(fixKey(label))));
       el.addEventListener("click", e => {
         const route = e.target && e.target.getAttribute && e.target.getAttribute("data-route");
         if (route) { e.preventDefault(); go(route); }

@@ -131,6 +131,11 @@ function server() {
       for (const i of view.items) if (i.picker && i.picker.tool === body.tool) i.picker.picked = body.candidate;
       return { started: { id: "jp1", label: "Use the picked visual for scene 3", project: "why" }, thread: JSON.parse(JSON.stringify(view)) };
     }
+    if ((m = /^\/api\/assistant\/threads\/(t\w+)\/suggestions$/.exec(u.pathname)) && method === "POST") {
+      const view = s.views[m[1]];
+      for (const x of view.suggestions || []) if (x.label === body.label) { x.state = body.state; delete x.note; }
+      return { thread: JSON.parse(JSON.stringify(view)) };
+    }
     if (method === "GET" && u.pathname === "/api/youtube/channel") return { status: "ok", title: "Stars Channel" };
     if ((m = /^\/api\/jobs\/(j\d+)$/.exec(u.pathname))) {
       const j = s.jobs[m[1]];
@@ -800,5 +805,94 @@ test("a streamed answer shows only in its own thread", async () => {
   t.dock.querySelectorAll("button").find(b => b.textContent === "New").click();
   await tick(10);
   assert.equal(t.dock.querySelector(".as-live"), null, "a new thread does not show it");
+  t.dockApi.unmount();
+});
+
+
+test("the fixes of a thread show as a list: each asked, ticked several at once, skipped or reopened; chips show their state", async () => {
+  const chipped = markdown(h, "[Use the chart for scene 3](#fix) [Add a shot](#fix)",
+    label => ({ "use the chart for scene 3": { state: "failed", note: "Scene 3 has no chart yet" } })[label.toLowerCase()])[0];
+  const [failed, open] = chipped.querySelectorAll(".as-fix");
+  assert.ok(failed.classList.contains("as-fix-failed"));
+  assert.equal(failed.getAttribute("title"), "Failed: Scene 3 has no chart yet");
+  assert.equal(failed.textContent, "Use the chart for scene 3", "the label stays the words sent");
+  assert.ok(!open.className.includes("as-fix-") && open.getAttribute("title") === null);
+  const s = server();
+  const t = mount(s, { slug: "why", where: "the Video tab of “Why?”", route: "#/p/why/video" }, { open: true });
+  await t.dockApi.follow("why");
+  t.dockApi.send("Review this video");
+  await tick(10);
+  const tid = s.pending.tid;
+  const suggestions = [
+    { key: "put tilt on screen in scene 2", label: "Put Tilt on screen in scene 2", state: "done" },
+    { key: "use the chart for scene 3", label: "Use the chart for scene 3", state: "failed", note: "Scene 3 has no chart yet" },
+    { key: "narrate scene 2 again", label: "Narrate scene 2 again", state: "declined", note: "nothing was started" },
+    { key: "add a second shot to scene 4", label: "Add a second shot to scene 4", state: "open" },
+    { key: "find a new visual for scene 1", label: "Find a new visual for scene 1", state: "open" },
+  ];
+  s.views[tid].suggestions = suggestions;
+  s.finish([{ type: "assistant", text: suggestions.map(x => `- [${x.label}](#fix)`).join("\n") },
+    { type: "turn", status: "done", usd: 0.19, priced: true, model: "claude-opus-5-5" }]);
+  await tick(30);
+  const todo = t.dock.querySelector(".as-todo");
+  assert.equal(todo.hidden, false);
+  assert.equal(todo.querySelector("summary").textContent, "Suggestions: 1 of 5 done · 2 open · 1 failed · 1 not now");
+  const rows = todo.querySelectorAll(".as-todo-item");
+  assert.deepEqual(rows.map(r => r.className.split(" ").at(-1)),
+    ["as-todo-done", "as-todo-failed", "as-todo-declined", "as-todo-open", "as-todo-open"]);
+  assert.equal(rows[1].querySelector(".as-todo-state").textContent, "Failed: Scene 3 has no chart yet");
+  assert.equal(rows[2].querySelector(".as-todo-state").textContent, "Not now: nothing was started");
+  assert.equal(rows[0].querySelector(".as-todo-state"), null, "a done fix needs no words: it is ticked and struck through");
+  const chips = t.dock.querySelectorAll(".as-answer").at(-1).querySelectorAll(".as-fix");
+  assert.deepEqual(chips.map(c => c.className), ["as-chip as-fix as-fix-done", "as-chip as-fix as-fix-failed",
+    "as-chip as-fix as-fix-declined", "as-chip as-fix", "as-chip as-fix"]);
+  const buttons = row => row.querySelectorAll("button").map(b => b.textContent);
+  assert.deepEqual(buttons(rows[0]), ["Reopen"]);
+  assert.deepEqual(buttons(rows[1]), ["Ask again", "Skip"]);
+  assert.deepEqual(buttons(rows[3]), ["Ask", "Done", "Skip"]);
+  assert.equal(rows[0].querySelector("input"), null, "a done fix is not ticked again");
+  // Ask sends the chip's words, as the chip does
+  rows[3].querySelectorAll("button")[0].click();
+  await tick(10);
+  let posts = s.calls.filter(c => c[1].includes("/messages"));
+  assert.deepEqual(posts.at(-1)[2], { text: "Add a second shot to scene 4", context: t.where });
+  assert.ok(t.dock.querySelectorAll(".as-todo-btn").every(b => b.getAttribute("disabled") !== null), "nothing more while the turn runs");
+  s.finish([{ type: "turn", status: "done", usd: 0.02, priced: true, model: "claude-opus-5-5" }]);
+  await tick(30);
+  // Ticking two asks for both in one message, one line each
+  const ticks = t.dock.querySelectorAll(".as-todo-item").map(r => r.querySelector("input"));
+  ticks[1].checked = true; ticks[1].fire("change");
+  t.dock.querySelectorAll(".as-todo-item")[4].querySelector("input").checked = true;
+  t.dock.querySelectorAll(".as-todo-item")[4].querySelector("input").fire("change");
+  const ask = t.dock.querySelector(".as-todo-actions").querySelector("button");
+  assert.equal(ask.textContent, "Ask for the 2 ticked");
+  assert.equal(ask.disabled, false);
+  ask.click();
+  await tick(10);
+  posts = s.calls.filter(c => c[1].includes("/messages"));
+  assert.equal(posts.at(-1)[2].text, "Please do these, one after another:\n- Use the chart for scene 3\n- Find a new visual for scene 1");
+  s.finish([{ type: "turn", status: "done", usd: 0.02, priced: true, model: "claude-opus-5-5" }]);
+  await tick(30);
+  // Skip and Reopen are the creator's marks, kept by the server
+  t.dock.querySelectorAll(".as-todo-item")[2].querySelectorAll("button")[1].click();
+  await tick(10);
+  assert.deepEqual(s.calls.at(-1), ["POST", `/api/assistant/threads/${tid}/suggestions?project=why`,
+    { label: "Narrate scene 2 again", state: "skipped" }]);
+  assert.ok(t.dock.querySelectorAll(".as-todo-item")[2].classList.contains("as-todo-skipped"));
+  t.dock.querySelectorAll(".as-todo-item")[0].querySelector("button").click();
+  await tick(10);
+  assert.deepEqual(s.calls.at(-1)[2], { label: "Put Tilt on screen in scene 2", state: "open" });
+  t.dockApi.unmount();
+});
+
+test("a thread without fix chips shows no list", async () => {
+  const s = server();
+  const t = mount(s, { slug: "why", where: "the Video tab of “Why?”", route: "#/p/why/video" }, { open: true });
+  await t.dockApi.follow("why");
+  t.dockApi.send("Hi");
+  await tick(10);
+  s.finish([{ type: "assistant", text: "Hello." }, { type: "turn", status: "done", usd: 0.01, priced: true }]);
+  await tick(30);
+  assert.equal(t.dock.querySelector(".as-todo").hidden, true);
   t.dockApi.unmount();
 });

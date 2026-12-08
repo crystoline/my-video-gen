@@ -1824,3 +1824,89 @@ def test_the_assistant_is_told_it_can_set_on_screen_text_and_charts(client, on):
     names = {t["name"] for t in pl.assistant.assist_definitions()}
     assert {"set_on_screen_text", "set_chart"} <= names
     assert "set_on_screen_text" in pl.assistant.ASSIST_SYSTEM and "run_action use_chart" in pl.assistant.ASSIST_SYSTEM
+
+
+def states(view) -> list[tuple]:
+    return [(s["label"], s["state"]) + ((s["note"],) if s.get("note") else ()) for s in view["suggestions"]]
+
+
+def test_fix_chips_become_a_list_that_follows_what_became_of_each(client, fakes, on, quick, monkeypatch):
+    slug, p = new_project(client, "Suggestions topic")
+    chips = ["Put “Tilt” on screen in scene 2", "Use the chart for scene 3", "Narrate scene 2 again",
+             "Add a second shot to scene 4", "Find a new visual for scene 1"]
+    review = say("**Checks**\n" + "\n".join(f"- Point {k}. [{c}](#fix)" for k, c in enumerate(chips)))
+    fake = claude_answers(monkeypatch,
+                          FakeResponse(review),
+                          FakeResponse(use("set_on_screen_text", "tu1", project="", scene=2, text="Tilt", anchor=""),
+                                       stop="tool_use"),
+                          FakeResponse(say("Scene 2 shows “Tilt”. Also: [Narrate scene 2 again](#fix)")),
+                          FakeResponse(use("run_action", "tu2", project="", action="use_chart", scene=3, options={}),
+                                       stop="tool_use"),
+                          FakeResponse(say("Scene 3 has no chart yet.")),
+                          FakeResponse(use("run_action", "tu3", project="", action="revoice", scene=2, options={}),
+                                       stop="tool_use"),
+                          FakeResponse(say("All right, not now.")),
+                          FakeResponse(say("Both are done.")),
+                          FakeResponse(use("suggestions", "tu4", marks=[{"label": "use the chart for scene 3",
+                                                                          "state": "skipped",
+                                                                          "note": "no numbers to chart"}]),
+                                       stop="tool_use"),
+                          FakeResponse(say("Two are left.")))
+    tid = new_thread(client, slug)
+    view = ask(client, tid, "Review this video", slug)
+    assert states(view) == [(c, "open") for c in chips]   # (offered again later: still one item)
+    view = ask(client, tid, "Put “Tilt” on screen in scene 2", slug)
+    assert states(view)[0] == (chips[0], "done") and len(view["suggestions"]) == 5
+    view = ask(client, tid, "use the chart for scene 3.", slug)   # (as typed: case and a full stop do not count)
+    label, state, note = states(view)[1]
+    assert state == "failed" and "Scene 3 has no chart yet" in note
+    view = ask(client, tid, "Narrate scene 2 again", slug)
+    assert states(view)[2] == (chips[2], "asked")   # (its card waits)
+    out = decide(client, tid, card_of(view)["id"], "decline", slug)
+    assert states(out["view"])[2] == (chips[2], "declined", "nothing was started")
+    # The creator's own marks: Skip, Done and Reopen, each refused when it names nothing of the thread
+    url = f"/api/assistant/threads/{tid}/suggestions?project={slug}"
+    r = client.post(url, json={"label": chips[3], "state": "skipped"}, headers=H)
+    assert r.status_code == 200 and r.get_json()["thread"]["suggestions"][3]["state"] == "skipped"
+    assert r.get_json()["thread"]["suggestions"][3]["by"] == "creator"
+    r = client.post(url, json={"label": chips[0], "state": "open"}, headers=H)
+    assert r.get_json()["thread"]["suggestions"][0]["state"] == "open"
+    assert client.post(url, json={"label": "Paint it red", "state": "done"}, headers=H).status_code == 400
+    assert client.post(url, json={"label": chips[0], "state": "failed"}, headers=H).status_code == 400
+    # Several asked in one message: each line is asked for, and asking again lifts the creator's mark
+    view = ask(client, tid, f"Please do these, one after another:\n- {chips[3]}\n- {chips[4]}", slug)
+    assert states(view)[3:] == [(chips[3], "answered", "nothing was changed"), (chips[4], "answered", "nothing was changed")]
+    assert "add a second shot to scene 4" not in pl.thread_load(slug, tid)["marks"]
+    # Claude reads the list and marks what cannot be done
+    view = ask(client, tid, "What is left?", slug)
+    assert states(view)[1] == (chips[1], "skipped", "no numbers to chart") and view["suggestions"][1]["by"] == "assistant"
+    listed = json.loads(fake.requests[-1]["messages"][-1]["content"][0]["content"])
+    assert listed["counts"] == {"open": 1, "skipped": 1, "declined": 1, "answered": 2}
+    assert listed["suggestions"][0] == {"label": chips[0], "state": "open", "by": "creator"}
+    # Switched off, the thread shows the chips only
+    monkeypatch.setattr("videogen.config.ASSISTANT_SUGGESTIONS", False)
+    assert client.get(f"/api/assistant/threads/{tid}?project={slug}").get_json()["suggestions"] == []
+
+
+def test_what_became_of_a_suggestion_follows_its_turn(client):
+    chip = {"type": "assistant", "text": "[Make the clip](#fix)"}
+    ask_ = {"type": "user", "text": "Make the clip"}
+    end = {"type": "turn", "status": "done"}
+    card = lambda status, job: {"type": "tool", "card": {"status": status}, **({"job": job} if job else {})}
+    after = lambda *mid: pl.assistant.suggestion_list({}, [chip, ask_, *mid, end])[0]
+    assert after(card("confirmed", {"status": "done"}))["state"] == "done"
+    failed = after(card("confirmed", {"status": "failed", "label": "Generate AI visuals", "error": "fal.ai answered 422"}))
+    assert (failed["state"], failed["note"]) == ("failed", "Generate AI visuals failed: fal.ai answered 422")
+    assert after({"type": "tool", "error": "No chart", "done": True}, {"type": "tool", "change": {"id": "c1"}})["state"] == "done"
+    assert after({"type": "tool", "done": True})["state"] == "answered"   # (a read, then words: nothing changed)
+    running = pl.assistant.suggestion_list({}, [chip, ask_, {"type": "tool", "card": {"status": "waiting"}},
+                                               {"type": "turn", "status": "waiting"}])[0]
+    assert running["state"] == "asked"
+
+
+def test_a_suggestion_key_ignores_case_spaces_and_the_full_stop(client):
+    assert pl.suggestion_key("  Use the CHART for  scene 3. ") == "use the chart for scene 3"
+    assert pl.assistant.asked_keys("Do these:\n- Use the chart for scene 3\n2. Narrate scene 4\nthanks") == \
+        ["do these: - use the chart for scene 3 2. narrate scene 4 thanks", "use the chart for scene 3", "narrate scene 4"]
+    assert pl.assistant.ASSIST_TOOLS["suggestions"].kind == "read"
+    assert "call suggestions when they ask what is left" in pl.assistant.ASSIST_SYSTEM

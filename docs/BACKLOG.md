@@ -87,6 +87,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-081 | Voices for children and characters: a soft children's narrator read a little slower, a voice of its own for each cartoon character, and lines said by the character they belong to | Narration | P1 | 3 | DONE |
 | TASK-082 | Assistant: a thread keeps working after an update; Claude's earlier thinking is sent back only with the instructions and tools it was made with | Assistant | P0 | 1 | DONE |
 | TASK-083 | Assistant: on-screen text and bar charts set from the chat | Assistant | P1 | 1 | DONE |
+| TASK-084 | Assistant: a thread's fix chips kept as a list of suggestions, each ticked off, marked failed or declined, or skipped | Assistant | P1 | 2 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -1028,3 +1029,17 @@ The creator asked the Assistant to review "Earth Is Closest to the Sun in Januar
 Verification: VERIFIED by `tests/test_assistant.py` (3 new tests).
 
 - The tests set, replace (saying what it was), undo and remove a scene's on-screen text, and check each refusal and the note when on-screen text is off. They set a chart, see it in the brief, draw it with `use_chart`, and see it marked shown. Each refusal is checked (1 or 10 bars, an empty or long label, a negative or non-number value, no title, a long unit), and a chart is removed and brought back with Undo. The Assistant's tool list and system prompt name both.
+
+## TASK-084: Assistant: the suggestions kept as a list
+
+A review of "Earth Is Closest to the Sun in January, So Why Is It Winter?" offered 15 fix chips at once. The creator worked through them one by one, scrolling back to the review each time, and lost track of which were done. They clicked "Use a chart for scene 26" twice after it had failed, and a declined card left a scene with an empty second shot. "It was difficult to keep up with earlier suggestions, because they came as a group of tasks" ([ASSISTANT_PRD.md](ASSISTANT_PRD.md) FR-A47).
+
+- [x] The thread's list of suggestions, worked out from the thread itself: every fix chip in the order offered, and what became of it once asked for (by the chip, the list's Ask, or a line of a message). It is done when something changed, failed (with the tool's, the job's or the turn's reason) when nothing did, declined at Not now, answered when the reply changed nothing, and asked while the turn runs or waits on its card.
+- [x] Marks: the creator's **Done**, **Skip** and **Reopen** (POST `/api/assistant/threads/<id>/suggestions`) and Claude's (the `suggestions` tool, which also reads the list) are kept in the thread's `marks` until the item is asked for again. The system prompt asks Claude to read the list when the creator asks what is left, to mark what cannot be done with why, and never to offer again a chip that failed for a reason that still holds.
+- [x] The dock: the list above the input, folded to its count, with each item's state and buttons, ticked items asked as one message, and each chip in the answers showing its state.
+- [x] `ASSISTANT_SUGGESTIONS` in Settings → Assistant (on by default) and `.env.example`.
+
+Verification: VERIFIED by `tests/test_assistant.py` (3 new tests), `webui/tests/assistant.test.mjs` (2 new tests) and in headless Edge.
+
+- The Python tests follow five chips through one thread. One is done by an edit, one fails at a tool with its reason, and one is declined at its card. A chip offered again stays one item, and a chip typed in another case with a full stop still counts. Two are asked in one message and answered without a change. The creator's Skip, Reopen and refused marks are checked, and asking again lifts a mark. Claude reads the list and marks one skipped; switched off, the view has no list. Further cases: a confirmed job that failed counts as failed with the job's error, an edit after a failed read counts as done, and a card that still waits stays asked. The dock's tests check the count, each item's state and buttons, the chips' states, Ask, two ticked as one message, Skip and Reopen, and no list without chips.
+- Walkthrough w34 ran on the stars copy's Video tab against a fake Claude, so nothing was called or paid. "Suggest fixes" answered with five chips, and the list showed "Suggestions: 0 of 5 done · 5 open". The on-screen text chip set scene 2's text (TASK-083), and its item and chip were ticked off. The list's Ask on the chart failed with "Scene 3 has no chart yet". The narration chip's card was answered **Not now**, and the item read "Not now: nothing was started". "Add a second shot" was skipped, then reopened, and two items went as one message. "What is left?" read the list. Nothing but the two marks was posted from the page, and the console and the network stayed clean. The walkthrough found two things, fixed before this commit: a declined item said "Not now" twice, and a reply that changed nothing ticked its items off as done (they are now "answered", for the creator to tick or ask again). The list now takes less height, and a done item shows no extra line.

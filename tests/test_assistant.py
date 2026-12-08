@@ -2085,3 +2085,25 @@ def test_a_clip_card_says_how_it_fills_the_scene(client, fakes, on, quick, monke
                     "again briefly" if each < 7.5 else m[2])
     decide(client, tid, card["id"], "decline", slug)
     assert "Cover the whole scene" in pl.assistant.ASSIST_SYSTEM and "1 to 3 clips" in pl.assistant.ASSIST_ACTIONS["generate_visual"][1]
+
+
+def test_an_answer_offers_few_fix_chips_the_most_important_first(client, fakes, on, quick, monkeypatch):
+    slug, p = new_project(client, "Few chips topic")
+    fake = claude_answers(monkeypatch, FakeResponse(use("review_video", "tu1", project=""), stop="tool_use"),
+                          FakeResponse(say("Fine.")))
+    tid = new_thread(client, slug)
+    ask(client, tid, "Review this video", slug)
+    system = fake.requests[0]["system"][0]["text"]
+    assert "Offer at most 5 chips in one answer, the most important first" in system and "{max_chips}" not in system
+    result = fake.requests[1]["messages"][-1]["content"][0]["content"]
+    data = json.loads(result if isinstance(result, str) else result[0]["text"])
+    assert data["chips"] == "Offer at most 5 fixes as chips in this answer, the most important first; say how many more you found."
+    # The number comes from Settings → Assistant (1 to 15)
+    r = client.put("/api/settings", json={"ASSISTANT_MAX_CHIPS": 3}, headers=H)
+    assert r.status_code == 200 and r.get_json()["settings"]["ASSISTANT_MAX_CHIPS"] == 3 and pl.ASSISTANT_MAX_CHIPS == 3
+    assert "Offer at most 3 chips in one answer" in pl.assistant.system_text()
+    assert any("ASSISTANT_MAX_CHIPS" in keys for _, _, keys in pl.assistant.ASSIST_SETTING_SECTIONS)
+    for value, kept in ((40, 15), (0, 1)):
+        assert client.put("/api/settings", json={"ASSISTANT_MAX_CHIPS": value}, headers=H).status_code == 200
+        assert pl.ASSISTANT_MAX_CHIPS == kept
+

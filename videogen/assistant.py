@@ -69,7 +69,10 @@ order: **Checks** (its findings as given, measurable problems first), then your 
 scenes, never recomputing the checks.
 - Fix chips: end each point you can fix with a link to #fix whose label is the fix, e.g. \
 [Add a second shot to scene 1](#fix) or [Narrate scene 4 again](#fix). The creator clicks it to ask you for exactly \
-that, so the label must say what to do and to which scene, and name something your tools can do. The dock keeps \
+that, so the label must say what to do and to which scene, and name something your tools can do. Offer at most \
+{max_chips} chips in one answer, the most important first: what viewers notice most (a wrong fact, a missing or \
+broken visual, a clip that repeats, narration that no longer matches) before polish. Say how many more fixes you \
+found, without chips, and offer them when the creator asks what else. The dock keeps \
 your chips as the creator's list of suggestions, each ticked off as it is done: call suggestions when they ask what \
 is left, mark one skipped (with why) when it cannot be done, and never offer again a chip that failed for a reason \
 that still holds.
@@ -562,7 +565,7 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
                           "EDITOR_DUCK_DB", "AI_STYLE_CARTOON", "AI_STYLE_ANIME", "AI_STYLE_REALISTIC",
                           "CHARACTER_SIZE")),
     ("instagram", "Instagram Reels (Editor)", ("INSTAGRAM_API", "INSTAGRAM_UPLOAD", "INSTAGRAM_API_VERSION")),
-    ("assistant", "Assistant", ("ASSISTANT", "ASSISTANT_MODEL", "ASSISTANT_EFFORT", "ASSISTANT_MAX_STEPS",
+    ("assistant", "Assistant", ("ASSISTANT", "ASSISTANT_MODEL", "ASSISTANT_EFFORT", "ASSISTANT_MAX_STEPS", "ASSISTANT_MAX_CHIPS",
                                 "ASSISTANT_FRAMES", "ASSISTANT_LOOK", "ASSISTANT_CHIPS", "ASSISTANT_SUGGESTIONS", "ASSISTANT_FALLBACK", "ASSISTANT_STREAM",
                                 "ASSISTANT_DIR")),
     ("captions", "Caption languages", ("CAPTION_LANGUAGES",)),
@@ -1009,7 +1012,9 @@ def video_stills(video: Path, starts: list[float], count: int = ASSIST_STILLS) -
 def tool_review_video(host, slug, project):
     name = tool_project(host, slug, project)
     p = host.call("GET", f"/api/projects/{name}")
-    data = {"video": p["title"], "brief": tool_project_brief(host, slug, name), "findings": health_findings(p)}
+    data = {"video": p["title"], "brief": tool_project_brief(host, slug, name), "findings": health_findings(p),
+            "chips": f"Offer at most {config.ASSISTANT_MAX_CHIPS} fixes as chips in this answer, the most important "
+                     "first; say how many more you found."}
     if p.get("youtube"):
         data["audience"] = tool_retention(host, slug, name)
     video = config.PROJECTS_DIR / name / "final.mp4"
@@ -3095,8 +3100,13 @@ def bound_elsewhere(error) -> bool:
     return getattr(error, "status_code", None) == 400 and "bound to a different conversation" in str(error)
 
 
+def system_text() -> str:
+    """The instructions, with the numbers Settings give them."""
+    return ASSIST_SYSTEM.replace("{max_chips}", str(config.ASSISTANT_MAX_CHIPS))
+
+
 def system_blocks(slug: str | None, host) -> list[dict]:
-    blocks = [{"type": "text", "text": ASSIST_SYSTEM}]
+    blocks = [{"type": "text", "text": system_text()}]
     if slug:
         blocks.append({"type": "text", "text": f"This thread belongs to the video with the slug {slug}; tools whose "
                        "`project` is left empty work on it."})

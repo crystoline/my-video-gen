@@ -47,7 +47,7 @@ def smoke_voice() -> str:
 def smoke_assistant_tokens() -> int:
     """About how many tokens the Assistant's instructions and tools are (what its check sends, and caches)."""
     import json
-    return (len(assistant.ASSIST_SYSTEM) + len(json.dumps(assistant.assist_definitions()))) // 3
+    return (len(assistant.system_text()) + len(json.dumps(assistant.assist_definitions()))) // 3
 
 
 def smoke_checks() -> list[dict]:

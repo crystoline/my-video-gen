@@ -91,6 +91,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-085 | Assistant: a generated picture or clip, or a chart, placed in the scene and shot it was asked for, and nothing changed before Confirm | Assistant | P1 | 1 | DONE |
 | TASK-086 | Assistant: looks at a scene's visuals (a clip as three frames) and at search results, for free, before it judges or picks | Assistant | P1 | 2 | DONE |
 | TASK-087 | Assistant: one card covers a scene (up to 3 clips or 4 pictures in shots one after another), and says how long each is on screen | Assistant | P1 | 1 | DONE |
+| TASK-088 | Assistant: at most a set number of fix chips in one answer (5 by default), the most important first | Assistant | P2 | 1 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -1089,3 +1090,16 @@ Verification: VERIFIED by `tests/test_ai.py` and `tests/test_assistant.py` (1 ne
 
 - The route tests lengthen a scene to about 16 s. One clip's placement plays about 3.2 times, and three clips are priced at $1.05 and split the scene between them. The count is capped at 3, a request without a shot has no placement, and animating makes one clip. Three clips are made in three requests and placed as shots 1 to 3; Automatic already shows them all, so no setting is written. Two images with shot 1 become the main visual and shot 2. The Assistant's test reads the one-clip card ("would play about 3 times") and the three-clip card, whose line matches the seconds each clip is on screen.
 - Walkthrough w36 ran against a fake Claude on the stars copy's Visuals tab, and every card was answered **Not now**. For scene 2 (10.4 s), one clip: "with what it has now, the 5-second clip would play about 2 times to fill it". Three clips ($1.05): "each new clip is on screen about 3.5 s of its 5 s". Two pictures beside the picture: "Then used as shot 2 and shot 3 of scene 2 … each new picture is on screen 3.5 s". Scene 2's setting was unchanged afterwards, no job started, and the console stayed clean. The walkthrough found that three clips cut short read "each new clip plays once"; this was fixed before this commit.
+
+## TASK-088: Assistant: fewer chips, the most important first
+
+A review of "Earth Is Closest to the Sun in January, So Why Is It Winter?" offered 15 fix chips at once, in the order the points came up. TASK-084 keeps them as a list, but the creator still faced fifteen things at once ([ASSISTANT_PRD.md](ASSISTANT_PRD.md) FR-A51).
+
+- [x] `ASSISTANT_MAX_CHIPS` (1 to 15, 5 by default) in Settings → Assistant, `.env.example` and the Assistant's list of its settings.
+- [x] The fix-chip rule of the system prompt takes the number from Settings. It asks for the most important first, before polish, and for the number of other fixes found, offered when the creator asks what else. `review_video`'s result repeats the limit.
+
+Verification: VERIFIED by `tests/test_assistant.py` (1 new test) and in headless Edge.
+
+- The test reads the system prompt sent with a review ("at most 5", the placeholder filled) and the review's result. It then sets 3 in Settings and sees the prompt follow, and checks that 40 and 0 are kept as 15 and 1.
+- Walkthrough w37 opened Settings → Assistant without saving, and showed the new number (5) beside the tool-call limit. In the dock, the fake Claude quoted the rule from the system prompt it was sent: "Offer at most 5 chips in one answer, the most important first: what viewers notice most (…) before polish."
+- The connection check (`--smoke`) compares the instructions it sends with the filled-in prompt.

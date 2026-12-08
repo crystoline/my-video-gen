@@ -95,7 +95,7 @@ def test_a_turn_reads_the_brief_and_answers(client, fakes, on, monkeypatch):
     assert first["fallbacks"] == "default"
     assert first["betas"] == ["server-side-fallback-2026-07-01", "thinking-binding-controls-2026-08-01"]
     assert first["thinking"] == {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
-    assert "tool_choice" not in first and first["cache_control"] == {"type": "ephemeral"}
+    assert "tool_choice" not in first and first["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
     tools = {t["name"]: t for t in first["tools"]}
     assert {"list_projects", "project_brief", "scene_details", "open_page"} <= set(tools)
     assert not any("strict" in t for t in first["tools"]), "no strict tools: the API refuses their grammar as too large"
@@ -431,7 +431,7 @@ def test_a_refused_optional_part_is_left_out_and_remembered(client, on, monkeypa
     assert turn_of(ask(client, tid, "Hi"))["status"] == "done"
     assert "fallbacks" in fake.requests[0] and "fallbacks" not in fake.requests[1]
     assert fake.requests[1]["betas"] == [pl.ASSIST_BINDING_BETA]
-    assert fake.requests[1]["cache_control"] == {"type": "ephemeral"}
+    assert fake.requests[1]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
     ask(client, tid, "Hi again")
     assert "fallbacks" not in fake.requests[2]   # remembered for the model
     view = ask(client, tid, "Once more", want="failed")
@@ -2106,4 +2106,40 @@ def test_an_answer_offers_few_fix_chips_the_most_important_first(client, fakes, 
     for value, kept in ((40, 15), (0, 1)):
         assert client.put("/api/settings", json={"ASSISTANT_MAX_CHIPS": value}, headers=H).status_code == 200
         assert pl.ASSISTANT_MAX_CHIPS == kept
+
+
+def test_a_thread_stays_in_the_cache_for_an_hour_and_a_full_read_is_named(client, fakes, on, quick, monkeypatch):
+    monkeypatch.setattr(pl.assistant, "_assist_unsupported", set())
+    slug, p = new_project(client, "Cache hour topic")
+
+    def usage(written, read):
+        u = fake_usage(input_tokens=2)
+        u.cache_creation_input_tokens, u.cache_read_input_tokens = written, read
+        u.cache_creation = SimpleNamespace(ephemeral_1h_input_tokens=written, ephemeral_5m_input_tokens=0)
+        return u
+    refused = RuntimeError("cache_control.ttl: Extra inputs are not permitted")
+    refused.status_code = 400
+    fake = claude_answers(monkeypatch,
+                          FakeResponse(say("First."), usage=usage(15000, 0)),    # a new thread: written, not "again"
+                          FakeResponse(say("Second."), usage=usage(600, 15000)),   # read from the cache
+                          FakeResponse(say("Third."), usage=usage(16000, 0)),   # after a long pause: all of it again
+                          refused, FakeResponse(say("Fourth."), usage=usage(500, 16000)),
+                          FakeResponse(say("Fifth.")))
+    tid = new_thread(client, slug)
+    views = [ask(client, tid, text, slug) for text in ("Hi", "And?", "Back again")]
+    assert fake.requests[0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert [turn_of(v)["reread"] for v in views] == [0, 0, 16000]
+    # A write to the hour-long cache is recorded as such (it costs twice the input rate)
+    rows = json.loads((p / "costs.json").read_text())
+    rows = rows if isinstance(rows, list) else rows.get("entries") or rows.get("items") or []
+    assistant_rows = [r for r in rows if r.get("task") == "assistant"]
+    assert [r.get("cache_write_1h_tokens") for r in assistant_rows[:3]] == [15000, 600, 16000]
+    # An API that refuses the hour is asked again with the default five minutes, from then on
+    ask(client, tid, "Once more", slug)
+    assert fake.requests[3]["cache_control"]["ttl"] == "1h" and fake.requests[4]["cache_control"] == {"type": "ephemeral"}
+    # Switched off in Settings → Assistant: five minutes
+    monkeypatch.setattr(pl.assistant, "_assist_unsupported", set())
+    monkeypatch.setattr("videogen.config.ASSISTANT_CACHE_HOUR", False)
+    ask(client, tid, "And now?", slug)
+    assert fake.requests[5]["cache_control"] == {"type": "ephemeral"}
 

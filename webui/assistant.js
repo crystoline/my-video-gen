@@ -784,7 +784,8 @@ export function mountAssistant(ctx) {
       const cost = item.priced === false ? "cost not known (no price for this model)" : usdText(item.usd);
       return h("div", { class: "as-turn" + (item.status === "failed" || item.status === "refusal" ? " bad" : "") },
         note ? h("div", {}, note) : null,
-        h("div", { class: "as-cost" }, `This answer: ${cost}${item.model ? ` · ${item.model}${item.fallback ? " (fallback)" : ""}` : ""}`),
+        h("div", { class: "as-cost" }, `This answer: ${cost}${item.model ? ` · ${item.model}${item.fallback ? " (fallback)" : ""}` : ""}`
+          + (item.reread ? ` · it read the whole thread again (${Math.round(item.reread / 1000)}k tokens): Claude's cached copy had expired or changed` : "")),
         item.status === "max_tokens" || item.status === "max_steps"
           ? h("button", { type: "button", class: "as-chip", onclick: () => send("Continue.") }, "Continue") : null);
     }

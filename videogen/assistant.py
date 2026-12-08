@@ -566,7 +566,7 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
                           "CHARACTER_SIZE")),
     ("instagram", "Instagram Reels (Editor)", ("INSTAGRAM_API", "INSTAGRAM_UPLOAD", "INSTAGRAM_API_VERSION")),
     ("assistant", "Assistant", ("ASSISTANT", "ASSISTANT_MODEL", "ASSISTANT_EFFORT", "ASSISTANT_MAX_STEPS", "ASSISTANT_MAX_CHIPS",
-                                "ASSISTANT_FRAMES", "ASSISTANT_LOOK", "ASSISTANT_CHIPS", "ASSISTANT_SUGGESTIONS", "ASSISTANT_FALLBACK", "ASSISTANT_STREAM",
+                                "ASSISTANT_FRAMES", "ASSISTANT_LOOK", "ASSISTANT_CHIPS", "ASSISTANT_SUGGESTIONS", "ASSISTANT_FALLBACK", "ASSISTANT_STREAM", "ASSISTANT_CACHE_HOUR",
                                 "ASSISTANT_DIR")),
     ("captions", "Caption languages", ("CAPTION_LANGUAGES",)),
     ("setup", "Setup (keys, sign-ins, FFmpeg; the models below are set in .env)", ("ELEVENLABS_MODEL", "ELEVENLABS_STT_MODEL")),
@@ -1757,6 +1757,7 @@ ASSIST_ACTIONS = {
 }
 ASSIST_PUBLISH = ("upload", "upload_short", "editor_publish", "editor_instagram")
 ASSIST_POLL = 1.0   # seconds between looks at a job the turn waits for
+ASSIST_REREAD = 4000   # tokens written to the cache with none read from it: the thread was read again in full
 ASSIST_JOB_LINES = 15
 
 
@@ -3132,7 +3133,7 @@ def assist_request(host, slug: str | None, messages: list[dict], last_input: int
                    binding: dict | None = None):
     """One request to Claude for this thread (see docs/ASSISTANT_PLAN.md, D4), streamed when ASSISTANT_STREAM is on
     (streamed()). An optional part of the request the API refuses with a 400 (the server-side fallback, automatic
-    caching, compaction, the mid-conversation system note, the thinking binding control) is left out from then on
+    caching or its hour-long lifetime, compaction, the mid-conversation system note, the thinking binding control) is left out from then on
     for this model, and the request is sent again without it. `binding` (the thread's, updated here) says from which
     message thinking is sent back; a block the API still finds bound elsewhere is dropped by the API
     (prefix_mismatch_behavior "drop_block"), or, where that control is refused, all of it before now is left out
@@ -3148,8 +3149,9 @@ def assist_request(host, slug: str | None, messages: list[dict], last_input: int
         call = {"model": model, "max_tokens": ASSIST_MAX_TOKENS, "system": system,
                 "tools": tools, "output_config": {"effort": config.ASSISTANT_EFFORT},
                 "messages": outgoing(messages, "system_role" not in off, int(binding.get("since") or 0))}
-        if "cache_control" not in off:
-            call["cache_control"] = {"type": "ephemeral"}
+        if "cache_control" not in off:   # (an hour: a creator who comes back within it is read from the cache)
+            call["cache_control"] = {"type": "ephemeral",
+                                     **({"ttl": "1h"} if config.ASSISTANT_CACHE_HOUR and "cache_ttl" not in off else {})}
         if config.ASSISTANT_FALLBACK and "fallbacks" not in off:
             betas.append(ASSIST_FALLBACK_BETA)
             call["fallbacks"] = "default"
@@ -3266,6 +3268,7 @@ def refused_feature(error, call: dict) -> str | None:
                                  ("thinking_binding", ("block_binding", "thinking-binding", "adaptive"), "thinking" in call),
                                  ("fallbacks", ("fallback",), "fallbacks" in call),
                                  ("context_management", ("context_management", "compact"), "context_management" in call),
+                                 ("cache_ttl", ("ttl",), "ttl" in (call.get("cache_control") or {})),
                                  ("cache_control", ("cache_control",), "cache_control" in call)):
         if sent and any(w in text for w in words):
             return feature
@@ -3367,6 +3370,7 @@ def run_turn(host, slug: str | None, tid: str, text: str = "", context=None, tur
             if final:
                 messages.append({"role": "system", "content": f"This turn has used its {max_steps} tool calls. "
                                  "Without calling tools, say what you did and what is left to do."})
+            answered = any(m["role"] == "assistant" for m in messages)
             resp = assist_request(host, slug, messages, last_input, final, binding)
             if binding_drops(resp):   # (the API dropped thinking bound to another version of the thread: not sent again)
                 common.log(f"Assistant: Claude left out {binding_drops(resp)} thinking block(s) bound to another "
@@ -3379,6 +3383,9 @@ def run_turn(host, slug: str | None, tid: str, text: str = "", context=None, tur
                                  ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
                 turn["input"] = last_input
                 turn["priced"] = turn["priced"] and usd is not None
+                written = int(getattr(usage, "cache_creation_input_tokens", 0) or 0)
+                if answered and written >= ASSIST_REREAD and not int(getattr(usage, "cache_read_input_tokens", 0) or 0):
+                    turn["reread"] = max(int(turn.get("reread") or 0), written)   # (its cached copy had expired)
             turn["usd"] = round(turn["usd"] + (usd or 0), 6)
             turn["model"], fell_back = answered_by(resp)
             turn["fallback"] = turn["fallback"] or fell_back
@@ -3678,7 +3685,8 @@ def thread_view(t: dict, running: str | None = None) -> dict:
                 continue
             items.append({"type": "turn", "status": status, "note": turn.get("note"), "usd": turn.get("usd") or 0,
                           "priced": turn.get("priced", True), "model": turn.get("model"),
-                          "fallback": bool(turn.get("fallback")), "steps": turn.get("steps", 0)})
+                          "fallback": bool(turn.get("fallback")), "steps": turn.get("steps", 0),
+                          "reread": int(turn.get("reread") or 0)})
         if m is None:
             break
         role, content = m["role"], m["content"]

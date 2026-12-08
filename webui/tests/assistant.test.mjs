@@ -256,6 +256,7 @@ test("the thread follows the page, a closed dock counts the answer as unread, an
     { type: "assistant", text: "Hello." },
     { type: "turn", status: "max_tokens", usd: 0.001, priced: true, model: "claude-sonnet-5-5", fallback: true },
     { type: "turn", status: "failed", note: "connection reset", usd: 0, priced: true },
+    { type: "turn", status: "done", usd: 0.19, priced: true, model: "claude-opus-5-5", fallback: false, reread: 35788 },
   ] };
   s.threads.why = [{ id: "t0000000000bb", title: "About why", usd: 0.01 }];
   s.views.t0000000000bb = { id: "t0000000000bb", title: "About why", job: null, items: [{ type: "user", text: "Scene 2?" }] };
@@ -266,6 +267,8 @@ test("the thread follows the page, a closed dock counts the answer as unread, an
   assert.ok(turns[0].textContent.includes("cut off") && turns[0].textContent.includes("(fallback)"));
   assert.ok(turns[0].querySelector(".as-chip"), "a cut-off answer offers Continue");
   assert.ok(turns[1].classList.contains("bad") && turns[1].textContent.includes("connection reset"));
+  assert.equal(turns[2].querySelector(".as-cost").textContent, "This answer: $0.19 · claude-opus-5-5 · it read the "
+    + "whole thread again (36k tokens): Claude's cached copy had expired or changed");
   await t.dockApi.follow("why");
   assert.equal(t.dock.querySelector(".as-user").textContent, "Scene 2?");
   assert.ok(t.dock.querySelector(".as-threads").textContent.includes("About why · $0.01"));

@@ -92,6 +92,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-086 | Assistant: looks at a scene's visuals (a clip as three frames) and at search results, for free, before it judges or picks | Assistant | P1 | 2 | DONE |
 | TASK-087 | Assistant: one card covers a scene (up to 3 clips or 4 pictures in shots one after another), and says how long each is on screen | Assistant | P1 | 1 | DONE |
 | TASK-088 | Assistant: at most a set number of fix chips in one answer (5 by default), the most important first | Assistant | P2 | 1 | DONE |
+| TASK-089 | Assistant: a thread stays in Claude's cache for an hour, and an answer that read the whole thread again says so | Assistant | P2 | 1 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -1103,3 +1104,19 @@ Verification: VERIFIED by `tests/test_assistant.py` (1 new test) and in headless
 - The test reads the system prompt sent with a review ("at most 5", the placeholder filled) and the review's result. It then sets 3 in Settings and sees the prompt follow, and checks that 40 and 0 are kept as 15 and 1.
 - Walkthrough w37 opened Settings → Assistant without saving, and showed the new number (5) beside the tool-call limit. In the dock, the fake Claude quoted the rule from the system prompt it was sent: "Offer at most 5 chips in one answer, the most important first: what viewers notice most (…) before polish."
 - The connection check (`--smoke`) compares the instructions it sends with the filled-in prompt.
+
+## TASK-089: Assistant: cheaper follow-ups
+
+In "Earth Is Closest to the Sun in January, So Why Is It Winter?", fix chips clicked after a pause cost $0.19 to $0.21 each, about four times a cached follow-up. The costs show why: after gaps of 26, 50 and 74 minutes, each turn wrote the whole thread (28,000 to 38,000 tokens) to Claude's cache again, because the cache lasts five minutes. The brief was not read again ([ASSISTANT_PRD.md](ASSISTANT_PRD.md) FR-A52).
+
+- [x] `ASSISTANT_CACHE_HOUR` (on by default) in Settings → Assistant, `.env.example` and the Assistant's list of its settings. The request's automatic cache asks for an hour (`"ttl": "1h"`). A refusal falls back to five minutes, like the other optional parts of the request.
+- [x] An answer that wrote 4,000 tokens or more to the cache and read none, after the thread's first answer, says under it that it read the whole thread again, and why.
+- [x] Hour-long writes were already priced at twice the input rate in the video's costs (`cache_write_1h_tokens`).
+
+Expected saving: modest. On that thread it would have been about $0.05 (about 10%), because only two of the three gaps were under an hour. The line under the answer shows when a pause cost a full read.
+
+Verification: VERIFIED by `tests/test_assistant.py` (1 new test), `webui/tests/assistant.test.mjs` (1 new check) and in headless Edge.
+
+- The Python test sends three requests and checks that the hour is asked for. The third request writes 16,000 tokens and reads none, and is the only one marked as a full read. The costs record the hour-long writes. A refusal of the hour falls back to five minutes, and the setting switched off asks for five minutes.
+- The Node check renders the line under an answer.
+- Walkthrough w38 showed the new checkbox in Settings → Assistant, without saving. It then asked a follow-up the fake Claude answered with a 30,000-token write and no read, and the line under that answer said it read the whole thread again (30k tokens).

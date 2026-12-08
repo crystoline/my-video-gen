@@ -30,6 +30,9 @@ const STOPPED = {
 };
 
 const PICTURE_TYPES = ["image/png", "image/jpeg", "image/webp"];
+const TEXT_TYPES = [".md", ".markdown", ".txt", ".json", ".csv", ".tsv"];   // (files whose text Claude reads: FR-A53)
+const isTextFile = f => TEXT_TYPES.some(x => String((f && f.name) || "").toLowerCase().endsWith(x));
+const LONG_MESSAGE = 1500;   // characters of a message the dock shows before "Show all"
 const MAX_FILES = 4, MAX_BYTES = 10 * 1024 * 1024;
 const CHIPS = {   // the quick questions of each page (FR-A36)
   videos: ["What should I make next?", "Which videos need attention?"],
@@ -177,14 +180,14 @@ export function mountAssistant(ctx) {
   });
   const input = h("textarea", { rows: 2, "aria-label": "Message to the Assistant", placeholder: "Ask about this video…" });
   const sendButton = h("button", { type: "submit", class: "primary" }, "Send");
-  const fileInput = h("input", { type: "file", accept: PICTURE_TYPES.join(","), multiple: true, hidden: true,
+  const fileInput = h("input", { type: "file", accept: PICTURE_TYPES.concat(TEXT_TYPES).join(","), multiple: true, hidden: true,
     onchange: e => { addFiles(e.target.files); e.target.value = ""; } });
-  const attachButton = h("button", { type: "button", class: "as-attach", "aria-label": "Attach a picture",
-    title: "Attach a picture (or drop or paste one into the dock)", onclick: () => fileInput.click() }, "📎");
+  const attachButton = h("button", { type: "button", class: "as-attach", "aria-label": "Attach a picture or a file",
+    title: "Attach a picture, or a .md, .txt, .json or .csv file (or drop or paste one into the dock)", onclick: () => fileInput.click() }, "📎");
   const form = h("form", { class: "as-form", onsubmit: e => { e.preventDefault(); send(); } }, attachButton, input, sendButton, fileInput);
   const notesPanel = h("div", { class: "as-notes", hidden: true });
   const chipRow = h("div", { class: "as-chips", hidden: true, "aria-label": "Quick questions" });
-  const attachRow = h("div", { class: "as-attachments", hidden: true, "aria-label": "Pictures to send" });
+  const attachRow = h("div", { class: "as-attachments", hidden: true, "aria-label": "Pictures and files to send" });
   const todoSummary = h("summary", {});
   const todoList = h("ul", { class: "as-todo-list", "aria-label": "Suggested fixes" });
   const todoAsk = h("button", { type: "button", class: "small", onclick: () => askTicked() }, "Ask for the ticked");
@@ -358,7 +361,7 @@ export function mountAssistant(ctx) {
     } catch (e) { ctx.toast(e.message, true); }
   }
 
-  // ----- pictures sent with a message (FR-A37)
+  // ----- pictures and text files sent with a message (FR-A37, FR-A53)
   const readFile = ctx.readFile || (f => new Promise((ok, fail) => {
     const r = new FileReader();
     r.onload = () => ok(String(r.result).split(",")[1] || "");
@@ -367,10 +370,14 @@ export function mountAssistant(ctx) {
   }));
   async function addFiles(list) {
     for (const f of Array.from(list || [])) {
-      if (st.files.length >= MAX_FILES) { ctx.toast(`Send at most ${MAX_FILES} pictures with one message`, true); break; }
-      if (!PICTURE_TYPES.includes(f.type)) { ctx.toast(`${f.name}: attach a PNG, JPG or WebP picture`, true); continue; }
+      if (st.files.length >= MAX_FILES) { ctx.toast(`Send at most ${MAX_FILES} pictures or files with one message`, true); break; }
+      const text = isTextFile(f);
+      if (!text && !PICTURE_TYPES.includes(f.type)) {
+        ctx.toast(`${f.name}: attach a PNG, JPG or WebP picture, or a .md, .txt, .json or .csv file`, true);
+        continue;
+      }
       if (f.size > MAX_BYTES) { ctx.toast(`${f.name} is larger than 10 MB`, true); continue; }
-      try { st.files.push({ name: f.name || "picture", type: f.type, data: await readFile(f) }); }
+      try { st.files.push({ name: f.name || "picture", type: f.type || (text ? "text/plain" : ""), data: await readFile(f), ...(text ? { text: true } : {}) }); }
       catch (e) { ctx.toast(`${f.name} could not be read`, true); }
     }
     showFiles();
@@ -380,9 +387,26 @@ export function mountAssistant(ctx) {
     syncComposer();
     attachRow.hidden = !st.files.length;
     attachRow.replaceChildren(...st.files.map((f, i) => h("span", { class: "as-attachment" },
-      h("img", { src: `data:${f.type};base64,${f.data}`, alt: f.name, title: f.name }),
+      f.text ? fileChip(f.name) : h("img", { src: `data:${f.type};base64,${f.data}`, alt: f.name, title: f.name }),
       h("button", { type: "button", class: "as-unattach", "aria-label": `Remove ${f.name}`, title: `Remove ${f.name}`,
         onclick: () => { st.files.splice(i, 1); showFiles(); } }, "×"))));
+  }
+
+  function longText(text) {   // a long message (a brief pasted whole): its start, and a button that shows it all
+    if (text.length <= LONG_MESSAGE) return text;
+    const cut = text.slice(0, LONG_MESSAGE).trimEnd() + "…";
+    const all = `Show all ${text.length.toLocaleString("en-US")} characters`;
+    const body = h("span", {}, cut);
+    const more = h("button", { type: "button", class: "as-more", onclick: () => {
+      const open = more.textContent === all;
+      body.textContent = open ? text : cut;
+      more.textContent = open ? "Show less" : all;
+    } }, all);
+    return h("span", {}, body, more);
+  }
+  function fileChip(name, href) {   // (a text file: its name, a link to its text once the thread keeps it)
+    return href ? h("a", { class: "as-file", href, target: "_blank", rel: "noopener", title: `Open ${name}` }, `📄 ${name}`)
+      : h("span", { class: "as-file", title: name }, `📄 ${name}`);
   }
 
   // ----- the notes the Assistant keeps (FR-A38)
@@ -745,10 +769,13 @@ export function mountAssistant(ctx) {
   }
   function renderItem(item) {
     if (item.type === "user") {
-      const pictures = (item.attachments || []).map(a => h("img", { class: "as-pic", alt: a.name, title: a.name, loading: "lazy",
-        src: `/api/assistant/threads/${st.tid}/files/${a.id}${q(st.scope)}` }))
-        .concat((item.sending || []).map(f => h("img", { class: "as-pic", alt: f.name, title: f.name, src: `data:${f.type};base64,${f.data}` })));
-      return h("div", { class: "as-msg as-user" }, pictures.length ? h("div", { class: "as-pics" }, pictures) : null, item.text || null);
+      const pictures = (item.attachments || []).map(a => a.kind === "text"
+        ? fileChip(a.name, `/api/assistant/threads/${st.tid}/files/${a.id}${q(st.scope)}`)
+        : h("img", { class: "as-pic", alt: a.name, title: a.name, loading: "lazy",
+          src: `/api/assistant/threads/${st.tid}/files/${a.id}${q(st.scope)}` }))
+        .concat((item.sending || []).map(f => f.text ? fileChip(f.name)
+          : h("img", { class: "as-pic", alt: f.name, title: f.name, src: `data:${f.type};base64,${f.data}` })));
+      return h("div", { class: "as-msg as-user" }, pictures.length ? h("div", { class: "as-pics" }, pictures) : null, longText(item.text || "") || null);
     }
     if (item.type === "assistant") {
       const el = h("div", { class: "as-msg as-answer" }, markdown(h, item.text, label => st.fixes.get(fixKey(label))));

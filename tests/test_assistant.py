@@ -1433,7 +1433,7 @@ def test_a_picture_goes_to_claude_and_is_kept_as_a_visual_or_in_the_editor(clien
                     json={"text": "", "context": {}, "images": [{"name": "b.png", "type": "image/png", "data": b64_png((40, 30))}]})
     wait(client, r.get_json()["job"]["id"])
     assert [i for i in client.get(f"/api/assistant/threads/{tid}{q}").get_json()["items"] if i["type"] == "user"][1]["text"] == ""
-    for images, said in (([{"name": "notes.txt", "data": base64.b64encode(b"hello").decode()}], "is not a PNG, JPG or WebP"),
+    for images, said in (([{"name": "notes.doc", "data": base64.b64encode(b"hello").decode()}], "is not a PNG, JPG or WebP"),
                          ([{"name": "x.png", "data": "%%%"}], "did not arrive whole"),
                          ([{"name": "x.png", "data": sent}] * 5, "at most 4 pictures")):
         r = client.post(f"/api/assistant/threads/{tid}/messages{q}", headers=H, json={"text": "Look", "images": images})
@@ -2142,4 +2142,78 @@ def test_a_thread_stays_in_the_cache_for_an_hour_and_a_full_read_is_named(client
     monkeypatch.setattr("videogen.config.ASSISTANT_CACHE_HOUR", False)
     ask(client, tid, "And now?", slug)
     assert fake.requests[5]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_text_files_go_to_claude_as_their_text(client, fakes, on, monkeypatch):
+    import base64
+
+    def enc(raw: bytes) -> str:
+        return base64.b64encode(raw).decode("ascii")
+
+    slug, p = new_project(client, "Text files topic")
+
+    def keep_it(request):   # (Claude tries to keep the storyboard as a picture: refused)
+        note = request["messages"][-2]["content"][0]["text"]
+        aid = note.split("attachment ")[1].split(".")[0]
+        return FakeResponse(use("save_attachment", "tu1", project="", attachment=aid, place="editor", scene=0, shot=0),
+                            stop="tool_use")
+    fake = claude_answers(monkeypatch, keep_it, FakeResponse(say("It is text, so I read it.")),
+                          FakeResponse(say("A long one, read.")))
+    tid = new_thread(client, slug)
+    q = f"?project={slug}"
+    board = ('scene,title,narration\n1,Backyard mystery,"Narrator: Look up!\nLeo: Luna, look!"\n'
+             '2,A curious question,"Luna: Maybe it only looks like it is blinking."\n')
+    script = json.dumps({"title": "Why do stars twinkle?", "scenes": [{"scene": 1}, {"scene": 2}]})
+    files = [{"name": "storyboard.csv", "type": "text/csv", "data": enc(board.replace("\n", "\r\n").encode("utf-8-sig"))},
+             {"name": "script.json", "type": "application/json", "data": enc(script.encode())},
+             {"name": "notes.txt", "type": "text/plain", "data": enc("Let’s find out!\n".encode("cp1252"))}]
+    r = client.post(f"/api/assistant/threads/{tid}/messages{q}", headers=H,
+                    json={"text": "Make the video from these", "context": {}, "images": files})
+    assert r.status_code == 200, r.get_json()
+    wait(client, r.get_json()["job"]["id"])
+    user = fake.requests[0]["messages"][-2]["content"]
+    assert [b["type"] for b in user] == ["text"] * 4, "each file as its text, then the message"
+    assert user[0]["text"].startswith("<app-note>The creator attached a file: storyboard.csv (CSV, 2 rows under a "
+                                      f"header of 3 columns: scene, title, narration; {len(board)} characters), attachment a")
+    assert user[0]["text"].endswith(f'Its text follows.</app-note>\n<file name="storyboard.csv">\n{board}\n</file>'), \
+        "its text whole, without the byte-order mark, with plain line endings"
+    assert "(JSON: an object with title, scenes (2 items); " in user[1]["text"] and script in user[1]["text"]
+    assert "(text, 2 lines; 16 characters)" in user[2]["text"] and "Let’s find out!" in user[2]["text"], \
+        "a file saved in Windows' Western encoding is read as such"
+    assert user[3]["text"] == "Make the video from these"
+    view = client.get(f"/api/assistant/threads/{tid}{q}").get_json()
+    me = [i for i in view["items"] if i["type"] == "user"][0]
+    assert me["text"] == "Make the video from these", "the files' text is not shown as the message"
+    assert [(a["name"], a.get("kind"), a.get("format")) for a in me["attachments"]] == [
+        ("storyboard.csv", "text", "CSV"), ("script.json", "text", "JSON"), ("notes.txt", "text", "text")]
+    got = client.get(f"/api/assistant/threads/{tid}/files/{me['attachments'][0]['id']}{q}")
+    assert got.status_code == 200 and got.mimetype == "text/plain" and got.headers["X-Content-Type-Options"] == "nosniff"
+    assert got.get_data(as_text=True) == board
+    tools = [i for i in view["items"] if i["type"] == "tool"]
+    assert "storyboard.csv is a text file, not a picture" in tools[0]["error"]
+    assert "inside the note's <file> tags" in pl.assistant.ASSIST_SYSTEM
+
+    def refused(name, raw):
+        r = client.post(f"/api/assistant/threads/{tid}/messages{q}", headers=H,
+                        json={"text": "Look", "images": [{"name": name, "data": enc(raw)}]})
+        assert r.status_code == 400, r.get_json()
+        return r.get_json()["error"]
+    assert "broken.json is not valid JSON (Expecting value at line 1, column 18)" in refused("broken.json", b'{"scenes": [1, 2,]}')
+    assert "clip.csv is not a text file" in refused("clip.csv", b"a,b\x00c")
+    assert "blank.md is empty" in refused("blank.md", b" \n\n")
+    assert "notes.doc is not a PNG, JPG or WebP picture, or a .md, .txt, .json or .csv file" in refused("notes.doc", b"hi")
+    monkeypatch.setattr("videogen.config.ASSISTANT_FILE_CHARS", 50)
+    assert "long.txt has 60 characters, more than the 50 Settings → Assistant allow" in refused("long.txt", b"x" * 60)
+    r = client.post(f"/api/assistant/threads/{tid}/messages{q}", headers=H, json={"text": "y" * 51, "context": {}})
+    assert r.status_code == 400 and "That message is too long (51 characters; 50 at most" in r.get_json()["error"]
+    monkeypatch.setattr("videogen.config.ASSISTANT_FILE_CHARS", 100000)   # (the default: a long brief pasted whole)
+    r = client.post(f"/api/assistant/threads/{tid}/messages{q}", headers=H,
+                    json={"text": "Scene 1: " + "z" * 30000, "context": {}})
+    assert r.status_code == 200, r.get_json()
+    wait(client, r.get_json()["job"]["id"])
+    assert len(fake.requests[-1]["messages"][-2]["content"][-1]["text"]) == 30009
+    for value, kept in ((1000, 5000), (10 ** 7, 500000), (40000, 40000)):
+        assert client.put("/api/settings", json={"ASSISTANT_FILE_CHARS": value}, headers=H).status_code == 200
+        assert pl.ASSISTANT_FILE_CHARS == kept
+    assert any("ASSISTANT_FILE_CHARS" in keys for _, _, keys in pl.assistant.ASSIST_SETTING_SECTIONS)
 

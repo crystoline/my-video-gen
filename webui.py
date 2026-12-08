@@ -3165,17 +3165,18 @@ def api_assistant_message(tid):
     text = str(data.get("text") or "").strip()
     images = data.get("images") or []
     if not isinstance(images, list) or len(images) > pl.ASSIST_ATTACH_COUNT:
-        raise ValueError(f"Attach at most {pl.ASSIST_ATTACH_COUNT} pictures to one message")
+        raise ValueError(f"Attach at most {pl.ASSIST_ATTACH_COUNT} pictures or files to one message")
     if not text and not images:
         raise ValueError("Type a message first")
-    if len(text) > 20000:
-        raise ValueError("That message is too long (20,000 characters at most)")
+    if len(text) > pl.ASSISTANT_FILE_CHARS:   # (FR-A53)
+        raise ValueError(f"That message is too long ({len(text):,} characters; {pl.ASSISTANT_FILE_CHARS:,} at most, "
+                         "as Settings → Assistant allow): split it, or raise the limit there")
     assistant_call(pl.thread_load, slug, tid)
     if assistant_turn(slug, tid):
         abort(409, "The Assistant is still answering in this thread")
     attachments = [assistant_call(pl.assist_attach, slug, tid, (i if isinstance(i, dict) else {}).get("name"),
                                   (i if isinstance(i, dict) else {}).get("data")) for i in images]
-    words = " ".join(text.split()[:6]) or "a picture"
+    words = " ".join(text.split()[:6]) or (attachments[0]["name"] if attachments[0].get("kind") == "text" else "a picture")
     job = start_assistant_turn(slug, tid, f"Assistant: {words[:48]}{'…' if len(words) > 48 else ''}",
                                text=text, context=data.get("context"), attachments=attachments)
     return jsonify({"job": job.to_dict()})
@@ -3183,13 +3184,18 @@ def api_assistant_message(tid):
 
 @app.get("/api/assistant/threads/<tid>/files/<aid>")
 def api_assistant_file(tid, aid):
-    """A picture attached in a thread, as the creator sent it (the dock shows it in their message)."""
+    """A picture attached in a thread, as the creator sent it (the dock shows it in their message), or a text file
+    (shown as plain text, whatever its kind)."""
     slug = assistant_scope()
     try:
-        _, path = pl.attachment_file(slug, tid, aid)
+        a, path = pl.attachment_file(slug, tid, aid)
     except pl.AssistantError as e:
         abort(404, str(e))
-    return send_file(path, max_age=3600)
+    if a.get("kind") != "text":
+        return send_file(path, max_age=3600)
+    resp = send_file(path, max_age=3600, mimetype="text/plain")
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
 
 
 @app.get("/api/assistant/notes")
@@ -3430,7 +3436,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "EDITOR_CHUNK_SECONDS": "float", "EDITOR_DUCK_DB": "float", "CHARACTER_SIZE": "float", "KIDS_VOICE": "voice", "KIDS_VOICE_SPEED": "float", "CHARACTER_VOICES": "voices",
     "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text",
     "LIBRARY_DIR": "folder", "INSTAGRAM_API": "choice", "INSTAGRAM_UPLOAD": "choice", "INSTAGRAM_API_VERSION": "text",
-    "ASSISTANT": "choice", "ASSISTANT_MODEL": "text", "ASSISTANT_EFFORT": "choice", "ASSISTANT_MAX_STEPS": "float", "ASSISTANT_MAX_CHIPS": "float",
+    "ASSISTANT": "choice", "ASSISTANT_MODEL": "text", "ASSISTANT_EFFORT": "choice", "ASSISTANT_MAX_STEPS": "float", "ASSISTANT_MAX_CHIPS": "float", "ASSISTANT_FILE_CHARS": "float",
     "ASSISTANT_FRAMES": "bool", "ASSISTANT_LOOK": "bool", "ASSISTANT_CACHE_HOUR": "bool", "ASSISTANT_CHIPS": "bool", "ASSISTANT_SUGGESTIONS": "bool", "ASSISTANT_FALLBACK": "bool",
     "ASSISTANT_STREAM": "bool",
     "ASSISTANT_DIR": "folder",
@@ -3488,6 +3494,7 @@ def current_settings() -> dict:
             "INSTAGRAM_UPLOAD": pl.INSTAGRAM_UPLOAD, "INSTAGRAM_API_VERSION": pl.INSTAGRAM_API_VERSION,
             "ASSISTANT": pl.ASSISTANT, "ASSISTANT_MODEL": pl.ASSISTANT_MODEL, "ASSISTANT_EFFORT": pl.ASSISTANT_EFFORT,
             "ASSISTANT_MAX_STEPS": pl.ASSISTANT_MAX_STEPS, "ASSISTANT_MAX_CHIPS": pl.ASSISTANT_MAX_CHIPS,
+            "ASSISTANT_FILE_CHARS": pl.ASSISTANT_FILE_CHARS,
             "ASSISTANT_FRAMES": pl.ASSISTANT_FRAMES,
             "ASSISTANT_CHIPS": pl.ASSISTANT_CHIPS, "ASSISTANT_SUGGESTIONS": pl.ASSISTANT_SUGGESTIONS,
             "ASSISTANT_LOOK": pl.ASSISTANT_LOOK, "ASSISTANT_CACHE_HOUR": pl.ASSISTANT_CACHE_HOUR,

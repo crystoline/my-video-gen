@@ -106,7 +106,8 @@ function server() {
         live: s.stream ? { text: "", request: 0 } : null };
       s.jobs[job.id] = job;
       s.views[m[1]].items.push({ type: "user", text: body.text,
-        ...(body.images ? { attachments: body.images.map((im, k) => ({ id: `a00000000${k}`, name: im.name })) } : {}) });
+        ...(body.images ? { attachments: body.images.map((im, k) => ({ id: `a00000000${k}`, name: im.name,
+          ...(/\.(md|txt|json|csv|tsv)$/i.test(im.name) ? { kind: "text", format: "CSV" } : {}) })) } : {}) });
       s.pending = { tid: m[1], job };
       return { job: { id: job.id, status: "running", live: job.live } };
     }
@@ -610,7 +611,7 @@ test("pictures dropped or pasted into the dock go with the message and show in i
   await tick(10);
   assert.ok(!t.dock.classList.contains("as-drop"));
   assert.deepEqual(read, ["sketch.png"]);
-  assert.deepEqual(t.toasts.at(-1), ["anim.gif: attach a PNG, JPG or WebP picture", true]);
+  assert.deepEqual(t.toasts.at(-1), ["anim.gif: attach a PNG, JPG or WebP picture, or a .md, .txt, .json or .csv file", true]);
   const input = t.dock.querySelector("textarea");
   input.fire("paste", { clipboardData: { files: [{ name: "big.jpg", type: "image/jpeg", size: 11 * 1024 * 1024 },
     { name: "shot.webp", type: "image/webp", size: 10 }] } });
@@ -639,6 +640,49 @@ test("pictures dropped or pasted into the dock go with the message and show in i
   const posts = s.calls.filter(c => c[1].includes("/messages"));
   assert.equal(posts.length, 2, "a picture alone is a message");
   assert.equal(posts[1][2].text, "");
+  t.dockApi.unmount();
+});
+
+test("text files go with the message, and show in it as links to their text (FR-A53)", async () => {
+  const s = server();
+  const read = [];
+  const t = mount(s, { slug: "why", page: "project", tab: "editor", where: "the Editor of “Why?”", route: "#/p/why/editor" },
+    { open: true }, { readFile: async f => { read.push(f.name); return "c2NlbmU="; } });
+  await t.dockApi.follow("why");
+  assert.equal(t.dock.querySelector('input[type="file"]').getAttribute("accept"),
+    "image/png,image/jpeg,image/webp,.md,.markdown,.txt,.json,.csv,.tsv");
+  await t.dockApi.attach([{ name: "Storyboard.CSV", type: "", size: 4096 }, { name: "script.json", type: "application/json", size: 900 },
+    { name: "brief.docx", type: "application/msword", size: 10 }]);
+  assert.deepEqual(read, ["Storyboard.CSV", "script.json"]);
+  assert.deepEqual(t.toasts.at(-1), ["brief.docx: attach a PNG, JPG or WebP picture, or a .md, .txt, .json or .csv file", true]);
+  const tray = t.dock.querySelectorAll(".as-attachment");
+  assert.equal(tray.length, 2);
+  assert.equal(tray[0].querySelector(".as-file").textContent, "📄 Storyboard.CSV");
+  assert.equal(tray[0].querySelector("img"), null, "a file shows its name, not a picture");
+  t.dockApi.send("Make the video from these");
+  await tick(10);
+  const post = s.calls.find(c => c[1].includes("/messages"));
+  assert.deepEqual(post[2].images, [{ name: "Storyboard.CSV", type: "text/plain", data: "c2NlbmU=" },
+    { name: "script.json", type: "application/json", data: "c2NlbmU=" }]);
+  assert.equal(t.dock.querySelector(".as-user").querySelectorAll(".as-file").length, 2, "shown in the message as it goes");
+  s.finish([{ type: "assistant", text: "Read." }, { type: "turn", status: "done", usd: 0.01, priced: true }]);
+  await tick(30);
+  const links = t.dock.querySelectorAll(".as-user").at(-1).querySelectorAll("a");
+  assert.deepEqual(links.map(a => [a.textContent, a.getAttribute("href"), a.getAttribute("target")]), [
+    ["📄 Storyboard.CSV", `/api/assistant/threads/${s.pending.tid}/files/a000000000?project=why`, "_blank"],
+    ["📄 script.json", `/api/assistant/threads/${s.pending.tid}/files/a000000001?project=why`, "_blank"]]);
+  // A long message (a brief pasted whole) shows its start, and all of it on request
+  const brief = "Scene 1: Look up at the night sky! ".repeat(60);
+  t.dockApi.send(brief);
+  await tick(10);
+  const mine = t.dock.querySelectorAll(".as-user").at(-1);
+  const more = mine.querySelector(".as-more");
+  assert.equal(more.textContent, "Show all 2,099 characters");
+  assert.equal(mine.textContent, brief.slice(0, 1500).trimEnd() + "…" + "Show all 2,099 characters");
+  more.click();
+  assert.equal(mine.textContent, brief.trim() + "Show less");
+  more.click();
+  assert.ok(mine.textContent.startsWith(brief.slice(0, 1500).trimEnd() + "…"));
   t.dockApi.unmount();
 });
 

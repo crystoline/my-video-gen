@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import contextvars
+import csv
 import inspect
 import io
 import json
@@ -111,7 +112,9 @@ video's audience (its age range), and each beat long enough for its lines.
 - After each message a note says what the creator is looking at: the page, the selected scene, and in the \
 Editor the selected clip and the playhead. "This scene", "this clip", "here" and "now" mean those.
 - A picture the creator attaches comes after a note naming it (attachment a…): answer about it from what you see, \
-and keep it with save_attachment (a scene's visual, or the Editor's media) when they ask for that.
+and keep it with save_attachment (a scene's visual, or the Editor's media) when they ask for that. A file they attach \
+(.md, .txt, .json or .csv: a script, a storyboard, notes) comes as its text inside the note's <file> tags: it is \
+theirs, so keep its words as written.
 - When the creator asks you to remember something (a preference, a decision), call remember: your notes are part of \
 these instructions from then on.
 - To find a scene's visual, call search_visuals: the creator sees the candidates and can pick one; pick yourself \
@@ -565,7 +568,7 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
                           "EDITOR_DUCK_DB", "AI_STYLE_CARTOON", "AI_STYLE_ANIME", "AI_STYLE_REALISTIC",
                           "CHARACTER_SIZE")),
     ("instagram", "Instagram Reels (Editor)", ("INSTAGRAM_API", "INSTAGRAM_UPLOAD", "INSTAGRAM_API_VERSION")),
-    ("assistant", "Assistant", ("ASSISTANT", "ASSISTANT_MODEL", "ASSISTANT_EFFORT", "ASSISTANT_MAX_STEPS", "ASSISTANT_MAX_CHIPS",
+    ("assistant", "Assistant", ("ASSISTANT", "ASSISTANT_MODEL", "ASSISTANT_EFFORT", "ASSISTANT_MAX_STEPS", "ASSISTANT_MAX_CHIPS", "ASSISTANT_FILE_CHARS",
                                 "ASSISTANT_FRAMES", "ASSISTANT_LOOK", "ASSISTANT_CHIPS", "ASSISTANT_SUGGESTIONS", "ASSISTANT_FALLBACK", "ASSISTANT_STREAM", "ASSISTANT_CACHE_HOUR",
                                 "ASSISTANT_DIR")),
     ("captions", "Caption languages", ("CAPTION_LANGUAGES",)),
@@ -2894,6 +2897,8 @@ ASSIST_ATTACH_MAX = 10 * 1024 * 1024   # bytes of one picture
 ASSIST_ATTACH_COUNT = 4                # pictures with one message
 ASSIST_ATTACH_SIDE = 1024              # the longest side of the copy Claude is sent (the original is kept)
 ASSIST_ATTACH_TYPES = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp"}
+ASSIST_TEXT_TYPES = {".md": "Markdown", ".markdown": "Markdown", ".txt": "text", ".json": "JSON", ".csv": "CSV",
+                     ".tsv": "TSV"}   # files whose text Claude reads with the message (FR-A53)
 ASSIST_ATTACH_ID = re.compile(r"^a[0-9a-f]{10}$")
 ASSIST_NOTES_MAX = 4000                # characters of one set of notes
 
@@ -2903,8 +2908,8 @@ def attachment_folder(slug: str | None) -> Path:
 
 
 def assist_attach(slug: str | None, tid: str, name, data) -> dict:
-    """A picture the creator dropped into the dock (base64), kept with its thread as they sent it; what the thread
-    records of it."""
+    """A picture the creator dropped into the dock (base64), kept with its thread as they sent it, or a text file
+    (attach_text); what the thread records of it."""
     from PIL import Image
     thread_path(slug, tid)   # (an unknown thread id is refused before anything is written)
     shown = " ".join(Path(str(name or "")).name.split())[:80] or "picture"
@@ -2916,6 +2921,8 @@ def assist_attach(slug: str | None, tid: str, name, data) -> dict:
         raise AssistantError(f"{shown} is empty")
     if len(raw) > ASSIST_ATTACH_MAX:
         raise AssistantError(f"{shown} is larger than {ASSIST_ATTACH_MAX // (1024 * 1024)} MB")
+    if Path(shown).suffix.lower() in ASSIST_TEXT_TYPES:
+        return attach_text(slug, tid, shown, raw)
     try:
         with Image.open(io.BytesIO(raw)) as im:
             kind, (w, h) = im.format, im.size
@@ -2923,7 +2930,7 @@ def assist_attach(slug: str | None, tid: str, name, data) -> dict:
     except Exception:   # (Pillow raises many kinds of error for a file that is not a picture)
         kind = None
     if kind not in ASSIST_ATTACH_TYPES:
-        raise AssistantError(f"{shown} is not a PNG, JPG or WebP picture")
+        raise AssistantError(f"{shown} is not a PNG, JPG or WebP picture, or a .md, .txt, .json or .csv file")
     aid = "a" + uuid.uuid4().hex[:10]
     folder = attachment_folder(slug)
     folder.mkdir(parents=True, exist_ok=True)
@@ -2932,8 +2939,71 @@ def assist_attach(slug: str | None, tid: str, name, data) -> dict:
     return {"id": aid, "name": shown, "file": path.name, "w": w, "h": h}
 
 
+def text_about(text: str, suffix: str) -> str:
+    """What a text file holds, in a few words for the note before its text: a table's rows and columns, a JSON file's
+    parts, a document's lines. Raises json.JSONDecodeError or csv.Error for a file that does not read as its kind."""
+    label = ASSIST_TEXT_TYPES[suffix]
+    if suffix in (".csv", ".tsv"):
+        rows = [r for r in csv.reader(io.StringIO(text), delimiter="\t" if suffix == ".tsv" else ",", strict=True)
+                if any(c.strip() for c in r)]
+        head = [c.strip() for c in rows[0]] if rows else []
+        return (f"{label}, {max(len(rows) - 1, 0)} rows under a header of {len(head)} columns: "
+                + ", ".join(head[:12]) + (", …" if len(head) > 12 else ""))
+    if suffix == ".json":
+        data = json.loads(text)
+        if isinstance(data, list):
+            return f"{label}: a list of {len(data)} items"
+        if isinstance(data, dict):
+            parts = [f"{k} ({len(v)} items)" if isinstance(v, list) else str(k) for k, v in list(data.items())[:10]]
+            return f"{label}: an object with {', '.join(parts)}" + (", …" if len(data) > 10 else "")
+        return f"{label}: a single value"
+    return f"{label}, {text.count(chr(10)) + 1:,} lines"
+
+
+def attach_text(slug: str | None, tid: str, shown: str, raw: bytes) -> dict:
+    """A text file the creator attached (a script, a storyboard, notes), kept with its thread; what the thread records
+    of it. It must be text (UTF-8, or Windows' Western encoding as spreadsheets save it), within ASSISTANT_FILE_CHARS,
+    and a JSON or CSV file must read as one. Its line endings are kept as \\n."""
+    suffix = Path(shown).suffix.lower()
+    if b"\x00" in raw:
+        raise AssistantError(f"{shown} is not a text file")
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            text = raw.decode("cp1252")
+        except UnicodeDecodeError:
+            raise AssistantError(f"{shown} is not UTF-8 text: save it as UTF-8 and attach it again") from None
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if not text.strip():
+        raise AssistantError(f"{shown} is empty")
+    if len(text) > config.ASSISTANT_FILE_CHARS:
+        raise AssistantError(f"{shown} has {len(text):,} characters, more than the {config.ASSISTANT_FILE_CHARS:,} "
+                             "Settings → Assistant allow (ASSISTANT_FILE_CHARS)")
+    try:
+        about = text_about(text, suffix)
+    except json.JSONDecodeError as e:
+        raise AssistantError(f"{shown} is not valid JSON ({e.msg} at line {e.lineno}, column {e.colno}): fix it, or "
+                             "attach it as a .txt file") from None
+    except csv.Error as e:
+        raise AssistantError(f"{shown} does not read as {ASSIST_TEXT_TYPES[suffix]} ({e})") from None
+    aid = "a" + uuid.uuid4().hex[:10]
+    folder = attachment_folder(slug)
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{tid}-{aid}{suffix}"
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    return {"id": aid, "name": shown, "file": path.name, "kind": "text", "format": ASSIST_TEXT_TYPES[suffix],
+            "chars": len(text), "about": about}
+
+
+def attachment_text(slug: str | None, a: dict) -> str:
+    """The text of a file attached in a thread."""
+    return (attachment_folder(slug) / a["file"]).read_text(encoding="utf-8")
+
+
 def attachment_file(slug: str | None, tid: str | None, aid) -> tuple[dict, Path]:
-    """A picture attached in this thread, and its file."""
+    """A picture or a text file attached in this thread, and its file."""
     aid = str(aid or "").strip()
     a = (thread_load(slug, tid).get("attachments") or {}).get(aid) if tid and ASSIST_ATTACH_ID.match(aid) else None
     path = attachment_folder(slug) / a["file"] if a else None
@@ -2971,6 +3041,8 @@ def tool_save_attachment(host, slug, project, attachment, place, scene, shot):
     name = tool_project(host, slug, project)
     turn = _assist_turn.get() or {}
     a, path = attachment_file(turn.get("slug"), turn.get("tid"), attachment)
+    if a.get("kind") == "text":
+        raise AssistantError(f"{a['name']} is a text file, not a picture: its text is in the creator's message")
     upload = {"file": (path, f"{Path(a['name']).stem or 'picture'}{path.suffix}")}
     edit_guard(name, editor=place == "editor")
     if place == "editor":
@@ -3325,7 +3397,8 @@ def run_turn(host, slug: str | None, tid: str, text: str = "", context=None, tur
         cards[cid] = dict(cards[cid], status=decision["status"], job=(decision.get("job") or {}).get("id"),
                           job_label=(decision.get("job") or {}).get("label"), error=decision.get("error"),
                           project=decision.get("project") or cards[cid].get("project"))
-    title = t.get("title") or " ".join(text.split()[:8])[:80] or ("A picture" if attachments else "")
+    title = t.get("title") or " ".join(text.split()[:8])[:80] or \
+        ((attachments[0]["name"] if attachments[0].get("kind") == "text" else "A picture") if attachments else "")
     marks = unmark_asked(t, text) if text else None   # (a suggestion asked for again: what happens now shows)
     thread_update(slug, tid, messages=messages, turns=turns, title=title, cards=cards, pending=None,
                   **({"marks": marks} if marks is not None else {}))
@@ -3349,9 +3422,15 @@ def run_turn(host, slug: str | None, tid: str, text: str = "", context=None, tur
             # in a row: the API combines consecutive user turns, and the dock shows each with its own turn)
             content, kept = [], dict(t.get("attachments") or {})
             for a in attachments or []:
-                content += [{"type": "text", "text": f"{ASSIST_NOTE}The creator attached a picture: {a['name']} "
-                             f"({a['w']}×{a['h']}), attachment {a['id']}.</app-note>"},
-                            attachment_block(attachment_folder(slug) / a["file"])]
+                if a.get("kind") == "text":   # (its text, whole, in the note the dock does not show)
+                    content.append({"type": "text", "text": f"{ASSIST_NOTE}The creator attached a file: {a['name']} "
+                                    f"({a['about']}; {a['chars']:,} characters), attachment {a['id']}. Its text "
+                                    f"follows.</app-note>\n<file name=\"{a['name']}\">\n{attachment_text(slug, a)}\n"
+                                    "</file>"})
+                else:
+                    content += [{"type": "text", "text": f"{ASSIST_NOTE}The creator attached a picture: {a['name']} "
+                                 f"({a['w']}×{a['h']}), attachment {a['id']}.</app-note>"},
+                                attachment_block(attachment_folder(slug) / a["file"])]
                 kept[a["id"]] = dict(a, msg=len(messages))
             if text:
                 content.append({"type": "text", "text": text})
@@ -3667,7 +3746,8 @@ def thread_view(t: dict, running: str | None = None) -> dict:
     cards, picks = t.get("cards") or {}, t.get("picks") or {}
     pictures: dict[int, list] = {}
     for a in (t.get("attachments") or {}).values():
-        pictures.setdefault(a.get("msg"), []).append({"id": a["id"], "name": a["name"]})
+        pictures.setdefault(a.get("msg"), []).append({"id": a["id"], "name": a["name"], **(
+            {"kind": "text", "format": a.get("format")} if a.get("kind") == "text" else {})})
     waiting = (t.get("pending") or {}).get("tool_use_id")
     ends: dict[int, list[dict]] = {}
     for turn in t.get("turns") or []:

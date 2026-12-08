@@ -93,6 +93,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-087 | Assistant: one card covers a scene (up to 3 clips or 4 pictures in shots one after another), and says how long each is on screen | Assistant | P1 | 1 | DONE |
 | TASK-088 | Assistant: at most a set number of fix chips in one answer (5 by default), the most important first | Assistant | P2 | 1 | DONE |
 | TASK-089 | Assistant: a thread stays in Claude's cache for an hour, and an answer that read the whole thread again says so | Assistant | P2 | 1 | DONE |
+| TASK-090 | Assistant: attach .md, .txt, .json and .csv files, read as their text, and send messages of up to 100,000 characters | Assistant | P1 | 1 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -1120,3 +1121,17 @@ Verification: VERIFIED by `tests/test_assistant.py` (1 new test), `webui/tests/a
 - The Python test sends three requests and checks that the hour is asked for. The third request writes 16,000 tokens and reads none, and is the only one marked as a full read. The costs record the hour-long writes. A refusal of the hour falls back to five minutes, and the setting switched off asks for five minutes.
 - The Node check renders the line under an answer.
 - Walkthrough w38 showed the new checkbox in Settings → Assistant, without saving. It then asked a follow-up the fake Claude answered with a 30,000-token write and no read, and the line under that answer said it read the whole thread again (30k tokens).
+
+## TASK-090: Assistant: text files and long messages
+
+The creator's brief for "Why Do Stars Twinkle?" for FavScienceKids (ages 4 to 10) was refused: a message could have 20,000 characters at most, and the brief, with its storyboard table and its prompts, had more. Its `script.json` and storyboard CSV could not be attached either: the dock took pictures only ([ASSISTANT_PRD.md](ASSISTANT_PRD.md) FR-A53).
+
+- [x] `.md`, `.txt`, `.json`, `.csv` and `.tsv` files through 📎, a drop or a paste. Each is sent to Claude as its text after a note naming it and saying what it holds. It is kept with the thread and shown in the message as a link to its text.
+- [x] The files are checked before the turn: text (UTF-8, or Windows' Western encoding), JSON or CSV that reads as such, not empty, within the limit. `save_attachment` refuses a text file.
+- [x] `ASSISTANT_FILE_CHARS` (5,000 to 500,000, 100,000 by default) in Settings → Assistant, `.env.example` and the Assistant's list of its settings. It bounds one file and one message. A long message shows its first 1,500 characters in the dock, with **Show all**.
+
+Verification: VERIFIED by `tests/test_assistant.py` (1 new test), `webui/tests/assistant.test.mjs` (1 new test) and in headless Edge.
+
+- The Python test attaches a CSV saved with a byte-order mark and Windows line endings, a JSON file and a `.txt` in Windows' Western encoding, and reads the request Claude is sent. Each file comes whole after its note, then the message. The view lists the files, and the route serves one as plain text. It checks the refusals: broken JSON with its line and column, a NUL byte, an empty file, a `.doc`, a file and a message over a lowered limit. A 30,000-character message passes with the default, and Settings keep the limit between 5,000 and 500,000.
+- The Node test attaches a CSV and a JSON file, and is refused a `.docx`. It checks the tray, the request, and the links in the message, then folds and unfolds a long message.
+- Walkthrough w39 showed the setting without saving it. It attached the kids video's `storyboard.csv` (12 rows, 9 columns, 9,563 characters) and `characters.md` through the file picker; the fake Claude listed both from their notes. The links served the text as `text/plain` with `nosniff`, and a 28,754-character message went through whole and showed folded, with "Show all 28,754 characters".

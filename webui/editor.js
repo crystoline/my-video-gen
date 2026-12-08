@@ -151,7 +151,7 @@ class Editor {
     this.doc = null; this.rev = 0; this.urls = {}; this.payload = null;
     this.rigUi = {};          // per rig asset: which part and which pose the Inspector is on
     this.sel = null; this.frame = 0; this.playing = false; this.raf = 0;
-    this.zoom = 36; this.snap = true; this.binTab = "media";
+    this.zoom = 36; this.snap = true; this.binTab = "media"; this.pane = "";
     this.past = []; this.future = []; this.lastCommit = 0;
     this.dirty = false; this.saving = false; this.saveTimer = null; this.conflict = null; this.saveError = null;
     this.waves = {}; this.media = {}; this.buffers = {}; this.loads = {}; this.sources = []; this.audio = null; this.modal = null; this.startMode = "scenes"; this.startTemplate = null; this.startCanvas = "9:16"; this.showStart = false;
@@ -303,16 +303,43 @@ class Editor {
     const h = this.h;
     if (!this.doc || this.showStart) { this.root.replaceChildren(this.startScreen()); return; }
     if (this.screen === "publish" && this.pub) { this.root.replaceChildren(this.publishScreen()); return; }
+    const scroll = this.timelineScroll();
     this.root.replaceChildren(h("div", { class: "ed" },
       h("div", { id: "ed-bar", class: "ed-bar" }),
-      h("div", { class: "ed-middle" },
-        h("div", { id: "ed-bin", class: "ed-bin" }),
-        h("div", { id: "ed-preview", class: "ed-preview" }),
-        h("div", { id: "ed-inspector", class: "ed-inspector" })),
+      h("div", { class: "ed-middle", "data-pane": this.pane },
+        h("div", { class: "ed-pane-tabs", role: "group", "aria-label": "Editor panels" },
+          this.paneButton("bin", "Media"), this.paneButton("inspector", "Inspector")),
+        h("section", { id: "ed-bin", class: "ed-bin", "aria-label": "Media" }),
+        h("section", { id: "ed-preview", class: "ed-preview", "aria-label": "Preview" }),
+        h("section", { id: "ed-inspector", class: "ed-inspector", "aria-label": "Inspector" })),
       h("div", { id: "ed-timeline", class: "ed-timeline" }),
       h("div", { id: "ed-modal" }),
       h("div", { class: "ed-media", "aria-hidden": "true" })));
     this.update();
+    this.restoreTimelineScroll(scroll);
+  }
+
+  paneButton(pane, label) {
+    return this.h("button", { type: "button", class: "small ed-pane-button", "data-pane": pane, "aria-controls": `ed-${pane}`,
+      "aria-expanded": String(this.pane === pane), onclick: () => {
+        this.pane = this.pane === pane ? "" : pane;
+        this.root.querySelector(".ed-middle").setAttribute("data-pane", this.pane);
+        for (const button of this.root.querySelectorAll(".ed-pane-button")) {
+          button.setAttribute("aria-expanded", String(button.getAttribute("data-pane") === this.pane));
+        }
+      } }, label);
+  }
+
+  timelineScroll() {
+    return { left: this.root.querySelector(".ed-scroll")?.scrollLeft || 0,
+      top: this.root.querySelector(".ed-tracks")?.scrollTop || 0 };
+  }
+
+  restoreTimelineScroll(scroll) {
+    const track = this.root.querySelector(".ed-tracks");
+    const timeline = this.root.querySelector(".ed-scroll");
+    if (track) track.scrollTop = scroll.top;
+    if (timeline) timeline.scrollLeft = scroll.left;
   }
 
   update(parts) {
@@ -321,9 +348,12 @@ class Editor {
     for (const name of parts || Object.keys(all)) {
       const box = this.root.querySelector(`#ed-${name}`);
       if (!box) continue;
+      const scroll = name === "timeline" ? this.timelineScroll() : null;
       box.replaceChildren(...[all[name]()].flat());
+      if (scroll) this.restoreTimelineScroll(scroll);
       if (name === "preview") this.paint();
     }
+    this.ctx.onContext?.();
   }
 
   // ---------------------------------------------------------------- the Start screen
@@ -393,18 +423,28 @@ class Editor {
     else if (this.saving) state = h("span", { class: "ed-state muted" }, "Saving…");
     else if (this.dirty) state = h("span", { class: "ed-state muted" }, "Unsaved changes");
     else state = h("span", { class: "ed-state muted" }, `Autosaved · revision ${this.rev}`);
+    const more = h("details", { class: "ed-more", onfocusout: e => {
+      if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
+    }, onkeydown: e => {
+      if (e.key !== "Escape" || !e.currentTarget.open) return;
+      e.stopPropagation();
+      e.currentTarget.open = false;
+      e.currentTarget.querySelector("summary").focus();
+    } }, h("summary", {}, "More"),
+      h("div", {},
+        h("button", { class: "small", onclick: () => this.openRevisions() }, "Revisions…"),
+        h("button", { class: "small", disabled: !this.doc.clips.length, onclick: () => this.openSaveTemplate() }, "Save as template…"),
+        h("button", { class: "small", onclick: () => { this.showStart = true; this.render(); } }, "Start over…")));
     return [
-      h("a", { class: "ed-brand", href: `#/p/${this.slug}/script`, title: "The scene workflow" }, "Scenes"),
-      h("span", { class: "ed-pill" }, "Editor"),
-      h("span", { class: "ed-title" }, this.ctx.project.title),
-      state,
-      h("span", { class: "grow" }),
-      h("button", { class: "small", disabled: !this.past.length, onclick: () => this.undo(), title: "Ctrl+Z" }, "Undo"),
-      h("button", { class: "small", disabled: !this.future.length, onclick: () => this.redo(), title: "Ctrl+Shift+Z" }, "Redo"),
-      h("button", { class: "small", onclick: () => this.openRevisions() }, "Revisions…"),
-      h("button", { class: "small", disabled: !this.doc.clips.length, onclick: () => this.openSaveTemplate() }, "Save as template…"),
-      h("button", { class: "small", onclick: () => { this.showStart = true; this.render(); } }, "Start over…"),
-      h("button", { class: "small primary", disabled: !!this.busy || !this.doc.clips.length, onclick: () => this.openExport() }, "Export"),
+      h("div", { class: "ed-bar-project" },
+        h("h2", { class: "ed-title", title: this.ctx.project.title }, this.ctx.project.title),
+        state),
+      h("div", { class: "ed-bar-actions" },
+        h("button", { class: "small", disabled: !this.past.length, onclick: () => this.undo(), title: "Ctrl+Z" }, "Undo"),
+        h("button", { class: "small", disabled: !this.future.length, onclick: () => this.redo(), title: "Ctrl+Shift+Z" }, "Redo"),
+        more,
+        this.ctx.openAssistant ? h("button", { class: "small ed-ask", onclick: e => this.ctx.openAssistant(e.currentTarget) }, "Ask Assistant") : null,
+        h("button", { class: "small primary", disabled: !!this.busy || !this.doc.clips.length, onclick: () => this.openExport() }, "Export")),
     ];
   }
 
@@ -2533,6 +2573,11 @@ class Editor {
     if (info) info.textContent = `/ ${timecode(this.length())} · frame ${this.frame} · ${FPS} fps`;
     const ph = this.root.querySelector(".ed-playhead");
     if (ph) ph.style.left = `${this.frame * this.ppf()}px`;
+    const second = Math.floor(this.frame / FPS);
+    if (second !== this.contextSecond) {
+      this.contextSecond = second;
+      this.ctx.onContext?.();
+    }
   }
 
   setFrame(n) {
@@ -3009,10 +3054,35 @@ class Editor {
   }
 
   // ---------------------------------------------------------------- the timeline
+  timelineFrames() { return Math.max(this.length(), 30 * FPS); }
+
+  fitTimeline() {
+    const scroller = this.root.querySelector(".ed-scroll");
+    const width = scroller?.clientWidth;
+    if (!width || width <= 24) return;
+    this.zoom = Math.min(120, (width - 24) * FPS / this.timelineFrames());
+    this.update(["timeline"]);
+    this.restoreTimelineScroll({ left: 0, top: this.timelineScroll().top });
+    this.root.querySelector(".ed-fit")?.focus({ preventScroll: true });
+  }
+
+  zoomTimeline(value) {
+    const scroll = this.root.querySelector(".ed-scroll");
+    const left = scroll?.scrollLeft || 0;
+    const frameX = this.frame * this.ppf() - left;
+    const playheadVisible = frameX >= 0 && frameX <= (scroll?.clientWidth || 0);
+    const anchor = playheadVisible ? this.frame : left / this.ppf();
+    this.zoom = Number(value);
+    this.update(["timeline"]);
+    this.restoreTimelineScroll({ left: Math.max(0, anchor * this.ppf() - (playheadVisible ? frameX : 0)), top: this.timelineScroll().top });
+    this.root.querySelector(".ed-zoom")?.focus({ preventScroll: true });
+  }
+
   timeline() {
-    const h = this.h, ppf = this.ppf(), total = Math.max(this.length(), 30 * FPS);
-    const width = total * ppf + 60;
-    const step = this.zoom < 30 ? 5 : this.zoom < 70 ? 2 : 1;
+    const h = this.h, ppf = this.ppf(), total = this.timelineFrames();
+    const width = total * ppf + 24;
+    const step = [1, 2, 5, 10, 15, 30, 60, 120, 300].find(s => s * this.zoom >= 42)
+      || Math.ceil(42 / this.zoom / 60) * 60;
     const ticks = [];
     for (let sec = 0; sec * FPS <= total; sec += step) {
       ticks.push(h("div", { class: "ed-tick", style: `left:${sec * FPS * ppf}px` }, `${Math.floor(sec / 60)}:${pad2(sec % 60)}`));
@@ -3038,13 +3108,16 @@ class Editor {
         h("button", { class: "small", disabled: !canSplit, onclick: () => this.split(), title: "S" }, "Split at playhead"),
         h("button", { class: "small", disabled: !sel, onclick: () => this.del(), title: "Delete" }, "Delete"),
         h("label", { class: "row small" }, h("input", { type: "checkbox", checked: this.snap, onchange: e => { this.snap = e.target.checked; } }), "Snap"),
-        h("span", { class: "muted small grow ed-hint" }, "Drag a clip to move, its right edge to trim, the ruler to scrub; overlapping clips stack front to back"),
-        h("span", { class: "muted small" }, "Zoom"),
-        h("input", { type: "range", min: 20, max: 120, value: this.zoom, style: "width:110px", oninput: e => { this.zoom = Number(e.target.value); this.update(["timeline"]); } })),
+        h("span", { class: "grow" }),
+        h("div", { class: "ed-zoom-tools" },
+          h("label", { class: "ed-zoom-label muted small" }, "Zoom",
+            h("input", { type: "range", class: "ed-zoom", min: Math.min(4, this.zoom), max: 120, step: "any",
+              value: this.zoom, onchange: e => this.zoomTimeline(e.target.value) })),
+          h("button", { class: "small ed-fit", title: "Fit the whole timeline in view", onclick: () => this.fitTimeline() }, "Fit"))),
       h("div", { class: "ed-tracks" },
         h("div", { class: "ed-heads" }, h("div", { class: "ed-ruler-head" }), ...heads),
         h("div", { class: "ed-scroll" }, h("div", { class: "ed-inner", style: `width:${width}px` },
-          h("div", { class: "ed-ruler", onmousedown: e => this.scrub(e) }, ...ticks),
+          h("div", { class: "ed-ruler", title: "Drag to move the playhead", onmousedown: e => this.scrub(e) }, ...ticks),
           ...rows,
           h("div", { class: "ed-playhead", style: `left:${this.frame * ppf}px` }, h("div", { class: "ed-playhead-cap" }))))),
     ];
@@ -3064,7 +3137,7 @@ class Editor {
         title: k.ease && k.ease !== "linear" ? EASES.find(e => e[0] === k.ease)[1] : null })),
       ...(c.poses || []).map(k => h("div", { class: "ed-kf pose", style: `left:${k.f * ppf - 3}px`, title: `Pose: ${k.pose}` })),
       c.transition ? h("div", { class: "ed-transition", style: `width:${c.transition.frames * ppf}px`, title: `Transition in: ${c.transition.effect}` }) : null,
-      h("div", { class: "ed-trim", onmousedown: e => this.clipDrag(e, c.id, true) }));
+      h("div", { class: "ed-trim", title: "Drag to trim the end", onmousedown: e => this.clipDrag(e, c.id, true) }));
     return el;
   }
 
@@ -3211,7 +3284,9 @@ class Editor {
 
   keydown(e) {
     const tag = (e.target.tagName || "").toLowerCase();
-    if (tag === "input" || tag === "textarea" || tag === "select" || e.target.isContentEditable) return;
+    if (e.defaultPrevented || e.target.closest?.("#assistant, #assistant-toggle, .ed-overlay") ||
+        tag === "input" || tag === "textarea" || tag === "select" || e.target.isContentEditable ||
+        (e.key === " " && e.target.closest?.("button, summary, a"))) return;
     if (!this.doc || this.showStart || this.screen === "publish") return;
     const mod = e.ctrlKey || e.metaKey;
     if (this.pathing && (e.key === "Escape" || e.key === "Enter")) { e.preventDefault(); if (e.key === "Enter") this.finishPath(); else this.cancelPath(); return; }

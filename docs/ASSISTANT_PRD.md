@@ -55,7 +55,7 @@ The same solo faceless-channel creator. The use cases are the ones they wrote do
 
 The Assistant has no page of its own. It is a dock and a few cards.
 
-**The dock.** A panel on the right of every page (a bottom sheet on narrow screens), opened and closed from an **Assistant** button in the top bar that shows an unread badge. It holds the thread for the current project (or a general thread on the Videos, queue and Settings pages), a thread menu (switch, new, rename, delete), a context chip saying what the Assistant can see ("Script tab · scene 3 selected", "Editor · clip 'Chibi walk' at 2.4 s"), the messages, a working row while a turn runs ("Searching Pexels for 'moon orbit'…", with Stop), and the input. Its open state, width and thread follow the creator between pages and restarts (addition: localStorage).
+**The dock.** A panel on the right that opens as a bottom sheet on narrow screens. The top-bar **Assistant** button shows unread answers. **Ask Assistant** in the Editor opens the dock and focuses the composer. The thread picker and **New** stay visible, with Notes, Rename, Pin and Delete under **Thread options**. The context area identifies the current page, selected scene or clip, and playhead. The transcript keeps its scroll position while the creator reads earlier messages, and **Jump to latest** returns to the newest reply. A failed send keeps the draft and attachments, and only one message can be submitted at a time per open dock. The open state, width and active thread follow the creator between pages and restarts through localStorage.
 
 **Cards inside the thread.**
 

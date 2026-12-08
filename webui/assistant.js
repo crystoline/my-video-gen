@@ -115,7 +115,7 @@ export function mountAssistant(ctx) {
   const st = {
     open: !!saved.open, width: clampW(saved.width), active: saved.active || {}, pinned: null,
     scope: undefined, threads: [], tid: null, view: null, watch: null, timer: null, unread: 0, hold: false, gone: false,
-    working: "", files: [], notes: null, live: null, revealTimer: null, liveIn: false,
+    working: "", files: [], notes: null, live: null, revealTimer: null, liveIn: false, sending: false,
   };
   const q = scope => (scope ? `?project=${encodeURIComponent(scope)}` : "");
   const key = scope => scope || "";
@@ -131,13 +131,27 @@ export function mountAssistant(ctx) {
   const deleteButton = h("button", { type: "button", class: "as-iconbtn danger", title: "Delete this thread", onclick: () => deleteThread() }, "Delete");
   const notesButton = h("button", { type: "button", class: "as-iconbtn", "aria-pressed": "false",
     title: "What the Assistant keeps in mind (ask it to “remember …”)", onclick: () => toggleNotes() }, "Notes");
-  const head = h("div", { class: "as-head" }, threadSelect,
-    h("button", { type: "button", class: "as-iconbtn", title: "New thread", onclick: () => newThread() }, "New"),
-    renameButton, deleteButton, notesButton,
-    pinButton,
-    h("button", { type: "button", class: "as-iconbtn as-close", "aria-label": "Close the Assistant", title: "Close (Esc)", onclick: () => toggle(false) }, "×"));
-  const contextChip = h("div", { class: "as-context", "aria-live": "polite" });
+  const newButton = h("button", { type: "button", class: "as-iconbtn", title: "New thread", onclick: () => newThread() }, "New");
+  const pinned = h("span", { class: "as-pinned", hidden: true }, "Pinned");
+  const options = h("details", { class: "as-options", onfocusout: e => {
+    if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
+  } }, h("summary", {}, "Thread options"),
+    h("div", { class: "as-option-list" }, renameButton, notesButton, pinButton, deleteButton));
+  const head = h("header", { class: "as-head" },
+    h("div", { class: "as-titlebar" }, h("h2", {}, "Assistant"), pinned,
+      h("button", { type: "button", class: "as-iconbtn as-close", "aria-label": "Close the Assistant", title: "Close (Esc)", onclick: () => toggle(false) }, "×")),
+    h("div", { class: "as-threadbar" }, threadSelect, newButton, options));
+  const contextPage = h("div", { class: "as-context-page" });
+  const contextTarget = h("div", { class: "as-context-target", hidden: true });
+  const contextScope = h("div", { class: "as-context-scope", hidden: true });
+  const contextChip = h("div", { class: "as-context", "aria-label": "Current context" }, contextPage, contextTarget, contextScope);
   const messages = h("div", { class: "as-messages", role: "log", "aria-live": "polite", "aria-label": "Messages" });
+  const jumpButton = h("button", { type: "button", class: "as-jump", hidden: true, onclick: () => {
+    messages.scrollTo?.(0, messages.scrollHeight);
+    updateJump();
+  } }, "↓ Jump to latest");
+  const transcript = h("div", { class: "as-transcript" }, messages, jumpButton);
+  messages.addEventListener("scroll", updateJump);
   const workingText = h("span", { class: "as-working-text" });
   const working = h("div", { class: "as-working", hidden: true }, h("span", { class: "spinner" }), workingText,
     h("button", { type: "button", class: "as-stop", onclick: () => stopTurn() }, "Stop"));
@@ -146,7 +160,7 @@ export function mountAssistant(ctx) {
     const route = e.target && e.target.getAttribute && e.target.getAttribute("data-route");
     if (route) { e.preventDefault(); go(route); }
   });
-  const input = h("textarea", { rows: 2, "aria-label": "Message to the Assistant", placeholder: "Ask about this video, or for anything the app can do…" });
+  const input = h("textarea", { rows: 2, "aria-label": "Message to the Assistant", placeholder: "Ask about this video…" });
   const sendButton = h("button", { type: "submit", class: "primary" }, "Send");
   const fileInput = h("input", { type: "file", accept: PICTURE_TYPES.join(","), multiple: true, hidden: true,
     onchange: e => { addFiles(e.target.files); e.target.value = ""; } });
@@ -157,7 +171,8 @@ export function mountAssistant(ctx) {
   const chipRow = h("div", { class: "as-chips", hidden: true, "aria-label": "Quick questions" });
   const attachRow = h("div", { class: "as-attachments", hidden: true, "aria-label": "Pictures to send" });
   const resize = h("div", { class: "as-resize", title: "Drag to resize", "aria-hidden": "true" });
-  ctx.dock.replaceChildren(resize, head, contextChip, notesPanel, messages, working, chipRow, attachRow, form);
+  ctx.dock.replaceChildren(resize, head, contextChip, notesPanel, transcript, working,
+    h("div", { class: "as-composer" }, chipRow, attachRow, form));
   const hasFiles = e => !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files"));
   ctx.dock.addEventListener("dragover", e => { if (hasFiles(e)) { e.preventDefault(); ctx.dock.classList.add("as-drop"); } });
   ctx.dock.addEventListener("dragleave", e => { if (e.target === ctx.dock) ctx.dock.classList.remove("as-drop"); });
@@ -173,10 +188,17 @@ export function mountAssistant(ctx) {
   });
   ctx.dock.addEventListener("focusin", () => showContext());   // (the Editor's selection and playhead move meanwhile)
   ctx.dock.addEventListener("pointerenter", () => showContext());
+  input.addEventListener("input", syncComposer);
   input.addEventListener("keydown", e => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
   });
-  const onKey = e => { if (e.key === "Escape" && st.open) { e.preventDefault(); toggle(false); } };
+  const onKey = e => {
+    if (e.key !== "Escape" || !st.open) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (options.open) { options.open = false; options.querySelector("summary").focus(); }
+    else toggle(false);
+  };
   ctx.dock.addEventListener("keydown", onKey);
   const badge = ctx.button.querySelector(".badge") || h("span", { class: "badge", hidden: true });
   if (!badge.parent && !badge.parentNode) ctx.button.append(badge);
@@ -199,37 +221,65 @@ export function mountAssistant(ctx) {
     badge.hidden = !st.unread;
     badge.textContent = st.unread ? String(st.unread) : "";
   }
-  function toggle(open) {
+  let opener = null;
+  function toggle(open, source = ctx.button) {
     st.open = open;
-    if (open) { st.unread = 0; input.focus(); }
+    if (open) { st.unread = 0; opener = source; }
     layout();
+    if (open) {
+      showContext();
+      input.focus({ preventScroll: true });
+    } else {
+      options.open = false;
+      (opener?.isConnected === false ? ctx.button : opener || ctx.button).focus({ preventScroll: true });
+    }
     save();
   }
   function setPin(on) {
     st.pinned = on ? { scope: st.scope, tid: st.tid } : null;
     pinButton.setAttribute("aria-pressed", String(!!on));
     pinButton.classList.toggle("active", !!on);
+    pinned.hidden = !on;
   }
 
   // ----- what the creator is looking at
   function showContext() {
     const w = ctx.where();
-    const shown = st.scope ? `this thread is about ${st.scope}` : "a general thread";
-    input.setAttribute("placeholder", st.scope ? "Ask about this video, or for anything the app can do…" : "Ask about your videos, or for anything the app can do…");
-    const seen = [w.where || "this page"];
-    if (w.scene) seen.push(`scene ${w.scene} selected`);
-    if (w.clip) seen.push(`clip “${w.clip.name}” selected`);
-    if (w.tab === "editor" && w.frame != null) seen.push(`playhead ${clockText(w.frame)}`);
-    contextChip.textContent = `The Assistant sees: ${seen.join(" · ")} · ${shown}`;
+    const seen = [];
+    if (w.scene) seen.push(`Scene ${w.scene} selected`);
+    if (w.clip) seen.push(`Clip “${w.clip.name}”`);
+    if (w.tab === "editor" && w.frame != null) seen.push(`Playhead ${clockText(w.frame)}`);
+    if (w.dirty || w.editor_dirty) seen.push("Unsaved edits");
+    const otherThread = st.scope !== undefined && (st.scope || null) !== (w.slug || null);
+    const otherLabel = st.scope ? `Thread for ${st.scope.replace(/-/g, " ")}` : "General thread";
+    const text = (el, value) => { if (el.textContent !== value) el.textContent = value; };
+    text(contextPage, w.where || "This page");
+    text(contextTarget, seen.join(" · "));
+    text(contextScope, otherThread ? otherLabel : "");
+    contextTarget.hidden = !seen.length;
+    contextScope.hidden = !otherThread;
+    input.setAttribute("placeholder", w.clip ? "Ask about this clip…" : w.slug ? "Ask about this video…" : "Ask about your videos…");
     if (st.notes && st.notes.scope !== st.scope) { st.notes = null; showNotes(); }
     showChips();
   }
-  // Quick questions for the page (FR-A36): a click sends the chip's words
+  function runningHere() {
+    return !!(st.watch && st.watch.tid === st.tid && st.watch.scope === st.scope);
+  }
+  function syncComposer() {
+    sendButton.disabled = st.sending || runningHere() || (!input.value.trim() && !st.files.length);
+    sendButton.textContent = st.sending ? "Sending…" : "Send";
+    threadSelect.disabled = newButton.disabled = st.sending;
+    renameButton.disabled = deleteButton.disabled = st.sending || !st.tid;
+  }
+  // Quick questions for the page (FR-A36): a click sends the chip's words.
   function showChips() {
     const w = ctx.where() || {};
-    const running = st.watch && st.watch.tid === st.tid && st.watch.scope === st.scope;
     const page = w.page === "project" ? (w.tab === "editor" ? "editor" : "project") : w.page;
-    const list = (ctx.chips ? ctx.chips() : true) && !running && !st.notes && !(st.view && st.view.waiting) ? CHIPS[page] || [] : [];
+    const list = (ctx.chips ? ctx.chips() : true) && !st.sending && !runningHere() && !st.notes &&
+      !st.view?.waiting ? CHIPS[page] || [] : [];
+    const signature = list.join("\n");
+    if (st.chipSignature === signature) return;
+    st.chipSignature = signature;
     chipRow.hidden = !list.length;
     chipRow.replaceChildren(...list.map(label => h("button", { type: "button", class: "as-chip as-quick", onclick: () => send(label) }, label)));
   }
@@ -253,6 +303,7 @@ export function mountAssistant(ctx) {
     input.focus();
   }
   function showFiles() {
+    syncComposer();
     attachRow.hidden = !st.files.length;
     attachRow.replaceChildren(...st.files.map((f, i) => h("span", { class: "as-attachment" },
       h("img", { src: `data:${f.type};base64,${f.data}`, alt: f.name, title: f.name }),
@@ -275,8 +326,8 @@ export function mountAssistant(ctx) {
     notesButton.setAttribute("aria-pressed", String(!!n));
     notesButton.classList.toggle("active", !!n);
     notesPanel.hidden = !n;
-    messages.hidden = !!n;
-    if (!n) { notesPanel.replaceChildren(); showChips(); return; }
+    messages.hidden = transcript.hidden = !!n;
+    if (!n) { notesPanel.replaceChildren(); showChips(); updateJump(); return; }
     const area = h("textarea", { rows: 10, maxlength: n.max, "aria-label": "Notes" });
     area.value = n.text;
     const saveNotes = async () => {
@@ -303,21 +354,30 @@ export function mountAssistant(ctx) {
   async function follow(scope) {
     scope = scope || null;
     if (st.gone) return;
-    const busy = st.watch && st.watch.tid === st.tid && st.watch.scope === st.scope;
+    const busy = st.sending || runningHere();
     if (st.scope !== undefined && (st.pinned || busy || st.hold)) { st.hold = false; showContext(); return; }
     if (scope === st.scope) { showContext(); return; }
     st.scope = scope;
     st.tid = null; st.view = null;
     showContext();
     await loadThreads();
+    if (st.gone || st.scope !== scope) return;
     const want = st.active[key(scope)];
     const tid = st.threads.some(t => t.id === want) ? want : st.threads[0] && st.threads[0].id;
     if (tid) await openThread(scope, tid);
     else render();
   }
   async function loadThreads() {
-    try { st.threads = (await api("GET", `/api/assistant/threads${q(st.scope)}`)).threads; }
-    catch (e) { st.threads = []; ctx.toast(`The Assistant: ${e.message}`, true); }
+    const scope = st.scope;
+    try {
+      const { threads } = await api("GET", `/api/assistant/threads${q(scope)}`);
+      if (scope !== st.scope || st.gone) return;
+      st.threads = threads;
+    } catch (e) {
+      if (scope !== st.scope || st.gone) return;
+      st.threads = [];
+      ctx.toast(`The Assistant: ${e.message}`, true);
+    }
     drawThreadMenu();
   }
   function drawThreadMenu() {
@@ -326,9 +386,10 @@ export function mountAssistant(ctx) {
     if (!st.tid) options.unshift(h("option", { value: "-", selected: true, disabled: true }, "New thread"));
     options.push(h("option", { value: "" }, "+ New thread"));
     threadSelect.replaceChildren(...options);
-    renameButton.disabled = deleteButton.disabled = !st.tid;
+    syncComposer();
   }
   async function openThread(scope, tid) {
+    const changedThread = st.tid !== tid;
     try {
       const view = await api("GET", `/api/assistant/threads/${tid}${q(scope)}`);
       if (scope !== st.scope) return;
@@ -341,14 +402,15 @@ export function mountAssistant(ctx) {
       else ctx.toast(e.message, true);
     }
     drawThreadMenu();
-    render();
+    render(changedThread);
   }
   async function newThread() {
+    if (st.sending) return;
     st.tid = null; st.view = null;
     delete st.active[key(st.scope)];
     save();
     drawThreadMenu();
-    render();
+    render(true);
     input.focus();
   }
   async function renameThread() {
@@ -373,10 +435,17 @@ export function mountAssistant(ctx) {
 
   // ----- the conversation
   async function send(text) {
-    text = (text == null ? input.value : text).trim();
-    const files = st.files;
-    if ((!text && !files.length) || (st.watch && st.watch.tid === st.tid)) return;
+    const fromComposer = text == null;
+    const draft = input.value;
+    text = (fromComposer ? draft : text).trim();
+    const files = st.files.slice();
+    if ((!text && !files.length) || st.sending || runningHere()) return;
     const scope = st.scope;
+    const message = { text, context: ctx.where() };
+    if (files.length) message.images = files.map(f => ({ name: f.name, type: f.type, data: f.data }));
+    st.sending = true;
+    syncComposer();
+    showChips();
     try {
       if (!st.tid) {
         const view = await api("POST", `/api/assistant/threads${q(scope)}`, {});
@@ -385,20 +454,22 @@ export function mountAssistant(ctx) {
         save();
       }
       const tid = st.tid;
-      input.value = "";
-      st.files = [];
-      showFiles();
       st.view.items = (st.view.items || []).concat([{ type: "user", text, sending: files }]);
-      render();
-      const message = { text, context: ctx.where() };
-      if (files.length) message.images = files.map(f => ({ name: f.name, type: f.type, data: f.data }));
+      render(true);
       const r = await api("POST", `/api/assistant/threads/${tid}/messages${q(scope)}`, message);
+      if (fromComposer && input.value === draft) input.value = "";
+      st.files = st.files.filter(file => !files.includes(file));
+      showFiles();
       watch(r.job, scope, tid);
       await loadThreads();
     } catch (e) {
       ctx.toast(e.message, true);
-      if (files.length && !st.files.length) { st.files = files; showFiles(); }   // (to send them again)
+      if (!fromComposer && !input.value) input.value = text;
       if (st.view) await openThread(scope, st.tid);
+    } finally {
+      st.sending = false;
+      syncComposer();
+      showChips();
     }
   }
   function watch(job, scope, tid) {
@@ -473,9 +544,10 @@ export function mountAssistant(ctx) {
   function drawLive() {
     if (liveShows() !== st.liveIn) { render(); return; }
     if (!st.liveIn) return;
-    const gap = (messages.scrollHeight || 0) - (messages.scrollTop || 0) - (messages.clientHeight || 0);
+    const followLatest = atLatest();
     liveEl.replaceChildren(...markdown(h, settled(st.live.text.slice(0, st.live.shown))));
-    if (!(gap > 80) && messages.scrollTo) messages.scrollTo(0, messages.scrollHeight || 0);   // (unless scrolled up)
+    if (followLatest) messages.scrollTo?.(0, messages.scrollHeight);
+    updateJump();
   }
   function endLive() {
     clearTimeout(st.revealTimer);
@@ -563,7 +635,14 @@ export function mountAssistant(ctx) {
   }
 
   // ----- drawing
-  function render() {
+  function atLatest() {
+    return !messages.clientHeight || messages.scrollHeight - messages.scrollTop - messages.clientHeight <= 80;
+  }
+  function updateJump() { jumpButton.hidden = atLatest(); }
+
+  function render(forceLatest = false) {
+    const followLatest = forceLatest || atLatest();
+    const scroll = messages.scrollTop || 0;
     const items = (st.view && st.view.items) || [];
     const nodes = items.map(item => renderItem(item));
     if (!items.length) {
@@ -579,13 +658,14 @@ export function mountAssistant(ctx) {
     }
     messages.replaceChildren(...nodes);
     messages.setAttribute("aria-busy", st.liveIn ? "true" : "false");   // (read out once the answer is whole)
-    const running = st.watch && st.watch.tid === st.tid && st.watch.scope === st.scope;
+    const running = runningHere();
     working.hidden = !running;
     workingText.textContent = running ? st.working : "";
-    sendButton.disabled = !!running;
+    syncComposer();
     showChips();
-    if (messages.scrollTo) messages.scrollTo(0, messages.scrollHeight || 0);
     layout();
+    messages.scrollTo?.(0, followLatest ? messages.scrollHeight : scroll);
+    updateJump();
   }
   function renderItem(item) {
     if (item.type === "user") {
@@ -726,5 +806,6 @@ export function mountAssistant(ctx) {
   }
 
   layout();
+  syncComposer();
   return { follow, toggle, send, unmount, undo, state: st, showContext, attach: addFiles };
 }

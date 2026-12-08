@@ -732,9 +732,7 @@ function renderProject() {
   if (p.kind === "animation" && !["editor", "log"].includes(S.tab)) S.tab = "editor";
   if (S.tab !== "editor") unmountEditor();
   const failure = !p.job && !active(S.job) ? p.failure : null;
-  withKeptMedia($app, () => $app.replaceChildren(...[
-    h("a", { class: "back-link", href: "#/" }, "← All videos"),
-    h("div", { class: "row between project-heading" },
+  const projectHeading = h("div", { class: "row between project-heading" },
       h("div", {}, h("h1", {}, title),
         p.topic && p.topic !== title ? h("p", { class: "project-topic muted small" }, "Topic · ", p.topic) : null,
         p.brief ? h("p", { class: "project-brief muted small" }, "Brief · ",
@@ -751,11 +749,19 @@ function renderProject() {
           p.scenes ? h("span", {}, `${p.scenes} scenes · ${p.words} words · ~${p.minutes} min`) : null,
           p.language && p.language !== "en" ? chip((S.status.languages || {})[p.language] || p.language) : null),
         spendPanel(p)),
-      p.youtube ? h("a", { class: "btn", href: p.youtube.url, target: "_blank", rel: "noopener" }, "Open on YouTube") : null),
-    stepsBar(p),
+      p.youtube ? h("a", { class: "btn", href: p.youtube.url, target: "_blank", rel: "noopener" }, "Open on YouTube") : null);
+  const editing = S.tab === "editor";
+  const projectDetails = editing ? h("details", { class: "editor-project-details",
+    open: $app.querySelector(".editor-project-details")?.open },
+    h("summary", {}, "Project details"), projectHeading, stepsBar(p), nextStep(p)) : null;
+  withKeptMedia($app, () => $app.replaceChildren(...[
+    h("a", { class: "back-link", href: "#/" }, "← All videos"),
+    projectDetails,
+    editing ? null : projectHeading,
+    editing ? null : stepsBar(p),
     h("div", { id: "jobbanner", hidden: true }),
     failure ? failurePanel(p, failure, tabs) : null,
-    nextStep(p),
+    editing ? null : nextStep(p),
     h("nav", { class: "tabs", "aria-label": "Project sections" }, tabs.map(([k, label]) => h("a", { href: `#/p/${p.slug}/${k}`, class: S.tab === k ? "active" : "", "aria-current": S.tab === k ? "page" : null }, label))),
     h("div", { id: "tabbody" }, S.tab === "visuals" ? visualsTab(p) : S.tab === "video" ? videoTab(p)
       : S.tab === "short" ? shortTab(p) : S.tab === "log" ? logTab(p) : S.tab === "editor" ? editorTab(p) : scriptTab(p)),
@@ -2301,7 +2307,13 @@ function editorTab(p) {
   const slug = p.slug;
   (editorModule ||= import("/static/editor.js")).then(m => {
     if (S.view !== "project" || S.slug !== slug || S.tab !== "editor" || S.editor) return;
-    S.editor = m.mountEditor(root, { slug, project: p, api, h, toast, status: S.status, voicePicker: openVoicePicker, voiceLabel });
+    S.editor = m.mountEditor(root, { slug, project: p, api, h, toast, status: S.status, voicePicker: openVoicePicker, voiceLabel,
+      openAssistant: S.status.assistant?.on ? async opener => {
+        await syncAssistant();
+        assistant?.toggle(true, opener);
+      } : null,
+      onContext: () => { if (assistant?.state.open) assistant.showContext(); },
+    });
   }).catch(e => { editorModule = null; root.replaceChildren(h("p", { class: "muted" }, `The editor could not load (${e.message}).`)); });
   return root;
 }

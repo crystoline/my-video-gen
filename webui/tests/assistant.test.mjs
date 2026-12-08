@@ -510,8 +510,9 @@ test("quick-action chips follow the page and send their words; the context names
     clip: { id: "k1", name: "Chibi walk", track: "char" } });
   t.dock.fire("pointerenter");
   assert.deepEqual(chips(), ["Describe this edit", "What is at the playhead?"]);
-  assert.equal(t.dock.querySelector(".as-context").textContent,
-    "The Assistant sees: the Editor of “Why?” · clip “Chibi walk” selected · playhead 0:12 · this thread is about why");
+  assert.equal(t.dock.querySelector(".as-context-page").textContent, "the Editor of “Why?”");
+  assert.equal(t.dock.querySelector(".as-context-target").textContent, "Clip “Chibi walk” · Playhead 0:12");
+  assert.equal(t.dock.querySelector(".as-context-scope").hidden, true);
   t.dock.querySelectorAll(".as-quick")[1].click();
   await tick(10);
   assert.deepEqual(s.calls.find(c => c[1].includes("/messages"))[2], { text: "What is at the playhead?", context: where });
@@ -524,6 +525,68 @@ test("quick-action chips follow the page and send their words; the context names
   await off.dockApi.follow(null);
   assert.equal(off.dock.querySelectorAll(".as-quick").length, 0, "switched off in Settings");
   off.dockApi.unmount();
+});
+
+test("a rejected send keeps the draft and attachments, and a second submission waits for the first", async () => {
+  const s = server(), api = s.api;
+  let attempts = 0;
+  let release;
+  const rejected = new Promise(resolve => { release = resolve; });
+  s.api = async (method, url, body) => {
+    if (method === "POST" && url.includes("/messages")) {
+      attempts += 1;
+      if (attempts === 1) {
+        await rejected;
+        throw new Error("Could not send");
+      }
+    }
+    return api(method, url, body);
+  };
+  const where = { slug: "why", page: "project", tab: "editor", frame: 90 };
+  const t = mount(s, where, { open: true }, { readFile: async () => "YWJj" });
+  try {
+    await t.dockApi.follow("why");
+    const input = t.dock.querySelector("textarea");
+    await t.dockApi.attach([{ name: "clip.png", type: "image/png", size: 3 }]);
+    input.value = "Review this clip";
+    const first = t.dockApi.send();
+    await tick();
+    await t.dockApi.send();
+    assert.equal(attempts, 1, "one post while sending");
+    release();
+    await first;
+    assert.equal(input.value, "Review this clip");
+    assert.equal(t.dock.querySelectorAll(".as-attachment").length, 1);
+    await t.dockApi.send();
+    assert.equal(input.value, "");
+    assert.equal(t.dock.querySelectorAll(".as-attachment").length, 0);
+    const body = s.calls.find(c => c[1].includes("/messages"))[2];
+    assert.equal(body.images[0].name, "clip.png");
+    assert.equal(body.context.frame, 90);
+  } finally { t.dockApi.unmount(); }
+});
+
+test("a completed reply keeps a scrolled transcript in place until Jump to latest is clicked", async () => {
+  const s = server();
+  const t = mount(s, { slug: "why", page: "project", tab: "editor" }, { open: true });
+  try {
+    await t.dockApi.follow("why");
+    await t.dockApi.send("Draft a hook");
+    const messages = t.dock.querySelector(".as-messages");
+    messages.scrollHeight = 1200;
+    messages.clientHeight = 300;
+    messages.scrollTop = 160;
+    messages.scrollTo = (_, top) => { messages.scrollTop = Math.min(top, messages.scrollHeight - messages.clientHeight); };
+    messages.fire("scroll");
+    const latest = t.dock.querySelector(".as-jump");
+    assert.equal(latest.hidden, false);
+    s.finish([{ type: "assistant", text: "A new opening." }]);
+    await tick(35);
+    assert.equal(messages.scrollTop, 160);
+    latest.click();
+    assert.equal(messages.scrollTop, 900);
+    assert.equal(latest.hidden, true);
+  } finally { t.dockApi.unmount(); }
 });
 
 test("pictures dropped or pasted into the dock go with the message and show in it", async () => {

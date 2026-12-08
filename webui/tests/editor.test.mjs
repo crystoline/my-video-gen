@@ -308,6 +308,32 @@ const settle = () => new Promise(r => setTimeout(r, 5));
 
 test("timecode", () => { assert.equal(timecode(0), "00:00:00"); assert.equal(timecode(61 * 30 + 7), "01:01:07"); });
 
+test("timeline updates preserve scroll, Fit uses the available width, and chat owns its keyboard shortcuts", async () => {
+  const root = new El("div");
+  const doc = { rev: 1, canvas: "16:9", clips, assets };
+  const ed = mountEditor(root, { ...ctx, api: async (method, url, ...args) =>
+    method === "GET" && url === "/api/projects/x/editor" ? payloadFor(doc) : api(method, url, ...args) });
+  try {
+    await settle();
+    const scroll = () => root.querySelector(".ed-scroll");
+    scroll().scrollLeft = 235;
+    root.querySelector(".ed-tracks").scrollTop = 45;
+    ed.update(["timeline"]);
+    assert.equal(scroll().scrollLeft, 235);
+    assert.equal(root.querySelector(".ed-tracks").scrollTop, 45);
+    scroll().clientWidth = 680;
+    ed.fitTimeline();
+    assert.equal(scroll().scrollLeft, 0);
+    const pixels = parseFloat(root.querySelector(".ed-inner").attrs.style.slice("width:".length));
+    assert.ok(pixels <= 680.001);
+    ed.sel = ed.doc.clips[0].id;
+    const start = ed.doc.clips.length;
+    ed.keydown({ key: "Delete", target: { tagName: "BUTTON", closest: selector => selector.includes("#assistant") },
+      preventDefault: () => assert.fail("the editor should leave chat keys alone") });
+    assert.equal(ed.doc.clips.length, start);
+  } finally { await ed.unmount(); }
+});
+
 test("the start screen imports the scenes, and every part of the editor renders with each kind of clip", async () => {
   const root = new El("div");
   const ed = mountEditor(root, ctx);

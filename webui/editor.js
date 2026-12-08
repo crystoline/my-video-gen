@@ -840,18 +840,19 @@ class Editor {
   }
 
   // ---------------------------------------------------------------- the Generate dialog: stills or clips from a
-  // prompt in the video's style, or a picture of the edit animated, through the editor_generate job (webui.py).
-  // The takes come back as assets whose provenance names the job, to tick and insert at the playhead.
+  // prompt in the video's style, a character from its description (drawn on a plain background and cut out of it,
+  // TASK-092), or a picture of the edit animated, through the editor_generate job (webui.py). The takes come back
+  // as assets whose provenance names the job (a character's cut-outs: prov.cutout.job), to tick and insert.
   openGenerate(source = null) {
     if (!this.doc) return;
     const a = source ? this.doc.assets[source] : null;
     if (source && (!a || a.kind !== "image")) { this.ctx.toast("Only a picture can be animated", true); return; }
     this.modal = { kind: "gen", phase: "form", source, sourceName: a ? a.name : null, output: "still", style: this.doc.style.preset,
-      prompt: "", takes: 3, estimate: null, error: null, stage: null, job: null, takeIds: [], picked: {} };
+      prompt: "", takes: 3, name: "", library: true, estimate: null, error: null, stage: null, job: null, takeIds: [], picked: {} };
     this.update(["modal"]);
     this.estimateGen();
   }
-  genKind(m) { return m.source ? "animate" : m.output === "clip" ? "clip" : "still"; }
+  genKind(m) { return m.source ? "animate" : m.output === "clip" || m.output === "character" ? m.output : "still"; }
 
   async estimateGen() {
     const m = this.modal;
@@ -884,7 +885,8 @@ class Editor {
       h("button", { type: "button", class: m[key] === v ? "active" : "", "aria-pressed": String(m[key] === v), onclick: () => onpick(v) }, label)));
     const fact = (a, b) => h("div", { class: "ed-fact" }, h("span", { class: "muted" }, a), h("span", {}, b));
     const kind = this.genKind(m);
-    const model = kind === "animate" ? settings.AI_ANIMATE_MODEL : kind === "clip" ? settings.AI_VIDEO_MODEL : settings.AI_IMAGE_MODEL;
+    const model = kind === "animate" ? settings.AI_ANIMATE_MODEL : kind === "clip" ? settings.AI_VIDEO_MODEL
+      : kind === "character" ? [settings.AI_IMAGE_MODEL, settings.AI_REMOVE_BG_MODEL].filter(Boolean).join(", then ") : settings.AI_IMAGE_MODEL;
     const styles = (this.payload && this.payload.styles) || {};
     const guidance = m.style === "custom" ? this.doc.style.custom : ((styles[m.style] || {}).text || "");
     const heading = m.source ? `Animate ${m.sourceName}` : "Generate with AI";
@@ -897,17 +899,26 @@ class Editor {
         m.style === "custom" ? h("textarea", { rows: 2, placeholder: "What every picture of this video should look like", value: this.doc.style.custom,
           onchange: e => this.setCustomStyle(e.target.value) }) : null,
         m.source ? null : h("div", {}, h("div", { class: "muted small" }, "Output"),
-          seg("output", [["still", "Still image"], ["clip", "Short clip"]], v => { m.output = v; this.update(["modal"]); this.estimateGen(); })),
-        h("div", {}, h("div", { class: "muted small" }, m.source ? "How it should move" : "Prompt"),
-          h("textarea", { rows: 3, value: m.prompt, placeholder: m.source ? "Empty: a slow, steady push-in with gentle motion" : "A wide Martian plain at dusk with rust-coloured dunes",
+          seg("output", [["still", "Still image"], ["clip", "Short clip"], ["character", "Character"]], v => {
+            m.output = v; if (v === "character") m.takes = 1; this.update(["modal"]); this.estimateGen(); })),
+        kind === "character" ? h("div", {}, h("div", { class: "muted small" }, "Name (the name its lines use in a script or storyboard)"),
+          h("input", { type: "text", maxlength: 40, value: m.name, placeholder: "Leo", "aria-label": "Character name", oninput: e => { m.name = e.target.value; } })) : null,
+        h("div", {}, h("div", { class: "muted small" }, m.source ? "How it should move" : kind === "character" ? "What it looks like" : "Prompt"),
+          h("textarea", { rows: 3, value: m.prompt, placeholder: m.source ? "Empty: a slow, steady push-in with gentle motion"
+            : kind === "character" ? "A cheerful 8-year-old boy with curly brown hair, a red T-shirt with a rocket on it, blue shorts and white sneakers"
+            : "A wide Martian plain at dusk with rust-coloured dunes",
             oninput: e => { m.prompt = e.target.value; } }),
+          kind === "character" ? h("div", { class: "muted small" }, "Drawn alone, whole and facing you on a plain background (Settings, Editor), then cut out of it, so it stands on any scene.") : null,
           m.source ? null : h("div", { class: "muted small" }, guidance ? `Project style adds: ${guidance}` : "The Custom style adds nothing until you write it above.")),
+        kind === "character" ? h("label", { class: "row" }, h("input", { type: "checkbox", checked: m.library, onchange: e => { m.library = e.target.checked; } }),
+          "Keep it in the library for the next videos") : null,
         h("div", {}, h("div", { class: "muted small" }, "Takes"), seg("takes", [[1, "1"], [2, "2"], [3, "3"]], v => { m.takes = v; this.update(["modal"]); this.estimateGen(); })),
         h("div", { class: "ed-facts ed-gen-facts" },
           fact("Provider", `fal.ai · ${model || "the model set in Settings"}`),
           fact("Source", m.source ? `${m.sourceName} (still)` : "Text prompt"),
           m.source ? h("div", { class: "muted small" }, "The picture is fitted to the model first: transparency on white, enlarged to at least 300 px a side, white margins past 2.5:1, at most 1920 wide.") : null,
-          fact("Expected output", kind === "still" ? `${plural(m.takes, "still")} · 16:9` : `${plural(m.takes, "take")} · 5 s each · silent`),
+          fact("Expected output", kind === "still" ? `${plural(m.takes, "still")} · 16:9`
+            : kind === "character" ? `${plural(m.takes, "character")} · transparent PNG, cut out` : `${plural(m.takes, "take")} · 5 s each · silent`),
           h("div", { class: "ed-fact" }, h("span", { class: "muted" }, "Estimated cost"), h("strong", { class: "ed-cost" }, cost),
             h("span", { class: "muted small" }, est && !est.error && est.spent != null ? `Spent in this project: $${est.spent.toFixed(2)}` : ""))),
         est && est.error ? h("p", { class: "ed-state bad" }, `The estimate could not load (${est.error}).`) : null,
@@ -923,14 +934,16 @@ class Editor {
     } else {
       const n = m.takeIds.filter(id => m.picked[id]).length;
       body = [
-        h("p", { class: "muted" }, "Preview the takes and tick the ones to insert at the playhead. Every take is kept in Project media with its settings."),
+        h("p", { class: "muted" }, kind === "character"
+          ? `Tick the take to put on Characters at the playhead. Every take is kept in Project media${m.library ? " and the library" : ""}, cut out, with its name.`
+          : "Preview the takes and tick the ones to insert at the playhead. Every take is kept in Project media with its settings."),
         h("div", { class: "ed-takes" }, m.takeIds.map((id, i) => {
           const a = this.doc.assets[id], url = this.urls[id] || {};
           if (!a) return null;
           return h("button", { type: "button", class: "ed-take" + (m.picked[id] ? " on" : ""), "aria-pressed": String(!!m.picked[id]),
             onclick: () => { m.picked[id] = !m.picked[id]; this.update(["modal"]); } },
             a.kind === "video" ? h("video", { src: url.proxy || url.file, muted: true, loop: true, autoplay: true, playsinline: true }) : h("img", { src: url.file, alt: "" }),
-            h("div", { class: "row" }, h("span", { class: "ed-check" }), h("span", {}, `Take ${i + 1}`), h("span", { class: "muted small" }, a.kind === "video" ? timecode(a.frames) : `${a.width}×${a.height}`)));
+            h("div", { class: "row" }, h("span", { class: "ed-check" }), h("span", {}, kind === "character" ? a.name : `Take ${i + 1}`), h("span", { class: "muted small" }, a.kind === "video" ? timecode(a.frames) : `${a.width}×${a.height}`)));
         })),
         h("div", { class: "row" },
           h("button", { onclick: () => { m.phase = "form"; m.error = null; this.update(["modal"]); this.estimateGen(); } }, "Change prompt"),
@@ -945,15 +958,16 @@ class Editor {
   async runGenerate() {
     const m = this.modal;
     if (!m || m.kind !== "gen") return;
-    const prompt = m.prompt.trim();
-    if (!m.source && !prompt) { m.error = "Describe what the AI should make"; this.update(["modal"]); return; }
+    const prompt = m.prompt.trim(), kind = this.genKind(m);
+    if (kind === "character" && !m.name.trim()) { m.error = "Name the character"; this.update(["modal"]); return; }
+    if (!m.source && !prompt) { m.error = kind === "character" ? "Describe what the character looks like" : "Describe what the AI should make"; this.update(["modal"]); return; }
     if (this.dirty && !(await this.save("leave"))) { m.error = "The edit could not be saved, so nothing was generated."; this.update(["modal"]); return; }
     m.phase = "busy"; m.error = null; m.stage = null;
     this.busy = "Generating…";
     this.update(["modal", "bar"]);
     try {
       const job = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`,
-        { action: "editor_generate", kind: this.genKind(m), style: m.style, prompt, takes: m.takes, source: m.source });
+        { action: "editor_generate", kind, style: m.style, prompt, takes: m.takes, source: m.source, ...(kind === "character" ? { name: m.name.trim(), library: m.library } : {}) });
       m.job = job;
       for (;;) {
         await new Promise(r => setTimeout(r, 1000));
@@ -965,7 +979,10 @@ class Editor {
             this.doc.assets = { ...p.doc.assets, ...this.doc.assets };
             this.doc.rev = p.doc.rev; this.rev = p.doc.rev; this.urls = p.urls || this.urls; this.payload = p;
           } else this.setPayload(p, true);
-          m.takeIds = Object.keys(this.doc.assets).filter(id => { const ai = this.doc.assets[id].prov && this.doc.assets[id].prov.ai; return !!(ai && ai.job === job.id); });
+          m.takeIds = Object.keys(this.doc.assets).filter(id => {   // (a character's takes are its cut-outs)
+            const prov = this.doc.assets[id].prov || {}, made = kind === "character" ? prov.cutout : prov.ai;
+            return !!(made && made.job === job.id);
+          });
           if (j.status === "failed") { m.phase = "form"; m.error = `The generation failed: ${j.error || "see the Log tab"}`; }
           else if (!m.takeIds.length) { m.phase = "form"; m.error = "The job finished, but no take was found in the edit."; }
           else m.phase = "done";

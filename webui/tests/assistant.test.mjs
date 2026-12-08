@@ -450,6 +450,28 @@ test("a fix chip in an answer asks the Assistant for exactly that fix", async ()
 });
 
 
+test("a plan step of several priced parts shows what it costs in all, naming the parts", async () => {
+  const s = server();
+  const t = mount(s, { slug: "why", where: "the Editor of “Why?”", route: "#/p/why/editor" }, { open: true });
+  await t.dockApi.follow("why");
+  t.dockApi.send("Make Leo");
+  await tick(10);
+  const tid = s.pending.tid;
+  const leo = { items: [{ service: "fal.ai", what: "1 AI image", usd: 0.04 }, { service: "fal.ai", what: "remove the background of 1 picture", usd: 0.01 }],
+    usd: 0.05, elevenlabs_chars: 0 };
+  const plan = { id: "k000000009", kind: "plan", project: "why", action: "plan", title: "Make Leo with AI", video: "Why?", spent: 0,
+    status: "waiting", waiting: true, checkpoint: false, estimate: { usd: 0.05, elevenlabs_chars: 0, items: leo.items },
+    steps: [{ action: "editor_generate", title: "Make the character Leo with AI", estimate: leo, status: "todo" }] };
+  s.views[tid].waiting = plan.id;
+  s.finish([{ type: "tool", name: "plan", says: "Planning: Make Leo with AI", done: false, error: null, card: plan },
+    { type: "turn", status: "waiting", usd: 0.01, priced: true }]);
+  await tick(30);
+  const [step] = t.dock.querySelector(".as-plan").querySelectorAll(".as-step");
+  assert.equal(step.textContent, "Make the character Leo with AI · about $0.05 (1 AI image + remove the background of 1 picture)");
+  t.dockApi.unmount();
+});
+
+
 test("a plan card lists its steps and total, and takes Confirm all, Step by step or Not now", async () => {
   const s = server();
   const t = mount(s, { slug: "why", where: "the Video tab of “Why?”", route: "#/p/why/video" }, { open: true });

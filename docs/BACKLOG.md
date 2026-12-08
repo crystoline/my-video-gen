@@ -95,6 +95,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-089 | Assistant: a thread stays in Claude's cache for an hour, and an answer that read the whole thread again says so | Assistant | P2 | 1 | DONE |
 | TASK-090 | Assistant: attach .md, .txt, .json and .csv files, read as their text, and send messages of up to 100,000 characters | Assistant | P1 | 1 | DONE |
 | TASK-091 | Assistant: lay out an attached storyboard file (CSV, JSON, Markdown) with speakers' lines, pauses, chosen voices, shared backgrounds and camera moves | Assistant | P1 | 2 | DONE |
+| TASK-092 | A character made with AI from its description: drawn alone on a plain background, cut out, cropped, named, voiced and kept in the library (Generate dialog, Assistant plans) | Editor / Assistant | P1 | 2 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -1159,3 +1160,21 @@ Verification: VERIFIED by `tests/test_storyboard_file.py` (5 new tests), the sto
 - They split a storyboard of 80 paid steps into two plans by part, and refuse one undone.
 - They place four narrations so a 3 s pause stays free and the next line comes after the paused one, and one generated still behind three beats with their camera moves.
 - Walkthrough w40 (fake Claude) made a 16:9 animation, kept four character pictures from the dock in the Editor's media, then sent the creator's own `storyboard.csv` (12 rows) with a backyard picture. `storyboard_file` laid out 12 beats over 230 s: 31 character clips, and the backyard behind its five beats, each with its camera move. It kept the four chosen voices on the characters, read the one "All" line by the narrator, and shared the spaceship behind beats 5 and 6. The plan card, made from the change id, listed the 39 paid steps (about $0.60 plus 119 ElevenLabs characters), and the quiz's lines read "3 s after the line before it". After **Not now**, no job had started and nothing was saved; the console and the network were clean.
+
+## TASK-092: A character made with AI from its description
+
+The brief of "Why Do Stars Twinkle?" described its four characters (Leo, Luna, Pixel and Twinkle) for an image model to draw. The app could draw characters itself only in simple shapes. Generate with AI made a 16:9 still with a background, which then had to be removed and the picture cropped by hand, and named as the storyboard names its speaker ([ASSISTANT_PRD.md](ASSISTANT_PRD.md) FR-A56, [EDITOR_PRD.md](EDITOR_PRD.md) FR-E21).
+
+- [x] `editor.editor_character`: the description, then `AI_CHARACTER_PROMPT`, then the style, generated as stills (`editor_generate`, kind `character`). Each is cut out (`editor_remove_bg` with `crop`, `crop_to_figure`) and named ("Leo", "Leo 2"), with its voice. A failed cut-out says how to try again and keeps what was cut before it.
+- [x] The `editor_generate` job takes kind `character` with `name` (required, up to 40 characters), `voice` (checked) and `library` (default true: each cut-out is saved as a library character with its voice). Takes default to 1. The estimate is pictures plus background removals, and AI video need not be on.
+- [x] Settings → Editor: `AI_CHARACTER_PROMPT` (also in `config.py` and `.env.example`).
+- [x] The Generate dialog's **Character** output: the name, what it looks like, the note on how it is made, **Keep it in the library for the next videos**, and the expected output. Its takes are the cut-outs, ticked onto Characters.
+- [x] Assistant: `editor_generate`'s help, the card title "Make the character Leo with AI", a bare MiniMax or Kokoro voice, a step without a name or with a placement refused, and the system prompt's bullet. The plan card shows a step of several priced parts as one total, naming them.
+
+Verification: VERIFIED by `tests/test_ai_character.py` (4 new tests), the editor and dock Node suites (`webui/tests/editor.test.mjs`, `webui/tests/assistant.test.mjs`), and in headless Edge.
+
+- The tests price one and two takes, and refuse before anything is sent: no name, a name too long, a voice that is not one, no description. They then make Leo through a faked fal.ai and check the prompt sent (the description, the framing, the style), the cut-out request and the stages. Leo's cut-out has its name, its transparency, its crop to the figure, its provenance and voice, and a library item with the voice; the picture on white stays, and both costs are on the job. Two takes of Luna are kept out of the library and named Luna and Luna 2.
+- They fail the second of two cut-outs: the error says what to do, both pictures stay, and the first cut-out keeps its voice. They crop only a picture with something transparent around it.
+- They plan one character through the Assistant: the card's title, its request (a bare MiniMax name becomes its voice) and its price. They refuse a step without a name, with a bad voice, or with a placement.
+- The editor's Node test makes a character from the dialog: a name is needed first, the request, its take is the cut-out, and it goes on Characters at the playhead. The dock's shows a step of two priced parts as one total.
+- Walkthrough w41 made a new 16:9 animation and opened Generate with AI → Character. It showed the name, the description, the framing note, the library box (ticked) and 1 take: "fal.ai · fal-ai/flux-2-pro, then fal-ai/birefnet", "1 character · transparent PNG, cut out", **Confirm $0.05 and generate** (not pressed); 2 takes made it $0.11. Settings → Editor showed the framing text. The dock, asked to make Leo and Luna, answered with one plan: "Make the character Leo with AI · about $0.05 (1 AI image + remove the background of 1 picture)", the same for Luna, total about $0.10. After **Not now**, no job had started and nothing was saved; the console and the network were clean.

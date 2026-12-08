@@ -249,7 +249,18 @@ const api = async (method, url, body, isForm) => {
       server.instagram = unknown ? { status: "unknown", error: "Instagram's answer did not come back (ConnectionError: reset)", container: "C1" }
         : { status: "posted", media_id: "M1", url: "https://www.instagram.com/reel/ABC/", caption: body.caption, share_to_feed: body.share_to_feed, ai: body.ai, account: body.account };
     }
-    if (body.action === "editor_generate") {   // the takes join the document as assets named by the job
+    if (body.action === "editor_generate" && body.kind === "character") {   // drawn on white, then cut out: both join the document
+      server.rev += 1;
+      const assets = { ...server.doc.assets };
+      for (let i = 1; i <= body.takes; i++) {
+        assets[`${server.job.id}-w${i}`] = { kind: "image", file: `ai/${server.job.id}_${i}.jpg`, name: `${body.name} · AI still`, width: 1920, height: 1080, alpha: false, meta: "AI still · Cartoon",
+          prov: { text: "AI-generated · fal.ai · Cartoon style", ai: { job: server.job.id, style: body.style, prompt: body.prompt, character: body.name } } };
+        assets[`${server.job.id}-c${i}`] = { kind: "image", file: `editor/media/${server.job.id}-c${i}.png`, name: i === 1 ? body.name : `${body.name} ${i}`, width: 420, height: 980, alpha: true,
+          meta: "Character · made with AI · background removed", prov: { text: "Background removed · fal.ai", ai: { style: body.style, prompt: body.prompt, character: body.name },
+            cutout: { job: server.job.id, from: `${server.job.id}-w${i}`, model: "fal-ai/birefnet" } } };
+      }
+      server.doc = { ...server.doc, rev: server.rev, assets };
+    } else if (body.action === "editor_generate") {   // the takes join the document as assets named by the job
       server.rev += 1;
       const assets = { ...server.doc.assets };
       for (let i = 1; i <= body.takes; i++) {
@@ -653,6 +664,33 @@ test("edits, keyframes, presets, split, delete, undo and redo, keys, and autosav
   assert.equal(g.phase, "done");
   assert.equal(ed.doc.assets[g.takeIds[0]].kind, "video");
   ed.modal = null; ed.update(["modal"]);
+  // A character from its description (TASK-092): named, one take by default, kept in the library unless unticked;
+  // its takes are the cut-outs (not the pictures on white), and the one ticked goes on Characters
+  ed.frame = 30; ed.sel = null;
+  ed.openGenerate();
+  await settle();
+  g = ed.modal;
+  g.output = "character"; g.takes = 1; ed.update(["modal"]);
+  await ed.estimateGen();
+  assert.deepEqual(server.estimates.at(-1), { action: "editor_generate", kind: "character", takes: 1 });
+  text = root.querySelector("#ed-modal").textContent;
+  assert.ok(text.includes("What it looks like") && text.includes("Keep it in the library for the next videos") && text.includes("1 character · transparent PNG, cut out"), text);
+  assert.ok(text.includes("then cut out of it"), "the dialog says how it is made");
+  g.prompt = "A cheerful boy with curly brown hair";
+  await ed.runGenerate();
+  assert.equal(g.error, "Name the character", "a character needs its name first");
+  assert.equal(server.job.request.kind, "animate", "nothing was asked");
+  g.name = "  Leo "; g.library = false;
+  await ed.runGenerate();
+  assert.deepEqual(server.job.request, { action: "editor_generate", kind: "character", style: "anime", prompt: "A cheerful boy with curly brown hair", takes: 1, source: null, name: "Leo", library: false });
+  assert.equal(g.phase, "done");
+  assert.deepEqual(g.takeIds.map(id => ed.doc.assets[id].name), ["Leo"], "the take is the cut-out, not the picture on white");
+  text = root.querySelector("#ed-modal").textContent;
+  assert.ok(text.includes("Tick the take to put on Characters") && text.includes("Leo") && !text.includes("and the library"), text);
+  g.picked[g.takeIds[0]] = true; ed.update(["modal"]);
+  ed.insertTakes();
+  const leo = ed.clip(ed.sel);
+  assert.deepEqual([leo.track, leo.start, leo.asset], ["char", 30, g.takeIds[0]], "a transparent character goes on Characters at the playhead");
   await ed.unmount();
   assert.equal(server.doc.rev, ed.rev, "leaving flushed the last save");
 });

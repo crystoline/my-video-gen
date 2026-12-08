@@ -1751,7 +1751,8 @@ def estimate_summary(items: list[dict]) -> dict:
 # Request fields kept with a job, so "Try again" can repeat the request exactly
 RETRY_FIELDS = ("action", "scene", "minutes", "language", "kind", "prompt", "count", "candidate", "query", "shot",
                 "seconds", "privacy", "publish_at", "synthetic", "source", "layout", "range", "captions", "style", "takes",
-                "export", "title", "description", "confirm", "channel", "clip", "boxes", "text", "name", "speaker")
+                "export", "title", "description", "confirm", "channel", "clip", "boxes", "text", "name", "speaker",
+                "voice", "library")
 
 
 def publish_time(value) -> str | None:
@@ -2541,9 +2542,13 @@ def export_range(doc: dict, data: dict) -> tuple[int, int]:
 
 
 def editor_generate_costs(data: dict) -> list[dict]:
-    """What generating from the editor spends: fal.ai's price per take (Settings) times the takes asked for."""
+    """What generating from the editor spends: fal.ai's price per take (Settings) times the takes asked for; a
+    character's takes are each cut out of their background too."""
     kind = data.get("kind") or "still"
-    takes = min(max(int(data.get("takes") or pl.MAX_TAKES), 1), pl.MAX_TAKES)
+    takes = min(max(int(data.get("takes") or (1 if kind == "character" else pl.MAX_TAKES)), 1), pl.MAX_TAKES)
+    if kind == "character":
+        return [_cost("fal.ai", _count(takes, "AI image"), takes * pl.AI_IMAGE_COST),
+                _cost("fal.ai", f"remove the background of {_count(takes, 'picture')}", takes * pl.AI_REMOVE_BG_COST)]
     if kind == "animate":
         return [_cost("fal.ai", f"animate the picture into {_count(takes, '5-second clip')}", takes * pl.AI_ANIMATE_COST)]
     if kind == "clip":
@@ -2666,11 +2671,13 @@ def job_editor_export(slug: str, layout: str, first: int, last: int, captions: b
 
 
 def start_editor_generate(p: Path, slug: str, doc: dict, data: dict, retry: dict) -> Job:
-    """Queue a generation from the editor: stills or clips from a prompt in a style, or a picture of the edit
-    animated; 1 to 3 takes. The estimate was shown in the dialog; the job records the spend."""
+    """Queue a generation from the editor: stills or clips from a prompt in a style, a picture of the edit
+    animated, or a character from its description (`name`, its `voice`, kept in the library unless `library` is
+    false); 1 to 3 takes (a character's default is 1). The estimate was shown in the dialog; the job records the
+    spend."""
     kind = str(data.get("kind") or "still")
-    if kind not in ("still", "clip", "animate"):
-        raise ValueError("Choose a still image, a short clip, or a picture to animate")
+    if kind not in ("still", "clip", "animate", "character"):
+        raise ValueError("Choose a still image, a short clip, a character, or a picture to animate")
     style = str(data.get("style") or doc["style"]["preset"])
     if style not in pl.STYLES:
         raise ValueError("Unknown style")
@@ -2678,25 +2685,49 @@ def start_editor_generate(p: Path, slug: str, doc: dict, data: dict, retry: dict
     if kind != "animate" and not prompt:
         raise ValueError("Describe what the AI should make")
     try:
-        takes = min(max(int(data.get("takes") or pl.MAX_TAKES), 1), pl.MAX_TAKES)
+        takes = min(max(int(data.get("takes") or (1 if kind == "character" else pl.MAX_TAKES)), 1), pl.MAX_TAKES)
     except (TypeError, ValueError):
         raise ValueError("Takes must be 1, 2 or 3") from None
+    name, voice, library = "", "", False
+    if kind == "character":
+        name = " ".join(str(data.get("name") or "").split())
+        if not name:
+            raise ValueError("Name the character")
+        if len(name) > pl.CHARACTER_NAME_MAX:
+            raise ValueError(f"Keep the character's name to {pl.CHARACTER_NAME_MAX} characters")
+        voice = pl.clean_voice(data.get("voice"))
+        library = data.get("library", True) is not False
     source = str(data.get("source") or "") or None
     picture = None
     if kind == "animate":
         picture = doc["assets"].get(source or "")
         if not picture or picture["kind"] != "image":
             raise ValueError("Choose a picture on the timeline to animate")
-    if kind != "still" and not pl.ai_enabled("video"):
+    if kind in ("clip", "animate") and not pl.ai_enabled("video"):
         raise ValueError("AI video clips are switched off in Settings (set AI_VISUALS to images_and_video)")
     label = (f"Animate {picture['name'] or 'a picture'} with AI" if kind == "animate"
+             else f"Make the character {name} with AI" + (f" ({takes} takes)" if takes > 1 else "") if kind == "character"
              else f"Generate {_count(takes, 'AI still' if kind == 'still' else 'AI clip')}")
+    extra = {"name": name, "voice": voice, "library": library} if kind == "character" else {}
     return enqueue(slug, "editor_generate", label, job_editor_generate, retry=retry, slug=slug, kind=kind,
-                   style=style, prompt=prompt, takes=takes, source=source)
+                   style=style, prompt=prompt, takes=takes, source=source, **extra)
 
 
-def job_editor_generate(slug: str, kind: str, style: str, prompt: str, takes: int, source: str | None) -> None:
+def job_editor_generate(slug: str, kind: str, style: str, prompt: str, takes: int, source: str | None,
+                        name: str = "", voice: str = "", library: bool = False) -> None:
     job = getattr(_current, "job", None)
+    if kind == "character":   # drawn on a plain background, cut out of it, named and voiced; kept in the library
+        p = pl.PROJECTS_DIR / slug
+        added = pl.editor_character(p, name, prompt, style, takes, voice, job_id=job.id if job else None,
+                                    progress=lambda stage, n, of: set_stage(stage, n, of))
+        kept = []
+        for aid in added if library else []:
+            item, _ = pl.save_character(p, aid, pl.load_document(p)["assets"][aid]["name"])
+            kept.append(item["id"])
+        pl.log(f"{name} is in Project media ({_count(len(added), 'take')}, transparent)"
+               + (f" and in the library ({', '.join(kept)})" if kept else "")
+               + "; tick the ones to put on Characters in the Generate dialog")
+        return
     added = pl.editor_generate(pl.PROJECTS_DIR / slug, kind, style, prompt, takes, source,
                                job_id=job.id if job else None,
                                progress=lambda n, of: set_stage(f"Generating take {n}", n, of))
@@ -3434,7 +3465,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "MINIMAX_MODEL": "text", "MINIMAX_COST_PER_1K": "float", "KOKORO_COST_PER_1K": "float", "VOICE_TIMINGS": "choice",
     "FAL_STT_MODEL": "text", "FAL_STT_COST_PER_MIN": "float",
     "EDITOR_CHUNK_SECONDS": "float", "EDITOR_DUCK_DB": "float", "CHARACTER_SIZE": "float", "KIDS_VOICE": "voice", "KIDS_VOICE_SPEED": "float", "CHARACTER_VOICES": "voices",
-    "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text",
+    "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text", "AI_CHARACTER_PROMPT": "text",
     "LIBRARY_DIR": "folder", "INSTAGRAM_API": "choice", "INSTAGRAM_UPLOAD": "choice", "INSTAGRAM_API_VERSION": "text",
     "ASSISTANT": "choice", "ASSISTANT_MODEL": "text", "ASSISTANT_EFFORT": "choice", "ASSISTANT_MAX_STEPS": "float", "ASSISTANT_MAX_CHIPS": "float", "ASSISTANT_FILE_CHARS": "float",
     "ASSISTANT_FRAMES": "bool", "ASSISTANT_LOOK": "bool", "ASSISTANT_CACHE_HOUR": "bool", "ASSISTANT_CHIPS": "bool", "ASSISTANT_SUGGESTIONS": "bool", "ASSISTANT_FALLBACK": "bool",
@@ -3490,6 +3521,7 @@ def current_settings() -> dict:
             "CHARACTER_VOICES": pl.CHARACTER_VOICES,
             "AI_STYLE_CARTOON": pl.AI_STYLE_CARTOON,
             "AI_STYLE_ANIME": pl.AI_STYLE_ANIME, "AI_STYLE_REALISTIC": pl.AI_STYLE_REALISTIC,
+            "AI_CHARACTER_PROMPT": pl.AI_CHARACTER_PROMPT,
             "LIBRARY_DIR": rel_to_app(Path(pl.LIBRARY_DIR)), "INSTAGRAM_API": pl.INSTAGRAM_API,
             "INSTAGRAM_UPLOAD": pl.INSTAGRAM_UPLOAD, "INSTAGRAM_API_VERSION": pl.INSTAGRAM_API_VERSION,
             "ASSISTANT": pl.ASSISTANT, "ASSISTANT_MODEL": pl.ASSISTANT_MODEL, "ASSISTANT_EFFORT": pl.ASSISTANT_EFFORT,

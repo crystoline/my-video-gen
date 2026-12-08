@@ -2699,7 +2699,9 @@ function editorPanel(vals) {
     h("div", { class: "field-grid" },
       h("label", wide, h("span", {}, "Cartoon"), text("AI_STYLE_CARTOON")),
       h("label", wide, h("span", {}, "Anime"), text("AI_STYLE_ANIME")),
-      h("label", wide, h("span", {}, "Realistic"), text("AI_STYLE_REALISTIC"))),
+      h("label", wide, h("span", {}, "Realistic"), text("AI_STYLE_REALISTIC")),
+      h("label", wide, h("span", {}, "A character (Generate with AI, Character): what is added to its description so it comes out alone, whole and on a plain background, ready to be cut out of it"),
+        text("AI_CHARACTER_PROMPT"))),
     h("p", { class: "muted small" }, "Generating from the editor uses the fal.ai models and prices above; the Generate dialog shows the estimate first. Publishing an export uses the YouTube sign-in."));
 }
 

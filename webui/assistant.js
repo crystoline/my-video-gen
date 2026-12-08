@@ -866,6 +866,12 @@ export function mountAssistant(ctx) {
     const est = c.estimate || {}, busy = st.watch && st.watch.tid === st.tid;
     const amount = it => it.chars ? `${it.chars.toLocaleString()} characters${it.usd ? `, about $${it.usd.toFixed(2)}` : ""}`
       : it.usd ? `about $${it.usd.toFixed(2)}` : "no price set";
+    const cost = e => {   // a step of several priced parts (a character: its picture, then its cut-out) shows one total
+      const items = (e && e.items) || [];
+      if (!items.length) return "free";
+      if (items.length > 1 && e.usd && items.every(it => it.usd && !it.chars)) return `about $${e.usd.toFixed(2)} (${items.map(it => it.what).join(" + ")})`;
+      return items.map(amount).join(", ");
+    };
     const mark = { done: "✓ ", failed: "✗ ", running: "… ", "not run": "– " };
     const total = [est.usd ? (est.usd < 0.005 ? "under $0.01" : `about $${est.usd.toFixed(2)}`) : "",
       est.elevenlabs_chars ? `${est.elevenlabs_chars.toLocaleString()} ElevenLabs characters` : ""].filter(Boolean).join(" + ");
@@ -875,7 +881,7 @@ export function mountAssistant(ctx) {
       h("div", { class: "as-card-title" }, h("strong", {}, `Plan: ${c.title}`), c.video ? h("span", { class: "muted small" }, ` · ${c.video}`) : null),
       h("ol", { class: "as-plan-steps" }, (c.steps || []).map(s => h("li", { class: `as-step ${(s.status || "todo").replace(" ", "-")}` },
         `${mark[s.status] || ""}${s.title}`,
-        h("span", { class: "muted small" }, ` · ${(s.estimate && s.estimate.items || []).length ? s.estimate.items.map(amount).join(", ") : "free"}`),
+        h("span", { class: "muted small" }, ` · ${cost(s.estimate)}`),
         s.placed || s.not_placed || s.then ? h("div", { class: "muted small" }, s.placed || s.not_placed || s.then) : null,
         s.error ? h("div", { class: "as-step-error" }, s.error) : null))),
       h("div", {}, h("strong", {}, total ? `Total: ${total}` : "Nothing is paid for.")),

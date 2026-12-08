@@ -100,8 +100,13 @@ plan, giving the storyboard's change id (never retyping them), and each result i
 finishes. Then open_page to the Editor and ask the creator to watch the preview and say what to change.
 - A storyboard or script the creator attaches as a table (.csv, .json, a Markdown table) is laid out with \
 storyboard_file, never retyped: its speakers need their characters first (pictures the creator attached, kept with \
-save_attachment place editor, or ones you draw), and a widescreen storyboard wants a 16:9 animation (create_project, \
-mode animation, canvas 16:9). Then say what it read, what it did not use and what it warned about.
+save_attachment place editor, ones you draw, or ones made with AI), and a widescreen storyboard wants a 16:9 animation \
+(create_project, mode animation, canvas 16:9). Then say what it read, what it did not use and what it warned about.
+- A character the creator describes in words (how it looks, what it wears), or wants richer than simple shapes, is \
+made with AI: editor_generate with options.kind character, options.name (the name its lines use), options.prompt (the \
+description alone: the app frames it and adds the style) and options.voice (one that suits it, never another's), one \
+step per character in one plan. Each is drawn alone, cut out of its background, named, voiced and kept in the \
+library; once made, storyboard or storyboard_file places it by its name.
 - A cartoon (for children above all) can have characters you draw yourself with draw_character, free beyond your \
 answer: simple bold shapes, a thick dark outline, bright flat colours, big friendly eyes; arms and legs as parts of \
 their own that follow the body and turn about their joint (pivot); a mouth part with its small, open and round shapes \
@@ -570,7 +575,7 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
                                             "AI_REMOVE_BG_COST", "AI_TAKES", "CLAUDE_IMAGE_PROMPTS")),
     ("editor", "Editor", ("LIBRARY_DIR", "EDITOR_PROXY_HEIGHT", "EDITOR_REVISIONS", "EDITOR_CHUNK_SECONDS",
                           "EDITOR_DUCK_DB", "AI_STYLE_CARTOON", "AI_STYLE_ANIME", "AI_STYLE_REALISTIC",
-                          "CHARACTER_SIZE")),
+                          "AI_CHARACTER_PROMPT", "CHARACTER_SIZE")),
     ("instagram", "Instagram Reels (Editor)", ("INSTAGRAM_API", "INSTAGRAM_UPLOAD", "INSTAGRAM_API_VERSION")),
     ("assistant", "Assistant", ("ASSISTANT", "ASSISTANT_MODEL", "ASSISTANT_EFFORT", "ASSISTANT_MAX_STEPS", "ASSISTANT_MAX_CHIPS", "ASSISTANT_FILE_CHARS",
                                 "ASSISTANT_FRAMES", "ASSISTANT_LOOK", "ASSISTANT_CHIPS", "ASSISTANT_SUGGESTIONS", "ASSISTANT_FALLBACK", "ASSISTANT_STREAM", "ASSISTANT_CACHE_HOUR",
@@ -1750,8 +1755,11 @@ ASSIST_ACTIONS = {
                "(ISO time with zone, or omitted), options.synthetic (AI disclosure)"),
     "upload_short": ("Upload the Short to YouTube", "publishing; options as upload"),
     "editor_export": ("Export the edit", "options.layout (9:16 or 16:9), options.captions"),
-    "editor_generate": ("Generate in the Editor", "fal.ai; options.kind (still, clip or animate), options.style, "
-                        "options.prompt, options.takes (1 to 3), options.source"),
+    "editor_generate": ("Generate in the Editor", "fal.ai; options.kind (still, clip, animate, or character: one "
+                        "character from its description, drawn alone and cut out of its background), options.style, "
+                        "options.prompt, options.takes (1 to 3; a character's default is 1), options.source (the "
+                        "picture to animate); a character's options.name, options.voice (as draw_character's) and "
+                        "options.library (false: not kept in the library)"),
     "editor_remove_bg": ("Remove a picture's background", "fal.ai; options.source (an asset id), options.clip"),
     "editor_cut_sheet": ("Cut a character sheet", "fal.ai; options.source, options.boxes"),
     "editor_narrate": ("Narrate a text in the Editor", "the narrator's voice, or with options.speaker (a character's "
@@ -1784,6 +1792,11 @@ def assist_job_data(action: str, scene, options) -> dict:
         raise AssistantError("options must be an object")
     data = {k: v for k, v in (options or {}).items() if k not in ("action", "scene") and v is not None}
     data["action"] = action
+    if action == "editor_generate" and data.get("kind") == "character":
+        if not " ".join(str(data.get("name") or "").split()):
+            raise AssistantError("A character needs options.name: the name its lines use in a script or storyboard")
+        if data.get("voice"):   # (a bare MiniMax or Kokoro name too)
+            data["voice"] = story_voice("options.voice", data["voice"])
     if "{scene}" in ASSIST_ACTIONS[action][0]:
         if isinstance(scene, bool) or not isinstance(scene, int) or scene < 1:
             raise AssistantError(f"{action} needs the scene's number (from 1)")
@@ -1793,6 +1806,8 @@ def assist_job_data(action: str, scene, options) -> dict:
 
 def assist_title(action: str, data: dict) -> str:
     scene = int(data.get("scene", -1)) + 1
+    if action == "editor_generate" and data.get("kind") == "character":
+        return f"Make the character {' '.join(str(data.get('name') or '').split())[:40] or 'without a name'} with AI"
     if action == "generate_visual":
         count = made_count(data)
         what = "Animate an AI image into a clip" if data.get("source") else \
@@ -3147,6 +3162,9 @@ def story_place(data: dict) -> tuple[dict, dict | None]:
         return data, None
     if data.get("action") not in STORY_PLACED:
         raise AssistantError("place_at is for editor_narrate and editor_generate")
+    if data.get("kind") == "character":
+        raise AssistantError("A character made with AI is not placed by its job: once it is made, storyboard or "
+                             "storyboard_file places it by its name")
     at = place.get("place_at")
     if isinstance(at, bool) or not isinstance(at, (int, float)) or at < 0:
         raise AssistantError("place_at is the time in seconds where the result goes on the timeline")

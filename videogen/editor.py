@@ -1568,11 +1568,13 @@ def generation_prompt(prompt: str, style: str, custom: str = "") -> str:
 
 
 def editor_generate(project: Path, kind: str, style: str, prompt: str, takes: int = MAX_TAKES,
-                    source: str | None = None, job_id: str | None = None, progress=None) -> list[str]:
+                    source: str | None = None, job_id: str | None = None, progress=None, name: str = "") -> list[str]:
     """Generate stills ("still") or 5-second clips ("clip") from a prompt, or animate a picture of the edit
-    ("animate", `source` an image asset) through fal.ai (visuals.generate_ai_visual). Every take is kept in ai/ with
-    its style, request, model and job, and added to the document as an asset (one new revision) whose provenance
-    names the job, so the Generate dialog finds its takes. Returns the new asset ids in order."""
+    ("animate", `source` an image asset) through fal.ai (visuals.generate_ai_visual). "character" makes stills of
+    one character (`name`) described by the prompt, framed to be cut out (character_prompt; editor_character cuts
+    them out). Every take is kept in ai/ with its style, request, model and job, and added to the document as an
+    asset (one new revision) whose provenance names the job, so the Generate dialog finds its takes. Returns the new
+    asset ids in order."""
     project = Path(project)
     doc = load_document(project)
     if doc is None:
@@ -1601,16 +1603,16 @@ def editor_generate(project: Path, kind: str, style: str, prompt: str, takes: in
             def call():
                 return visuals.generate_ai_visual(project, visuals.animation_prompt(prompt, ""), "video", picture=pic)
         calls = [call] * takes
-    elif kind in ("still", "clip"):
+    elif kind in ("still", "clip", "character"):
         if not prompt:
             raise RuntimeError("Describe what the AI should make")
-        full = generation_prompt(prompt, style, custom)
-        if kind == "still":
+        full = character_prompt(prompt, style, custom) if kind == "character" else generation_prompt(prompt, style, custom)
+        if kind != "clip":
             calls = [lambda: visuals.generate_ai_visual(project, full, "image", takes)]
         else:
             calls = [lambda: visuals.generate_ai_visual(project, full, "video", 1)] * takes
     else:
-        raise RuntimeError(f"Unknown kind of generation {kind!r}; use still, clip or animate")
+        raise RuntimeError(f"Unknown kind of generation {kind!r}; use still, clip, character or animate")
     new: list[dict] = []
     for n, call in enumerate(calls):
         if progress and len(calls) > 1:
@@ -1631,8 +1633,9 @@ def editor_generate(project: Path, kind: str, style: str, prompt: str, takes: in
         for it in new:
             aid = new_id()
             path = project / "ai" / it["file"]
-            name = f"{picture['name']} · animated" if kind == "animate" else prompt[:60]
-            asset = describe_asset(path, it["kind"], name)
+            shown = (f"{picture['name']} · animated" if kind == "animate"
+                     else f"{name} · AI still" if kind == "character" else prompt[:60])
+            asset = describe_asset(path, it["kind"], shown)
             asset["file"] = _relative(project, path)
             if kind == "animate":
                 asset["meta"] = f"AI clip · from {picture['name']}"
@@ -1643,7 +1646,8 @@ def editor_generate(project: Path, kind: str, style: str, prompt: str, takes: in
             asset["prov"] = {"provider": "fal.ai", "chosen": "ai", "credit": it.get("credit") or "",
                              "license": it.get("license") or "", "text": text,
                              "ai": {"model": it.get("model"), "style": style, "prompt": prompt, "item": it["id"],
-                                    **({"job": job_id} if job_id else {}), **({"from": source} if kind == "animate" else {})}}
+                                    **({"job": job_id} if job_id else {}), **({"from": source} if kind == "animate" else {}),
+                                    **({"character": name} if kind == "character" else {})}}
             doc["assets"][aid] = asset
             added.append((aid, it["kind"]))
         save_document(project, doc, None)
@@ -2039,11 +2043,12 @@ def cut_sheet_ai(project: Path, source: str, boxes, job_id: str | None = None, p
 
 
 def editor_remove_bg(project: Path, source: str, clip: str | None = None, job_id: str | None = None,
-                     progress=None) -> str:
+                     progress=None, name: str | None = None, meta: str | None = None, crop: bool = False) -> str:
     """Cut a picture of the edit out of its background with fal.ai's matting model (config.AI_REMOVE_BG_MODEL:
     it takes image_url and answers image.url, a PNG with transparency): the picture is uploaded, the result
     downloaded into editor/media/ and added as a new picture that keeps the original's credit (one revision; the
-    original stays). The spend is recorded. Returns the new asset id."""
+    original stays), called `name` ("<the original's> · cut out" by default) and, with `crop`, cropped to what is
+    left of it (crop_to_figure). The spend is recorded. Returns the new asset id."""
     project = Path(project)
     doc = load_document(project)
     if doc is None:
@@ -2051,7 +2056,7 @@ def editor_remove_bg(project: Path, source: str, clip: str | None = None, job_id
     picture = doc["assets"].get(source or "")
     if not picture or picture["kind"] != "image":
         raise RuntimeError("Only a picture of the edit can have its background removed")
-    name = picture.get("name") or "picture"
+    name_, name = name, picture.get("name") or "picture"
     model = config.AI_REMOVE_BG_MODEL
     if progress:
         progress("Uploading the picture", 1, 3)
@@ -2070,13 +2075,95 @@ def editor_remove_bg(project: Path, source: str, clip: str | None = None, job_id
     tmp.parent.mkdir(exist_ok=True)
     try:
         common.download(out["url"], tmp)
-        aid, _ = add_picture_from(project, tmp, source, f"{name} · cut out", "Transparent PNG · background removed",
+        if crop:
+            crop_to_figure(tmp)
+        aid, _ = add_picture_from(project, tmp, source, name_ or f"{name} · cut out",
+                                  meta or "Transparent PNG · background removed",
                                   f"Background removed · fal.ai · from {name}", clip,
                                   {"cutout": {"model": model, "from": source, **({"job": job_id} if job_id else {})}})
     finally:
         tmp.unlink(missing_ok=True)
     common.log(f"Background removed from {name}; the cut-out joined the edit")
     return aid
+
+
+# ----------------------------------------------------------------------------
+# A character made with AI from a description (TASK-092): drawn alone and whole on a plain background
+# (config.AI_CHARACTER_PROMPT is added to the description, then the style), cut out of it with the matting model and
+# cropped to the figure, so it stands on any scene like a character the creator uploads. Each take is named and has
+# its voice; the webui job can keep it in the library like a drawn character.
+# ----------------------------------------------------------------------------
+CHARACTER_NAME_MAX = 40
+FIGURE_MARGIN = 0.03   # the room kept around a figure cropped out of its picture, as a share of its longer side
+
+
+def character_prompt(prompt: str, style: str, custom: str = "") -> str:
+    """The prompt sent for a character: its description, how a character is framed (AI_CHARACTER_PROMPT), the
+    style's guidance, then the usual "no text"."""
+    framing = " ".join(str(config.AI_CHARACTER_PROMPT or "").split())
+    return generation_prompt(f"{prompt.strip().rstrip('.')}. {framing}" if framing else prompt, style, custom)
+
+
+def crop_to_figure(path: Path, margin: float = FIGURE_MARGIN) -> bool:
+    """Crop a transparent picture (a PNG, in place) to what is not transparent in it, keeping a small margin. A
+    picture without transparency, or with nothing left in it, stays as it is. Returns whether it was cropped."""
+    from PIL import Image
+    with Image.open(path) as im:
+        im.load()
+        if "A" not in im.getbands() and "transparency" not in im.info:
+            return False
+        im = im.convert("RGBA")
+    box = im.getchannel("A").point(lambda v: 255 if v > 16 else 0).getbbox()
+    if not box or box == (0, 0, im.width, im.height):
+        return False
+    x0, y0, x1, y1 = box
+    pad = round(max(x1 - x0, y1 - y0) * margin)
+    box = (max(0, x0 - pad), max(0, y0 - pad), min(im.width, x1 + pad), min(im.height, y1 + pad))
+    if box == (0, 0, im.width, im.height):
+        return False
+    im.crop(box).save(path, "PNG")
+    return True
+
+
+def editor_character(project: Path, name: str, prompt: str, style: str, takes: int = 1, voice_id: str = "",
+                     job_id: str | None = None, progress=None) -> list[str]:
+    """A character made with AI from a description: `takes` pictures of it alone on a plain background
+    (editor_generate, kind "character"), each cut out of it (editor_remove_bg, cropped to the figure) and called
+    `name`, then "`name` 2"... The pictures on white stay in Project media, so one that did not cut out well can be
+    cut again. `voice_id` (as channels.clean_voice keeps it) becomes each cut-out's own voice. progress(stage, n, of).
+    Returns the cut-outs' asset ids in order."""
+    project = Path(project)
+    name = " ".join(str(name or "").split())[:CHARACTER_NAME_MAX]
+    if not name:
+        raise RuntimeError("Name the character")
+    takes = min(max(int(takes), 1), MAX_TAKES)
+    if progress:
+        progress(f"Drawing {name}", 1, takes + 1)
+    stills = editor_generate(project, "character", style, prompt, takes, job_id=job_id, name=name)
+    cuts: list[str] = []
+    try:
+        for n, still in enumerate(stills, start=1):
+            if progress:
+                progress(f"Cutting {name} out" + (f" (take {n} of {len(stills)})" if len(stills) > 1 else ""),
+                         n + 1, len(stills) + 1)
+            try:
+                cuts.append(editor_remove_bg(project, still, None, job_id, name=name if n == 1 else f"{name} {n}",
+                                             meta="Character · made with AI · background removed", crop=True))
+            except Exception as e:
+                done = f"; {len(cuts)} take{'s were' if len(cuts) != 1 else ' was'} cut out before it" if cuts else ""
+                raise RuntimeError(f"{name} was drawn, but {'take ' + str(n) if len(stills) > 1 else 'the picture'} "
+                                   f"could not be cut out of its background ({type(e).__name__}: {str(e)[:200]}). "
+                                   f"The picture is in Project media as {name} · AI still: Remove background in its "
+                                   f"Inspector tries again{done}") from e
+    finally:
+        if voice_id and cuts:   # (what was cut out speaks in its voice, even when a later take failed)
+            with editor_lock(project):
+                doc = load_document(project)
+                for aid in cuts:
+                    doc["assets"][aid]["voice"] = {"id": voice_id, "name": voice.voice_name(voice_id)}
+                save_document(project, doc, None)
+    common.log(f"{name} made with AI and cut out: {len(cuts)} take{'s' if len(cuts) != 1 else ''} in Project media")
+    return cuts
 
 
 def add_touchup(project: Path, src: Path, source: str, clip: str | None = None, name: str | None = None) -> tuple[str, dict]:

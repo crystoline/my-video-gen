@@ -221,6 +221,16 @@ FR-A1 to FR-A41 are new.
   - **Plan:** the change keeps `to_make`, so `plan` takes a storyboard's change id (`storyboard`, with `part` for more than 40 steps) instead of steps typed again, and the system prompt asks for that. The plan card says where each result goes, a pause and the other beats of a shared background included.
   - **Style:** `custom` sends the prompts as written, or with the edit's own style notes.
 
+### A character from its description (TASK-092)
+
+- **FR-A56** A character described in words is made with AI. In the Editor it is the Generate dialog's **Character** output; for the Assistant it is `editor_generate` with `options.kind` `character`, one plan step per character. The request names it (`name`, up to 40 characters: the name its lines use in a script or storyboard), describes it (`prompt`), and may give it a voice (`voice`, as `draw_character`'s: a MiniMax or Kokoro voice named alone is one) and keep it out of the library (`library` false).
+  - **Made:** the description, then `AI_CHARACTER_PROMPT` (Settings → Editor: one character alone, full body, facing the viewer, centred, on a plain white background, no shadow), then the style. Each take (1 by default, up to 3) is then cut out of its background with the matting model (`AI_REMOVE_BG_MODEL`) and cropped to the figure with a small margin.
+  - **Kept:** each cut-out joins Project media as a transparent picture called by the name ("Leo", then "Leo 2"), with the voice as its own and, unless asked not to, in the library with it. The pictures on white stay in Project media as "Leo · AI still", so a take that did not cut out well can be cut again. A take that fails to cut out stops the job with what to do, and what was cut out before it keeps its voice.
+  - **Priced:** the estimate is the pictures (`AI_IMAGE_COST`) plus their cut-outs (`AI_REMOVE_BG_COST`), and the plan card shows each step's total with its parts named. It needs fal.ai and AI images, not AI video.
+  - **Assistant:** the card says "Make the character Leo with AI". A step without a name, or with a voice that is not one, is refused before the card, and so is a placement (`place_at`): once made, `storyboard` or `storyboard_file` places the character by its name. The system prompt asks for this whenever the creator describes a character, or wants one richer than simple shapes.
+
+  *Added on 2026-12-08: the brief of "Why Do Stars Twinkle?" for FavScienceKids came with a description of each of Leo, Luna, Pixel and Twinkle to generate. The app could only draw characters in simple shapes, or make a 16:9 still with a background that then had to be removed and cropped by hand before the storyboard could find it by name.*
+
 ## Non-functional requirements
 
 - **Safety of spend.** No tool makes a paid call directly. Paid work is started only through `start_job` after a confirmed card. The chat's own Claude calls are the only spend a turn makes on its own, and they are recorded.

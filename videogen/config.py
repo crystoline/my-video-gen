@@ -74,7 +74,7 @@ def configure() -> None:
     global INSTAGRAM_ACCESS_TOKEN, INSTAGRAM_USER_ID, INSTAGRAM_API, INSTAGRAM_UPLOAD, INSTAGRAM_API_VERSION
     global CLAUDE_IMAGE_PROMPTS, CLAUDE_DIRECTION, AUTO_AI_IMAGES, AUTO_AI_CLIPS, AUTO_APPLY_FIXES
     global SCENE_PAUSE, END_PAUSE, EDITOR_REVISIONS, EDITOR_PROXY_HEIGHT, EDITOR_CHUNK_SECONDS, EDITOR_DUCK_DB, LIBRARY_DIR
-    global AI_STYLE_CARTOON, AI_STYLE_ANIME, AI_STYLE_REALISTIC, CHARACTER_SIZE
+    global AI_STYLE_CARTOON, AI_STYLE_ANIME, AI_STYLE_REALISTIC, CHARACTER_SIZE, AI_CHARACTER_PROMPT
     global ASSISTANT, ASSISTANT_MODEL, ASSISTANT_EFFORT, ASSISTANT_MAX_STEPS, ASSISTANT_FRAMES, ASSISTANT_FALLBACK, ASSISTANT_DIR
     global ASSISTANT_CHIPS, ASSISTANT_SUGGESTIONS, ASSISTANT_STREAM, KEEP_UPLOADS, ASSISTANT_LOOK, ASSISTANT_MAX_CHIPS
     global ASSISTANT_CACHE_HOUR, ASSISTANT_FILE_CHARS
@@ -177,6 +177,11 @@ def configure() -> None:
                       "painted backgrounds, soft cinematic lighting.").strip()
     AI_STYLE_REALISTIC = (os.getenv("AI_STYLE_REALISTIC") or "Photorealistic, cinematic documentary style, natural "
                           "lighting, shallow depth of field.").strip()
+    # A character made with AI from a description (Generate, Character): what is added to the description so it
+    # comes out alone, whole and on a plain background, ready to be cut out of it
+    AI_CHARACTER_PROMPT = " ".join((os.getenv("AI_CHARACTER_PROMPT") or "One character alone, full body from head to "
+                                    "feet, standing and facing the viewer, centred, on a plain flat white background "
+                                    "with nothing else in the picture and no shadow.").split())
     # The Assistant (docs/ASSISTANT_PRD.md): a chat dock beside every page that answers about the videos and works
     # with the app's own functions. on/off; the model and its effort (low, medium, high); the tool calls one turn may
     # make; whether a review may send stills of the render; whether a request the model declines is answered by

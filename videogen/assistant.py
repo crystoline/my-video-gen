@@ -95,9 +95,13 @@ creator to read it on the Script tab before planning the rest. "In the video edi
 open_page to the Editor.
 - An animation from a brief ("a short cartoon about ...") is laid out with storyboard: read library_items and \
 editor_summary for what there is, then lay it out beat by beat. It places what is free at once (one change, Undo takes \
-it back) and lists in to_make what is paid (each beat's narration, the backgrounds to generate): propose those as one \
-plan with exactly those steps, and each result is placed at its beat when its job finishes. Then open_page to the \
-Editor and ask the creator to watch the preview and say what to change.
+it back) and lists in to_make what is paid (each beat's narration, the backgrounds to generate): propose those with \
+plan, giving the storyboard's change id (never retyping them), and each result is placed at its beat when its job \
+finishes. Then open_page to the Editor and ask the creator to watch the preview and say what to change.
+- A storyboard or script the creator attaches as a table (.csv, .json, a Markdown table) is laid out with \
+storyboard_file, never retyped: its speakers need their characters first (pictures the creator attached, kept with \
+save_attachment place editor, or ones you draw), and a widescreen storyboard wants a 16:9 animation (create_project, \
+mode animation, canvas 16:9). Then say what it read, what it did not use and what it warned about.
 - A cartoon (for children above all) can have characters you draw yourself with draw_character, free beyond your \
 answer: simple bold shapes, a thick dark outline, bright flat colours, big friendly eyes; arms and legs as parts of \
 their own that follow the body and turn about their joint (pivot); a mouth part with its small, open and round shapes \
@@ -2139,17 +2143,27 @@ def plan_step(host, name: str, step: dict) -> dict:
              "before; a failed step stops the plan), chooses step by step (then call run_action for each in turn: "
              "each paid one shows its own card), or declines. A plan ends at a checkpoint: a step that writes the "
              "script (rewrite) must be its last, and publishing is never part of one. Actions as for run_action, "
-             "plus import_to_editor (options.canvas).",
+             "plus import_to_editor (options.canvas). A storyboard's to_make is proposed by its change id "
+             "(storyboard), never retyped.",
              {"project": PROJECT_PROP, "title": {"type": "string", "description": "What the plan does, in a few words"},
-              "steps": {"type": "array", "description": f"1 to {PLAN_STEPS} steps in order", "items": {
+              "steps": {"type": "array", "description": f"1 to {PLAN_STEPS} steps in order; [] with storyboard", "items": {
                   "type": "object", "properties": {
                       "action": {"type": "string", "enum": PLAN_ACTIONS},
                       "scene": {"type": "integer", "description": "The scene's number from 1, else 0"},
                       "options": {"type": "object", "description": "The action's other fields, {} when none"}},
-                  "required": ["action"]}}},
+                  "required": ["action"]}},
+              "storyboard": {"type": "string", "description": "The change id storyboard or storyboard_file returned: "
+                                                              "its to_make are the steps, exactly; else empty"},
+              "part": {"type": "integer", "description": f"With storyboard, when it lists more than {PLAN_STEPS} "
+                                                         f"steps: which {PLAN_STEPS} (1 the first, 2 the next, ...); "
+                                                         "else 0"}},
              kind="job", says=lambda a: f"Planning: {a.get('title') or 'several steps'}")
-def tool_plan(host, slug, project, title, steps):
+def tool_plan(host, slug, project, title, steps, storyboard="", part=0):
     name = tool_project(host, slug, project)
+    if str(storyboard or "").strip():
+        if steps:
+            raise AssistantError("Give the steps, or a storyboard's change id, not both")
+        steps = storyboard_steps(name, storyboard, part)
     if not isinstance(steps, list) or not 1 <= len(steps) <= PLAN_STEPS:
         raise AssistantError(f"A plan has 1 to {PLAN_STEPS} steps")
     for k, step in enumerate(steps[:-1]):
@@ -2166,6 +2180,26 @@ def tool_plan(host, slug, project, title, steps):
                                    "items": [i for r in rows for i in r["estimate"].get("items") or []]},
                       "checkpoint": steps[-1].get("action") in PLAN_CHECKPOINTS,
                       "spent": (state.get("costs") or {}).get("usd"), "video": state.get("title")})
+
+
+def storyboard_steps(name: str, cid, part) -> list[dict]:
+    """The paid steps a storyboard listed (its to_make, kept with its change): up to PLAN_STEPS of them, the part
+    asked for."""
+    cid = str(cid or "").strip()
+    path = change_path(name, cid)
+    record = common.load_json(path) if path.is_file() else {}
+    made = record.get("to_make") or []
+    if not made:
+        raise AssistantError(f"There is no storyboard {cid!r} with paid steps in {name}: give the change id its "
+                             "result gave")
+    if record.get("undone"):
+        raise AssistantError("That storyboard was undone: lay it out again first")
+    parts = math.ceil(len(made) / PLAN_STEPS)
+    part = part or 1
+    if isinstance(part, bool) or not isinstance(part, int) or not 1 <= part <= parts:
+        raise AssistantError(f"That storyboard's {len(made)} steps make {parts} plan(s): part is 1"
+                             + (f" to {parts}" if parts > 1 else ""))
+    return made[(part - 1) * PLAN_STEPS:part * PLAN_STEPS]
 
 
 def run_plan(host, slug: str | None, tid: str, cid: str, card: dict) -> tuple[str, bool]:
@@ -2222,12 +2256,43 @@ def run_plan(host, slug: str | None, tid: str, cid: str, card: dict) -> tuple[st
 # ----------------------------------------------------------------------------
 # Composing an edit from a brief (TASK-073): what is free laid out at once, the paid parts placed as they arrive
 # ----------------------------------------------------------------------------
-STORY_BEATS = 12             # beats in one storyboard
-STORY_LINES = 8              # lines said in one beat
-LINE_GAP = 0.3               # seconds between one line and the next when the next would overlap it
+STORY_BEATS = 40             # beats in one storyboard
+STORY_LINES = 12             # lines said in one beat
+LINE_GAP = 0.3               # seconds between one line and the next
 STORY_SECONDS = (1, 60)      # a beat's length
-STORY_PLACE = ("place_at", "place_len", "captions")   # where a job's result goes on the timeline
+STORY_PAUSE = (0, 10)        # seconds of silence a line may wait after the one before it (a pause in the script)
+STORY_PAUSE_MARK = 2.0       # seconds a pause mark waits when it says no number ("[Pause]")
+STORY_PLACE = ("place_at", "place_len", "captions", "place_pause", "place_also", "place_camera")   # where a job's
+#                                                                                                 result goes
 STORY_PLACED = ("editor_narrate", "editor_generate")  # the jobs whose result can be placed
+SPEAKER_NARRATOR = ("", "narrator", "the narrator", "voice over", "voice-over", "voiceover", "vo", "v.o.")
+SPEAKER_CHORUS = ("all", "everyone", "everybody", "together", "all together", "both", "chorus")   # (the narrator reads)
+PAUSE_MARK = re.compile(r"[\[(]\s*(?:a\s+|long\s+|short\s+)?pause\b[^\])\d]*(\d+(?:\.\d+)?)?[^\])]*[\])]", re.I)
+SPEAKER_LINE = re.compile(r"^(?:[-*•]\s*)?(?:\*\*)?([^\W\d_][\w .'’-]{0,39}?)\s*(?:\([^)]{0,60}\))?\s*(?:\*\*)?\s*:"
+                          r"(?:\*\*)?\s+(\S.*)$")
+PICTURE_EXT = re.compile(r"\.(?:png|jpe?g|webp|gif|svg)$", re.I)
+CAMERA_MOVES = {   # a still background's slow move over its beat: (x, y, scale) at its start, then at its end
+    "push_in": ((50, 50, 100), (50, 50, 115)), "pull_back": ((50, 50, 115), (50, 50, 100)),
+    "pan_left": ((46, 50, 110), (54, 50, 110)), "pan_right": ((54, 50, 110), (46, 50, 110)),
+    "tilt_up": ((50, 46, 110), (50, 54, 110)), "tilt_down": ((50, 54, 110), (50, 46, 110))}
+CAMERA_WORDS = re.compile(   # a storyboard's camera note: the first words that say a move (pulling back before zooming)
+    r"\b(?:(?P<pull_back>pull(?:s|ing)?[\s-]*(?:back|out)|zoom(?:s|ing)?[\s-]*out|dolly(?:ing)?[\s-]*out|widen)"
+    r"|(?P<push_in>push(?:es|ing)?[\s-]*in|zoom|dolly|move[\s-]*in|approach|track|forward|close[\s-]*up)"
+    r"|(?P<pan_left>pan(?:s|ning)?[\s-]*(?:to[\s-]*the[\s-]*)?left)"
+    r"|(?P<pan_right>pan|orbit|across)"
+    r"|(?P<tilt_up>tilt(?:s|ing)?[\s-]*up)"
+    r"|(?P<tilt_down>tilt(?:s|ing)?[\s-]*down|downward)"
+    r"|(?P<still>static|locked|still|hold))", re.I)
+STORY_FIELDS = {   # a storyboard file's columns (a JSON beat's fields) by the names files give them, the first found
+    "title": ("title", "scene_title", "name", "heading"),
+    "seconds": ("duration_seconds", "duration", "seconds", "length", "duration_s", "secs", "length_seconds"),
+    "start": ("start_seconds", "start", "start_time", "starts_at", "timestamp"),
+    "prompt": ("ai_prompt", "prompt", "image_prompt", "background_prompt", "visual_prompt", "scene_prompt"),
+    "visual": ("visual", "visuals", "description", "action", "scene_description"),
+    "key": ("reference_asset", "reference", "background", "location", "setting", "place"),
+    "camera": ("camera_motion", "camera", "camera_move", "camera_movement", "shot_type")}
+STORY_SAID = ("narration", "voiceover", "voice_over", "vo", "dialogue", "dialog", "script", "lines", "says")
+STORY_SKIP = ("scene", "beat", "shot", "no", "number", "id", "index")   # (a row's number: the file's order is the order)
 
 
 @assist_tool("library_items", "The shared library: characters (pictures, rigs with their poses), rendered clips and "
@@ -2240,10 +2305,87 @@ def tool_library_items(host, slug):
             "music": [t["name"] for t in host.call("GET", "/api/music").get("tracks") or []]}
 
 
+def speaker_key(name) -> str:
+    """A character's name as a line's speaker matches it: case, underscores and a picture's extension aside
+    ("Leo.png" and "leo" are one)."""
+    return PICTURE_EXT.sub("", " ".join(str(name or "").replace("_", " ").split())).lower().strip()
+
+
+def story_name(a: dict, aid: str = "") -> str:
+    """A character's name as lines and results show it: a picture's without its extension ("Leo.png" is Leo)."""
+    return PICTURE_EXT.sub("", " ".join(str(a.get("name") or "").split())).strip() or aid
+
+
+def story_pictures(doc: dict) -> list[str]:
+    """The edit's transparent pictures that may be characters (one attached and kept, not yet placed): not a rig's
+    part or a mouth's shape, nor a flip-book's page."""
+    used = set()
+    for a in doc["assets"].values():
+        for p in a.get("parts") or []:
+            used.add(p.get("asset"))
+            used.update((p.get("shapes") or {}).values())
+        used.update(a.get("pictures") or [])
+    return [aid for aid, a in doc["assets"].items()
+            if a.get("kind") == "image" and a.get("alpha") and a.get("name") and aid not in used]
+
+
+def split_pauses(text: str) -> list[tuple[str, float]]:
+    """A line's words between its pause marks ("[Pause 3 seconds.]", "(pause)": STORY_PAUSE_MARK s when it says no
+    number), each with the pause before it; the marks are not read. A pause at the end comes last, with no words."""
+    parts, pause, at = [], 0.0, 0
+    for m in PAUSE_MARK.finditer(text):
+        words = " ".join(text[at:m.start()].split())
+        if words:
+            parts.append((words, pause))
+            pause = 0.0
+        pause += float(m.group(1)) if m.group(1) else STORY_PAUSE_MARK
+        at = m.end()
+    words = " ".join(text[at:].split())
+    if words or pause:
+        parts.append((words, pause))
+    return parts
+
+
+def story_voice(what: str, value) -> str:
+    """A voice chosen for a speaker, as it is kept: "minimax:Lively_Girl", "kokoro:af_heart" or an ElevenLabs ID (a
+    MiniMax or Kokoro voice may be named alone: Lively_Girl, af_heart)."""
+    from . import voice
+    v = str(value or "").strip()
+    if v and ":" not in v:
+        if v in dict(voice.MINIMAX_VOICES):
+            v = f"minimax:{v}"
+        elif v in voice.KOKORO_VOICES:
+            v = f"kokoro:{v}"
+    try:
+        v = channels.clean_voice(v)
+    except ValueError as e:
+        raise AssistantError(f"{what}: {e}") from None
+    if not v:
+        raise AssistantError(f"{what}: give a voice, as draw_character's (minimax:Lively_Girl, kokoro:af_heart, or an "
+                             "ElevenLabs voice ID)")
+    return v
+
+
+def camera_kfs(move: str, n: int) -> list[dict]:
+    """A background's keyframes for a camera move over its n frames (none for no move)."""
+    if move not in CAMERA_MOVES:
+        return []
+    (x0, y0, s0), (x1, y1, s1) = CAMERA_MOVES[move]
+    return [{"f": 0, "x": float(x0), "y": float(y0), "scale": float(s0), "ease": "ease_in_out"},
+            {"f": max(1, int(n)), "x": float(x1), "y": float(y1), "scale": float(s1)}]
+
+
+def camera_move(text) -> str:
+    """The camera move a storyboard's camera note asks for, as CAMERA_MOVES names it ("" for none): the first words
+    that say one ("Slow push-in; tilt from sky to Leo" pushes in; "Static" holds)."""
+    m = CAMERA_WORDS.search(str(text or ""))
+    return "" if not m or m.lastgroup == "still" else m.lastgroup
+
+
 def story_ref(what: str, ref, doc: dict, library: dict, prompt_ok: bool) -> dict:
     """A beat's picture as asked: {asset} (one of the edit's), {library} (a library item to copy in), or, for a
-    background, {prompt} (generated later, through the plan); {} or nothing for none. A background is a picture or
-    a clip; a character may also be a rig."""
+    background, {prompt} (generated later, through the plan; with a key, beats with the same key share it); {} or
+    nothing for none. A background is a picture or a clip; a character may also be a rig."""
     if not ref:
         return {}
     if not isinstance(ref, dict):
@@ -2262,7 +2404,9 @@ def story_ref(what: str, ref, doc: dict, library: dict, prompt_ok: bool) -> dict
                                  "(library_items lists them; a rig goes on Characters only)")
         return {"library": str(ref["library"])}
     if ref.get("prompt") and prompt_ok:
-        return {"prompt": " ".join(str(ref["prompt"]).split())[:1000]}
+        out = {"prompt": " ".join(str(ref["prompt"]).split())[:1000]}
+        key = speaker_key(ref.get("key"))[:80]
+        return dict(out, key=key) if key else out
     raise AssistantError(f"{what}: give {{asset}} or {{library}}" + (", or {prompt} to generate it" if prompt_ok else ""))
 
 
@@ -2274,44 +2418,60 @@ def story_number(what: str, value, default: float, low: float, high: float) -> f
     return float(value)
 
 
+STORY_STYLE = {"type": "string", "enum": ["cartoon", "anime", "realistic", "custom", ""],
+               "description": "The style of the backgrounds to generate (default cartoon; custom: the edit's own "
+                              "style notes from the Editor, or else the prompts as written)"}
+STORY_VOICES = {"type": "array", "items": {"type": "object"}, "description": "Voices chosen for speakers, each "
+                "{speaker, voice} (a voice as draw_character's: minimax:Lively_Girl, kokoro:af_heart, an ElevenLabs "
+                "ID); [] to keep each one's own, and give one to a speaker that has none"}
+
+
 @assist_tool("storyboard", "Lay out an animation from a brief in the Editor, beat by beat (a beat is a few seconds "
              "with one picture behind and what happens in front): its title (on Titles, near the top, fading in), "
-             "its background ({asset} of the edit or {library} item, or {prompt} to generate one) and how it comes "
-             "in (transition), its characters ({asset} or {library}, x and y in percent of the frame, scale in "
-             "percent, preset slide_in|bounce|fade|walk, or a path across the beat to to_x, to_y; flip mirrors one; "
-             "a rig's pose held, or poses cycled every pose_seconds), what is said (lines in order, each the "
-             "narrator's or a character's: every speaker reads in its own voice, a character's given to it when it "
-             "has none, and a rig's mouth moves with its own lines), and one library music track under it all. What "
-             "is free is laid out at once as one change (Undo brings the edit back). The result's to_make lists "
-             "what is paid (each line's narration, the backgrounds to generate): propose those as one plan, and each "
-             "result is placed at its beat when its job finishes, each line after the one before, with its captions.",
+             "its background ({asset} of the edit or {library} item, or {prompt} to generate one: beats with the "
+             "same {prompt, key} share one picture, made once), how it comes in (transition) and how the camera "
+             "moves over it (camera), its characters ({asset} or {library}, x and y in percent of the frame, scale "
+             "in percent, preset slide_in|bounce|fade|walk, or a path across the beat to to_x, to_y; flip mirrors "
+             "one; a rig's pose held, or poses cycled every pose_seconds), what is said (lines in order, each the "
+             "narrator's or a character's: every speaker reads in its own voice, one given to it when it has none or "
+             "chosen in voices, and a rig's mouth moves with its own lines; a line said by all is read by the "
+             "narrator; a pause mark in a line, \"[Pause 3 seconds]\", becomes that silence, unread), and one library "
+             "music track under it all. What is free is laid out at once as one change (Undo brings the edit back). "
+             "The result's to_make lists what is paid (each line's narration, the backgrounds to generate): propose "
+             "them with plan, giving its change id as storyboard, and each result is placed at its beat when its "
+             "job finishes, each line after the one before, with its captions.",
              {"project": PROJECT_PROP,
               "beats": {"type": "array", "description": f"1 to {STORY_BEATS} beats in order", "items": {
                   "type": "object", "properties": {
                       "seconds": {"type": "number", "description": "The beat's length, 1 to 60"},
                       "title": {"type": "string", "description": "Text on Titles during the beat, or empty"},
-                      "background": {"type": "object", "description": "{asset}, {library} or {prompt}; {} for none"},
+                      "background": {"type": "object", "description": "{asset}, {library} or {prompt} (with key, a "
+                                     "name for its place: beats with the same key share one picture); {} for none"},
                       "transition": {"type": "string", "description": "How the beat's background comes in from the "
                                      "last one's: fade, fadeblack, fadewhite, wipeleft, wiperight, slideleft, slideright"},
+                      "camera": {"type": "string", "enum": ["", *CAMERA_MOVES], "description": "How the camera moves "
+                                 "over a still background during the beat (slowly, easing), or empty to hold"},
                       "characters": {"type": "array", "items": {"type": "object"}, "description":
-                                     "Each {asset} or {library}, with x, y, scale, preset, to_x, to_y, flip; for a rig "
-                                     "also pose (one of its poses held), poses (a list cycled, e.g. step_a, step_b), "
-                                     "pose_seconds (each pose's time, default 0.5) and speaks (true: its mouth moves "
-                                     "with any narration; a character with lines moves its mouth with them by itself)"},
+                                     "Each {asset} or {library}, with x, y, scale, preset, to_x, to_y, flip; name (who "
+                                     "it is in the lines, when not its picture's name); for a rig also pose (one of "
+                                     "its poses held), poses (a list cycled, e.g. step_a, step_b), pose_seconds (each "
+                                     "pose's time, default 0.5) and speaks (true: its mouth moves with any narration; "
+                                     "a character with lines moves its mouth with them by itself)"},
                       "lines": {"type": "array", "items": {"type": "object"}, "description":
                                 f"What is said in the beat, in order (up to {STORY_LINES}): each {{speaker, text}}, the "
-                                "speaker a character's name (placed in the storyboard or in the edit) or empty for "
-                                "the narrator"},
+                                "speaker a character's name (placed in the storyboard or in the edit; a picture's "
+                                "name without its extension) or empty for the narrator, and pause: seconds of silence "
+                                "before it (0 to 10)"},
                       "narration": {"type": "string", "description": "The narrator's words in the beat (said before "
                                                                      "its lines), or empty"}},
                   "required": ["seconds"]}},
               "music": {"type": "string", "description": "A track's name from library_items, or empty"},
-              "style": {"type": "string", "enum": ["cartoon", "anime", "realistic", ""],
-                        "description": "The style of the backgrounds to generate (default cartoon)"},
+              "style": STORY_STYLE,
               "start": {"type": "number", "description": "Where the first beat starts (seconds); omit to start "
-                                                         "after what the edit has"}},
+                                                         "after what the edit has"},
+              "voices": STORY_VOICES},
              kind="edit", says=lambda a: f"Laying out {len(a.get('beats') or [])} beat(s) in the Editor")
-def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
+def tool_storyboard(host, slug, project, beats, music="", style="", start=None, voices=None):
     from . import render, editor, voice
     name = tool_project(host, slug, project)
     edit_guard(name, editor=True)
@@ -2327,10 +2487,21 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
     if music and (Path(music).name != music or not track.is_file()):
         raise AssistantError(f"There is no music track {music!r} (library_items lists them)")
     style = str(style or "cartoon")
-    if style not in ("cartoon", "anime", "realistic"):
-        raise AssistantError("style is cartoon, anime or realistic")
+    if style not in editor.STYLES:
+        raise AssistantError("style is cartoon, anime, realistic or custom")
+    if not isinstance(voices or [], list):
+        raise AssistantError("voices is a list of {speaker, voice}")
+    chosen = {}   # a speaker's name (as speaker_key makes it): the voice chosen for it
+    for j, v in enumerate(voices or [], start=1):
+        if not isinstance(v, dict) or not str(v.get("speaker") or "").strip():
+            raise AssistantError(f"voices[{j}] is {{speaker, voice}}")
+        key = speaker_key(v["speaker"])
+        if key in SPEAKER_NARRATOR or key in SPEAKER_CHORUS:
+            raise AssistantError("The narrator reads in the video's own voice (the Video tab's Voice): voices are for "
+                                 "characters")
+        chosen[key] = story_voice(f"{v['speaker']}'s voice", v.get("voice"))
     # First every beat is checked, so a mistake changes nothing
-    plan = []
+    plan, chorus = [], 0
     for k, b in enumerate(beats, start=1):
         if not isinstance(b, dict):
             raise AssistantError(f"Beat {k} must be an object with seconds, title, background, characters, narration")
@@ -2369,42 +2540,59 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
                 mouth = next((p["id"] for p in rig.get("parts") or [] if p.get("shapes")), None)
                 if rig.get("kind") != "rig" or not mouth:
                     raise AssistantError(f"{what}: it has no mouth to speak with (a rig with a mouth part)")
+            called = " ".join(str(c.get("name") or "").split())[:40]
             people.append(dict(ref, preset=preset, x=x, y=y, path=path, flip=bool(c.get("flip")),
                                scale=story_number(f"{what}'s scale", c.get("scale"), 45.0, 1, 400), poses=names,
                                every=story_number(f"{what}'s pose_seconds", c.get("pose_seconds"), 0.5, 0.1, 10),
-                               mouth=mouth, name=str(rig.get("name") or ref.get("asset") or ref.get("library"))))
+                               mouth=mouth, name=called or story_name(rig, ref.get("asset") or ref.get("library"))))
         transition = b.get("transition") or None
         if transition not in (None, *editor.EDITOR_TRANSITIONS):
             raise AssistantError(f"Beat {k}'s transition is one of {', '.join(editor.EDITOR_TRANSITIONS)}")
-        said = " ".join(str(b.get("narration") or "").split())
-        lines = [{"speaker": None, "text": said}] if said else []
+        camera = str(b.get("camera") or "")
+        if camera and camera not in CAMERA_MOVES:
+            raise AssistantError(f"Beat {k}'s camera is one of {', '.join(CAMERA_MOVES)}, or empty")
+        said = ([{"speaker": "", "text": str(b["narration"]), "pause": 0.0, "what": f"Beat {k}'s narration"}]
+                if str(b.get("narration") or "").strip() else [])
         raw = b.get("lines") or []
         if not isinstance(raw, list) or len(raw) > STORY_LINES:
             raise AssistantError(f"Beat {k}: lines is a list of up to {STORY_LINES} {{speaker, text}}")
         for j, line in enumerate(raw, start=1):
-            text = " ".join(str((line or {}).get("text") or "").split()) if isinstance(line, dict) else ""
-            if not text:
+            text = str(line.get("text") or "") if isinstance(line, dict) else ""
+            if not text.strip():
                 raise AssistantError(f"Beat {k}'s line {j} needs its text ({{speaker, text}})")
-            if len(text) > editor.NARRATION_MAX_CHARS:
-                raise AssistantError(f"Beat {k}'s line {j} is longer than {editor.NARRATION_MAX_CHARS:,} characters")
-            who = " ".join(str(line.get("speaker") or "").split())
-            lines.append({"speaker": None if who.lower() in ("", "narrator", "the narrator") else who, "text": text})
+            said.append({"speaker": line.get("speaker"), "text": text, "what": f"Beat {k}'s line {j}",
+                         "pause": story_number(f"Beat {k}'s line {j}'s pause", line.get("pause"), 0, *STORY_PAUSE)})
+        lines, carry = [], 0.0   # each line's words between its pause marks, with the silence before them
+        for line in said:
+            who = " ".join(str(line["speaker"] or "").split())
+            key = speaker_key(who)
+            chorus += key in SPEAKER_CHORUS
+            carry += line["pause"]
+            for words, pause in split_pauses(line["text"]):
+                carry += pause
+                if not words:
+                    continue
+                if len(words) > editor.NARRATION_MAX_CHARS:
+                    raise AssistantError(f"{line['what']} is longer than {editor.NARRATION_MAX_CHARS:,} characters")
+                lines.append({"speaker": None if key in SPEAKER_NARRATOR or key in SPEAKER_CHORUS else who,
+                              "text": words, "pause": round(min(carry, STORY_PAUSE[1]), 2)})
+                carry = 0.0
         plan.append({"seconds": seconds, "title": " ".join(str(b.get("title") or "").split())[:120],
                      "background": story_ref(f"Beat {k}'s background", b.get("background"), doc, library, True),
-                     "transition": transition, "characters": people, "lines": lines})
-    # Who says each line, by name (or asset id): a character of the beat, else one placed in another beat (off
-    # screen here), else one of the edit's
-    placed = [(k, c["name"].lower(), {r: c[r] for r in ("asset", "library") if c.get(r)})
+                     "transition": transition, "camera": camera, "characters": people, "lines": lines})
+    # Who says each line, by name (a picture's without its extension) or asset id: a character of the beat, else one
+    # placed in another beat (off screen here), else one of the edit's
+    placed = [(k, speaker_key(c["name"]), {r: c[r] for r in ("asset", "library") if c.get(r)})
               for k, p in enumerate(plan, start=1) for c in p["characters"]]
     in_edit = {}
-    for aid in editor.edit_characters(doc):
-        in_edit.setdefault(str(doc["assets"][aid].get("name") or aid).lower(), {"asset": aid})
+    for aid in editor.edit_characters(doc) + story_pictures(doc):
+        in_edit.setdefault(speaker_key(doc["assets"][aid].get("name") or aid), {"asset": aid})
         in_edit.setdefault(aid.lower(), {"asset": aid})
     for k, p in enumerate(plan, start=1):
         for j, line in enumerate(p["lines"], start=1):
             if line["speaker"] is None:
                 continue
-            key = line["speaker"].lower()
+            key = speaker_key(line["speaker"])
             here = [ref for b, n, ref in placed if b == k and n == key]
             if len({json.dumps(ref, sort_keys=True) for ref in here}) > 1:
                 raise AssistantError(f"Beat {k}: two of its characters are called {line['speaker']!r}: give each a "
@@ -2416,9 +2604,14 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
                                      f"{', '.join(names) or 'none: place or draw the character first'}; or empty "
                                      "for the narrator)")
             line["ref"] = ref
+    speakers = {speaker_key(line["speaker"]) for p in plan for line in p["lines"] if line["speaker"]}
+    stray = next((key for key in chosen if key not in speakers), None)
+    if stray is not None:
+        raise AssistantError(f"voices: no line is said by {stray!r} (speakers: {', '.join(sorted(speakers)) or 'none'})")
     warnings = []
     for k, p in enumerate(plan, start=1):   # (about how long the lines take to say, one after another)
-        said = sum(len(line["text"]) for line in p["lines"]) / voice.CHARS_PER_SECOND + LINE_GAP * max(0, len(p["lines"]) - 1)
+        said = sum(len(line["text"]) for line in p["lines"]) / voice.CHARS_PER_SECOND + \
+            sum(max(LINE_GAP, line["pause"]) if i else line["pause"] for i, line in enumerate(p["lines"]))
         if said > p["seconds"] + 0.5:
             warnings.append(f"Beat {k}'s lines take about {said:.0f} s to say, longer than its {p['seconds']:g} s: "
                             "the next beat's lines start after them. Lengthen the beat, or shorten its lines.")
@@ -2435,7 +2628,7 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
         fps = config.FPS
         at = round(float(start) * fps) if isinstance(start, (int, float)) and not isinstance(start, bool) and start >= 0 \
             else max([c["start"] + c["len"] for c in doc["clips"]] or [0])
-        first, clips, to_make, spans = at, [], [], []
+        first, clips, to_make, spans, shared = at, [], [], [], {}
 
         def new():
             return f"as{uuid.uuid4().hex[:8]}"
@@ -2443,13 +2636,22 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
         def edit_id(ref):   # a character's asset in this edit (a library item's copy)
             return ref.get("asset") or copied[ref["library"]]
 
-        # Each speaker's voice: its own, else one given now that neither the narrator nor another character uses
+        # Each speaker's voice: the one chosen for it, else its own, else one given now that neither the narrator nor
+        # another character uses
         narrator = voice.video_voice(config.PROJECTS_DIR / name)
-        given, speaking = {}, []
+        given, speaking, want = {}, [], {}
         for p in plan:
             for line in p["lines"]:
-                if line.get("ref") and edit_id(line["ref"]) not in speaking:
-                    speaking.append(edit_id(line["ref"]))
+                if line.get("ref"):
+                    aid = edit_id(line["ref"])
+                    if aid not in speaking:
+                        speaking.append(aid)
+                    if speaker_key(line["speaker"]) in chosen:
+                        want[aid] = chosen[speaker_key(line["speaker"])]
+        for aid, value in want.items():
+            a = doc["assets"][aid]
+            a["voice"] = {"id": value, "name": voice.voice_name(value)}
+            given[story_name(a, aid)] = voice.voice_label(voice.as_voice(value, voice.voice_name(value)))
         for aid in speaking:
             a = doc["assets"][aid]
             if not (a.get("voice") or {}).get("id"):
@@ -2457,7 +2659,7 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
                 picked = voice.pick_character_voice(narrator["id"], taken)
                 if picked:
                     a["voice"] = {"id": picked["id"], "name": picked["name"]}
-                    given[a.get("name") or aid] = voice.voice_label(picked)
+                    given[story_name(a, aid)] = voice.voice_label(picked)
 
         def span(aid, n):   # a clip no longer than its source
             return max(1, min(n, int(doc["assets"][aid].get("frames") or n)))
@@ -2466,14 +2668,21 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
             n = round(p["seconds"] * fps)
             spans.append({"beat": k, "start": assist_seconds(at), "end": assist_seconds(at + n)})
             bg = p["background"]
-            if bg.get("prompt"):
+            if bg.get("prompt") and bg.get("key") in shared:   # a place made once: placed here too
+                also = {"at": assist_seconds(at), "len": p["seconds"], **({"camera": p["camera"]} if p["camera"] else {})}
+                shared[bg["key"]]["options"].setdefault("place_also", []).append(also)
+            elif bg.get("prompt"):
                 to_make.append({"action": "editor_generate", "scene": 0, "options": {
                     "kind": "still", "style": style, "prompt": bg["prompt"], "takes": 1, "place_at": assist_seconds(at),
-                    "place_len": p["seconds"]}})
+                    "place_len": p["seconds"], **({"place_camera": p["camera"]} if p["camera"] else {})}})
+                if bg.get("key"):
+                    shared[bg["key"]] = to_make[-1]
             elif bg:
                 aid = bg.get("asset") or copied[bg["library"]]
                 clips.append({"id": new(), "track": "bg", "asset": aid, "name": doc["assets"][aid].get("name") or "",
                               "start": at, "len": span(aid, n)})
+                if p["camera"] and doc["assets"][aid].get("kind") == "image":
+                    clips[-1]["kfs"] = camera_kfs(p["camera"], clips[-1]["len"])
                 if p["transition"] and k > 1:   # (from the last beat's background)
                     clips[-1]["transition"] = {"effect": p["transition"], "frames": min(round(fps / 2), clips[-1]["len"])}
             speakers_here = {edit_id(line["ref"]) for line in p["lines"] if line.get("ref")}
@@ -2500,11 +2709,14 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
             if p["title"]:
                 clips.append({"id": new(), "track": "title", "text": p["title"], "start": at, "len": n, "y": 14.0,
                               "preset": "fade"})
-            for line in p["lines"]:   # each in its speaker's voice, placed after the line before it
-                options = {"text": line["text"], "name": f"Beat {k}", "place_at": assist_seconds(at), "captions": True}
+            for line in p["lines"]:   # each in its speaker's voice, placed after the line before it (in its beat)
+                options = {"text": line["text"], "name": f"Beat {k}", "place_at": assist_seconds(at),
+                           "place_len": p["seconds"], "captions": True}
+                if line["pause"]:
+                    options["place_pause"] = line["pause"]
                 if line.get("ref"):
                     aid = edit_id(line["ref"])
-                    options.update(name=f"Beat {k} · {doc['assets'][aid].get('name') or aid}", speaker=aid)
+                    options.update(name=f"Beat {k} · {story_name(doc['assets'][aid], aid)}", speaker=aid)
                 to_make.append({"action": "editor_narrate", "scene": 0, "options": options})
             at += n
         if music_asset:
@@ -2522,23 +2734,346 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None):
     what = (f"the edit: {len(plan)} beat(s) laid out from {assist_seconds(first)} to {assist_seconds(at)} s ("
             f"{len(clips)} clips" + (f", {len(copied)} from the library" if copied else "") +
             (f", music “{music}”" if music_asset else "") + ")")
-    cid = record_change(name, "editor", what, before=before, after_rev=saved["doc"]["rev"])
+    cid = record_change(name, "editor", what, before=before, after_rev=saved["doc"]["rev"],
+                        **({"to_make": to_make} if to_make else {}))   # (plan takes the paid steps by this id)
     voices = {"narrator": voice.voice_label(narrator)}
     for aid in speaking:   # who reads which lines
         a = saved["doc"]["assets"][aid]
         own = a.get("voice") or {}
-        voices[a.get("name") or aid] = (voice.voice_label(voice.as_voice(own["id"], own.get("name"))) if own.get("id")
-                                        else "the narrator's (no character voice to give: Settings, Character voices)")
+        voices[story_name(a, aid)] = (voice.voice_label(voice.as_voice(own["id"], own.get("name"))) if own.get("id")
+                                      else "the narrator's (no character voice to give: Settings, Character voices)")
     out = {"change": cid, "done": what, "editor_changed": name, "beats": spans, "voices": voices}
     if given:
         out["voices_given"] = given
+    if chorus:
+        out["chorus"] = (f"{chorus} line(s) said by all are read by the narrator, in one voice (the app has no chorus "
+                         "of voices)")
+    for value in dict.fromkeys(want.values()):
+        if not voice.voice_ready(value):
+            warnings.append(f"The voice {voice.voice_label(voice.as_voice(value))} cannot speak until its provider's "
+                            "key is set (Settings → Voices and narration)")
     if warnings:
         out["warnings"] = warnings
     if to_make:
+        parts = math.ceil(len(to_make) / PLAN_STEPS)
         out["to_make"] = to_make
-        out["next"] = ("These are paid: propose them as one plan with exactly these steps" +
-                       (f" (as plans of up to {PLAN_STEPS} steps, in order)" if len(to_make) > PLAN_STEPS else "") +
-                       "; each result is placed at its beat when its job finishes.")
+        out["next"] = (f"These are paid: propose them with plan, storyboard \"{cid}\" (and steps []), so they are "
+                       "exactly these" +
+                       (f"; they are {len(to_make)} steps, so {parts} plans of up to {PLAN_STEPS}: part 1, then part 2 "
+                        "once it has run, and so on" if parts > 1 else "") +
+                       ". Each result is placed at its beat when its job finishes.")
+    return out
+
+
+def script_lines(text: str) -> list[dict]:
+    """A beat's words as lines, each {speaker, text}: "Leo: Hello!" is Leo's line (a name of up to three capitalised
+    words, or the narrator's or all's: "Narrator:", "All:"), a line without a name goes on with the line before it,
+    and words before any name are the narrator's."""
+    lines = []
+    for raw in str(text or "").split("\n"):
+        raw = raw.strip()
+        if not raw:
+            continue
+        m = SPEAKER_LINE.match(raw)
+        who = " ".join(m.group(1).split()) if m else ""
+        key = speaker_key(who)
+        if m and (key in SPEAKER_NARRATOR or key in SPEAKER_CHORUS
+                  or len(who.split()) <= 3 and all(w[:1].isupper() for w in who.split())):
+            lines.append({"speaker": who, "text": m.group(2).strip()})
+        elif lines:
+            lines[-1]["text"] += " " + raw
+        else:
+            lines.append({"speaker": "", "text": raw})
+    return lines
+
+
+def field_name(name) -> str:
+    """A column's (or a JSON field's) name made plain: "Duration (s)" is duration_s, "aiPrompt" ai_prompt."""
+    name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(name or ""))
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+
+
+def md_table(text: str) -> list[list[str]]:
+    """The first Markdown table in a text, row by row (its header first; the line under the header left out; <br>
+    as a new line)."""
+    rows = []
+    for line in text.split("\n"):
+        s = line.strip()
+        if s.startswith("|"):
+            cells = [re.sub(r"<br\s*/?>", "\n", c, flags=re.I).strip() for c in s.strip("|").split("|")]
+            if not all(re.fullmatch(r":?-+:?", c) for c in cells if c):
+                rows.append(cells)
+        elif rows:
+            break
+    return rows
+
+
+def story_rows(name: str, text: str) -> list[dict]:
+    """A storyboard file's beats, each {field: value} with its fields' names made plain (field_name): a CSV or TSV
+    table's rows under its header, a JSON list of objects (or an object's first list of objects: its scenes), or a
+    Markdown table's rows. Raises json.JSONDecodeError or csv.Error for a file that does not read as its kind."""
+    suffix = Path(name).suffix.lower()
+    if suffix == ".json":
+        data = json.loads(text)
+        if isinstance(data, dict):
+            data = next((data[k] for k in ("beats", "scenes", "storyboard", "shots", "rows", "panels")
+                         if isinstance(data.get(k), list)), None) or next(
+                (v for v in data.values() if isinstance(v, list) and v and all(isinstance(x, dict) for x in v)), None)
+        if not isinstance(data, list) or not data or not all(isinstance(x, dict) for x in data):
+            raise AssistantError(f"{name} has no list of beats: a list of objects, or an object with one (scenes: "
+                                 "[{...}, ...])")
+        return [{field_name(k): v for k, v in x.items()} for x in data]
+    if suffix in (".csv", ".tsv"):
+        rows = list(csv.reader(io.StringIO(text), delimiter="\t" if suffix == ".tsv" else ",", strict=True))
+    else:
+        rows = md_table(text)
+    rows = [r for r in rows if any(str(c).strip() for c in r)]
+    if len(rows) < 2:
+        raise AssistantError(f"{name} has no table of beats: attach the storyboard as a .csv or .json file, or a "
+                             "Markdown table (a header row, then a row for each beat)")
+    head = [field_name(h) for h in rows[0]]
+    return [{h: c for h, c in zip(head, r) if h} for r in rows[1:]]
+
+
+def story_field(row: dict, field: str) -> tuple[str | None, object]:
+    """The column a row gives for one of STORY_FIELDS, and its value; (None, None) when it gives none."""
+    for k in STORY_FIELDS[field]:
+        if row.get(k) not in (None, "", [], {}):
+            return k, row[k]
+    return None, None
+
+
+def row_lines(row: dict) -> tuple[list[dict], list[str]]:
+    """A row's lines from each column of what is said, in turn ("Leo: ..." lines, or a JSON list of {speaker, text});
+    and those columns."""
+    keys = [k for k in STORY_SAID if row.get(k) not in (None, "", [])] or \
+        [k for k in ("text",) if row.get(k) not in (None, "", [])]
+    lines = []
+    for k in keys:
+        v = row[k]
+        if isinstance(v, list) and all(isinstance(x, dict) for x in v):
+            for x in v:
+                who = next((x[f] for f in ("speaker", "character", "name", "who", "role") if x.get(f)), "")
+                words = next((x[f] for f in ("text", "line", "says", "dialogue", "words") if x.get(f)), "")
+                if str(words).strip():
+                    lines.append({"speaker": " ".join(str(who).split()), "text": str(words)})
+        else:
+            lines += script_lines("\n".join(map(str, v)) if isinstance(v, list) else str(v))
+    return lines, keys
+
+
+def story_secs(value) -> float | None:
+    """Seconds as a storyboard writes them: 15, "15", "15 s", "15 seconds", "0:15" or "1:02:30"; None for none."""
+    if isinstance(value, bool) or value in (None, ""):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value) if value >= 0 else None
+    s = str(value).strip().lower()
+    m = re.fullmatch(r"(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)", s)
+    if m:
+        return int(m.group(1) or 0) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)?\.?", s)
+    return float(m.group(1)) if m else None
+
+
+@assist_tool("storyboard_file", "Lay out a storyboard the creator attached (a .csv or .tsv table, a .json list of "
+             "scenes, or a Markdown table) in the Editor as storyboard does, without retyping it: each row is a "
+             "beat. Its columns are read by their names: the beat's length (duration_seconds, duration; else up to "
+             "the next row's start_seconds; else as long as its words take), what is said (narration, dialogue, "
+             "script: \"Leo: ...\" lines are Leo's, \"Narrator:\" or no name the narrator's, a line without a name "
+             "goes on with the one before; \"All:\" is read by the narrator; \"[Pause 3 seconds]\" is a silence), the "
+             "background (reference_asset, location: a picture of the edit with that name, else generated from "
+             "ai_prompt or prompt, else from visual; rows with the same place share one), the camera (camera_motion: "
+             "push-in, pull back, pan, tilt) and the title (shown only with titles). Every line is read in its "
+             "speaker's voice: a character of the edit (a picture's name without its extension: Leo.png is Leo) or, "
+             "with show_speakers, of the library. With show_speakers each beat shows its speakers (and the "
+             "characters its visual names) in front of its background, each in a place of its own across the frame "
+             "(cast places one otherwise). When characters are placed on top, give backgrounds a prompt of the place "
+             "alone for each place (nobody in it), as the file's prompts may draw the characters too. The result is "
+             "storyboard's, with what was read.",
+             {"project": PROJECT_PROP,
+              "attachment": {"type": "string", "description": "The attached file's id (a…), from the note before "
+                                                              "its text"},
+              "show_speakers": {"type": "boolean", "description": "Place each beat's characters in front of its "
+                                                                  "background"},
+              "cast": {"type": "array", "items": {"type": "object"}, "description": "Characters placed otherwise, "
+                       "each {speaker, and any of asset or library (another picture for it), x, y, scale, flip}; [] "
+                       "for the defaults"},
+              "voices": STORY_VOICES,
+              "backgrounds": {"type": "array", "items": {"type": "object"}, "description": "Backgrounds instead of "
+                              "the file's: each {key (a place as the file names it) or beat (a row's number from 1), "
+                              "and prompt, asset or library}; [] for the file's"},
+              "share_backgrounds": {"type": "boolean", "description": "Rows with the same place share one "
+                                    "background, made once (true), or each row's is made from its own prompt (false)"},
+              "titles": {"type": "boolean", "description": "Show each row's title on screen during its beat"},
+              "music": {"type": "string", "description": "A track's name from library_items, or empty"},
+              "style": STORY_STYLE,
+              "start": {"type": "number", "description": "Where the first beat starts (seconds); omit to start "
+                                                         "after what the edit has"}},
+             kind="edit", says="Laying out the attached storyboard")
+def tool_storyboard_file(host, slug, project, attachment, show_speakers=False, cast=None, voices=None,
+                         backgrounds=None, share_backgrounds=True, titles=False, music="", style="", start=None):
+    from . import editor, voice
+    name = tool_project(host, slug, project)
+    turn = _assist_turn.get() or {}
+    a, path = attachment_file(turn.get("slug"), turn.get("tid"), attachment)
+    if a.get("kind") != "text":
+        raise AssistantError(f"{a['name']} is a picture: storyboard_file lays out a storyboard attached as a .csv, "
+                             ".tsv or .json file, or a Markdown table")
+    try:
+        rows = story_rows(a["name"], path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, csv.Error) as e:
+        raise AssistantError(f"{a['name']} does not read as a storyboard ({e})") from None
+    if len(rows) > STORY_BEATS:
+        raise AssistantError(f"{a['name']} has {len(rows)} beats: a storyboard lays out up to {STORY_BEATS} at a "
+                             "time, so split the file in two and lay out the second after the first")
+    doc = host.call("GET", f"/api/projects/{name}/editor").get("doc")
+    if not doc:
+        raise AssistantError(f"{name} has no edit yet: import_to_editor or the Editor tab starts one")
+    library = host.call("GET", "/api/library").get("items") or []
+    # What each row says, and in which columns
+    info, columns, said_cols, seen = [], {}, [], []
+    for row in rows:
+        lines, keys = row_lines(row)
+        said_cols += [k for k in keys if k not in said_cols]
+        r = {"lines": lines}
+        for field in STORY_FIELDS:
+            col, value = story_field(row, field)
+            if col:
+                columns.setdefault(field, col)
+            r[field] = value
+        info.append(r)
+        seen += [c for c in row if c not in seen]
+    if not said_cols and not any(columns.get(f) for f in ("prompt", "visual", "key")):
+        raise AssistantError(f"{a['name']} has none of the columns a storyboard is read by (narration, dialogue, "
+                             f"ai_prompt, visual, reference_asset, …): its columns are {', '.join(seen[:12])}")
+    estimated = []
+    for k, r in enumerate(info, start=1):   # each beat's length: given, else up to the next start, else its words'
+        secs = story_secs(r["seconds"])
+        if secs is None and r["seconds"] not in (None, ""):
+            raise AssistantError(f"Beat {k}'s length {str(r['seconds'])[:20]!r} is not a number of seconds")
+        if secs is None:
+            here = story_secs(r["start"])
+            after = story_secs(info[k]["start"]) if k < len(info) else None
+            if here is not None and after is not None and after > here:
+                secs = after - here
+            else:
+                parts = [p for line in r["lines"] for p in split_pauses(line["text"])]
+                said = (sum(len(w) for w, _ in parts) / voice.CHARS_PER_SECOND + sum(p for _, p in parts)
+                        + LINE_GAP * len(parts))
+                secs = max(2, math.ceil(said + 1))
+                estimated.append(k)
+        if secs > STORY_SECONDS[1]:
+            raise AssistantError(f"Beat {k} is {secs:g} s long: a beat is at most {STORY_SECONDS[1]} s, so split it "
+                                 "into two rows")
+        r["secs"] = round(max(float(STORY_SECONDS[0]), secs), 2)
+    # Who speaks (in the order they first do), and the picture of each
+    overrides = {}
+    for j, c in enumerate(cast or [], start=1):
+        if not isinstance(c, dict) or not str(c.get("speaker") or "").strip():
+            raise AssistantError(f"cast[{j}] is {{speaker, and any of asset, library, x, y, scale, flip}}")
+        overrides[speaker_key(c["speaker"])] = c
+    names = {}   # a character's key: its name as the file writes it
+    for r in info:
+        for line in r["lines"]:
+            key = speaker_key(line["speaker"])
+            if key not in SPEAKER_NARRATOR and key not in SPEAKER_CHORUS:
+                names.setdefault(key, " ".join(str(line["speaker"]).split()))
+    for key, c in overrides.items():
+        names.setdefault(key, " ".join(str(c["speaker"]).split()))
+    pictures = list(dict.fromkeys(editor.edit_characters(doc) + story_pictures(doc)))
+    refs, missing = {}, []
+    for key, shown in names.items():
+        c = overrides.get(key) or {}
+        ref = {f: str(c[f]) for f in ("asset", "library") if c.get(f)} or next(
+            ({"asset": aid} for aid in pictures if speaker_key(doc["assets"][aid].get("name")) == key), None)
+        if not ref and show_speakers:
+            ref = next(({"library": it["id"]} for it in library
+                        if it.get("kind") in ("character", "rig") and speaker_key(it.get("name")) == key), None)
+        if ref:
+            refs[key] = ref
+        else:
+            missing.append(shown)
+    if missing:
+        raise AssistantError(f"No character is called {', '.join(missing)} in this edit" +
+                             (" or the library" if show_speakers else "") + ", so nobody can say their lines: "
+                             "attach each one's picture (a PNG with a transparent background, named as the file "
+                             "names it: Leo.png) and keep it in the Editor's media (save_attachment, place editor), "
+                             "draw it (draw_character), or name a picture for it in cast; then lay the file out again")
+    say_as = {}   # without show_speakers, a speaker whose picture has another name is named by its asset id
+    for key, ref in refs.items():
+        if not show_speakers and ref.get("asset") and speaker_key(doc["assets"].get(ref["asset"], {}).get("name")) != key:
+            say_as[key] = ref["asset"]
+    # The backgrounds: one given instead, else a picture of the edit named as the place, else the row's prompt
+    by_key, by_beat = {}, {}
+    for j, g in enumerate(backgrounds or [], start=1):
+        ref = {f: g[f] for f in ("prompt", "asset", "library") if g.get(f)} if isinstance(g, dict) else {}
+        if len(ref) != 1:
+            raise AssistantError(f"backgrounds[{j}] gives one of prompt, asset or library, for a key or a beat")
+        if g.get("beat"):
+            if isinstance(g["beat"], bool) or not isinstance(g["beat"], int) or not 1 <= g["beat"] <= len(info):
+                raise AssistantError(f"backgrounds[{j}]: beat is a row's number, 1 to {len(info)}")
+            by_beat[g["beat"]] = ref
+        elif speaker_key(g.get("key")):
+            by_key[speaker_key(g["key"])] = ref
+        else:
+            raise AssistantError(f"backgrounds[{j}] names its key (a place as the file names it) or beat (a row's "
+                                 "number)")
+    places = list(dict.fromkeys(speaker_key(r["key"]) for r in info if speaker_key(r["key"])))
+    stray = next((key for key in by_key if key not in places), None)
+    if stray is not None:
+        raise AssistantError(f"backgrounds: no beat's place is {stray!r} (the file's places: "
+                             f"{', '.join(places) or 'none: give beat numbers'})")
+    media = {}
+    for aid, x in doc["assets"].items():
+        if x.get("kind") in ("image", "video") and x.get("name"):
+            media.setdefault(speaker_key(x["name"]), aid)
+    slot = {key: i for i, key in enumerate(names)}
+    beats, behind = [], {}
+    for k, r in enumerate(info, start=1):
+        place = speaker_key(r["key"])
+        bg = by_beat.get(k) or (by_key.get(place) if place else None)
+        if bg is None and place and place in media:
+            bg = {"asset": media[place]}
+        if bg is None:
+            text = " ".join(str(r["prompt"] or r["visual"] or "").split())
+            bg = {"prompt": text} if text else {}
+        bg = dict(bg)
+        if bg.get("prompt") and share_backgrounds and place and k not in by_beat:
+            bg["key"] = place
+            behind.setdefault(place, []).append(k)
+        here = []
+        for line in r["lines"]:
+            key = speaker_key(line["speaker"])
+            here += list(names) if key in SPEAKER_CHORUS else [key] if key in names else []
+        here += [key for key, shown in names.items() if re.search(rf"\b{re.escape(shown)}\b", str(r["visual"] or ""), re.I)]
+        people = []
+        for key in sorted(set(here), key=slot.get) if show_speakers else []:
+            c = overrides.get(key) or {}
+            people.append(dict(refs[key], name=names[key], flip=bool(c.get("flip")),
+                               x=c["x"] if c.get("x") is not None else round(100 * (slot[key] + 1) / (len(names) + 1), 1),
+                               y=c["y"] if c.get("y") is not None else 62.0,
+                               scale=c["scale"] if c.get("scale") is not None else 45.0))
+        beats.append({"seconds": r["secs"], "title": str(r["title"] or "") if titles else "", "background": bg,
+                      "camera": camera_move(r["camera"]), "characters": people,
+                      "lines": [{"speaker": say_as.get(speaker_key(line["speaker"]), line["speaker"]), "text": line["text"]}
+                                for line in r["lines"]]})
+    chosen = [dict(v, speaker=say_as.get(speaker_key(v.get("speaker")), v.get("speaker"))) if isinstance(v, dict) else v
+              for v in voices or []]
+    out = tool_storyboard(host, slug, name, beats, music, style, start, chosen)
+    read = {"file": a["name"], "beats": len(info), "seconds": round(sum(r["secs"] for r in info), 2),
+            "columns": dict(columns, **({"said": ", ".join(said_cols)} if said_cols else {})),
+            "speakers": list(names.values())}
+    if estimated:
+        read["estimated"] = (f"beat(s) {', '.join(map(str, estimated))} give no length, so each lasts as long as its "
+                             "words take")
+    shared = {p: b for p, b in behind.items() if len(b) > 1}
+    if shared:
+        read["shared"] = {p: f"one background behind beats {', '.join(map(str, b))}" for p, b in shared.items()}
+    unused = [c for c in seen if c not in set(columns.values()) | set(said_cols) | set(STORY_SKIP)]
+    if unused:
+        read["not_used"] = unused
+    out["read"] = read
     return out
 
 
@@ -2617,6 +3152,28 @@ def story_place(data: dict) -> tuple[dict, dict | None]:
         raise AssistantError("place_at is the time in seconds where the result goes on the timeline")
     if place.get("place_len") is not None:
         place["place_len"] = story_number("place_len", place["place_len"], 5, *STORY_SECONDS)
+    narrate = data["action"] == "editor_narrate"
+    if place.get("place_pause") is not None:   # (a narration: the silence after the line before it)
+        if not narrate:
+            raise AssistantError("place_pause is for editor_narrate")
+        place["place_pause"] = story_number("place_pause", place["place_pause"], 0, *STORY_PAUSE)
+    if place.get("place_camera"):   # (a still: the camera's move over it)
+        if narrate or place["place_camera"] not in CAMERA_MOVES:
+            raise AssistantError(f"place_camera is for editor_generate: one of {', '.join(CAMERA_MOVES)}")
+    if place.get("place_also") is not None:   # (a still: the same picture behind more beats)
+        also = place["place_also"]
+        if narrate or not isinstance(also, list) or len(also) > STORY_BEATS:
+            raise AssistantError(f"place_also is for editor_generate: a list of up to {STORY_BEATS} {{at, len, camera}}")
+        clean = []
+        for s in also:
+            when = s.get("at") if isinstance(s, dict) else None
+            if isinstance(when, bool) or not isinstance(when, (int, float)) or when < 0:
+                raise AssistantError("place_also's at is the time in seconds where the picture goes again")
+            if s.get("camera") and s["camera"] not in CAMERA_MOVES:
+                raise AssistantError(f"place_also's camera is one of {', '.join(CAMERA_MOVES)}")
+            clean.append({"at": float(when), "len": story_number("place_also's len", s.get("len"), 5, *STORY_SECONDS),
+                          **({"camera": s["camera"]} if s.get("camera") else {})})
+        place["place_also"] = clean
     place["captions"] = bool(place.get("captions"))
     return data, place
 
@@ -2625,8 +3182,12 @@ def place_note(action: str, place: dict) -> str:
     """Where the card says the result will go."""
     at = f"{float(place['place_at']):g} s"
     if action == "editor_narrate":
-        return f"Then placed on Narration at {at}" + (", with its captions" if place.get("captions") else "")
-    return f"Then placed on Background at {at}" + (f" for {float(place['place_len']):g} s" if place.get("place_len") else "")
+        pause = place.get("place_pause")
+        return (f"Then placed on Narration at {at}" + (f", {pause:g} s after the line before it" if pause else "")
+                + (", with its captions" if place.get("captions") else ""))
+    also = [f"{s['at']:g}" for s in place.get("place_also") or []]
+    return (f"Then placed on Background at {at}" + (f" for {float(place['place_len']):g} s" if place.get("place_len") else "")
+            + (f", and again at {', '.join(also)} s" if also else ""))
 
 
 def align_cues(align: dict) -> list[tuple[float, float, str]]:
@@ -2651,8 +3212,10 @@ def align_cues(align: dict) -> list[tuple[float, float, str]]:
 
 
 def place_result(host, name: str, job_id: str, place: dict) -> dict:
-    """A finished Editor job's result put where the storyboard wanted it: a narration on Narration (with captions
-    from its word timings when asked), a generated still on Background for its beat. What the outcome reports."""
+    """A finished Editor job's result put where the storyboard wanted it: a narration on Narration after the line
+    before it in its beat (and its pause), with captions from its word timings when asked; a generated still on
+    Background for its beat (and the other beats that share it), the camera moving over it. What the outcome
+    reports."""
     try:
         for attempt in (1, 2):
             doc = host.call("GET", f"/api/projects/{name}/editor").get("doc") or {}
@@ -2662,17 +3225,24 @@ def place_result(host, name: str, job_id: str, place: dict) -> dict:
                 raise AssistantError("its result is not in the Editor's media")
             a, fps = doc["assets"][aid], config.FPS
             at = round(float(place.get("place_at") or 0) * fps)
-            if a.get("kind") == "audio":   # a line follows the one before it: after any narration already there
-                n, gap, moved = max(1, int(a.get("frames") or fps)), round(LINE_GAP * fps), True
-                while moved:
+            clips, captions = [], []
+            if a.get("kind") == "audio":   # after the last line already said in its beat (a pause kept free)
+                n = max(1, int(a.get("frames") or fps))
+                pause = round(float(place.get("place_pause") or 0) * fps)
+                gap = max(round(LINE_GAP * fps), pause)
+                window = round(float(place["place_len"]) * fps) if place.get("place_len") else n
+                nar = [c for c in doc["clips"] if c["track"] == "nar"]
+                ends = [c["start"] + c["len"] for c in nar if c["start"] < at + window and at < c["start"] + c["len"]]
+                at = max(ends) + gap if ends else at + pause
+                moved = True
+                while moved:   # (and clear of any other narration)
                     moved = False
-                    for c in doc["clips"]:
-                        if c["track"] == "nar" and c["start"] < at + n and at < c["start"] + c["len"]:
+                    for c in nar:
+                        if c["start"] < at + n and at < c["start"] + c["len"]:
                             at, moved = c["start"] + c["len"] + gap, True
-            clip = {"id": f"as{uuid.uuid4().hex[:8]}", "asset": aid, "name": a.get("name") or "", "start": at}
-            captions = []
-            if a.get("kind") == "audio":
-                clip.update(track="nar", len=max(1, int(a.get("frames") or fps)))
+                clip = {"id": f"as{uuid.uuid4().hex[:8]}", "asset": aid, "name": a.get("name") or "", "start": at,
+                        "track": "nar", "len": n}
+                clips.append(clip)
                 align = config.PROJECTS_DIR / name / a["align"] if a.get("align") else None
                 if place.get("captions") and align and align.is_file():
                     for s, e, text in align_cues(common.load_json(align)):
@@ -2681,17 +3251,27 @@ def place_result(host, name: str, job_id: str, place: dict) -> dict:
                             captions.append({"id": f"as{uuid.uuid4().hex[:8]}", "track": "cap", "text": text,
                                              "start": first, "len": last - first, "link": clip["id"]})
             else:
-                want = round(float(place.get("place_len") or 5) * fps)   # (a clip no longer than its source)
-                clip.update(track="bg", len=max(1, min(want, int(a.get("frames") or want))))
-            doc["clips"] += [clip] + captions
+                spans = [(at, float(place.get("place_len") or 5), place.get("place_camera") or "")] + \
+                    [(round(float(s["at"]) * fps), float(s["len"]), s.get("camera") or "") for s in place.get("place_also") or []]
+                for start, seconds, move in spans:
+                    want = round(seconds * fps)   # (a clip no longer than its source)
+                    clip = {"id": f"as{uuid.uuid4().hex[:8]}", "asset": aid, "name": a.get("name") or "",
+                            "start": start, "track": "bg", "len": max(1, min(want, int(a.get("frames") or want)))}
+                    if move and a.get("kind") == "image":
+                        clip["kfs"] = camera_kfs(move, clip["len"])
+                    clips.append(clip)
+            doc["clips"] += clips + captions
             try:
                 host.call("PUT", f"/api/projects/{name}/editor", {"doc": doc, "rev": doc["rev"], "keep": "assistant"})
             except AssistantError as e:
                 if getattr(e, "status", None) == 409 and attempt == 1:
                     continue
                 raise
+            clip = clips[0]
             where = "Narration" if clip["track"] == "nar" else "Background"
-            return {"placed": f"“{clip['name'] or aid}” placed at {assist_seconds(at)} s on {where}"
+            again = [assist_seconds(c["start"]) for c in clips[1:]]
+            return {"placed": f"“{clip['name'] or aid}” placed at {assist_seconds(clip['start'])} s on {where}"
+                              + (f", and again at {', '.join(f'{s:g}' for s in again)} s" if again else "")
                               + (f", with {len(captions)} captions" if captions else ""), "editor_changed": name}
         raise AssistantError("the edit kept changing")
     except AssistantError as e:

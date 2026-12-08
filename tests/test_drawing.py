@@ -172,7 +172,7 @@ def test_the_assistant_draws_a_character_and_storyboards_it_walking_speaking_and
     assert "transition" not in first_bg or first_bg["transition"] is None
     assert second_bg["transition"] == {"effect": "wipeleft", "frames": half}
     assert story["to_make"] == [{"action": "editor_narrate", "scene": 0, "options": {
-        "text": "Pip goes for a walk.", "name": "Beat 1", "place_at": 0.0, "captions": True}}]
+        "text": "Pip goes for a walk.", "name": "Beat 1", "place_at": 0.0, "place_len": 2.0, "captions": True}}]
 
 
 def test_the_character_size_is_a_setting(client):

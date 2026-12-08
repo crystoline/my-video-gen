@@ -219,7 +219,7 @@ def test_a_storyboard_gives_each_line_to_its_speaker_in_a_voice_of_its_own(clien
     # Without lines, speaks still follows whatever narration plays (as before)
     plain = tool(ani, "storyboard", project="", beats=[{"seconds": 2, "narration": "The end.",
                                                        "characters": [{"asset": S, "speaks": True}]}])
-    assert plain["to_make"][0]["options"] == {"text": "The end.", "name": "Beat 1", "place_at": 5.0, "captions": True}
+    assert plain["to_make"][0]["options"] == {"text": "The end.", "name": "Beat 1", "place_at": 5.0, "place_len": 2.0, "captions": True}
     doc = pl.load_document(P)
     assert [c["mouth"] for c in doc["clips"] if c["track"] == "char"][-1] == {"part": mouth(S)}
 

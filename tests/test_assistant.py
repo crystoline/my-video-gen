@@ -1512,7 +1512,7 @@ def test_a_storyboard_lays_out_the_free_parts_as_one_change_and_lists_the_paid_o
                      (dict(beats[0], background={"asset": "zzz"}), "there is no picture or clip 'zzz'")):
         assert why in tool_error(ani, "storyboard", project="", beats=[bad])
     assert "no music track 'nope.mp3'" in tool_error(ani, "storyboard", project="", beats=beats, music="nope.mp3")
-    assert "1 to 12 beats" in tool_error(ani, "storyboard", project="", beats=[])
+    assert "1 to 40 beats" in tool_error(ani, "storyboard", project="", beats=[])
     assert client.get(f"/api/projects/{ani}/editor").get_json()["doc"]["rev"] == before["rev"]
     out = tool(ani, "storyboard", project="", beats=beats, music="calm.mp3", style="anime")
     assert out["editor_changed"] == ani and out["beats"] == [{"beat": 1, "start": 0.0, "end": 3.0},
@@ -1520,7 +1520,7 @@ def test_a_storyboard_lays_out_the_free_parts_as_one_change_and_lists_the_paid_o
     assert out["done"] == "the edit: 2 beat(s) laid out from 0.0 to 5.0 s (5 clips, 1 from the library, music “calm.mp3”)"
     assert out["to_make"] == [
         {"action": "editor_narrate", "scene": 0, "options": {"text": "Rover wakes up on Mars.", "name": "Beat 1",
-                                                             "place_at": 0.0, "captions": True}},
+                                                             "place_at": 0.0, "place_len": 3.0, "captions": True}},
         {"action": "editor_generate", "scene": 0, "options": {"kind": "still", "style": "anime", "takes": 1,
                                                               "prompt": "A red dusty plain at dusk", "place_at": 3.0,
                                                               "place_len": 2.0}}]

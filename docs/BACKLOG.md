@@ -94,6 +94,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-088 | Assistant: at most a set number of fix chips in one answer (5 by default), the most important first | Assistant | P2 | 1 | DONE |
 | TASK-089 | Assistant: a thread stays in Claude's cache for an hour, and an answer that read the whole thread again says so | Assistant | P2 | 1 | DONE |
 | TASK-090 | Assistant: attach .md, .txt, .json and .csv files, read as their text, and send messages of up to 100,000 characters | Assistant | P1 | 1 | DONE |
+| TASK-091 | Assistant: lay out an attached storyboard file (CSV, JSON, Markdown) with speakers' lines, pauses, chosen voices, shared backgrounds and camera moves | Assistant | P1 | 2 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -1135,3 +1136,26 @@ Verification: VERIFIED by `tests/test_assistant.py` (1 new test), `webui/tests/a
 - The Python test attaches a CSV saved with a byte-order mark and Windows line endings, a JSON file and a `.txt` in Windows' Western encoding, and reads the request Claude is sent. Each file comes whole after its note, then the message. The view lists the files, and the route serves one as plain text. It checks the refusals: broken JSON with its line and column, a NUL byte, an empty file, a `.doc`, a file and a message over a lowered limit. A 30,000-character message passes with the default, and Settings keep the limit between 5,000 and 500,000.
 - The Node test attaches a CSV and a JSON file, and is refused a `.docx`. It checks the tray, the request, and the links in the message, then folds and unfolds a long message.
 - Walkthrough w39 showed the setting without saving it. It attached the kids video's `storyboard.csv` (12 rows, 9 columns, 9,563 characters) and `characters.md` through the file picker; the fake Claude listed both from their notes. The links served the text as `text/plain` with `nosniff`, and a 28,754-character message went through whole and showed folded, with "Show all 28,754 characters".
+
+## TASK-091: Assistant: a storyboard from a file
+
+The storyboard of "Why Do Stars Twinkle?" for FavScienceKids (ages 4 to 10) came as a CSV: 12 rows of narration in "Leo: …" lines (with "[Pause 3 seconds.]" in the quiz and an "All:" line), a place, a camera note and an AI prompt for each. Claude could only lay it out by retyping every beat into `storyboard`, and then retyping its 39 paid steps into `plan`. Several things in it also had no way through ([ASSISTANT_PRD.md](ASSISTANT_PRD.md) FR-A54, FR-A55):
+
+- the characters' pictures kept as Leo.png did not answer to "Leo";
+- the pause would have been read aloud, and "All" was nobody;
+- the five beats in the backyard would have made five backgrounds;
+- the camera notes were lost;
+- a storyboard held 12 beats of 8 lines.
+
+- [x] `storyboard_file`: an attached CSV, TSV, JSON or Markdown table laid out as beats, its columns read by name. Lengths are given, up to the next start, or estimated. Lines come from "Name: …" lines (a line without a name goes on with the one before), and backgrounds from a picture named as the place or the row's prompt. Places share one background, camera notes become moves, and titles show only when asked. With `show_speakers`, each beat's speakers (and those its visual names) are placed, each in a place of its own. `read` says what was read and what was not.
+- [x] Speakers by name whatever the case, underscores or extension, any transparent picture of the edit included; "All" read by the narrator; pause marks and `pause` kept as silences that no later line fills; `voices` chosen per speaker and checked.
+- [x] Beats sharing a `{prompt, key}` share one generated picture (`place_also`); `camera` moves over a still behind a beat; the `custom` style; up to 40 beats of 12 lines.
+- [x] `plan` takes a storyboard's change id (and `part`), and the system prompt asks for it and for `storyboard_file` with an attached storyboard.
+
+Verification: VERIFIED by `tests/test_storyboard_file.py` (5 new tests), the storyboard tests of `tests/test_assistant.py`, `tests/test_character_voices.py` and `tests/test_drawing.py` (each narration step now carries its beat's length), and in headless Edge.
+
+- The tests attach a 4-row version of the kids storyboard through a turn: the speakers are pictures named Leo.png and so on, the backyard is a picture named as its place, and space is shared by two beats. They check what was read, each beat's span, the 13 paid steps exactly (pauses, the narrator's "All" line, a shared background placed again, the camera moves), the voices, the characters' places, and the plan card made from the change id.
+- They read a JSON script whose speakers answer to pictures by name, with a cast, an estimated length and a pause without a number. They check each refusal, which changes nothing: no character, a beat over 60 s, a length that is not seconds, no usable column, no table, an unknown place, a bad voice, a voice for the narrator or for nobody.
+- They split a storyboard of 80 paid steps into two plans by part, and refuse one undone.
+- They place four narrations so a 3 s pause stays free and the next line comes after the paused one, and one generated still behind three beats with their camera moves.
+- Walkthrough w40 (fake Claude) made a 16:9 animation, kept four character pictures from the dock in the Editor's media, then sent the creator's own `storyboard.csv` (12 rows) with a backyard picture. `storyboard_file` laid out 12 beats over 230 s: 31 character clips, and the backyard behind its five beats, each with its camera move. It kept the four chosen voices on the characters, read the one "All" line by the narrator, and shared the spaceship behind beats 5 and 6. The plan card, made from the change id, listed the 39 paid steps (about $0.60 plus 119 ElevenLabs characters), and the quiz's lines read "3 s after the line before it". After **Not now**, no job had started and nothing was saved; the console and the network were clean.

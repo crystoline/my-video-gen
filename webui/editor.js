@@ -2174,7 +2174,7 @@ class Editor {
               ...mouths.map(p => h("option", { value: p.id, selected: c.mouth && c.mouth.part === p.id ? true : null }, p.name || p.id)))),
           c.mouth ? h("label", { class: "ed-slider" }, h("span", { class: "muted small" }, "Follows"),
             h("select", { "aria-label": "Follows", onchange: e => this.setMouth(c.id, c.mouth.part, e.target.value === "own" ? null : e.target.value || null, e.target.value === "own") },
-              h("option", { value: "", selected: !c.mouth.nar && !c.mouth.own ? true : null }, "The narration playing"),
+              h("option", { value: "", selected: !c.mouth.nar && !c.mouth.own ? true : null }, "The narration playing (never another character’s line)"),
               h("option", { value: "own", selected: c.mouth.own ? true : null }, "Its own lines (read in its voice)"),
               ...nars.map(x => h("option", { value: x.id, selected: c.mouth.nar === x.id ? true : null }, x.name || x.id)))) : null,
           c.mouth && !Object.keys(this.mouths || {}).length ? h("p", { class: "muted small" },
@@ -2412,7 +2412,7 @@ class Editor {
       ctx.fillText(c.text, 0, 0);
     } else if ((this.asset(c) || {}).kind === "rig") {   // every part, back to front (pose.js rigLayouts, as compose.rig_layouts)
       const a = this.asset(c), sizes = {}, byId = {}, mouth = c.mouth || {};
-      const shape = c.mouth ? mouthShapeAt(this.doc.clips, c, n, this.mouths || {}, !!(this.doc.muted || {}).nar, c.mouth.own ? this.speakerMap() : null) : "closed";
+      const shape = c.mouth ? mouthShapeAt(this.doc.clips, c, n, this.mouths || {}, !!(this.doc.muted || {}).nar, this.speakerMap()) : "closed";
       for (const p of a.parts) { const pa = this.doc.assets[p.asset] || {}; sizes[p.asset] = [pa.width || 4, pa.height || 3]; byId[p.id] = p; }
       for (const lay of rigLayouts(a, c, n, W, H, sizes)) {
         const part = byId[lay.part], pic = (part.id === mouth.part && part.shapes && part.shapes[shape]) || part.asset;

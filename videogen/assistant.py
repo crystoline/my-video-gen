@@ -647,6 +647,8 @@ def tool_editor_summary(host, slug, project):
                "start": assist_seconds(c["start"]), "end": assist_seconds(c["start"] + c["len"])}
         if c.get("asset"):
             row.update(asset=c["asset"], kind=a.get("kind"))
+            if a.get("speaker"):   # (a character's line)
+                row["said_by"] = (assets.get(a["speaker"]) or {}).get("name") or a["speaker"]
         effects = []
         if c.get("preset"):
             effects.append(f"preset {c['preset']}")
@@ -660,7 +662,10 @@ def tool_editor_summary(host, slug, project):
         if c.get("poses"):
             effects.append(f"{len(c['poses'])} pose changes")
         if c.get("mouth"):
-            effects.append("speaks with the narration")
+            m = c["mouth"]
+            effects.append("speaks its own lines only" if m.get("own") else
+                           f"speaks with the narration clip {m['nar']}" if m.get("nar") else
+                           "speaks with the narrator's lines (any narration under it that no other character says)")
         if c["track"] in ("nar", "sfx", "mus") and c.get("vol") not in (None, 80, 80.0):
             effects.append(f"volume {c['vol']}")
         if effects:
@@ -1702,7 +1707,8 @@ def tool_set_video_details(host, slug, project, title, description, tags, thumbn
     return script_change(host, slug, project, edit)
 
 
-ASSIST_OPS = ("time", "pose", "preset", "effects", "text", "forward", "back", "add", "remove", "duck", "transition")
+ASSIST_OPS = ("time", "pose", "preset", "effects", "text", "forward", "back", "add", "remove", "duck", "transition",
+              "talk")
 
 
 def op_frames(op: dict, key: str, low: int = 0) -> int:
@@ -2470,8 +2476,9 @@ STORY_VOICES = {"type": "array", "items": {"type": "object"}, "description": "Vo
                                      "Each {asset} or {library}, with x, y, scale, preset, to_x, to_y, flip; name (who "
                                      "it is in the lines, when not its picture's name); for a rig also pose (one of "
                                      "its poses held), poses (a list cycled, e.g. step_a, step_b), pose_seconds (each "
-                                     "pose's time, default 0.5) and speaks (true: its mouth moves with any narration; "
-                                     "a character with lines moves its mouth with them by itself)"},
+                                     "pose's time, default 0.5) and speaks (true: its mouth moves with the narrator's "
+                                     "lines; a character with lines of its own, here or already voiced in the edit, "
+                                     "moves its mouth with those only, by itself)"},
                       "lines": {"type": "array", "items": {"type": "object"}, "description":
                                 f"What is said in the beat, in order (up to {STORY_LINES}): each {{speaker, text}}, the "
                                 "speaker a character's name (placed in the storyboard or in the edit; a picture's "
@@ -2676,6 +2683,9 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None, 
                     a["voice"] = {"id": picked["id"], "name": picked["name"]}
                     given[story_name(a, aid)] = voice.voice_label(picked)
 
+        # A character with lines (in this storyboard, or already voiced in the edit) moves its mouth with those only
+        voiced = set(speaking) | {a["speaker"] for a in doc["assets"].values() if a.get("speaker")}
+
         def span(aid, n):   # a clip no longer than its source
             return max(1, min(n, int(doc["assets"][aid].get("frames") or n)))
 
@@ -2700,7 +2710,6 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None, 
                     clips[-1]["kfs"] = camera_kfs(p["camera"], clips[-1]["len"])
                 if p["transition"] and k > 1:   # (from the last beat's background)
                     clips[-1]["transition"] = {"effect": p["transition"], "frames": min(round(fps / 2), clips[-1]["len"])}
-            speakers_here = {edit_id(line["ref"]) for line in p["lines"] if line.get("ref")}
             for c in p["characters"]:
                 aid = c.get("asset") or copied[c["library"]]
                 m = span(aid, n)
@@ -2715,10 +2724,10 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None, 
                     clip["poses"] = [{"f": f, "pose": c["poses"][i % len(c["poses"])], "ease": "ease_in_out"}
                                      for i, f in enumerate(range(0, m, step) if len(c["poses"]) > 1 else [0])]
                 own = next((q["id"] for q in doc["assets"][aid].get("parts") or [] if q.get("shapes")), None) \
-                    if aid in speakers_here else None
+                    if aid in voiced else None
                 if own:   # its mouth moves with its own lines only
                     clip["mouth"] = {"part": own, "own": True}
-                elif c["mouth"]:   # (it follows whichever narration plays under it)
+                elif c["mouth"]:   # (it follows the narrator's lines under it, never another character's)
                     clip["mouth"] = {"part": c["mouth"]}
                 clips.append(clip)
             if p["title"]:
@@ -3371,6 +3380,20 @@ def apply_ops(doc: dict, ops: list) -> list[str]:
             at = doc["clips"].index(same[k2])
             doc["clips"].insert(at + 1 if kind == "forward" else at, clip)
             done.append(f"{label} {'brought forward' if kind == 'forward' else 'sent back'}")
+        elif kind == "talk":   # (TASK-093)
+            follows = op.get("follows")
+            if follows not in ("own", "narration", "none"):
+                raise AssistantError("talk: follows is own (its own lines), narration (the narrator's lines) or none")
+            a = doc["assets"].get(clip.get("asset") or "") or {}
+            part = next((q["id"] for q in a.get("parts") or [] if q.get("shapes")), None)
+            if follows == "none":
+                clip.pop("mouth", None)
+            elif a.get("kind") != "rig" or not part:
+                raise AssistantError(f"talk: {label} has no mouth to speak with (a drawn character with a mouth part)")
+            else:
+                clip["mouth"] = {"part": part, "own": True} if follows == "own" else {"part": part}
+            done.append(f"{label} " + {"own": "speaks its own lines only", "narration": "speaks with the narrator's lines",
+                                       "none": "does not speak"}[follows])
         elif kind == "remove":
             doc["clips"].remove(clip)
             done.append(f"{label} removed")
@@ -3389,7 +3412,9 @@ def apply_ops(doc: dict, ops: list) -> list[str]:
              "clip, flip?, face?, orient?, tint?, shadow?, fade_in?, fade_out?, volume?}; {op: text, clip, text}; "
              "{op: forward|back, clip} (the layer order); {op: add, track, start, length?, asset?, text?}; {op: "
              "remove, clip}; {op: duck, db} (how far the music dips under the narration); {op: transition, clip, "
-             "effect: fade|fadeblack|fadewhite|wipeleft|wiperight|slideleft|slideright|'', seconds}.",
+             "effect: fade|fadeblack|fadewhite|wipeleft|wiperight|slideleft|slideright|'', seconds}; {op: talk, clip, "
+             "follows: own|narration|none} (a drawn character's mouth: its own lines only, the narrator's lines, or "
+             "still; another character's line never moves it).",
              {"project": PROJECT_PROP,
               "ops": {"type": "array", "items": {"type": "object", "required": ["op"], "properties": {
                   "op": {"type": "string", "enum": list(ASSIST_OPS)}, "clip": {"type": "string"}}}}},

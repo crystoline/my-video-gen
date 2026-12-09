@@ -21,7 +21,7 @@ from pathlib import Path
 
 from . import config, common, editor, render
 
-COMPOSE_VERSION = 1        # bump when a frame's look changes, so cached chunks are rendered again
+COMPOSE_VERSION = 2        # bump when a frame's look changes, so cached chunks are rendered again (2: TASK-093)
 CHAR_WIDTH = 0.36          # a character's width at scale 100, as a share of the canvas width
 TITLE_SIZE = 0.065         # a title's text size at scale 100, as a share of the canvas's smaller side
 CAPTION_SIZE = 0.034       # the caption text size, as a share of the smaller side
@@ -336,18 +336,21 @@ def chunk_clip_ids(doc: dict, first: int, last: int, captions: bool) -> set[str]
 def mouth_shape_at(clips: list, clip: dict, frame: int, tracks: dict, muted: bool = False,
                    speakers: dict | None = None) -> str:
     """Which mouth a speaking rig shows at a frame: the letter at the frame's offset into the mouth track of the
-    narration playing (the clip it follows, or else the first narration clip with word timings under the frame;
-    with `own`, only a narration whose speaker is the clip's rig, from `speakers`: narration asset -> speaker), as
-    a shape name: "closed", "small", "open" or "round". Closed when the clip has no mouth, nothing with timings
-    is playing, or the narration is muted."""
+    narration playing (the clip it follows, or else the first narration clip with word timings under the frame
+    that is not another character's line; with `own`, only a narration whose speaker is the clip's rig; speakers:
+    narration asset -> the character who says it), as a shape name: "closed", "small", "open" or "round". Closed
+    when the clip has no mouth, nothing with timings is playing, or the narration is muted."""
     m = clip.get("mouth")
     if not m or muted:
         return "closed"
     for c in clips:
         if c["track"] != "nar" or (m.get("nar") and c["id"] != m["nar"]) or c.get("asset") not in tracks:
             continue
-        if m.get("own") and (speakers or {}).get(c.get("asset")) != clip.get("asset"):
+        said_by = (speakers or {}).get(c.get("asset"))
+        if m.get("own") and said_by != clip.get("asset"):
             continue
+        if not m.get("nar") and said_by and said_by != clip.get("asset"):
+            continue   # another character's line never moves this mouth (TASK-093)
         if c["start"] <= frame < c["start"] + c["len"]:
             i = c.get("in", 0) + frame - c["start"]
             track = tracks[c["asset"]]
@@ -781,7 +784,7 @@ def draw_clip(canvas, doc: dict, clip: dict, n: int, sources: Sources, W: int, H
         if asset["kind"] == "rig":   # every part, back to front, each with the clip's effects; a mouth by the narration
             parts = {p["id"]: p for p in asset["parts"]}
             mouth = clip.get("mouth") or {}
-            speakers = {aid: a["speaker"] for aid, a in doc["assets"].items() if a.get("speaker")} if mouth.get("own") else None
+            speakers = {aid: a["speaker"] for aid, a in doc["assets"].items() if a.get("speaker")} if mouth else None
             shape = (mouth_shape_at(doc["clips"], clip, n, sources.mouths(), bool((doc.get("muted") or {}).get("nar")),
                                     speakers) if mouth else "closed")
             for lay in rig_layouts(asset, clip, n, W, H, rig_sizes(doc, asset)):

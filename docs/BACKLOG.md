@@ -96,6 +96,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-090 | Assistant: attach .md, .txt, .json and .csv files, read as their text, and send messages of up to 100,000 characters | Assistant | P1 | 1 | DONE |
 | TASK-091 | Assistant: lay out an attached storyboard file (CSV, JSON, Markdown) with speakers' lines, pauses, chosen voices, shared backgrounds and camera moves | Assistant | P1 | 2 | DONE |
 | TASK-092 | A character made with AI from its description: drawn alone on a plain background, cut out, cropped, named, voiced and kept in the library (Generate dialog, Assistant plans) | Editor / Assistant | P1 | 2 | DONE |
+| TASK-093 | Only the speaker's mouth moves: another character's line never moves a mouth, a character with lines speaks only those when placed again, and the Assistant sets who a mouth follows | Editor / Assistant | P1 | 1 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -1178,3 +1179,18 @@ Verification: VERIFIED by `tests/test_ai_character.py` (4 new tests), the editor
 - They plan one character through the Assistant: the card's title, its request (a bare MiniMax name becomes its voice) and its price. They refuse a step without a name, with a bad voice, or with a placement.
 - The editor's Node test makes a character from the dialog: a name is needed first, the request, its take is the cut-out, and it goes on Characters at the playhead. The dock's shows a step of two priced parts as one total.
 - Walkthrough w41 made a new 16:9 animation and opened Generate with AI → Character. It showed the name, the description, the framing note, the library box (ticked) and 1 take: "fal.ai · fal-ai/flux-2-pro, then fal-ai/birefnet", "1 character · transparent PNG, cut out", **Confirm $0.05 and generate** (not pressed); 2 takes made it $0.11. Settings → Editor showed the framing text. The dock, asked to make Leo and Luna, answered with one plan: "Make the character Leo with AI · about $0.05 (1 AI image + remove the background of 1 picture)", the same for Luna, total about $0.10. After **Not now**, no job had started and nothing was saved; the console and the network were clean.
+
+## TASK-093: Only the speaker's mouth moves
+
+In "Why do stars twinkle - FavScienceKids" every character's mouth moved whenever anyone spoke. The Assistant had placed the drawn characters again with poses after their 33 lines were voiced, and `speaks` then meant any narration. Its fix cut the characters into 46 pieces, one per line, so each one's floating or swaying started again at every line ([ASSISTANT_PRD.md](ASSISTANT_PRD.md) FR-A57, [EDITOR_PRD.md](EDITOR_PRD.md) FR-E66).
+
+- [x] `compose.mouth_shape_at` and `pose.js` `mouthShapeAt`: a mouth that follows the narration playing skips a line whose speaker is another character. A mouth that follows one narration clip still follows it. `draw_clip` and the preview always pass the speakers. `COMPOSE_VERSION` 2, so cached chunks are made again. The Inspector's option reads "The narration playing (never another character's line)".
+- [x] `storyboard` (and so `storyboard_file`): a rig with lines in the storyboard, or one that a narration of the edit names as its speaker, speaks its own lines only, with or without `speaks`.
+- [x] `editor_apply` `{op: talk, clip, follows: own|narration|none}`. `editor_summary` says who each mouth follows and who says each narration (`said_by`).
+
+Verification: VERIFIED by `tests/test_own_lines.py` (3 new tests) and five new cases in `tests/vectors/pose.json` (Python and `webui/tests/pose.test.mjs`).
+
+- A mouth that follows the narration stays shut under another character's line and moves under the narrator's and its own. A mouth set to follow one clip follows it whoever says it.
+- Sunny and Blu are drawn and Sunny's line is voiced; then both are placed again with no lines (Sunny waving, Blu with `speaks`). Sunny speaks its own lines only and Blu the narrator's; under Sunny's line only Sunny's mouth opens. `editor_summary` says so and names Sunny as the line's speaker.
+- `talk` sets own, narration and none on Sunny's clip, refuses an unknown `follows`, and refuses a title (no mouth).
+

@@ -231,6 +231,15 @@ FR-A1 to FR-A41 are new.
 
   *Added on 2026-12-08: the brief of "Why Do Stars Twinkle?" for FavScienceKids came with a description of each of Leo, Luna, Pixel and Twinkle to generate. The app could only draw characters in simple shapes, or make a 16:9 still with a background that then had to be removed and cropped by hand before the storyboard could find it by name.*
 
+### Only the speaker's mouth moves (TASK-093)
+
+- **FR-A57** A line said by a character moves that character's mouth only.
+  - **Any mouth:** a mouth that follows "the narration playing" skips a narration whose speaker is another character, so it moves with the narrator's lines and its own. A mouth set to follow one narration clip still follows that clip. The Editor's preview and the export agree, from the shared vectors, and cached chunks are made again (`COMPOSE_VERSION` 2).
+  - **Storyboards:** a drawn character with lines, in the storyboard or already voiced in the edit (a narration names it as its speaker), speaks its own lines only, whether or not the beat says `speaks`. A character placed again after its lines were made, to give it poses, keeps its mouth on those lines.
+  - **Assistant:** `editor_apply` takes `{op: talk, clip, follows: own|narration|none}` to set who a drawn character's mouth follows, and refuses a clip without a mouth part. `editor_summary` says it ("speaks its own lines only", "speaks with the narrator's lines (…)", or the narration clip it follows), and names who says each narration (`said_by`).
+
+  *Added on 2026-12-09: in "Why do stars twinkle - FavScienceKids", the creator saw every character's mouth move whenever anyone spoke. The characters had been placed again with poses after their lines were voiced, with `speaks`, which then meant any narration. The fix the Assistant could make was to cut the characters into 46 pieces, one per line, so that each pose started again at each line.*
+
 ## Non-functional requirements
 
 - **Safety of spend.** No tool makes a paid call directly. Paid work is started only through `start_job` after a confirmed card. The chat's own Claude calls are the only spend a turn makes on its own, and they are recorded.

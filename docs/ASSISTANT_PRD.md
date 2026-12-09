@@ -240,6 +240,18 @@ FR-A1 to FR-A41 are new.
 
   *Added on 2026-12-09: in "Why do stars twinkle - FavScienceKids", the creator saw every character's mouth move whenever anyone spoke. The characters had been placed again with poses after their lines were voiced, with `speaks`, which then meant any narration. The fix the Assistant could make was to cut the characters into 46 pieces, one per line, so that each pose started again at each line.*
 
+### Characters changed where they are (TASK-094)
+
+- **FR-A58** The Assistant changes characters already in the edit where they are, without laying them out again or voicing their lines again. `editor_apply` takes:
+  - **`poses`** `{op: poses, clip, poses, every?}`: a drawn character's poses on its clip. A list of names is one pose held, or several cycled every `every` seconds (0.5 by default). A list of `{pose, at}` holds each pose from `at` seconds into the clip, then eases into the next over 0.4 s (`POSE_CHANGE`). `[]` takes the poses off. A pose the character does not have, a list mixing the two forms, or two poses at one moment is refused.
+  - **`recast`** `{op: recast, asset, to}`: every clip of one character goes to another, in the same places and times, and the narrations it says name the new one as their speaker. A drawn character in place of a picture thus speaks the lines already voiced, its mouth moving with them, for nothing. It takes the old one's voice when it has none of its own. Poses the new character does not have are dropped, and a drawn character cannot go on a track other than Characters.
+  - **`remove`** `{op: remove, clips: [ids]}` removes several clips, and **`clear`** `{op: clear, tracks, from?, to?}` removes every clip on those tracks that starts in that time. A narration takes its captions with it, and a mouth that followed it follows the narration playing.
+  - **The note:** a change that removes more than 6 clips counts them by track, naming characters, pictures and music ("160 clips removed: 31 on Characters (Leo ×9, Luna ×9, …); 12 on Background (…); 2 on Music (…); 33 on Narration; 82 on Captions"). A change of more than 12 steps names the first 10 and counts the rest.
+  - **Storyboards:** a beat's character may take `poses` as `[{pose, at}]` (think, then cheer at 4.5 s), and `pose_seconds` may be up to 60.
+  - **System prompt:** characters already in the edit are changed with `poses`, `talk` and `recast`, never laid out again, and a line already made is never voiced again.
+
+  *Added on 2026-12-09: in "Why do stars twinkle - FavScienceKids", the AI pictures of Leo, Luna, Pixel and Twinkle were drawn again as characters whose mouths move. The Assistant then removed the whole layout (a note listing 160 clips, captions included, one by one), laid it out again and voiced the 33 lines again for about $0.38, because the voice clips belonged to the pictures. To give the characters poses it placed them all again and removed the old ones, after a storyboard refused a pose held for more than 10 s.*
+
 ## Non-functional requirements
 
 - **Safety of spend.** No tool makes a paid call directly. Paid work is started only through `start_job` after a confirmed card. The chat's own Claude calls are the only spend a turn makes on its own, and they are recorded.

@@ -97,6 +97,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-091 | Assistant: lay out an attached storyboard file (CSV, JSON, Markdown) with speakers' lines, pauses, chosen voices, shared backgrounds and camera moves | Assistant | P1 | 2 | DONE |
 | TASK-092 | A character made with AI from its description: drawn alone on a plain background, cut out, cropped, named, voiced and kept in the library (Generate dialog, Assistant plans) | Editor / Assistant | P1 | 2 | DONE |
 | TASK-093 | Only the speaker's mouth moves: another character's line never moves a mouth, a character with lines speaks only those when placed again, and the Assistant sets who a mouth follows | Editor / Assistant | P1 | 1 | DONE |
+| TASK-094 | Assistant: change characters already in the edit (poses at their moments, a drawn character recast in a picture's place keeping the voiced lines), remove many clips in one step with a short note, timed poses in a storyboard | Assistant | P1 | 2 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -1193,4 +1194,20 @@ Verification: VERIFIED by `tests/test_own_lines.py` (3 new tests) and five new c
 - A mouth that follows the narration stays shut under another character's line and moves under the narrator's and its own. A mouth set to follow one clip follows it whoever says it.
 - Sunny and Blu are drawn and Sunny's line is voiced; then both are placed again with no lines (Sunny waving, Blu with `speaks`). Sunny speaks its own lines only and Blu the narrator's; under Sunny's line only Sunny's mouth opens. `editor_summary` says so and names Sunny as the line's speaker.
 - `talk` sets own, narration and none on Sunny's clip, refuses an unknown `follows`, and refuses a title (no mouth).
+
+## TASK-094: Characters changed where they are
+
+In "Why do stars twinkle - FavScienceKids", replacing the AI pictures of the four characters with drawn ones that can talk meant clearing the layout (one note listing 160 clips), laying it out again and voicing the 33 lines again (about $0.38), because the voice clips belonged to the pictures. Giving the characters poses meant placing them all again and removing the old ones, and a pose could not be held for more than 10 s in a storyboard ([ASSISTANT_PRD.md](ASSISTANT_PRD.md) FR-A58).
+
+- [x] `editor_apply` `poses`: names held or cycled every `every` seconds, or `{pose, at}` held from their moments and easing into the next over `POSE_CHANGE` (0.4 s); `[]` for none (`pose_keys`, shared with `storyboard`).
+- [x] `editor_apply` `recast`: a character's clips and the narrations it says go to another character, with its voice when the new one has none; a drawn one speaks its own lines (`recast`).
+- [x] `editor_apply` `remove` with `clips`, and `clear` by tracks and time. A narration takes its captions, and a mouth following it lets go.
+- [x] A change's note counts removals by track past 6 (`removed_notes`) and names the first 10 of more than 12 steps.
+- [x] `storyboard`: timed poses, and `pose_seconds` up to 60. The system prompt asks for these tools instead of laying characters out again or voicing a line again.
+
+Verification: VERIFIED by `tests/test_edit_characters.py` (3 new tests).
+
+- Sunny's clip is given wave at 0 s and jump at 4 s (wave held, then easing into jump over the last 0.4 s), then step_a and step_b every 2 s, then none. An unknown pose, a mixed list, two poses at one moment, a pose without a name and a title are refused. A storyboard holds wave until 6 s, then jump, and cycles poses every 15 s.
+- Leo.png stands in two beats and has a voiced line. A drawn Leo without a voice is recast in its place: both clips keep their places and flip, its mouth follows its own lines, the line names it, it has Leo.png's voice, and nothing is voiced again. Undo brings the picture back with its line.
+- Fourteen preset steps make a note of ten and "and 4 more changes". A narration removed with `clips` takes its two captions, and Sunny's mouth, which followed it, lets go. Clearing Characters and Titles over 8 beats reads "16 clips removed: 8 on Characters (Sunny ×8); 8 on Titles". Nothing to clear, an unknown track or clip, and an empty list are refused.
 

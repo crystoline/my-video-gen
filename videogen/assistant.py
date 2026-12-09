@@ -136,7 +136,11 @@ check what you can see.
 scene's on-screen text (set_on_screen_text) and its bar chart (set_chart with numbers from the narration, then \
 run_action use_chart to show it). Each result gives \
 a change id for undo. Changed narration needs voicing again (paid): say so, and offer it. Edit tools \
-refuse while the page has unsaved edits; then ask the creator to save first.
+refuse while the page has unsaved edits; then ask the creator to save first. Characters already in the edit \
+are changed where they are, with editor_apply: poses (new poses, at the moments they are wanted), talk (who a mouth \
+follows) and recast (a drawn character in place of a picture, keeping its clips and the lines already voiced): never \
+lay them out again, and never voice again a line that is already made. clear empties tracks over a stretch of time \
+in one step.
 - Keep answers short and concrete: a few sentences or a short list. Markdown: paragraphs, lists, **bold**, `code`, \
 and links to the app's pages written as [label](#/p/<slug>/<tab>).
 - The app's pages: #/ (the Videos page), #/queue (the topic queue), #/settings (a section: #/settings/<section>), \
@@ -1708,7 +1712,10 @@ def tool_set_video_details(host, slug, project, title, description, tags, thumbn
 
 
 ASSIST_OPS = ("time", "pose", "preset", "effects", "text", "forward", "back", "add", "remove", "duck", "transition",
-              "talk")
+              "talk", "poses", "recast", "clear")
+REMOVED_NAMED = 6      # removals named one by one in a change's note; more are counted by track (TASK-094)
+DONE_SHOWN = 12        # steps a change's note names; the rest are counted
+POSE_CHANGE = 0.4      # seconds a timed pose takes to ease into the next
 
 
 def op_frames(op: dict, key: str, low: int = 0) -> int:
@@ -2475,8 +2482,9 @@ STORY_VOICES = {"type": "array", "items": {"type": "object"}, "description": "Vo
                       "characters": {"type": "array", "items": {"type": "object"}, "description":
                                      "Each {asset} or {library}, with x, y, scale, preset, to_x, to_y, flip; name (who "
                                      "it is in the lines, when not its picture's name); for a rig also pose (one of "
-                                     "its poses held), poses (a list cycled, e.g. step_a, step_b), pose_seconds (each "
-                                     "pose's time, default 0.5) and speaks (true: its mouth moves with the narrator's "
+                                     "its poses held), poses (a list cycled, e.g. step_a, step_b; or [{pose, at}], "
+                                     "each from at seconds into the beat: think, then cheer at 4.5), pose_seconds "
+                                     "(each cycled pose's time, 0.1 to 60, default 0.5) and speaks (true: its mouth moves with the narrator's "
                                      "lines; a character with lines of its own, here or already voiced in the edit, "
                                      "moves its mouth with those only, by itself)"},
                       "lines": {"type": "array", "items": {"type": "object"}, "description":
@@ -2548,15 +2556,11 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None, 
                         story_number(f"{what}'s to_y", c.get("to_y"), y, -50, 150))
             rig = (library.get(ref["library"]) if ref.get("library") else doc["assets"].get(ref["asset"])) or {}
             names = c.get("poses") if c.get("poses") is not None else ([c["pose"]] if c.get("pose") else [])
-            if not isinstance(names, list) or len(names) > 16 or not all(isinstance(n, str) for n in names):
-                raise AssistantError(f"{what}: poses is a list of up to 16 pose names")
+            every = story_number(f"{what}'s pose_seconds", c.get("pose_seconds"), 0.5, 0.1, STORY_SECONDS[1])
             if names:
-                known = set(rig.get("poses") or {}) | {editor.REST_POSE}
                 if rig.get("kind") != "rig":
                     raise AssistantError(f"{what}: only a character rig has poses")
-                bad = next((n for n in names if n not in known), None)
-                if bad is not None:
-                    raise AssistantError(f"{what}: {bad!r} is not one of its poses ({', '.join(sorted(known))})")
+                pose_keys(what, names, every, rig, max(1, round(seconds * config.FPS)))   # (checked now, made below)
             mouth = None
             if c.get("speaks"):
                 mouth = next((p["id"] for p in rig.get("parts") or [] if p.get("shapes")), None)
@@ -2565,7 +2569,7 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None, 
             called = " ".join(str(c.get("name") or "").split())[:40]
             people.append(dict(ref, preset=preset, x=x, y=y, path=path, flip=bool(c.get("flip")),
                                scale=story_number(f"{what}'s scale", c.get("scale"), 45.0, 1, 400), poses=names,
-                               every=story_number(f"{what}'s pose_seconds", c.get("pose_seconds"), 0.5, 0.1, 10),
+                               every=every,
                                mouth=mouth, name=called or story_name(rig, ref.get("asset") or ref.get("library"))))
         transition = b.get("transition") or None
         if transition not in (None, *editor.EDITOR_TRANSITIONS):
@@ -2719,10 +2723,9 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None, 
                 if c["path"]:   # across the beat, facing the way it goes
                     clip.update(face=True, kfs=[{"f": 0, "x": c["x"], "y": c["y"], "scale": c["scale"]},
                                                 {"f": m, "x": c["path"][0], "y": c["path"][1], "scale": c["scale"]}])
-                if c["poses"]:   # one pose held, or several in turn, each easing into the next
-                    step = max(1, round(c["every"] * fps))
-                    clip["poses"] = [{"f": f, "pose": c["poses"][i % len(c["poses"])], "ease": "ease_in_out"}
-                                     for i, f in enumerate(range(0, m, step) if len(c["poses"]) > 1 else [0])]
+                if c["poses"]:   # one pose held, several in turn, or each from its moment, easing into the next
+                    clip["poses"] = [{x: v for x, v in key.items() if x != "held"} for key in
+                                     pose_keys(f"Beat {k}'s {clip['name']}", c["poses"], c["every"], doc["assets"][aid], m)]
                 own = next((q["id"] for q in doc["assets"][aid].get("parts") or [] if q.get("shapes")), None) \
                     if aid in voiced else None
                 if own:   # its mouth moves with its own lines only
@@ -3311,11 +3314,56 @@ def apply_ops(doc: dict, ops: list) -> list[str]:
     from . import editor
     if not isinstance(ops, list) or not ops:
         raise AssistantError("Give at least one operation")
-    done = []
+    done, removed, gone, where = [], [], set(), None   # (removals are summed up where the first one was)
+
+    def drop(c):   # a clip out of the edit; a narration takes its captions, and a mouth following it lets go
+        nonlocal where
+        if where is None:
+            where = len(done)
+        doc["clips"].remove(c)
+        gone.add(c["id"])
+        removed.append((c["track"], c.get("name") or c.get("text") or c["id"]))
+        if c["track"] == "nar":
+            for k2 in [k2 for k2 in doc["clips"] if k2.get("link") == c["id"]]:
+                doc["clips"].remove(k2)
+                gone.add(k2["id"])
+                removed.append(("cap", k2.get("text") or k2["id"]))
+            for k2 in doc["clips"]:
+                if (k2.get("mouth") or {}).get("nar") == c["id"]:
+                    k2["mouth"] = {"part": k2["mouth"]["part"]}
+
     for k, op in enumerate(ops, start=1):
         if not isinstance(op, dict) or op.get("op") not in ASSIST_OPS:
             raise AssistantError(f"Operation {k}: op must be one of {', '.join(ASSIST_OPS)}")
         kind = op["op"]
+        if kind == "remove" and op.get("clips") is not None:
+            ids = op["clips"]
+            if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids):
+                raise AssistantError("remove: clips is a list of clip ids (editor_summary lists them)")
+            for cid in ids:
+                c = next((c for c in doc["clips"] if c["id"] == cid), None)
+                if c is not None:
+                    drop(c)
+                elif cid not in gone:   # (a caption already gone with its narration is fine)
+                    raise AssistantError(f"remove: there is no clip {cid!r} (editor_summary lists them)")
+            continue
+        if kind == "clear":
+            tracks = op.get("tracks")
+            if not isinstance(tracks, list) or not tracks or any(t not in editor.TRACKS for t in tracks):
+                raise AssistantError(f"clear: tracks is a list of {', '.join(editor.TRACKS)}")
+            first = op_frames(op, "from") if op.get("from") is not None else 0
+            last = op_frames(op, "to", 1) if op.get("to") is not None else None
+            out = [c for c in doc["clips"] if c["track"] in tracks and c["start"] >= first
+                   and (last is None or c["start"] < last)]
+            if not out:
+                raise AssistantError("clear: no clip on those tracks starts in that time")
+            for c in out:
+                if c["id"] not in gone:   # (a caption may have gone with its narration)
+                    drop(c)
+            continue
+        if kind == "recast":
+            done.append(recast(doc, op.get("asset"), op.get("to")))
+            continue
         if kind == "duck":
             doc["duck"] = float(op.get("db") or 0)
             done.append(f"the music dips {doc['duck']:g} dB under the narration")
@@ -3394,14 +3442,137 @@ def apply_ops(doc: dict, ops: list) -> list[str]:
                 clip["mouth"] = {"part": part, "own": True} if follows == "own" else {"part": part}
             done.append(f"{label} " + {"own": "speaks its own lines only", "narration": "speaks with the narrator's lines",
                                        "none": "does not speak"}[follows])
+        elif kind == "poses":
+            a = doc["assets"].get(clip.get("asset") or "") or {}
+            if a.get("kind") != "rig":
+                raise AssistantError(f"poses: {label} is not a drawn character (only a rig has poses)")
+            every = story_number(f"poses: {label}'s every", op.get("every"), 0.5, 0.1, STORY_SECONDS[1])
+            keys = pose_keys(f"poses: {label}", op.get("poses") or [], every, a, clip["len"])
+            if keys:
+                clip["poses"] = keys
+            else:
+                clip.pop("poses", None)
+            done.append(f"{label}'s poses set to " + (", ".join(
+                f"{key['pose']} at {key['f'] / config.FPS:g} s" for key in keys if key.get("held") is None)
+                if keys else "none"))
+            for key in keys:
+                key.pop("held", None)
         elif kind == "remove":
-            doc["clips"].remove(clip)
-            done.append(f"{label} removed")
+            drop(clip)
         elif kind == "transition":
             effect = op.get("effect") or None
             clip["transition"] = {"effect": effect, "frames": op_frames(op, "seconds", 1)} if effect else None
             done.append(f"{label}'s transition set to {effect or 'none'}")
+    if removed:
+        done[where:where] = removed_notes(removed)
     return done
+
+
+def removed_notes(removed: list[tuple[str, str]]) -> list[str]:
+    """What a change removed, for its note: each clip by name when there are few; else counted by track, with the
+    characters' and pictures' names (TASK-094: a cleared layout once listed 160 clips one by one)."""
+    from collections import Counter
+    from . import editor
+    if len(removed) <= REMOVED_NAMED:
+        return [f"{label} removed" for _, label in removed]
+    tracks: dict[str, list[str]] = {}
+    for track, label in removed:
+        tracks.setdefault(track, []).append(label)
+    parts = []
+    for track, labels in tracks.items():
+        part = f"{len(labels)} on {editor.TRACKS.get(track, track)}"
+        if track in ("char", "bg", "mus", "sfx"):
+            names = Counter(label if len(label) <= 32 else label[:31].rstrip() + "…" for label in labels)
+            part += " (" + ", ".join(f"{n} ×{c}" if c > 1 else n for n, c in names.most_common(6)) + \
+                (", …" if len(names) > 6 else "") + ")"
+        parts.append(part)
+    return [f"{len(removed)} clips removed: " + "; ".join(parts)]
+
+
+def pose_keys(what: str, poses, every: float, rig: dict, length: int) -> list[dict]:
+    """A rig clip's pose keys (TASK-094) from a list of pose names, one held or several cycled every `every`
+    seconds, each easing into the next; or from a list of {pose, at}, each from `at` seconds into the clip, held,
+    then easing into the next over POSE_CHANGE seconds. A key added only to hold a pose is marked `held`."""
+    from . import editor
+    if not isinstance(poses, list) or len(poses) > 16:
+        raise AssistantError(f"{what}: poses is a list of up to 16 pose names, or of {{pose, at}}")
+    timed = [isinstance(p, dict) for p in poses]
+    if any(timed) and not all(timed):
+        raise AssistantError(f"{what}: poses is all names or all {{pose, at}}")
+    names = [p.get("pose") if isinstance(p, dict) else p for p in poses]
+    known = set(rig.get("poses") or {}) | {editor.REST_POSE}
+    for n in names:
+        if not isinstance(n, str) or n not in known:
+            raise AssistantError(f"{what}: {n!r} is not one of its poses ({', '.join(sorted(known))})")
+    fps = config.FPS
+    if not poses:
+        return []
+    if not all(timed):
+        step = max(1, round(every * fps))
+        return [{"f": f, "pose": names[i % len(names)], "ease": "ease_in_out"}
+                for i, f in enumerate(range(0, max(length, 1), step) if len(names) > 1 else [0])]
+    at = [story_number(f"{what}'s pose {j}'s at", p.get("at"), 0, 0, 3600) for j, p in enumerate(poses, start=1)]
+    keys: list[dict] = []
+    for when, name in sorted(zip(at, names), key=lambda x: x[0]):
+        f = min(round(when * fps), max(length - 1, 0))
+        if keys and f <= keys[-1]["f"]:
+            raise AssistantError(f"{what}: two poses at {when:g} s (each needs a moment of its own in the clip)")
+        if keys and keys[-1]["pose"] != name:   # held, then easing into this one
+            hold = f - max(1, min(round(POSE_CHANGE * fps), (f - keys[-1]["f"]) // 2))
+            if hold > keys[-1]["f"]:
+                keys.append({"f": hold, "pose": keys[-1]["pose"], "ease": "ease_in_out", "held": True})
+        keys.append({"f": f, "pose": name, "ease": "ease_in_out"})
+    return keys
+
+
+def recast(doc: dict, old, new) -> str:
+    """Every clip of one character, and the lines it says, given to another (TASK-094): a drawn character in place
+    of a picture keeps the clips' places and times and the voice clips already made, its mouth moving with those
+    lines; its voice is the old one's when it has none. What it did."""
+    from . import editor
+    for key, aid in (("asset", old), ("to", new)):
+        a = doc["assets"].get(aid) if isinstance(aid, str) else None
+        if not a or a.get("kind") not in ("image", "rig"):
+            raise AssistantError(f"recast: {key} is a character of this edit, a picture or a drawn one "
+                                 "(editor_summary lists them)")
+    if old == new:
+        raise AssistantError("recast: asset and to are the same character")
+    A, N = doc["assets"][old], doc["assets"][new]
+    called, to = A.get("name") or old, N.get("name") or new
+    lines = [a for a in doc["assets"].values() if a.get("speaker") == old]
+    for a in lines:
+        a["speaker"] = new
+    speaks = any(a.get("speaker") == new for a in doc["assets"].values())
+    part = next((q["id"] for q in N.get("parts") or [] if q.get("shapes")), None) if N["kind"] == "rig" else None
+    moved = 0
+    for c in doc["clips"]:
+        if c.get("asset") != old:
+            continue
+        if N["kind"] == "rig" and c["track"] != "char":
+            raise AssistantError(f"recast: {called} is also on {editor.TRACKS.get(c['track'], c['track'])}, where a "
+                                 "drawn character cannot go")
+        c.update(asset=new, name=N.get("name") or "")
+        c.pop("saved", None)
+        poses = [k for k in c.get("poses") or [] if k["pose"] in (N.get("poses") or {}) or k["pose"] == editor.REST_POSE]
+        if N["kind"] != "rig" or len(poses) != len(c.get("poses") or []):
+            c.pop("poses", None)   # (poses of the old character it does not have)
+        if part and speaks:
+            c["mouth"] = {"part": part, "own": True}
+        elif part and c.get("mouth"):
+            c["mouth"] = {"part": part}
+        else:
+            c.pop("mouth", None)
+        moved += 1
+    if not moved and not lines:
+        raise AssistantError(f"recast: {called} is not on the timeline and says no line")
+    voice = ""
+    if (A.get("voice") or {}).get("id") and not (N.get("voice") or {}).get("id"):
+        N["voice"] = dict(A["voice"])
+        voice = ", with its voice"
+    elif lines and (A.get("voice") or {}).get("id") and (N.get("voice") or {}).get("id") != A["voice"]["id"]:
+        voice = f" (its {len(lines)} line(s) keep the voice they were read in)"
+    return (f"{called} recast as {to}: {moved} clip{'' if moved == 1 else 's'}, {len(lines)} "
+            f"line{'' if len(lines) == 1 else 's'} now said by it{voice}")
 
 
 @assist_tool("editor_apply", "Change the edit in the Editor with a list of operations, saved as one change (the "
@@ -3411,10 +3582,16 @@ def apply_ops(doc: dict, ops: list) -> list[str]:
              "not for a clip with keyframes); {op: preset, clip, preset: slide_in|bounce|fade|walk|''}; {op: effects, "
              "clip, flip?, face?, orient?, tint?, shadow?, fade_in?, fade_out?, volume?}; {op: text, clip, text}; "
              "{op: forward|back, clip} (the layer order); {op: add, track, start, length?, asset?, text?}; {op: "
-             "remove, clip}; {op: duck, db} (how far the music dips under the narration); {op: transition, clip, "
+             "remove, clip} or {op: remove, clips: [ids]} (a narration takes its captions with it); {op: clear, "
+             "tracks: [track ids], from?, to?} (every clip on those tracks starting in that time, in one step); {op: "
+             "duck, db} (how far the music dips under the narration); {op: transition, clip, "
              "effect: fade|fadeblack|fadewhite|wipeleft|wiperight|slideleft|slideright|'', seconds}; {op: talk, clip, "
              "follows: own|narration|none} (a drawn character's mouth: its own lines only, the narrator's lines, or "
-             "still; another character's line never moves it).",
+             "still; another character's line never moves it); {op: poses, clip, poses, every?} (a drawn character's "
+             "poses on its clip: a list of names, one held or several cycled every `every` seconds (0.5), or of "
+             "{pose, at} each from `at` seconds into the clip, easing into the next; [] for none); {op: recast, "
+             "asset, to} (every clip of one character, and the lines it says, go to another: a drawn character in "
+             "place of a picture keeps the places, times and voice clips, its mouth moving with those lines; free).",
              {"project": PROJECT_PROP,
               "ops": {"type": "array", "items": {"type": "object", "required": ["op"], "properties": {
                   "op": {"type": "string", "enum": list(ASSIST_OPS)}, "clip": {"type": "string"}}}}},
@@ -3435,7 +3612,8 @@ def tool_editor_apply(host, slug, project, ops):
             if getattr(e, "status", None) == 409 and attempt == 1:
                 continue   # the Editor saved meanwhile: the same operations on its document
             raise
-        what = "the edit: " + "; ".join(done)
+        shown = done if len(done) <= DONE_SHOWN else done[:DONE_SHOWN - 2] + [f"and {len(done) - DONE_SHOWN + 2} more changes"]
+        what = "the edit: " + "; ".join(shown)
         cid = record_change(name, "editor", what, before=before, after_rev=saved["doc"]["rev"])
         return {"change": cid, "done": what, "editor_changed": name}
     raise AssistantError("The edit kept changing while it was being saved: try again in a moment")

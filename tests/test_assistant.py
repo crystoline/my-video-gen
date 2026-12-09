@@ -1517,7 +1517,8 @@ def test_a_storyboard_lays_out_the_free_parts_as_one_change_and_lists_the_paid_o
     out = tool(ani, "storyboard", project="", beats=beats, music="calm.mp3", style="anime")
     assert out["editor_changed"] == ani and out["beats"] == [{"beat": 1, "start": 0.0, "end": 3.0},
                                                              {"beat": 2, "start": 3.0, "end": 5.0}]
-    assert out["done"] == "the edit: 2 beat(s) laid out from 0.0 to 5.0 s (5 clips, 1 from the library, music “calm.mp3”)"
+    assert out["done"] == ("the edit: 2 beat(s) laid out from 0.0 to 5.0 s (6 clips, 1 from the library, music "
+                           "“calm.mp3” played 2 times to fill it)")
     assert out["to_make"] == [
         {"action": "editor_narrate", "scene": 0, "options": {"text": "Rover wakes up on Mars.", "name": "Beat 1",
                                                              "place_at": 0.0, "place_len": 3.0, "captions": True}},
@@ -1535,9 +1536,12 @@ def test_a_storyboard_lays_out_the_free_parts_as_one_change_and_lists_the_paid_o
     assert walker["start"] == 90 and walker["len"] == 60 and walker["face"] and walker["flip"]
     assert [(k["f"], k["x"], k["y"], k["scale"]) for k in walker["kfs"]] == [(0, 10.0, 70.0, 30.0), (60, 90.0, 70.0, 30.0)]
     assert [(c["text"], c["y"], c["preset"], c["len"]) for c in by_track["title"]] == [("Rover wakes up", 14.0, "fade", 90)]
-    music = by_track["mus"][0]
-    assert music["start"] == 0 and music["fade_out"] == 30
-    assert music["len"] == doc["assets"][music["asset"]]["frames"] < 150, "as long as the track, which is shorter"
+    music, again = by_track["mus"]
+    frames = doc["assets"][music["asset"]]["frames"]
+    assert (music["start"], music["len"]) == (0, frames) and frames < 150, "as long as the track, which is shorter"
+    assert (again["asset"], again["start"], again["len"], again["fade_out"]) == (
+        music["asset"], frames, 150 - frames, min(30, (150 - frames) // 2)), \
+        "then again from its start to the end (a 3-second track is too short to crossfade)"
     assert doc["assets"][music["asset"]]["prov"]["text"] == "Your file via the Assistant"
     # Undo takes the layout back, and what it brought in (the library's copy, the music)
     tool(ani, "undo", project="", change=out["change"])
@@ -1570,7 +1574,8 @@ def test_a_storyboards_paid_parts_are_placed_at_their_beats_when_their_jobs_fini
                           FakeResponse(say("The outro is at 5 s.")))
     tid = new_thread(client, ani)
     card = card_of(ask(client, tid, "Make the paid parts", ani))
-    assert [s["title"] for s in card["steps"]] == ["Narrate “Beat 1” in ElevenLabs voice test-voice", "Generate in the Editor"]
+    assert [s["title"] for s in card["steps"]] == ["Narrate “Beat 1” in ElevenLabs voice test-voice",
+                                                   "Make a background with AI"]
     assert [s["then"] for s in card["steps"]] == ["Then placed on Narration at 0 s, with its captions",
                                                   "Then placed on Background at 3 s for 2 s"]
     assert all("place_at" not in s["data"] for s in card["steps"]), "the job's own request is the button's"

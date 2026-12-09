@@ -1634,7 +1634,8 @@ def editor_generate(project: Path, kind: str, style: str, prompt: str, takes: in
             aid = new_id()
             path = project / "ai" / it["file"]
             shown = (f"{picture['name']} · animated" if kind == "animate"
-                     else f"{name} · AI still" if kind == "character" else prompt[:60])
+                     else f"{name} · AI still" if kind == "character"
+                     else (f"{name} {len(added) + 1}" if added else name) if name else cut_words(prompt, 60))
             asset = describe_asset(path, it["kind"], shown)
             asset["file"] = _relative(project, path)
             if kind == "animate":
@@ -1655,6 +1656,15 @@ def editor_generate(project: Path, kind: str, style: str, prompt: str, takes: in
         start_derived(project, aid, k)
     common.log(f"{len(added)} AI take{'s' if len(added) != 1 else ''} added to the edit")
     return [aid for aid, _ in added]
+
+
+def cut_words(text: str, limit: int) -> str:
+    """Text cut at a word boundary to at most `limit` characters, with an ellipsis when it was cut (TASK-095)."""
+    text = " ".join(str(text or "").split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit - 1].rsplit(" ", 1)[0].rstrip(" ,.;:-") if " " in text[:limit - 1] else text[:limit - 1]
+    return cut + "…"
 
 
 def add_picture_from(project: Path, src: Path, source: str, name: str, meta: str, text: str, clip: str | None = None,

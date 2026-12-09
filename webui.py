@@ -2689,6 +2689,8 @@ def start_editor_generate(p: Path, slug: str, doc: dict, data: dict, retry: dict
     except (TypeError, ValueError):
         raise ValueError("Takes must be 1, 2 or 3") from None
     name, voice, library = "", "", False
+    if kind == "still":   # (a name of its own in Project media, e.g. the storyboard's place: TASK-095)
+        name = " ".join(str(data.get("name") or "").split())[:60]
     if kind == "character":
         name = " ".join(str(data.get("name") or "").split())
         if not name:
@@ -2708,7 +2710,7 @@ def start_editor_generate(p: Path, slug: str, doc: dict, data: dict, retry: dict
     label = (f"Animate {picture['name'] or 'a picture'} with AI" if kind == "animate"
              else f"Make the character {name} with AI" + (f" ({takes} takes)" if takes > 1 else "") if kind == "character"
              else f"Generate {_count(takes, 'AI still' if kind == 'still' else 'AI clip')}")
-    extra = {"name": name, "voice": voice, "library": library} if kind == "character" else {}
+    extra = {"name": name, "voice": voice, "library": library} if kind == "character" else {"name": name} if name else {}
     return enqueue(slug, "editor_generate", label, job_editor_generate, retry=retry, slug=slug, kind=kind,
                    style=style, prompt=prompt, takes=takes, source=source, **extra)
 
@@ -2728,7 +2730,7 @@ def job_editor_generate(slug: str, kind: str, style: str, prompt: str, takes: in
                + (f" and in the library ({', '.join(kept)})" if kept else "")
                + "; tick the ones to put on Characters in the Generate dialog")
         return
-    added = pl.editor_generate(pl.PROJECTS_DIR / slug, kind, style, prompt, takes, source,
+    added = pl.editor_generate(pl.PROJECTS_DIR / slug, kind, style, prompt, takes, source, name=name,
                                job_id=job.id if job else None,
                                progress=lambda n, of: set_stage(f"Generating take {n}", n, of))
     pl.log(f"Generated {_count(len(added), 'take')}; tick the ones to insert in the Generate dialog")

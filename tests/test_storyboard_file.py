@@ -169,9 +169,11 @@ def test_an_attached_storyboard_is_laid_out_and_its_paid_parts_planned_by_its_id
         "beat 3's length is up to the next row's start, beat 4's written 0:20"
     space = {"action": "editor_generate", "scene": 0, "options": {
         "kind": "still", "style": "custom", "prompt": "Deep space, nobody in it", "takes": 1, "place_at": 15.0,
+        "name": "Outer space",
         "place_len": 20.0, "place_camera": "pull_back", "place_also": [{"at": 55.0, "len": 20.0, "camera": "pan_right"}]}}
     lab = {"action": "editor_generate", "scene": 0, "options": {
         "kind": "still", "style": "custom", "prompt": "A bright science lab", "takes": 1, "place_at": 35.0,
+        "name": "Science lab",
         "place_len": 20.0}}
     assert out["to_make"] == [
         narr("Look up at the night sky!", "Beat 1", 0.0, 15.0),

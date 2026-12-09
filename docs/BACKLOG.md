@@ -98,6 +98,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-092 | A character made with AI from its description: drawn alone on a plain background, cut out, cropped, named, voiced and kept in the library (Generate dialog, Assistant plans) | Editor / Assistant | P1 | 2 | DONE |
 | TASK-093 | Only the speaker's mouth moves: another character's line never moves a mouth, a character with lines speaks only those when placed again, and the Assistant sets who a mouth follows | Editor / Assistant | P1 | 1 | DONE |
 | TASK-094 | Assistant: change characters already in the edit (poses at their moments, a drawn character recast in a picture's place keeping the voiced lines), remove many clips in one step with a short note, timed poses in a storyboard | Assistant | P1 | 2 | DONE |
+| TASK-095 | A storyboard plays to its end: the music plays again (crossfading) to fill it, the pictures and music last until a last line that runs over ends, and backgrounds are named after their place | Assistant / Editor | P1 | 1 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -1210,4 +1211,19 @@ Verification: VERIFIED by `tests/test_edit_characters.py` (3 new tests).
 - Sunny's clip is given wave at 0 s and jump at 4 s (wave held, then easing into jump over the last 0.4 s), then step_a and step_b every 2 s, then none. An unknown pose, a mixed list, two poses at one moment, a pose without a name and a title are refused. A storyboard holds wave until 6 s, then jump, and cycles poses every 15 s.
 - Leo.png stands in two beats and has a voiced line. A drawn Leo without a voice is recast in its place: both clips keep their places and flip, its mouth follows its own lines, the line names it, it has Leo.png's voice, and nothing is voiced again. Undo brings the picture back with its line.
 - Fourteen preset steps make a note of ten and "and 4 more changes". A narration removed with `clips` takes its two captions, and Sunny's mouth, which followed it, lets go. Clearing Characters and Titles over 8 beats reads "16 clips removed: 8 on Characters (Sunny ×8); 8 on Titles". Nothing to clear, an unknown track or clip, and an empty list are refused.
+
+## TASK-095: A storyboard that plays to its end
+
+In "Why do stars twinkle - FavScienceKids" the last line ran about 2 s past the pictures, and the music track stopped at 2:13 of 3:53. The Assistant fixed both by hand, twice. Backgrounds were named after the first 60 characters of their prompts, cut mid-word, and their cards read "Generate in the Editor" ([ASSISTANT_PRD.md](ASSISTANT_PRD.md) FR-A59).
+
+- [x] `music_clips`: the track again from its start until the layout ends, each copy crossfading into the next over `MUSIC_CROSSFADE` (2 s), the last fading out; `storyboard` uses it and says how many times it plays.
+- [x] `cover_line` in `place_result`: a line that runs past the pictures lengthens the clips that end there (pictures and music) to `END_TAIL` (0.5 s) after it, within their sources; the music plays again. The placed result says so.
+- [x] A background to make is named after its place (or its beat's title): the step's `name`, the Generate job's `name` for a still (`webui.py`, `editor_generate`), the card's title ("Make the background “Backyard night” with AI"). Without a name, `cut_words` cuts the prompt at a word with "…".
+- [x] "with 1 caption".
+
+Verification: VERIFIED by `tests/test_story_end.py` (3 new tests), with `tests/test_assistant.py` and `tests/test_storyboard_file.py` updated for the music played again and the names.
+
+- A 20-second track under 50 s plays three times, crossfading, the last fading out; a track longer than the layout plays once; a 2-second track plays again without a crossfade.
+- After a 2-second beat with a background, a character, a title and the 3-second track, a short line changes nothing. A longer one after it lengthens the background, the character and the title to 0.5 s past its end, and the music plays again to there, crossfading; the result says so. A line placed at 30 s changes nothing.
+- Backgrounds keyed "backyard_night", titled "Into space" and neither become steps named "Backyard night", "Into space" and none, and cards "Make the background “Backyard night” with AI", "Make the background “Into space” with AI" and "Make a background with AI". A Generate job names its still "Backyard night", or "A cosy backyard at night: a picnic blanket on soft grass…" without a name.
 

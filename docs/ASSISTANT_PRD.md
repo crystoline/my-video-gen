@@ -252,6 +252,15 @@ FR-A1 to FR-A41 are new.
 
   *Added on 2026-12-09: in "Why do stars twinkle - FavScienceKids", the AI pictures of Leo, Luna, Pixel and Twinkle were drawn again as characters whose mouths move. The Assistant then removed the whole layout (a note listing 160 clips, captions included, one by one), laid it out again and voiced the 33 lines again for about $0.38, because the voice clips belonged to the pictures. To give the characters poses it placed them all again and removed the old ones, after a storyboard refused a pose held for more than 10 s.*
 
+### A storyboard that plays to its end (TASK-095)
+
+- **FR-A59** A laid-out storyboard plays to its end.
+  - **Music:** when the layout is longer than its music track, the track plays again from its start as often as it takes, each copy crossfading into the next over 2 s (`MUSIC_CROSSFADE`; a track of 6 s or less plays again without a crossfade), and the last one fades out. The result says so ("music “Swans In Flight.mp3” played 2 times to fill it").
+  - **The last line:** a line placed by the storyboard that runs past the end of the edit's pictures lengthens the clips that end there (the background, the characters and the title of the last beat, and the music) to 0.5 s after it ends (`END_TAIL`). A video background stops at its source's end, and the music plays again from its start, crossfading. The placed result says so: "…; it ran past the end, so the pictures and music there now last to 233.5 s". A line that starts after the pictures end is left alone.
+  - **Names:** a background to make is named after its place (the storyboard's key, from the file's `reference_asset`), else after its beat's title: "Backyard night" in Project media. The card says "Make the background “Backyard night” with AI" (or "Make a background with AI"), not "Generate in the Editor". The Editor's Generate job takes a `name` for a still. Without one, a still is named after its prompt cut at a word, with "…". A placed line reads "with 1 caption".
+
+  *Added on 2026-12-09: in "Why do stars twinkle - FavScienceKids", twice the last line ran about 2 s past the pictures and the 2:13 music track stopped at 2:13 in a 3:53 animation. Both times the Assistant fixed it by hand afterwards. The seven backgrounds were named after the first 60 characters of their prompts ("A cosy backyard at night: a picnic blanket on soft grass, a "), and every card read "Generate in the Editor".*
+
 ## Non-functional requirements
 
 - **Safety of spend.** No tool makes a paid call directly. Paid work is started only through `start_job` after a confirmed card. The chat's own Claude calls are the only spend a turn makes on its own, and they are recorded.

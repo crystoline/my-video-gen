@@ -1817,10 +1817,14 @@ def assist_job_data(action: str, scene, options) -> dict:
     return data
 
 
-def assist_title(action: str, data: dict) -> str:
+def assist_title(action: str, data: dict, place: dict | None = None) -> str:
     scene = int(data.get("scene", -1)) + 1
     if action == "editor_generate" and data.get("kind") == "character":
         return f"Make the character {' '.join(str(data.get('name') or '').split())[:40] or 'without a name'} with AI"
+    if action == "editor_generate" and data.get("kind", "still") == "still" and (place or data.get("name")):
+        called = " ".join(str(data.get("name") or "").split())[:60]   # (TASK-095)
+        what = "the background" if place else "the picture"
+        return f"Make {what} “{called}” with AI" if called else "Make a background with AI"
     if action == "generate_visual":
         count = made_count(data)
         what = "Animate an AI image into a clip" if data.get("source") else \
@@ -1960,7 +1964,7 @@ def tool_run_action(host, slug, project, action, scene=0, options=None):
     if place:
         edit_guard(name, editor=True)
     estimate = host.call("POST", f"/api/projects/{name}/estimate", data)
-    title = narrate_title(data, estimate) if action == "editor_narrate" else assist_title(action, data)
+    title = narrate_title(data, estimate) if action == "editor_narrate" else assist_title(action, data, place)
     if estimate.get("items") or action in ASSIST_PUBLISH:
         state = host.call("GET", f"/api/projects/{name}")
         card = {"id": "k" + uuid.uuid4().hex[:10], "project": name, "action": action, "title": title, "data": data,
@@ -2160,7 +2164,7 @@ def plan_step(host, name: str, step: dict) -> dict:
         raise AssistantError(f"There is no action {action!r} for a plan")
     data, place = story_place(assist_job_data(action, step.get("scene"), step.get("options")))
     estimate = host.call("POST", f"/api/projects/{name}/estimate", data)
-    title = narrate_title(data, estimate) if action == "editor_narrate" else assist_title(action, data)
+    title = narrate_title(data, estimate) if action == "editor_narrate" else assist_title(action, data, place)
     return {"action": action, "title": title, "data": data, "status": "todo",
             "estimate": {k: estimate.get(k) for k in ("items", "usd", "elevenlabs_chars")},
             **({"place": place, "then": place_note(action, place)} if place else {})}
@@ -2701,9 +2705,11 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None, 
                 also = {"at": assist_seconds(at), "len": p["seconds"], **({"camera": p["camera"]} if p["camera"] else {})}
                 shared[bg["key"]]["options"].setdefault("place_also", []).append(also)
             elif bg.get("prompt"):
+                called = (bg.get("key") or p["title"] or "")[:60]   # (its name in Project media and on the card)
                 to_make.append({"action": "editor_generate", "scene": 0, "options": {
                     "kind": "still", "style": style, "prompt": bg["prompt"], "takes": 1, "place_at": assist_seconds(at),
-                    "place_len": p["seconds"], **({"place_camera": p["camera"]} if p["camera"] else {})}})
+                    "place_len": p["seconds"], **({"place_camera": p["camera"]} if p["camera"] else {}),
+                    **({"name": called[:1].upper() + called[1:]} if called else {})}})
                 if bg.get("key"):
                     shared[bg["key"]] = to_make[-1]
             elif bg:
@@ -2746,10 +2752,11 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None, 
                     options.update(name=f"Beat {k} · {story_name(doc['assets'][aid], aid)}", speaker=aid)
                 to_make.append({"action": "editor_narrate", "scene": 0, "options": options})
             at += n
-        if music_asset:
-            length = span(music_asset, at - first)
-            clips.append({"id": new(), "track": "mus", "asset": music_asset, "name": music, "start": first,
-                          "len": length, "fade_out": min(fps, length // 2, 60)})
+        plays = 0
+        if music_asset:   # (played again, crossfading, while the layout is longer than the track: TASK-095)
+            tune = music_clips(music_asset, music, int(doc["assets"][music_asset].get("frames") or 0), first, at, new)
+            clips += tune
+            plays = len(tune)
         doc["clips"] += clips
         try:
             saved = host.call("PUT", f"/api/projects/{name}/editor", {"doc": doc, "rev": doc["rev"], "keep": "assistant"})
@@ -2760,7 +2767,8 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None, 
         break
     what = (f"the edit: {len(plan)} beat(s) laid out from {assist_seconds(first)} to {assist_seconds(at)} s ("
             f"{len(clips)} clips" + (f", {len(copied)} from the library" if copied else "") +
-            (f", music “{music}”" if music_asset else "") + ")")
+            (f", music “{music}”" if music_asset else "") +
+            (f" played {plays} times to fill it" if plays > 1 else "") + ")")
     cid = record_change(name, "editor", what, before=before, after_rev=saved["doc"]["rev"],
                         **({"to_make": to_make} if to_make else {}))   # (plan takes the paid steps by this id)
     voices = {"narrator": voice.voice_label(narrator)}
@@ -3291,6 +3299,8 @@ def place_result(host, name: str, job_id: str, place: dict) -> dict:
                         clip["kfs"] = camera_kfs(move, clip["len"])
                     clips.append(clip)
             doc["clips"] += clips + captions
+            covered = cover_line(doc, clips[0], lambda: f"as{uuid.uuid4().hex[:8]}") if clips[0]["track"] == "nar" \
+                else None
             try:
                 host.call("PUT", f"/api/projects/{name}/editor", {"doc": doc, "rev": doc["rev"], "keep": "assistant"})
             except AssistantError as e:
@@ -3302,10 +3312,72 @@ def place_result(host, name: str, job_id: str, place: dict) -> dict:
             again = [assist_seconds(c["start"]) for c in clips[1:]]
             return {"placed": f"“{clip['name'] or aid}” placed at {assist_seconds(clip['start'])} s on {where}"
                               + (f", and again at {', '.join(f'{s:g}' for s in again)} s" if again else "")
-                              + (f", with {len(captions)} captions" if captions else ""), "editor_changed": name}
+                              + (f", with {len(captions)} caption{'' if len(captions) == 1 else 's'}" if captions else "")
+                              + (f"; it ran past the end, so the pictures and music there now last to {covered:g} s"
+                                 if covered else ""), "editor_changed": name}
         raise AssistantError("the edit kept changing")
     except AssistantError as e:
         return {"not_placed": f"The result was made but not placed ({e}): it is in the Editor's media."}
+
+
+MUSIC_CROSSFADE = 2.0   # seconds a music track crossfades into itself when it plays again to fill a layout
+END_TAIL = 0.5          # seconds the pictures stay on after a line that ran past them
+
+
+def music_clips(aid: str, name: str, frames: int, first: int, last: int, new, vol=None) -> list[dict]:
+    """Music from frame first to last (TASK-095): the track, then again from its start as often as it takes, each
+    copy crossfading into the next over MUSIC_CROSSFADE; the last one fades out."""
+    from . import editor
+    fps = config.FPS
+    frames = frames or (last - first)
+    x = min(round(MUSIC_CROSSFADE * fps), editor.MAX_FADE)
+    if frames <= 3 * x:   # (a track too short to crossfade: one after another)
+        x = 0
+    out, at = [], first
+    while at < last and len(out) < 100:
+        length = min(frames, last - at)
+        clip = {"id": new(), "track": "mus", "asset": aid, "name": name, "start": at, "len": length,
+                **({"vol": vol} if vol is not None else {})}
+        if out:
+            out[-1]["fade_out"] = x
+            clip["fade_in"] = min(x, length // 2)
+        out.append(clip)
+        if at + length >= last:
+            break
+        at += length - x
+    if out:
+        out[-1]["fade_out"] = min(fps, out[-1]["len"] // 2, editor.MAX_FADE)
+    return out
+
+
+def cover_line(doc: dict, line: dict, new) -> float | None:
+    """A line placed by a storyboard that runs past the end of the edit's pictures (TASK-095): the clips that end
+    there (the last beat's background, characters and title, and the music) last until it ends, plus END_TAIL. A
+    clip can't run past its source (a video background); the music plays again from its start, crossfading. The
+    new end in seconds, or None when the line ends in time."""
+    from . import editor
+    fps = config.FPS
+    ends = [c["start"] + c["len"] for c in doc["clips"] if c["track"] in editor.PICTURE_TRACKS]
+    stop = line["start"] + line["len"]
+    if not ends or not line["start"] < max(ends) < stop:
+        return None
+    end, want, more = max(ends), stop + round(END_TAIL * fps), []
+    for c in doc["clips"]:
+        if c["track"] not in (*editor.PICTURE_TRACKS, "mus") or c["start"] + c["len"] != end:
+            continue
+        a = doc["assets"].get(c.get("asset") or "") or {}
+        room = int(a["frames"]) - int(c.get("in") or 0) if a.get("frames") else None
+        c["len"] = max(c["len"], want - c["start"] if room is None else min(want - c["start"], room))
+        if c["track"] == "mus" and c["start"] + c["len"] < want and a.get("frames"):
+            x = min(round(MUSIC_CROSSFADE * fps), editor.MAX_FADE, c["len"] // 2)
+            c["fade_out"] = x
+            tune = music_clips(c["asset"], c.get("name") or "", int(a["frames"]), c["start"] + c["len"] - x, want,
+                               new, c.get("vol"))
+            if tune:
+                tune[0]["fade_in"] = min(x, tune[0]["len"] // 2)
+            more += tune
+    doc["clips"] += more
+    return assist_seconds(want)
 
 
 def apply_ops(doc: dict, ops: list) -> list[str]:

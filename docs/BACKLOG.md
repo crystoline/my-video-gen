@@ -99,6 +99,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-093 | Only the speaker's mouth moves: another character's line never moves a mouth, a character with lines speaks only those when placed again, and the Assistant sets who a mouth follows | Editor / Assistant | P1 | 1 | DONE |
 | TASK-094 | Assistant: change characters already in the edit (poses at their moments, a drawn character recast in a picture's place keeping the voiced lines), remove many clips in one step with a short note, timed poses in a storyboard | Assistant | P1 | 2 | DONE |
 | TASK-095 | A storyboard plays to its end: the music plays again (crossfading) to fill it, the pictures and music last until a last line that runs over ends, and backgrounds are named after their place | Assistant / Editor | P1 | 1 | DONE |
+| TASK-096 | Assistant: see the edit (look_at_edit: frames as exported, a drawn character in its poses, the media), and draw the characters that talk, making one with AI only when asked | Assistant | P1 | 2 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -1226,4 +1227,19 @@ Verification: VERIFIED by `tests/test_story_end.py` (3 new tests), with `tests/t
 - A 20-second track under 50 s plays three times, crossfading, the last fading out; a track longer than the layout plays once; a 2-second track plays again without a crossfade.
 - After a 2-second beat with a background, a character, a title and the 3-second track, a short line changes nothing. A longer one after it lengthens the background, the character and the title to 0.5 s past its end, and the music plays again to there, crossfading; the result says so. A line placed at 30 s changes nothing.
 - Backgrounds keyed "backyard_night", titled "Into space" and neither become steps named "Backyard night", "Into space" and none, and cards "Make the background “Backyard night” with AI", "Make the background “Into space” with AI" and "Make a background with AI". A Generate job names its still "Backyard night", or "A cosy backyard at night: a picnic blanket on soft grass…" without a name.
+
+## TASK-096: Seeing the edit, and drawing the characters that talk
+
+In "Why do stars twinkle - FavScienceKids" the creator asked for the characters "in 2D" and got AI pictures, as TASK-092's system prompt asked for any described character. Their mouths could not move, so after the video was voiced the characters were drawn again and the lines voiced again (about $0.86 more, with the Assistant's answers). The Assistant also said three times that it could not see the characters, backgrounds or layout it had made ([ASSISTANT_PRD.md](ASSISTANT_PRD.md) FR-A60, FR-A56).
+
+- [x] `look_at_edit`: frames of the edit at given times (`compose.render_frame`, captions included, 400 px), each with what it holds (`frame_note`), and media: a drawn character in each of its poses (`compose.draw_clip` on white), a picture, a clip as three frames. Refused when `ASSISTANT_LOOK` is off.
+- [x] System prompt: characters that talk are drawn with `draw_character` from their description, and are made with AI only when asked for, saying first that their mouths will not move. `storyboard_file`'s speakers list drawn characters first. Look at the edit after drawing, laying out or moving characters, and fix what is wrong before saying it is done.
+- [x] The Generate dialog's Character note: one picture, no moving mouth, ask the Assistant to draw one that talks.
+
+Verification: VERIFIED by `tests/test_look_at_edit.py` (2 new tests) and a headless-Edge walkthrough (w42, 2026-12-09) against a second server on copies, with a fake Claude.
+
+- Sunny (drawn) waves at x 30% over a "Night sky" picture under the title "Hello". A look at 1 s and 99 s gives two frames, the second the last frame. The first one's caption reads "background “Night sky”; characters Sunny (wave); title “Hello”". Its picture is 400 px wide and under 40 KB, with the night sky in its corner and Sunny's orange body where it stands.
+- Sunny's poses come side by side (rest, jump, step_a, step_b, wave), its body in each cell. The picture comes on white with its size, and an unknown id says so. No times or assets, 7 times and a negative time are refused, and so is a look with `ASSISTANT_LOOK` off.
+- The system prompt draws characters that talk, says that only a drawn character's mouth moves, keeps AI characters for when they are asked for, and names `look_at_edit`.
+- In the browser (w42): the four kids' pictures and the backyard were kept, and storyboard.csv was laid out (12 beats, 230 s). Its plan card named each background by its place ("Make the background “Outer space” with AI", "… “Spaceship interior” …"), with no "Generate in the Editor" left (TASK-095), and was declined with Not now. Pip was drawn. "Look at the edit" showed a "Looking at the edit" row, and the answer listed frames at 1 s and 4 s ("background “backyard_night.png”; characters Leo.png, Luna.png") and Pip in its poses (rest, hop, step_a, step_b, wave). The Generate dialog's Character note and Settings → Assistant's look switch read the new words. No job started, nothing was saved in Settings, and the console stayed clean.
 

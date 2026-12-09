@@ -2765,7 +2765,7 @@ function assistantPanel(vals) {
       h("label", {}, h("span", {}, "Folder of the threads not about one video, inside the MyVideoGen folder (a video's threads live in its folder)"),
         h("input", { value: vals.ASSISTANT_DIR || "", maxlength: 120, oninput: e => { vals.ASSISTANT_DIR = e.target.value; } }))),
     check("ASSISTANT_FRAMES", "A review may send up to eight low-resolution stills of the render to Claude"),
-    check("ASSISTANT_LOOK", "The Assistant may look at a scene's visuals (small copies; a clip as three frames) and at search results (sent as their links) before it judges or picks one"),
+    check("ASSISTANT_LOOK", "The Assistant may look at a scene's visuals (small copies; a clip as three frames), at frames of an edit and the characters it drew, and at search results (sent as their links) before it judges or picks one"),
     check("ASSISTANT_CHIPS", "Quick-action chips above the input, by page (“Review this video”, “What is at the playhead?”)"),
     check("ASSISTANT_SUGGESTIONS", "Keep the fixes an answer suggests as a list above the input, each ticked off when it is done or marked when it failed"),
     check("ASSISTANT_FALLBACK", "When the model declines a request, the model Anthropic routes it to answers instead (server-side fallback; the answer says which model answered)"),

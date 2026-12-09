@@ -908,7 +908,7 @@ class Editor {
             : kind === "character" ? "A cheerful 8-year-old boy with curly brown hair, a red T-shirt with a rocket on it, blue shorts and white sneakers"
             : "A wide Martian plain at dusk with rust-coloured dunes",
             oninput: e => { m.prompt = e.target.value; } }),
-          kind === "character" ? h("div", { class: "muted small" }, "Drawn alone, whole and facing you on a plain background (Settings, Editor), then cut out of it, so it stands on any scene.") : null,
+          kind === "character" ? h("div", { class: "muted small" }, "Drawn alone, whole and facing you on a plain background (Settings, Editor), then cut out of it, so it stands on any scene. It is one picture: its mouth does not move and it has no poses. For a character that talks, ask the Assistant to draw it.") : null,
           m.source ? null : h("div", { class: "muted small" }, guidance ? `Project style adds: ${guidance}` : "The Custom style adds nothing until you write it above.")),
         kind === "character" ? h("label", { class: "row" }, h("input", { type: "checkbox", checked: m.library, onchange: e => { m.library = e.target.checked; } }),
           "Keep it in the library for the next videos") : null,

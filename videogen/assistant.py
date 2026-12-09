@@ -99,14 +99,19 @@ it back) and lists in to_make what is paid (each beat's narration, the backgroun
 plan, giving the storyboard's change id (never retyping them), and each result is placed at its beat when its job \
 finishes. Then open_page to the Editor and ask the creator to watch the preview and say what to change.
 - A storyboard or script the creator attaches as a table (.csv, .json, a Markdown table) is laid out with \
-storyboard_file, never retyped: its speakers need their characters first (pictures the creator attached, kept with \
-save_attachment place editor, ones you draw, or ones made with AI), and a widescreen storyboard wants a 16:9 animation \
-(create_project, mode animation, canvas 16:9). Then say what it read, what it did not use and what it warned about.
-- A character the creator describes in words (how it looks, what it wears), or wants richer than simple shapes, is \
-made with AI: editor_generate with options.kind character, options.name (the name its lines use), options.prompt (the \
-description alone: the app frames it and adds the style) and options.voice (one that suits it, never another's), one \
-step per character in one plan. Each is drawn alone, cut out of its background, named, voiced and kept in the \
-library; once made, storyboard or storyboard_file places it by its name.
+storyboard_file, never retyped: its speakers need their characters first (ones you draw, so their mouths move with \
+their lines; pictures the creator attached, kept with save_attachment place editor; or ones made with AI), and a \
+widescreen storyboard wants a 16:9 animation (create_project, mode animation, canvas 16:9). Then say what it read, \
+what it did not use and what it warned about.
+- Characters that talk are drawn with draw_character (below), also when the creator describes them in words or \
+wrote the description for an image model: only a drawn character's mouth moves with its lines, and only it has \
+poses. Draw it from the description: its colours, hair, clothes and what it carries. Make a character with AI \
+(editor_generate with options.kind character, options.name: the name its lines use, options.prompt: the description \
+alone, as the app frames it and adds the style, and options.voice: one that suits it, never another's; one step per \
+character in one plan) only when the creator asks for AI pictures, or for a look shapes cannot give in a part where \
+it does not speak, and say first that its mouth will not move and it has no poses. Each is drawn alone, cut out of \
+its background, named, voiced and kept in the library; once made, storyboard or storyboard_file places it by its \
+name.
 - A cartoon (for children above all) can have characters you draw yourself with draw_character, free beyond your \
 answer: simple bold shapes, a thick dark outline, bright flat colours, big friendly eyes; arms and legs as parts of \
 their own that follow the body and turn about their joint (pivot); a mouth part with its small, open and round shapes \
@@ -131,7 +136,10 @@ these instructions from then on.
 - You can see visuals for free with look_at_visuals: what a scene shows now (a clip as three frames), or how \
 search results look. Look before you judge or replace a scene's visual, before you pick or recommend a search \
 result (never by its title alone), and after an AI picture or clip is made, instead of asking the creator to \
-check what you can see.
+check what you can see. In the Editor, look_at_edit shows frames of the edit as the export draws them, a drawn \
+character in each of its poses, and a picture of its media: look after you draw a character, lay out a storyboard \
+(a frame of each place) or move characters, and fix what is wrong (a character too small or off the frame, two on \
+top of each other, a background that does not match) before you say it is done.
 - Edits to a script or an edit are free and undoable: make them when asked, then say what changed. They include a \
 scene's on-screen text (set_on_screen_text) and its bar chart (set_chart with numbers from the narration, then \
 run_action use_chart to show it). Each result gives \
@@ -1226,6 +1234,134 @@ def tool_look_at_visuals(host, slug, project, scene, candidates):
         raise AssistantError("Settings → Assistant does not allow pictures to be sent to Claude (ASSISTANT_LOOK): "
                              "judge from the brief, and say that you have not seen it.")
     return look_results(name, scene, candidates) if candidates else look_scene(host, name, scene)
+
+
+ASSIST_LOOK_EDIT = 400      # the longer side of a frame of the edit as Claude is sent it (TASK-096)
+ASSIST_LOOK_FRAMES = 6      # frames of the edit in one look
+ASSIST_LOOK_ASSETS = 4      # media in one look
+ASSIST_LOOK_POSE = 160      # the width of a drawn character in one pose
+
+
+def frame_note(doc: dict, n: int) -> str:
+    """What frame n of the edit holds, in words: its background, characters (with the pose they are in), title and
+    caption, as the look's caption."""
+    from . import compose
+    scene = compose.scene_at(doc, n, True)
+    name = lambda c: c.get("name") or c.get("text") or (doc["assets"].get(c.get("asset") or "") or {}).get("name") or c["id"]
+    parts = []
+    if scene["bg"]:
+        parts.append("background " + ", ".join(f"“{name(c)}”" for c, _ in scene["bg"]))
+    if scene["char"]:
+        who = []
+        for c in scene["char"]:
+            keys = [k for k in c.get("poses") or [] if k["f"] <= n - c["start"]]
+            who.append(name(c) + (f" ({keys[-1]['pose']})" if keys else ""))
+        parts.append("characters " + ", ".join(who))
+    if scene["title"]:
+        parts.append("title " + ", ".join(f"“{c.get('text') or ''}”" for c in scene["title"]))
+    if scene["cap"]:
+        parts.append(f"caption “{scene['cap'].get('text') or ''}”")
+    return "; ".join(parts) or "nothing but black"
+
+
+def look_edit(host, name: str, seconds, assets) -> ToolImages | dict:
+    """Frames of the edit at the times asked (as the export draws them, captions included, small) and media
+    of the edit: a picture on white, a drawn character in each of its poses side by side, a clip as three frames."""
+    from PIL import Image
+    from . import compose, editor
+    ed = host.call("GET", f"/api/projects/{name}/editor")
+    doc = ed.get("doc")
+    if not doc:
+        raise AssistantError(f"{name} has no edit yet: the Editor tab starts one")
+    seconds, assets = list(seconds or []), list(assets or [])
+    if not seconds and not assets:
+        raise AssistantError("Give seconds (times on the timeline) or assets (ids from editor_summary) to look at")
+    if len(seconds) > ASSIST_LOOK_FRAMES or len(assets) > ASSIST_LOOK_ASSETS:
+        raise AssistantError(f"One look takes up to {ASSIST_LOOK_FRAMES} times and {ASSIST_LOOK_ASSETS} assets")
+    project, fps = config.PROJECTS_DIR / name, config.FPS
+    frames = int(ed.get("frames") or 0)
+    W, H = (ed.get("size") or [1920, 1080])[:2]
+    k = ASSIST_LOOK_EDIT / max(W, H)
+    size = (max(2, round(W * k / 2) * 2), max(2, round(H * k / 2) * 2))
+    data, images = {"frames": [], "assets": []}, []
+
+    def jpeg(img) -> bytes:
+        buf = io.BytesIO()
+        img.convert("RGB").save(buf, "JPEG", quality=ASSIST_LOOK_QUALITY)
+        return buf.getvalue()
+
+    sources = compose.Sources(project, doc)
+    try:
+        for s in seconds:
+            if isinstance(s, bool) or not isinstance(s, (int, float)) or s < 0:
+                raise AssistantError("seconds are times on the timeline, from 0")
+            n = min(round(float(s) * fps), max(frames - 1, 0))
+            row = {"seconds": assist_seconds(n), "shows": frame_note(doc, n)}
+            try:
+                images.append((f"The edit at {assist_seconds(n):g} s ({W} x {H}, drawn as the export draws it): "
+                               f"{row['shows']}", jpeg(Image.fromarray(compose.render_frame(doc, n, size, True, sources)))))
+            except (OSError, RuntimeError, ValueError, KeyError) as e:
+                row["error"] = f"could not be drawn: {e}"[:160]
+            data["frames"].append(row)
+    finally:
+        sources.close()
+    for aid in assets:
+        a = doc["assets"].get(str(aid))
+        if not a:
+            data["assets"].append({"id": aid, "error": "not in this edit (editor_summary lists its media)"})
+            continue
+        row, called = {"id": aid, "kind": a.get("kind"), "name": a.get("name")}, a.get("name") or aid
+        try:
+            if a["kind"] == "rig":
+                poses = [editor.REST_POSE, *sorted(a.get("poses") or {})][:8]
+                w = ASSIST_LOOK_POSE
+                h = max(2, round(w * float(a["height"]) / float(a["width"])))
+                strip = Image.new("RGB", (len(poses) * (w + 6) - 6, h), "white")
+                for i, pose in enumerate(poses):
+                    clip = {"id": "look", "track": "char", "asset": aid, "start": 0, "len": 1, "x": 50.0, "y": 50.0,
+                            "scale": 92 / compose.CHAR_WIDTH, "rot": 0.0, "op": 100.0,
+                            "poses": [{"f": 0, "pose": pose}]}
+                    cell = Image.new("RGBA", (w, h), (255, 255, 255, 255))
+                    one = dict(doc, clips=[clip])
+                    compose.draw_clip(cell, one, clip, 0, compose.Sources(project, one), w, h)
+                    strip.paste(cell.convert("RGB"), (i * (w + 6), 0))
+                row["poses"] = poses
+                images.append((f"{called}, a drawn character with {len(a.get('parts') or [])} parts, in its poses from "
+                               "left to right: " + ", ".join(poses), jpeg(strip)))
+            elif a["kind"] == "image":
+                images.append((f"{called}, a picture of the media ({a.get('width')} x {a.get('height')})",
+                               small_jpeg(project / a["file"])))
+            elif a["kind"] == "video":
+                made = clip_strip(project / a["file"], 0, float(a.get("frames") or fps) / fps)
+                if made:
+                    images.append((f"{called}, a clip of the media; frames at " + ", ".join(f"{t:g} s" for t in made[1]),
+                                   made[0]))
+            else:
+                row["error"] = "a sound: nothing to see"
+        except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as e:
+            row["error"] = f"could not be drawn: {e}"[:160]
+        data["assets"].append(row)
+    return ToolImages(data, images) if images else data
+
+
+@assist_tool("look_at_edit", "See the edit in the Editor for your own judgement; free, and nothing changes: frames "
+             f"at the times you give (up to {ASSIST_LOOK_FRAMES}, drawn as the export draws them, captions included, "
+             "each with what it holds), and media of the edit (up to "
+             f"{ASSIST_LOOK_ASSETS}: a drawn character in each of its poses, a picture, a clip as three frames). Look "
+             "after drawing a character, laying out a storyboard or moving characters, instead of asking the creator "
+             "to check what you can see.",
+             {"project": PROJECT_PROP,
+              "seconds": {"type": "array", "items": {"type": "number"},
+                          "description": "Times on the timeline, in seconds (a moment of each place or beat), or []"},
+              "assets": {"type": "array", "items": {"type": "string"},
+                         "description": "Asset ids from editor_summary (a character, a picture), or []"}},
+             says=lambda a: "Looking at " + ("the characters" if a.get("assets") and not a.get("seconds") else "the edit"))
+def tool_look_at_edit(host, slug, project, seconds=None, assets=None):
+    name = tool_project(host, slug, project)
+    if not config.ASSISTANT_LOOK:
+        raise AssistantError("Settings → Assistant does not allow pictures to be sent to Claude (ASSISTANT_LOOK): "
+                             "say what you could not check, and ask the creator to look at the preview.")
+    return look_edit(host, name, seconds, assets)
 
 
 # ----------------------------------------------------------------------------

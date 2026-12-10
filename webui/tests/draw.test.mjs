@@ -258,11 +258,11 @@ test("the eraser cuts a line where it passes, and leaves every other shape whole
   assert.equal(cut.length, 2);
   const [a, b] = cut;
   assert.deepEqual([a.points[0], b.points.at(-1), a.points.length, b.points.length], [[0, 0], [100, 0], 2, 2]);
-  assert.ok(a.points[1][0] > 30 && a.points[1][0] <= 35 && b.points[0][0] >= 65 && b.points[0][0] < 70, JSON.stringify([a.points, b.points]));
+  close([a.points[1], b.points[0]], [[35, 0], [65, 0]], "the cut is at the eraser's edge", 0.011);
   assert.deepEqual([a.stroke, a.width, a.fill, "rotate" in a, "arrow" in a], ["#000000", 10, null, false, false]);
   const end = erased(line, [100, 0], 10);
   assert.equal(end.length, 1);
-  assert.ok(end[0].points[1][0] > 80 && end[0].points[1][0] <= 85);
+  close(end[0].points, [[0, 0], [85, 0]], "the end is rubbed out", 0.011);
   assert.deepEqual(erased(stroke({ points: [[0, 0], [12, 0]] }), [6, 0], 10), [], "nothing is left of a short line");
   assert.equal(erased(stroke({ points: [[0, 0], [40, 0]] }), [32, 0], 10).length, 1, "a stub shorter than the line is wide goes with the rest");
   // An arrowhead stays on the piece that keeps that end
@@ -275,19 +275,110 @@ test("the eraser cuts a line where it passes, and leaves every other shape whole
   const halves = erased(up, [50, 0], 10);
   assert.equal(halves.length, 2);
   assert.ok(halves.every(s => !("rotate" in s) && s.points.every(q => Math.abs(q[0] - 50) < 0.01)), JSON.stringify(halves.map(s => s.points)));
-  // A smooth pen line keeps its curve on both sides of the cut
+  // A smooth pen line's pieces are the curve's own points on both sides of the cut, no longer a curve of their own
   const wave = stroke({ points: [[0, 0], [50, 40], [100, 0], [150, 40], [200, 0]], smooth: true, width: 4 });
   const sides = erased(wave, [100, 0], 8);
   assert.equal(sides.length, 2);
   for (const s of sides) {
-    assert.ok(s.smooth && s.points.length >= 3 && s.points.length <= MAX_POINTS, `${s.points.length} points`);
-    for (const q of spline(s.points, false)) assert.ok(hits(wave, q[0], q[1], 1.5), `(${q}) is off the line that was drawn`);
-    assert.ok(s.points.every(q => Math.hypot(q[0] - 100, q[1]) > 9.9), "nothing is left under the eraser");
+    assert.ok(!("smooth" in s) && s.points.length >= 3 && s.points.length <= MAX_POINTS, `${s.points.length} points`);
+    assert.ok(strays(s, spline(wave.points, false)) <= 0.11, `${strays(s, spline(wave.points, false))} off the line that was drawn`);
+    assert.ok(s.points.every(q => Math.hypot(q[0] - 100, q[1]) > 9.98), "nothing is left under the eraser");
   }
-  // Every other shape, and a line that moves, comes back as it is
-  const disc = circle(), moving = withEnd(stroke(), stroke({ points: [[0, 50], [100, 50]] }));
+  close([Math.hypot(sides[0].points.at(-1)[0] - 100, sides[0].points.at(-1)[1]), Math.hypot(sides[1].points[0][0] - 100, sides[1].points[0][1])], [10, 10], "cut at the edge", 0.02);
+  // A filled shape, a text and a line that moves come back as they are
+  const disc = circle(), moving = withEnd(stroke(), stroke({ points: [[0, 50], [100, 50]] })), word = { type: "text", text: "Sun", x: 100, y: 100, size: 40, fill: "#000000" };
   assert.equal(erased(disc, [100, 100], 10)[0], disc);
+  assert.equal(erased(disc, [140, 100], 10)[0], disc, "also at its edge");
   assert.equal(erased(moving, [50, 0], 10)[0], moving);
+  assert.equal(erased(word, [100, 100], 10)[0], word);
+});
+
+// How far the points of a line, and the middles between them, are from a run of points
+function strays(s, run) {
+  const d = (p, a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], l = dx * dx + dy * dy, t = l ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l)) : 0; return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy); };
+  const off = p => { let best = Infinity; for (let i = 1; i < run.length; i++) best = Math.min(best, d(p, run[i - 1], run[i])); return best; };
+  const mids = s.points.slice(1).map((q, i) => [(q[0] + s.points[i][0]) / 2, (q[1] + s.points[i][1]) / 2]);
+  return Math.max(...[...s.points, ...mids].map(off));
+}
+const lengthOf = pts => pts.slice(1).reduce((sum, q, i) => sum + Math.hypot(q[0] - pts[i][0], q[1] - pts[i][1]), 0);
+
+test("the eraser clears its whole way between two places, not only where it stopped", () => {
+  const long = stroke({ points: [[0, 0], [300, 0]] });   // 10 wide: the eraser's 10 reaches 15 from its middle
+  const dabs = erased(long, [100, 0], 10).flatMap(s => erased(s, [200, 0], 10));
+  assert.deepEqual(dabs.map(s => s.points), [[[0, 0], [85, 0]], [[115, 0], [185, 0]], [[215, 0], [300, 0]]], "two dabs leave what lies between them");
+  assert.deepEqual(erased(long, [200, 0], 10, [100, 0]).map(s => s.points), [[[0, 0], [85, 0]], [[215, 0], [300, 0]]], "a rub from one to the other does not");
+  // Across at a slant, in one move: the cut is where the eraser's edge crossed, on both sides
+  const across = erased(long, [180, 60], 10, [120, -60]);
+  assert.equal(across.length, 2);
+  const gap = [across[0].points.at(-1)[0], across[1].points[0][0]], half = 15 / Math.sin(Math.atan2(120, 60));
+  close(gap, [150 - half, 150 + half], "a slanted rub", 0.011);
+  // Near the line but never touching it: the line itself comes back
+  assert.equal(erased(long, [200, 15.5], 10, [100, 15.5])[0], long);
+  assert.equal(erased(long, [400, 0], 10, [316, 0])[0], long);
+});
+
+test("what the eraser leaves of a hand's line lies on the line, however often it is rubbed", () => {
+  // A stroke as the pen keeps it: few points, far apart on the straights and close in the turns
+  const hand = Array.from({ length: 141 }, (_, k) => { const t = k / 140; return [80 + 840 * t + 35 * Math.sin(t * 22), 300 + 160 * Math.sin(t * 9) + 20 * Math.cos(t * 31)]; });
+  const line = stroke({ points: strokePoints(hand, 2.7), smooth: true, width: 10 }), drawn = spline(line.points, false), r = 40, reach = r + 5;
+  assert.ok(line.points.length > 8 && line.points.length < 60, `${line.points.length} points`);
+  const rubs = [
+    Array.from({ length: 41 }, (_, k) => [330, 60 + 12 * k]),                                          // slowly across
+    [[500, 40], [530, 200], [560, 360], [590, 520]],                                                   // fast across
+    Array.from({ length: 26 }, (_, k) => drawn[Math.round(drawn.length * (0.62 + 0.007 * k))]),        // along the line
+    Array.from({ length: 61 }, (_, k) => [960 + 30 * Math.sin(k * 0.7), 150 + 5 * k]),                 // back and forth
+  ];
+  let left = [line], passes = 0;
+  for (const rub of rubs) rub.forEach((p, k) => { left = left.flatMap(s => erased(s, p, r, rub[k - 1] || p)); passes += 1; });
+  assert.ok(passes > 120 && left.length >= 3, `${left.length} pieces after ${passes} moves`);
+  const seg = (p, a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], l = dx * dx + dy * dy, t = l ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l)) : 0; return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy); };
+  const swept = p => Math.min(...rubs.flatMap(rub => rub.slice(1).map((q, k) => seg(p, rub[k], q))));
+  for (const s of left) {
+    assert.ok(!("smooth" in s) && s.type === "line" && s.points.length >= 2 && s.points.length <= MAX_POINTS);
+    assert.ok(strays(s, drawn) <= 0.12, `a piece is ${strays(s, drawn).toFixed(2)} units off the line that was drawn`);
+    assert.ok(s.points.every(q => swept(q) > reach - 0.03), "a piece reaches under the eraser's way");
+    assert.ok(lengthOf(s.points) >= 10, "a stub shorter than the line is wide");
+  }
+  // Nothing the eraser never reached is gone
+  const piece = p => Math.min(...left.flatMap(s => s.points.slice(1).map((q, k) => seg(p, s.points[k], q))));
+  const gone = drawn.filter(p => swept(p) > reach + 0.5 && piece(p) > 0.5);
+  assert.deepEqual(gone, [], `${gone.length} places of the line are gone that the eraser never reached`);
+  // The same rubs on the same line with nothing smoothed: the pieces are the line's own corners
+  const plain = stroke({ points: line.points, width: 10 });
+  let bits = [plain];
+  for (const rub of rubs) rub.forEach((p, k) => { bits = bits.flatMap(s => erased(s, p, r, rub[k - 1] || p)); });
+  for (const s of bits) assert.ok(strays(s, plain.points) <= 0.011);
+});
+
+test("an outline with no fill is rubbed out like a line", () => {
+  const frame = box({ fill: null, stroke: "#000000", width: 4 });   // x 100 to 300, y 100 to 200; the eraser's 10 reaches 12
+  const open = erased(frame, [200, 100], 10);
+  assert.deepEqual(open, [{ type: "line", points: [[212, 100], [300, 100], [300, 200], [100, 200], [100, 100], [188, 100]], fill: null, stroke: "#000000", width: 4 }],
+    "one line from one side of the gap round to the other");
+  assert.deepEqual(erased(frame, [100, 100], 10).map(s => s.points), [[[112, 100], [300, 100], [300, 200], [100, 200], [100, 112]]], "at the corner where the outline begins");
+  assert.deepEqual(erased(frame, [200, 150], 10, [200, 40]).map(s => s.points.length), [6], "rubbed down into the middle: the top is open, the bottom whole");
+  assert.equal(erased(frame, [200, 260], 10, [200, 40]).length, 2, "rubbed right through: two halves");
+  assert.equal(erased(frame, [200, 150], 10)[0], frame, "inside it, touching nothing");
+  assert.equal(erased(box({ stroke: "#000000", width: 4 }), [200, 100], 10).length, 1, "a filled one is left whole");
+  // Rounded corners, and a frame that is turned, are cut as they are shown
+  const soft = erased(box({ fill: null, stroke: "#000000", width: 4, r: 30 }), [200, 100], 10)[0];
+  assert.ok(soft.points.length > 12 && soft.points.every(q => q[0] >= 99.99 && q[0] <= 300.01 && q[1] >= 99.99 && q[1] <= 200.01));
+  assert.ok(!soft.points.some(q => Math.hypot(q[0] - 100, q[1] - 100) < 12), "the corner is round: nothing of it is at the box's corner");
+  const turned90 = box({ fill: null, stroke: "#000000", width: 4, rotate: 90 });   // shown from x 150 to 250, y 50 to 250
+  assert.equal(erased(turned90, [100, 150], 10)[0], turned90);
+  const side = erased(turned90, [150, 150], 10);
+  assert.equal(side.length, 1);
+  assert.ok(!("rotate" in side[0]) && side[0].points.every(q => q[0] > 149.9 && q[0] < 250.1 && q[1] > 49.9 && q[1] < 250.1 && Math.hypot(q[0] - 150, q[1] - 150) > 11.97), JSON.stringify(side[0].points));
+  // A ring
+  const ring = erased(circle({ fill: null, stroke: "#000000", width: 4 }), [140, 100], 10);
+  assert.equal(ring.length, 1);
+  assert.ok(ring[0].points.length <= MAX_POINTS && ring[0].points.every(q => Math.abs(Math.hypot(q[0] - 100, q[1] - 100) - 40) < 0.03), "its points are the ones the renderer paints the circle through");
+  close([ring[0].points[0], ring[0].points.at(-1)].map(q => Math.hypot(q[0] - 140, q[1] - 100)), [12, 12], "the gap is the eraser's", 0.02);
+  // A freehand outline, smoothed: its pieces lie on the curve that was shown
+  const blob = { type: "polygon", points: [[0, 0], [120, 10], [100, 100], [10, 90]], smooth: true, fill: null, stroke: "#000000", width: 4 };
+  const rim = erased(blob, [0, 0], 10), shown = spline(blob.points, true);
+  assert.equal(rim.length, 1);
+  assert.ok(!("smooth" in rim[0]) && rim[0].type === "line" && strays(rim[0], [...shown, shown[0]]) <= 0.11);
 });
 
 test("the list of shapes names each one", () => {

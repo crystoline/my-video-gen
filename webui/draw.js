@@ -190,38 +190,96 @@ export function strokePoints(points, tol, max = MAX_POINTS) {
 }
 
 // ---------------------------------------------------------------- the eraser
-// What is left of a shape when the eraser (a disc of radius r about p) has passed over it. A line is cut where the
-// eraser touched it and comes back as the pieces on either side (none when nothing is left); an arrowhead stays on
-// the piece that keeps that end. Any other shape comes back as it is, [s] itself: the eraser takes those whole, by
-// a click. So does a line that moves (its two moments cannot both be cut) and a line the eraser did not reach.
-export function erased(s, p, r) {
-  if (s.type !== "line" || s.to || !hits(s, p[0], p[1], r)) return [s];
-  const c = centreOf(s), own = s.points.map(q => (s.rotate ? turn(q, c, s.rotate) : q));
-  const path = s.smooth && own.length > 2 ? spline(own, false) : own;
-  const step = Math.max(r / 3, 0.25), dense = [path[0]];   // points close enough that the cut is where the eraser is
-  for (let i = 1; i < path.length; i++) {
-    const a = path[i - 1], b = path[i], n = Math.max(1, Math.ceil(dist(a, b) / step));
-    for (let k = 1; k <= n; k++) dense.push([a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]);
+const TRUE_TO = 0.1;   // a piece of a curve keeps the points that hold it this close to the curve, in units
+// The outline of a shape as a closed run of points, the ones the renderer paints it through (drawing.shape_outline:
+// an ellipse in 96 steps, a rounded corner in 12), so that a piece of it is painted where the whole was
+function outlineOf(s) {
+  let pts;
+  if (s.type === "polygon") pts = s.smooth ? spline(s.points, true) : s.points.map(q => [...q]);
+  else if (s.type === "ellipse") pts = Array.from({ length: 96 }, (_, k) => [s.cx + s.rx * Math.cos(2 * Math.PI * k / 96), s.cy + s.ry * Math.sin(2 * Math.PI * k / 96)]);
+  else {
+    const r = Math.min(s.r || 0, s.w / 2, s.h / 2), x1 = s.x + s.w, y1 = s.y + s.h;
+    if (r <= 0) pts = [[s.x, s.y], [x1, s.y], [x1, y1], [s.x, y1]];
+    else {
+      pts = [];
+      for (const [cx, cy, from] of [[x1 - r, s.y + r, -90], [x1 - r, y1 - r, 0], [s.x + r, y1 - r, 90], [s.x + r, s.y + r, 180]])
+        for (let k = 0; k <= 12; k++) { const a = (from + 90 * k / 12) * Math.PI / 180; pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]); }
+    }
   }
-  const reach = r + (s.width || 0) / 2, runs = [];
-  let run = null;
-  dense.forEach((q, i) => {
-    if (dist(q, p) <= reach) { run = null; return; }
-    if (!run) runs.push(run = { from: i, pts: [] });
-    run.pts.push(q);
-  });
-  if (runs.length === 1 && runs[0].pts.length === dense.length) return [s];
-  const { rotate, arrow, ...base } = s, least = Math.max(s.width || 0, 1), last = dense.length - 1, pieces = [];
-  for (const { from, pts } of runs) {
+  const c = centreOf(s);
+  return s.rotate ? pts.map(q => turn(q, c, s.rotate)) : pts;
+}
+// Where along the straight piece a→b (0 to 1) the eraser reaches: [t0, t1], or null. da and db are how far its ends
+// are from the eraser's path (`away`). Along a straight piece that distance has one lowest place, so the reach ends
+// once on each side of it: the cut is found there, at the eraser's edge, however far apart the points are.
+function reached(a, b, da, db, away, reach) {
+  if (Math.min(da, db) - dist(a, b) > reach) return null;   // too far for any of it to be reached
+  const d = t => away([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 32; i++) { const m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3; if (d(m1) <= d(m2)) hi = m2; else lo = m1; }
+  const mid = (lo + hi) / 2, dm = d(mid), low = da <= db ? (da <= dm ? 0 : mid) : (db <= dm ? 1 : mid);
+  if (Math.min(da, db, dm) > reach - 0.02) return null;   // (a touch this light is no rub: an end just cut is left be)
+  const edge = (out, inn) => { for (let i = 0; i < 32; i++) { const m = (out + inn) / 2; if (d(m) > reach) out = m; else inn = m; } return out; };
+  return [da > reach ? edge(0, low) : 0, db > reach ? edge(1, low) : 1];
+}
+// A run of points cut where the eraser reaches: the stretches it leaves, each with whether it keeps the run's first
+// or last point, or null when the eraser reaches none of it
+function cutRun(path, away, reach) {
+  const far = path.map(away), pieces = [];
+  let cur = null, cut = false;
+  const add = (q, first) => { if (!cur) pieces.push(cur = { pts: [], first: !!first, last: false }); cur.pts.push(q); };
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1], b = path[i], hit = reached(a, b, far[i - 1], far[i], away, reach);
+    if (!hit || hit[0] > 0) { if (!cur) add(a, i === 1); }
+    if (!hit) { add(b); continue; }
+    cut = true;
+    if (hit[0] > 0) add([a[0] + (b[0] - a[0]) * hit[0], a[1] + (b[1] - a[1]) * hit[0]]);
+    cur = null;
+    if (hit[1] < 1) { add([a[0] + (b[0] - a[0]) * hit[1], a[1] + (b[1] - a[1]) * hit[1]]); add(b); }
+  }
+  if (cur) cur.last = true;
+  return cut ? pieces : null;
+}
+// What is left of a shape when the eraser, a disc of radius r, has gone from `from` to p over it (a dab: p alone).
+// A line, and the outline of a shape that has no fill, is cut at the eraser's edge and comes back as the pieces on
+// either side (none when nothing is left). Each piece lies on the line as it was drawn: a curve's piece keeps the
+// curve's own points, not a new curve through fewer of them, which would bend away from it; so a piece is not
+// `smooth`. An arrowhead stays on the piece that keeps that end. A filled shape, a text, a shape that moves (its two
+// moments cannot both be cut) and whatever the eraser did not reach come back as they are, [s] itself.
+export function erased(s, p, r, from = p) {
+  const liney = s.type === "line", edged = !liney && s.type !== "text" && !s.fill && !!s.stroke && s.width > 0;
+  if (s.to || (!liney && !edged)) return [s];
+  const reach = r + (s.width || 0) / 2, b = boxOf([s]), slack = reach + (s.smooth ? Math.hypot(b[2] - b[0], b[3] - b[1]) / 6 : 0);
+  if (Math.max(p[0], from[0]) < b[0] - slack || Math.min(p[0], from[0]) > b[2] + slack
+    || Math.max(p[1], from[1]) < b[1] - slack || Math.min(p[1], from[1]) > b[3] + slack) return [s];   // nowhere near
+  let path, curved;
+  if (liney) {
+    const c = centreOf(s), own = s.points.map(q => (s.rotate ? turn(q, c, s.rotate) : q));
+    curved = !!s.smooth && own.length > 2;
+    path = curved ? spline(own, false) : own;
+  } else {
+    const ring = outlineOf(s);
+    curved = s.type === "polygon" && !!s.smooth;
+    path = [...ring, ring[0]];
+  }
+  const pieces = cutRun(path, q => segDist(q, from, p), reach);
+  if (!pieces) return [s];
+  if (!liney && pieces.length > 1 && pieces[0].first && pieces[pieces.length - 1].last) {   // an outline's two ends are one place
+    const tail = pieces.pop();
+    pieces[0] = { pts: [...tail.pts, ...pieces[0].pts.slice(1)], first: false, last: false };
+  }
+  const arrow = liney ? s.arrow : null, least = Math.max(s.width || 0, 1), out = [];
+  const base = liney ? (({ rotate, arrow: _, smooth, ...rest }) => rest)(s) : { type: "line", points: [], fill: null, stroke: s.stroke, width: s.width };
+  for (const { pts, first, last } of pieces) {
     let len = 0;
     for (let i = 1; i < pts.length; i++) len += dist(pts[i - 1], pts[i]);
-    if (pts.length < 2 || len < least) continue;   // a stub shorter than the line is wide is rubbed out with the rest
-    const start = from === 0 && (arrow === "start" || arrow === "both"), end = from + pts.length - 1 === last && (arrow === "end" || arrow === "both");
-    const piece = { ...base, points: strokePoints(pts, s.smooth ? Math.max(0.3, least / 12) : 0.01) };
+    if (len < least) continue;   // a stub shorter than the line is wide is rubbed out with the rest
+    const start = first && (arrow === "start" || arrow === "both"), end = last && (arrow === "end" || arrow === "both");
+    const piece = { ...base, points: strokePoints(pts, curved ? TRUE_TO : 0.01) };
     if (start || end) piece.arrow = start && end ? "both" : start ? "start" : "end";
-    pieces.push(piece);
+    out.push(piece);
   }
-  return pieces;
+  return out;
 }
 // What the list of shapes calls one
 export function labelOf(s) {
@@ -470,7 +528,7 @@ export const TOOLS = [
   ["rect", "Rectangle", "r", "M4 6h16v12H4z", "Drag from corner to corner. Shift makes a square."],
   ["ellipse", "Ellipse", "e", "M3.5 12a8.5 6.5 0 1 0 17 0a8.5 6.5 0 1 0-17 0z", "Drag from corner to corner. Shift makes a circle."],
   ["text", "Text", "t", "M6 6h12 M12 6v13 M9.5 19h5", "Type the words below, then click where they go."],
-  ["erase", "Eraser", "x", "M8 19l-4-4L14 5l6 6-8 8z M9.5 9.5l6 6 M8 19h11", "Drag over a line to rub part of it out; click a filled shape or a text to remove it whole."],
+  ["erase", "Eraser", "x", "M8 19l-4-4L14 5l6 6-8 8z M9.5 9.5l6 6 M8 19h11", "Drag over a line or an outline to rub part of it out; click a filled shape or a text to remove it whole."],
 ];
 const DRAWS = ["pen", "blob", "line", "arrow", "rect", "ellipse"];
 const EYE = "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z M12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5z", EYE_OFF = EYE + " M4 4l16 16";
@@ -839,7 +897,7 @@ class DrawTool {
     try { this.svg.setPointerCapture(e.pointerId); } catch { /* (a synthetic pointer has nothing to capture) */ }
     const p = this.point(e), u = this.unit, t = this.tool;
     if (t === "select") return this.grab(p, u, e);
-    if (t === "erase") { this.drag = { kind: "erase", n: 0, start: p, moved: false }; this.hover = p; this.eraseAt(p, u); return; }
+    if (t === "erase") { this.drag = { kind: "erase", n: 0, start: p, last: null, moved: false }; this.hover = p; this.eraseAt(p); return; }
     if (t === "text") return this.placeText(p);
     if (this.count() >= MAX_SHAPES) { this.say(`A drawing holds up to ${MAX_SHAPES} shapes; this one is full`, true); return; }
     this.drag = { kind: t, start: p, end: p, pts: [p] };
@@ -881,7 +939,7 @@ class DrawTool {
     if (!d) return;
     const p = this.point(e), u = this.unit, part = this.m.parts[this.part];
     if (DRAWS.includes(d.kind)) return this.live(p, e);
-    if (d.kind === "erase") { if (dist(p, d.start) > 3 * u) d.moved = true; return this.eraseAt(p, u); }
+    if (d.kind === "erase") { if (dist(p, d.start) > 3 * u) d.moved = true; return this.eraseAt(p); }
     if (d.kind === "marquee") { d.end = p; this.draw(); return; }
     if (d.kind === "pivot") { part.pivot = [r2(p[0]), r2(p[1])]; this.draw(); return; }
     if (d.kind === "move") {
@@ -979,17 +1037,20 @@ class DrawTool {
     const s = this.made(d, false);
     this.liveG.replaceChildren(...(s ? [shapeNode(s)] : []));
   }
-  // The eraser at p: every line it reaches, unless a filled shape lies over it there, is cut where it is touched
-  eraseAt(p, u) {
-    const r = this.style.eraser, parts = this.m.parts;
+  // The eraser come to p: every line and bare outline on its way from where it last was, unless a filled shape lies
+  // over it there, is cut where the eraser passed. The way between two pointer positions counts, so a quick rub
+  // leaves nothing standing between them.
+  eraseAt(p) {
+    const r = this.style.eraser, parts = this.m.parts, from = this.drag.last || p;
+    this.drag.last = p;
     let total = this.count(), cut = false;
-    const covered = (i, j) => parts.some((part, a) => a >= i && part.shapes.some((x, b) => (a > i || b > j) && !x._hide && x.type !== "line" && x.fill
-      && hits(this.shown(x), p[0], p[1], 0)));
+    const covered = (i, j, q) => parts.some((part, a) => a >= i && part.shapes.some((x, b) => (a > i || b > j) && !x._hide && x.type !== "line" && x.fill
+      && hits(this.shown(x), q[0], q[1], 0)));
     parts.forEach((part, i) => {
       const out = [];
       let changed = false;
       part.shapes.forEach((s, j) => {
-        const left = s._lock || s._hide || s.type !== "line" || s.to || covered(i, j) ? [s] : erased(s, p, r);
+        const left = s._lock || s._hide || s.to || covered(i, j, p) ? [s] : erased(s, p, r, covered(i, j, from) ? p : from);
         if ((left.length === 1 && left[0] === s) || total - 1 + left.length > MAX_SHAPES) { out.push(s); return; }
         out.push(...left); total += left.length - 1; changed = true;
       });

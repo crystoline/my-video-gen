@@ -320,29 +320,50 @@ console.log(JSON.stringify({ figure: fromModel('character', toModel('character',
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not installed")
 def test_what_the_eraser_leaves_and_what_was_locked_or_hidden_is_kept_like_any_shape():
-    """(TASK-103) The eraser cuts a line into lines; a lock and a hide are the tool's own, for as long as it is open."""
+    """(TASK-103, TASK-105) The eraser cuts a line, or an outline with no fill, into lines that lie on it; a lock and
+    a hide are the tool's own, for as long as it is open."""
     code = """
 import { toModel, fromModel, erased } from './webui/draw.js';
 const scene = toModel('scene', null);
-const wave = { type: 'line', points: [[100, 300], [400, 420], [700, 300], [1000, 420], [1300, 300]], smooth: true, fill: null, stroke: '#111827', width: 12, arrow: 'end' };
-scene.parts[0].shapes.push(...erased(wave, [700, 300], 40),
-  { type: 'rect', x: 100, y: 500, w: 300, h: 200, r: 0, fill: '#92400e', stroke: null, width: 0, _lock: true },
-  { type: 'ellipse', cx: 900, cy: 600, rx: 90, ry: 90, fill: '#facc15', stroke: null, width: 0, _hide: true });
-console.log(JSON.stringify(fromModel('scene', scene)));
+const wave = { type: 'line', points: [[100, 300], [400, 420], [460, 330], [700, 300], [1000, 420], [1040, 380], [1300, 300]], smooth: true, fill: null, stroke: '#111827', width: 12, arrow: 'end' };
+const ring = { type: 'ellipse', cx: 400, cy: 580, rx: 150, ry: 100, fill: null, stroke: '#3b82f6', width: 8 };
+let left = [wave];   // a rub across the line in six moves, then one move across the ring's right side
+for (let k = 0; k < 6; k++) left = left.flatMap(s => erased(s, [700, 240 + 20 * (k + 1)], 40, [700, 240 + 20 * k]));
+scene.parts[0].shapes.push(...left, ...erased(ring, [550, 640], 20, [550, 520]),
+  { type: 'rect', x: 700, y: 500, w: 300, h: 200, r: 0, fill: '#92400e', stroke: null, width: 0, _lock: true },
+  { type: 'ellipse', cx: 1150, cy: 600, rx: 90, ry: 90, fill: '#facc15', stroke: null, width: 0, _hide: true });
+console.log(JSON.stringify({ wave, ring, drawing: fromModel('scene', scene) }));
 """
     r = subprocess.run(["node", "--input-type=module", "-e", code], capture_output=True, text=True, cwd=ROOT)
     assert r.returncode == 0, r.stderr
-    out = json.loads(r.stdout)
+    got = json.loads(r.stdout)
+    out, wave, ring = got["drawing"], got["wave"], got["ring"]
     assert drawing.tidy_picture(out) == out, "what is left of a cut line is a line the script keeps as it is"
-    assert [(s["type"], s.get("arrow")) for s in out["shapes"]] == [("line", None), ("line", "end"), ("rect", None), ("ellipse", None)]
-    left, right = out["shapes"][:2]
-    assert left["smooth"] and right["smooth"] and left["points"][0] == [100, 300] and right["points"][-1] == [1300, 300]
-    assert left["points"][-1][0] < 660 < 740 < right["points"][0][0], "46 units either side of the eraser's middle are gone"
-    assert all(len(s["points"]) <= pl.DRAW_MAX_POINTS for s in (left, right))
+    assert [(s["type"], s.get("arrow")) for s in out["shapes"]] == [("line", None), ("line", "end"), ("line", None), ("rect", None), ("ellipse", None)]
+    left, right, rim = out["shapes"][:3]
+    assert left["points"][0] == [100, 300] and right["points"][-1] == [1300, 300]
+    assert left["points"][-1][0] < 660 < 740 < right["points"][0][0], "46 units either side of the eraser's way are gone"
+    assert all("smooth" not in s and len(s["points"]) <= pl.DRAW_MAX_POINTS for s in (left, right, rim)), "pieces are plain lines"
+    assert (rim["stroke"], rim["width"], rim["fill"]) == ("#3b82f6", 8, None) and all(x < 529 for x, _ in rim["points"])
+    assert all(abs(((x - 400) / 150) ** 2 + ((y - 580) / 100) ** 2 - 1) < 0.004 for x, y in rim["points"]), "the ring's piece is on the ring"
     assert not any(k.startswith("_") for s in out["shapes"] for k in s)
+    # In the app's own picture, nothing changed but under the eraser: the pieces are painted where the whole line
+    # and the whole ring were. (An edge may be a shade lighter or darker, a quarter of a pixel; a new curve through
+    # fewer points, as the pieces were until TASK-105, strayed at the uneven turns: over 1,000 pixels here.)
+    def painted(shapes):
+        d = drawing.clean_picture(dict(out, shapes=shapes))
+        return np.asarray(drawing.picture_image(d, (int(d["width"]), int(d["height"])), paper=drawing.PICTURE_PAPER).convert("RGB")).astype(int)
+    whole, rubbed = painted([dict(wave, arrow=None), ring]), painted([dict(s, arrow=None) for s in (left, right, rim)])
+    ys, xs = np.mgrid[0:whole.shape[0], 0:whole.shape[1]]
+    k = whole.shape[1] / out["width"]
+    near = lambda x, y0, y1, r: (np.abs(xs / k - x) <= r) & (ys / k >= y0 - r) & (ys / k <= y1 + r)   # noqa: E731 (a box round the eraser's way)
+    elsewhere = ~(near(700, 240, 360, 40 + 6 + 3) | near(550, 520, 640, 20 + 4 + 3))
+    changed = (np.abs(whole - rubbed).max(axis=2) > 100) & elsewhere
+    assert int(changed.sum()) == 0, f"{int(changed.sum())} pixels differ away from the eraser"
+    assert int((np.abs(whole - rubbed).max(axis=2) > 100).sum()) > 1500, "and under it the ink is gone"
     # A mark that reaches the app all the same is dropped, not kept and not refused
-    marked = dict(out, shapes=[dict(out["shapes"][2], _lock=True), dict(out["shapes"][3], _hide=True)])
-    assert drawing.tidy_picture(marked)["shapes"] == out["shapes"][2:]
+    marked = dict(out, shapes=[dict(out["shapes"][3], _lock=True), dict(out["shapes"][4], _hide=True)])
+    assert drawing.tidy_picture(marked)["shapes"] == out["shapes"][3:]
 
 
 # ---------------------------------------------------------------------------- drawn characters (TASK-104)

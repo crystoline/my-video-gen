@@ -76,7 +76,7 @@ def configure() -> None:
     global CLAUDE_IMAGE_PROMPTS, CLAUDE_MOTION_CHECK, CLAUDE_DIRECTION, AUTO_AI_IMAGES, AUTO_AI_CLIPS, AUTO_APPLY_FIXES
     global SCENE_PAUSE, END_PAUSE, EDITOR_REVISIONS, EDITOR_PROXY_HEIGHT, EDITOR_CHUNK_SECONDS, EDITOR_DUCK_DB, LIBRARY_DIR
     global AI_STYLE_CARTOON, AI_STYLE_ANIME, AI_STYLE_REALISTIC, CHARACTER_SIZE, AI_CHARACTER_PROMPT
-    global DRAWING_MODEL, DRAWING_STYLE, DRAWING_SECONDS
+    global DRAWING_MODEL, DRAWING_STYLE, DRAWING_SECONDS, DRAW_COLOURS, DRAW_STEADY
     global ASSISTANT, ASSISTANT_MODEL, ASSISTANT_EFFORT, ASSISTANT_MAX_STEPS, ASSISTANT_FRAMES, ASSISTANT_FALLBACK, ASSISTANT_DIR
     global ASSISTANT_CHIPS, ASSISTANT_SUGGESTIONS, ASSISTANT_STREAM, KEEP_UPLOADS, ASSISTANT_LOOK, ASSISTANT_MAX_CHIPS
     global ASSISTANT_CACHE_HOUR, ASSISTANT_FILE_CHARS
@@ -187,6 +187,10 @@ def configure() -> None:
         DRAWING_SECONDS = min(12.0, max(1.0, float(os.getenv("DRAWING_SECONDS") or 4)))
     except ValueError:
         DRAWING_SECONDS = 4.0
+    # The app's drawing tool (TASK-101): the colours it offers (hex colours, e.g. "#111827 #ef4444 #3b82f6"; empty =
+    # its own), and whether a freehand line is steadied (fewer points, joined by a curve)
+    DRAW_COLOURS = " ".join((os.getenv("DRAW_COLOURS") or "").split())[:200]
+    DRAW_STEADY = _flag("DRAW_STEADY", True)
     # The shared library of characters and rendered clips saved from the Editor (index.json, the files, thumbs/);
     # relative to the MyVideoGen folder unless absolute
     LIBRARY_DIR = _path("LIBRARY_DIR", "library")

@@ -129,6 +129,11 @@ is said as lines in order, the narrator's (speaker empty) and each character's (
 read in its speaker's own voice, one after another, and a speaker's mouth moves with its own lines only. A video for \
 children is narrated in the soft children's voice by itself. Keep the story, the words and the pace right for the \
 video's audience (its age range), and each beat long enough for its lines.
+- The creator can draw by hand in the app's drawing tool (pen, shapes, lines, arrows and text): Draw it yourself \
+on a scene's card (the Visuals tab; the picture may show one simple move, and Edit drawing opens yours too), and \
+Draw in the Editor's media bin (a see-through item, a backdrop, or a character in parts with pivots and a mouth \
+that opens when it speaks). Say so when they would rather draw something themselves; a scene's drawing the brief \
+marks as drawn by the creator is theirs, so change it only when asked.
 - A scene's picture can be one you draw yourself (set_drawing: flat shapes, text and arrows that the app renders \
 exactly, free beyond your answer; run_action use_drawing then makes it the scene's visual, also free). Draw when the \
 scene needs something exact: how a thing works, its parts with labels, a comparison of shapes or sizes, a path, or \
@@ -472,8 +477,9 @@ def scene_line(i: int, scene: dict, info: dict, start: float, seconds: float) ->
     if scene.get("drawing"):
         pic = scene["drawing"]
         moving = sum(1 for shape in pic.get("shapes") or [] if shape.get("to"))
-        look.append(f"drawing “{pic.get('name') or 'Drawing'}” ({len(pic.get('shapes') or [])} shapes"
-                    + (f", {moving} moving" if moving else "")
+        look.append(f"drawing “{pic.get('name') or 'Drawing'}” ("
+                    + ("" if pic.get("by") == "claude" else "drawn by the creator, ")
+                    + f"{len(pic.get('shapes') or [])} shapes" + (f", {moving} moving" if moving else "")
                     + (", shown" if asset.get("source") == "drawing" else ", not shown yet") + ")")
     lines.append("  " + "; ".join(look))
     return lines
@@ -608,7 +614,7 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
                                             "AI_VIDEO_COST", "AI_ANIMATE_MODEL", "AI_ANIMATE_COST", "AI_REMOVE_BG_MODEL",
                                             "AI_REMOVE_BG_COST", "AI_TAKES", "CLAUDE_IMAGE_PROMPTS",
                                             "CLAUDE_MOTION_CHECK")),
-    ("drawings", "Drawings by Claude", ("DRAWING_MODEL", "DRAWING_STYLE", "DRAWING_SECONDS")),
+    ("drawings", "Drawings", ("DRAWING_MODEL", "DRAWING_STYLE", "DRAWING_SECONDS", "DRAW_COLOURS", "DRAW_STEADY")),
     ("editor", "Editor", ("LIBRARY_DIR", "EDITOR_PROXY_HEIGHT", "EDITOR_REVISIONS", "EDITOR_CHUNK_SECONDS",
                           "EDITOR_DUCK_DB", "AI_STYLE_CARTOON", "AI_STYLE_ANIME", "AI_STYLE_REALISTIC",
                           "AI_CHARACTER_PROMPT", "CHARACTER_SIZE")),

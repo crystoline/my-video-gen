@@ -376,3 +376,55 @@ table.kv td:first-child { color: var(--muted); width: 40%; }
 @media (prefers-reduced-motion: reduce) {
   .spinner { animation: none; }
 }
+
+/* ---------- The drawing tool (TASK-101): webui/draw.js, over the whole page ---------- */
+.draw-back { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); }
+.draw-back label > span { display: inline; margin: 0; }
+.draw-top, .draw-options { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .8rem; padding: .5rem .8rem; background: var(--panel); }
+.draw-top { border-bottom: 1px solid var(--line); }
+.draw-top h2 { margin: 0; font-size: 1.05rem; }
+.draw-name { width: 14rem; max-width: 40vw; }
+.draw-options { border-top: 1px solid var(--line); min-height: 3.2rem; }
+.draw-body { flex: 1; min-height: 0; display: flex; }
+.draw-tools { display: flex; flex-direction: column; gap: .25rem; padding: .5rem; background: var(--panel); border-right: 1px solid var(--line); overflow-y: auto; }
+.draw-tool { display: flex; flex-direction: column; align-items: center; gap: .1rem; min-width: 4.6rem; padding: .35rem .3rem; font-size: .74rem; }
+.draw-tool.active { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.draw-tool span { display: flex; }
+.draw-stage { flex: 1; min-width: 0; padding: 1rem; display: flex; }
+.draw-canvas { flex: 1; min-width: 0; width: 100%; height: 100%; touch-action: none; user-select: none; cursor: crosshair; }
+.draw-canvas.tool-select { cursor: default; }
+.draw-canvas.tool-erase { cursor: cell; }
+.draw-canvas.tool-text { cursor: text; }
+.draw-paper { stroke: var(--line); stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.draw-paper.end { stroke: var(--warn); stroke-width: 3px; }
+.draw-text { font-family: "Geist", "Segoe UI", sans-serif; font-weight: 700; }
+.draw-frame { fill: none; stroke: var(--accent); stroke-width: 1.5px; stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; pointer-events: none; }
+.draw-handle { fill: #fff; stroke: var(--accent); stroke-width: 1.5px; vector-effect: non-scaling-stroke; cursor: nwse-resize; }
+.draw-handle.turn { cursor: grab; }
+.draw-pivot { cursor: move; }
+.draw-pivot circle { fill: rgba(255, 255, 255, .75); stroke: #d9480f; stroke-width: 2px; vector-effect: non-scaling-stroke; }
+.draw-pivot line { stroke: #d9480f; stroke-width: 2px; vector-effect: non-scaling-stroke; }
+.draw-side { width: 17.5rem; flex: none; padding: .7rem .8rem; background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto;
+  display: flex; flex-direction: column; gap: .5rem; }
+.draw-side h3 { margin: .3rem 0 0; font-size: .95rem; }
+.draw-side p { margin: 0; }
+.draw-note { max-height: 6.5em; overflow: auto; padding: .4rem .5rem; background: var(--code); border-radius: 8px; }
+.draw-parts { display: flex; flex-wrap: wrap; gap: .3rem; }
+.draw-swatches { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; }
+.draw-swatches > span { margin-right: .2rem; }
+.draw-swatch { width: 1.45rem; height: 1.45rem; min-width: 0; padding: 0; border-radius: 50%; border: 1px solid var(--line); }
+.draw-swatch.on { outline: 2px solid var(--accent); outline-offset: 2px; }
+.draw-swatch.none { background: linear-gradient(to top right, transparent 44%, var(--bad) 45%, var(--bad) 55%, transparent 56%), var(--panel); }
+.draw-any { width: 2rem; height: 1.6rem; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: none; }
+.draw-slider, .draw-pick, .draw-words, .draw-check { display: flex; align-items: center; gap: .35rem; margin: 0; }
+.draw-pick { flex-wrap: wrap; }
+.draw-slider input[type=range] { width: 6.5rem; }
+.draw-slider output { min-width: 2.4rem; }
+.draw-words input { width: 16rem; max-width: 50vw; }
+.draw-acts { display: flex; flex-wrap: wrap; gap: .3rem; margin-left: auto; }
+.draw-status { margin: 0; padding: .35rem .8rem; font-size: .85rem; color: var(--muted); background: var(--panel); border-top: 1px solid var(--line); min-height: 1.9rem; }
+.draw-status.bad { color: var(--bad); font-weight: 600; }
+@media (max-width: 900px) {
+  .draw-side { width: 12.5rem; }
+  .draw-tool { min-width: 3.4rem; }
+}

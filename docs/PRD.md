@@ -102,6 +102,7 @@ FR-1 through FR-32 describe existing pipeline capabilities.
 - **FR-16a** Pause after each scene's narration for `SCENE_PAUSE`, or for the scene's own `pause` (0 to 3 s); Claude's scene direction gives a few striking lines a longer one (1 to 2.5 s) and adds a few silent scenes after big moments.
 - **FR-17** Show a per-scene callout timed to a chosen word, and suggest bar charts where narration compares amounts; a chart can become the scene's visual (`CALLOUTS`).
 - **FR-17a** A scene can have a drawing: flat shapes, text and arrows in the scene's own JSON, which the app renders exactly as a picture, or as a clip when shapes move (`to`, over 1 to 12 seconds, there and back or held at the end). Claude draws one from the narration and the creator's hint (**Claude draws it**, one paid call, shown first; `DRAWING_MODEL`, `DRAWING_STYLE`, `DRAWING_SECONDS`), the Assistant draws one itself (`set_drawing`), and rendering is free. For what AI images and clips get wrong: exact geometry, labels and one specific movement. (Addition, TASK-100.)
+- **FR-17b** The creator can draw by hand in the app (`webui/draw.js`): a pen, closed shapes, lines, arrows, rectangles, ellipses and text, with fills, outlines, opacity, order, undo and one move from a start to an end. **Draw it yourself** on a scene's card makes or edits the scene's drawing (Claude's too); **Draw** in the Editor's media bin makes a picture (cut out and see-through, or a backdrop) or a character in parts (a part it follows, where it turns, a mouth the app opens with the voice) that lands on the timeline. What is drawn is kept as JSON and opens in the tool again (**Edit drawing…**); saving draws it again in place. A hand drawing is the creator's own, not AI media. Free: nothing is sent anywhere. (`DRAW_COLOURS`, `DRAW_STEADY`; addition, TASK-101.)
 
 ### Render and outputs
 
@@ -217,7 +218,7 @@ Setup takes three keys at minimum (Anthropic, ElevenLabs key and voice ID) plus 
 | `captions.srt`, `thumbnail.jpg`, `short/`, `translations/` | Captions, thumbnail, the Short and translated versions |
 | `youtube.json`, `stats.json`, `attempts.json`, `activity.log` | Upload record, statistics, failed-run count and job log |
 | `jobs.json` | Recent web jobs with their status, times and request, for failure recovery after a restart |
-| `editor/` | The Editor's timeline (`timeline.json`), its kept revisions, imported media and proxies, and `exports/<id>/` with each export's snapshot, MP4, captions, thumbnail and publish record ([EDITOR_PRD.md](EDITOR_PRD.md)); what is saved for every video lives in `library/` beside `projects/` (`LIBRARY_DIR`) |
+| `editor/` | The Editor's timeline (`timeline.json`), its kept revisions, imported media and proxies, the drawings made in the app (`drawings/<asset id>.json`, so the drawing tool opens them again), and `exports/<id>/` with each export's snapshot, MP4, captions, thumbnail and publish record ([EDITOR_PRD.md](EDITOR_PRD.md)); what is saved for every video lives in `library/` beside `projects/` (`LIBRARY_DIR`) |
 | `costs.json` | Every paid call made for the video: Claude tokens and web searches with their price, fal.ai generations, ElevenLabs characters (`costs.json` in the projects folder holds calls made outside a video, such as topic ideas) |
 
 **Operations to know**

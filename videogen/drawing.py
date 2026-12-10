@@ -124,8 +124,9 @@ def _shapes(what: str, value, W: float, H: float) -> list[dict]:
 
 def clean_drawing(spec) -> dict:
     """A drawing, checked (a mistake names the part and shape): {name, width, height, parts: [{name, shapes,
-    pivot, parent, mouth: {small, open, round} or None}], poses: {name: {part name: {rot, dx, dy}}}, voice (as
-    kept, or "" to be given one), voice_name}."""
+    pivot, parent, mouth: {small, open, round} or None, auto (the mouth was given as "auto": drawn closed, and
+    auto_mouth opens it), id (the rig part it was before, when a character is drawn again)}], poses: {name: {part
+    name: {rot, dx, dy}}}, voice (as kept, or "" to be given one), voice_name}."""
     if not isinstance(spec, dict):
         raise ValueError("A drawing is an object with name, width, height, parts and poses")
     name = " ".join(str(spec.get("name") or "").split())[:80] or "Character"
@@ -144,8 +145,10 @@ def clean_drawing(spec) -> dict:
         names.add(pname)
         what = f"Part {pname!r}"
         shapes = _shapes(what, p.get("shapes"), W, H)
-        mouth = None
-        if p.get("mouth"):
+        mouth, auto = None, isinstance(p.get("mouth"), (str, bool)) and p.get("mouth") in ("auto", True)
+        if auto:   # (TASK-101: drawn closed in the drawing tool; the app opens it)
+            mouth = auto_mouth(shapes)
+        elif p.get("mouth"):
             m = p["mouth"]
             if not isinstance(m, dict) or set(m) - set(editor.MOUTH_SHAPES) or not all(k in m for k in editor.MOUTH_SHAPES):
                 raise ValueError(f"{what}: mouth gives the shapes of each of {', '.join(editor.MOUTH_SHAPES)} "
@@ -153,7 +156,8 @@ def clean_drawing(spec) -> dict:
             mouth = {k: _shapes(f"{what}'s {k} mouth", m[k], W, H) for k in editor.MOUTH_SHAPES}
         count += len(shapes) + sum(len(v) for v in (mouth or {}).values())
         pivot = _point(f"{what}'s pivot", p["pivot"], W, H) if p.get("pivot") is not None else None
-        parts.append({"name": pname, "shapes": shapes, "mouth": mouth, "pivot": pivot,
+        parts.append({"name": pname, "shapes": shapes, "mouth": mouth, "pivot": pivot, "auto": auto,
+                      "id": " ".join(str(p.get("id") or "").split())[:32] or None,
                       "parent": " ".join(str(p.get("parent") or "").split())[:40] or None})
     if count > DRAW_MAX_SHAPES:
         raise ValueError(f"The drawing has {count} shapes; keep it to {DRAW_MAX_SHAPES} (a simple cartoon needs far fewer)")
@@ -382,12 +386,18 @@ def render_shapes(shapes: list[dict], box: tuple[int, int, int, int], k: float,
     return canvas.resize((X1 - X0, Y1 - Y0), Image.BOX)   # an average of each pixel's samples: no halo
 
 
-def draw_character(project: Path, spec, job_id: str | None = None) -> tuple[str, dict]:
+def draw_character(project: Path, spec, job_id: str | None = None, by: str = "claude",
+                   replace: str | None = None) -> tuple[str, dict]:
     """A drawing (as clean_drawing takes it) into the project's edit as a character rig: each part's picture
     (and a mouth's other shapes) as the edit's own transparent pictures, cropped to the part, the rig placing them
     as drawn, turning each about its pivot and following its parent, with the drawing's poses, and its voice: the
     drawing's, else one of CHARACTER_VOICES that neither the narrator nor another character of the edit speaks in.
-    One new revision. Returns the rig's asset id and the saved document."""
+    `by`: "claude" (the Assistant's drawing, AI-generated) or "you" (drawn in the app's drawing tool, TASK-101).
+    `replace`: the id of a rig drawn here before, to draw it again in place. Its clips, its voice and its saved
+    poses stay; a part that names the rig part it was (`id`) keeps that id, so the poses still move it; the old
+    parts' pictures leave the edit unless something else shows them; and it is the earlier drawing's `by` that
+    counts. The drawing is kept beside the edit (drawn_path), so the drawing tool can open it again. One new
+    revision. Returns the rig's asset id and the saved document."""
     d = clean_drawing(spec)
     W, H = d["width"], d["height"]
     k = config.CHARACTER_SIZE / max(W, H)   # pixels per unit
@@ -395,13 +405,22 @@ def draw_character(project: Path, spec, job_id: str | None = None) -> tuple[str,
     dest_dir = project / editor.EDITOR_DIR / "media"
     dest_dir.mkdir(parents=True, exist_ok=True)
     made: list[Path] = []
-    prov = {"provider": DRAW_MODEL, "chosen": "ai", "text": f"Drawn by {DRAW_MODEL} · AI-generated",
-            "ai": {"model": DRAW_MODEL, "drawn": True, "job": job_id}}
     try:
         with editor.editor_lock(project):
             doc = editor.load_document(project)
             if doc is None:
                 raise ValueError("This video has no edit yet; open the editor first")
+            old = None
+            if replace:
+                old, kept = doc["assets"].get(replace), read_drawn(project, replace)
+                if not old or old["kind"] != "rig" or not kept or not isinstance(kept.get("parts"), list):
+                    raise ValueError("That character was not drawn in the app, so it cannot be drawn again")
+                by = kept.get("by") or by
+            mine = by == "you"
+            who = "you" if mine else DRAW_MODEL
+            prov = ({"provider": YOUR_DRAWING, "chosen": "upload", "text": "Your drawing · drawn in the app"} if mine
+                    else {"provider": DRAW_MODEL, "chosen": "ai", "text": f"Drawn by {DRAW_MODEL} · AI-generated",
+                          "ai": {"model": DRAW_MODEL, "drawn": True, "job": job_id}})
 
             def picture(img: Image.Image, label: str) -> str:
                 aid = editor.new_id()
@@ -410,12 +429,26 @@ def draw_character(project: Path, spec, job_id: str | None = None) -> tuple[str,
                 made.append(dest)
                 asset = editor.describe_asset(dest, "image", label)
                 asset["file"] = dest.relative_to(project).as_posix()
-                asset["meta"] = f"Part of {d['name']} · drawn by {DRAW_MODEL}"
+                asset["meta"] = f"Part of {d['name']} · drawn by {who}"
                 asset["prov"] = dict(prov)
                 doc["assets"][aid] = asset
                 return aid
 
-            ids = {p["name"]: f"p{i + 1}" for i, p in enumerate(d["parts"])}
+            # A part's id in the rig: the one it had (a rig drawn again), else the next free p<n>
+            before = {p["id"] for p in (old or {}).get("parts", [])}
+            ids, used = {}, set()
+            for p in d["parts"]:
+                if p["id"] in before and p["id"] not in used:
+                    ids[p["name"]] = p["id"]
+                    used.add(p["id"])
+            n = 0
+            for p in d["parts"]:
+                if p["name"] not in ids:
+                    n += 1
+                    while f"p{n}" in used or f"p{n}" in before:
+                        n += 1
+                    ids[p["name"]] = p["id"] = f"p{n}"
+                    used.add(f"p{n}")
             parts = []
             for p in d["parts"]:
                 drawings = [p["shapes"], *([p["mouth"][m] for m in editor.MOUTH_SHAPES] if p["mouth"] else [])]
@@ -434,28 +467,50 @@ def draw_character(project: Path, spec, job_id: str | None = None) -> tuple[str,
                     part["shapes"] = {m: picture(render_shapes(p["mouth"][m], box, k), f"{label} · {m}")
                                       for m in editor.MOUTH_SHAPES}
                 parts.append(part)
-            poses = {name: {ids[pname]: {"rot": round(m["rot"], 3), "dx": round(m["dx"] / W * 100, 3),
-                                         "dy": round(m["dy"] / H * 100, 3)} for pname, m in moves.items()}
-                     for name, moves in d["poses"].items()}
-            rid = editor.new_id()
-            doc["assets"][rid] = {"kind": "rig", "added": editor.now_stamp(), "file": "", "name": d["name"],
-                                  "width": Wp, "height": Hp, "alpha": True,
-                                  "meta": editor.rig_meta(len(parts), f"drawn by {DRAW_MODEL}"),
-                                  "parts": parts, "poses": poses,
-                                  "prov": dict(prov, text=f"Character rig · drawn by {DRAW_MODEL} · AI-generated")}
-            speaks_in = {"id": d["voice"], "name": d["voice_name"]} if d["voice"] else None
-            if speaks_in is None:   # one of its own (TASK-081), so no two characters sound alike
-                taken = [a["voice"]["id"] for a in doc["assets"].values() if (a.get("voice") or {}).get("id")]
-                picked = voice.pick_character_voice(voice.video_voice(project)["id"], taken)
-                speaks_in = {"id": picked["id"], "name": picked["name"]} if picked else None
-            if speaks_in:
-                doc["assets"][rid]["voice"] = speaks_in
+            if old:   # its saved poses stay, for the parts that are still there
+                poses = {name: {pid: move for pid, move in moves.items() if pid in used}
+                         for name, moves in (old.get("poses") or {}).items()}
+            else:
+                poses = {name: {ids[pname]: {"rot": round(m["rot"], 3), "dx": round(m["dx"] / W * 100, 3),
+                                             "dy": round(m["dy"] / H * 100, 3)} for pname, m in moves.items()}
+                         for name, moves in d["poses"].items()}
+            rid = replace or editor.new_id()
+            rig = {"kind": "rig", "added": (old or {}).get("added") or editor.now_stamp(), "file": "",
+                   "name": d["name"], "width": Wp, "height": Hp, "alpha": True,
+                   "meta": editor.rig_meta(len(parts), f"drawn by {who}"), "parts": parts, "poses": poses,
+                   "prov": dict(prov, text="Character rig · your drawing" if mine
+                                else f"Character rig · drawn by {DRAW_MODEL} · AI-generated")}
+            doc["assets"][rid] = rig
+            if old:
+                if old.get("voice"):
+                    rig["voice"] = old["voice"]
+                mouth_part = next((p["id"] for p in parts if p.get("shapes")), None)
+                for c in doc["clips"]:
+                    if c.get("asset") != rid:
+                        continue
+                    c.pop("saved", None)   # (the library holds the earlier drawing: it can be saved again)
+                    if c.get("mouth") and c["mouth"]["part"] not in used:
+                        if mouth_part:
+                            c["mouth"]["part"] = mouth_part
+                        else:
+                            c.pop("mouth")
+                forget_pictures(doc, [p["asset"] for p in old["parts"]]
+                                + [sid for p in old["parts"] for sid in (p.get("shapes") or {}).values()])
+            else:
+                speaks_in = {"id": d["voice"], "name": d["voice_name"]} if d["voice"] else None
+                if speaks_in is None:   # one of its own (TASK-081), so no two characters sound alike
+                    taken = [a["voice"]["id"] for a in doc["assets"].values() if (a.get("voice") or {}).get("id")]
+                    picked = voice.pick_character_voice(voice.video_voice(project)["id"], taken)
+                    speaks_in = {"id": picked["id"], "name": picked["name"]} if picked else None
+                if speaks_in:
+                    rig["voice"] = speaks_in
             doc = editor.save_document(project, doc, None)
+            keep_drawn(project, rid, tidy_drawing(d, "you" if mine else "claude"))
     except Exception:
         for path in made:   # nothing half-made is left in the video's folder
             path.unlink(missing_ok=True)
         raise
-    common.log(f"Drew {d['name']}: {len(parts)} part(s), {len(poses)} pose(s)")
+    common.log(f"Drew {d['name']}{' again' if old else ''}: {len(parts)} part(s), {len(poses)} pose(s)")
     return rid, doc
 
 
@@ -838,3 +893,183 @@ def scene_drawing(project: Path, script: dict, i: int, hint: str = "") -> dict:
                          {"role": "user", "content": f"That drawing cannot be used: {problem[:500]}. Answer again with "
                                                      "the whole corrected JSON object and nothing else."}]
     raise RuntimeError(f"Claude's drawing for scene {i + 1} could not be used: {problem[:300]}")
+
+
+# ---------------------------------------------------------------------------- drawn by hand (TASK-101)
+# The app's drawing tool (webui/draw.js) makes the same shapes. A picture or a character drawn there joins the edit
+# as pictures this module renders, and its JSON is kept beside the edit so the tool can open it and change it.
+DRAWN_DIR = "drawings"       # under editor/: <asset id>.json for each picture or character drawn in the app
+MOUTH_INSIDE = "#5b1f2a"     # the inside of a mouth the app opens by itself
+MOUTH_SIZES = {"small": (0.40, 0.13), "open": (0.44, 0.30), "round": (0.26, 0.29)}   # (half width, half height) × the closed mouth's width
+BACKDROP_SIDE = 1920         # the longer side, in pixels, of a drawn picture that has a background
+YOUR_DRAWING = "Your drawing"
+
+
+def auto_mouth(shapes: list[dict]) -> dict:
+    """The open shapes of a mouth drawn closed (checked shapes): a small, an open and a round ellipse about the
+    closed mouth's middle, sized by its width, outlined in its own line's colour and width."""
+    x0, y0, x1, y1 = shapes_box([shapes])
+    wide, cx, cy = max(x1 - x0, 1.0), (x0 + x1) / 2, (y0 + y1) / 2
+    first = shapes[0]
+    ink = first["stroke"] if first["stroke"] and first["width"] else first["fill"] or (0, 0, 0, 255)
+    width = min(max(first["width"] or wide / 12, wide / 40), wide / 6)
+    inside = (*ImageColor.getrgb(MOUTH_INSIDE)[:3], 255)
+    return {name: [{"type": "ellipse", "cx": cx, "cy": cy, "rx": max(0.1, wide * MOUTH_SIZES[name][0]),
+                    "ry": max(0.1, wide * MOUTH_SIZES[name][1]), "fill": inside, "stroke": ink, "width": width,
+                    "smooth": False, "rotate": 0.0}] for name in editor.MOUTH_SHAPES}
+
+
+def tidy_drawing(d: dict, by: str) -> dict:
+    """A checked character drawing as it is kept beside the edit and sent to the drawing tool: each part's shapes,
+    its rig id, its mouth ("auto" when the app opens it, else its three drawn shapes), its pivot and what it
+    follows; and who drew it ("you" or "claude")."""
+    parts = []
+    for p in d["parts"]:
+        kept = {"name": p["name"], "shapes": [tidy_shape(s) for s in p["shapes"]]}
+        if p.get("id"):
+            kept["id"] = p["id"]
+        if p["mouth"]:
+            kept["mouth"] = "auto" if p.get("auto") else {m: [tidy_shape(s) for s in p["mouth"][m]]
+                                                          for m in editor.MOUTH_SHAPES}
+        if p["pivot"]:
+            kept["pivot"] = [_tidy(p["pivot"][0]), _tidy(p["pivot"][1])]
+        if p["parent"]:
+            kept["parent"] = p["parent"]
+        parts.append(kept)
+    return {"name": d["name"], "width": _tidy(d["width"]), "height": _tidy(d["height"]), "by": by, "parts": parts}
+
+
+def drawn_path(project: Path, aid: str) -> Path:
+    return Path(project) / editor.EDITOR_DIR / DRAWN_DIR / f"{aid}.json"
+
+
+def keep_drawn(project: Path, aid: str, kept: dict) -> None:
+    path = drawn_path(project, aid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(kept, ensure_ascii=False), encoding="utf-8")
+
+
+def read_drawn(project: Path, aid: str) -> dict | None:
+    try:
+        kept = json.loads(drawn_path(project, aid).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return kept if isinstance(kept, dict) else None
+
+
+def drawn_ids(project: Path, doc: dict | None) -> list[str]:
+    """The edit's pictures and characters that were drawn in the app: the ones the drawing tool can open again."""
+    folder = Path(project) / editor.EDITOR_DIR / DRAWN_DIR
+    if not doc or not folder.is_dir():
+        return []
+    have = {p.stem for p in folder.glob("*.json")}
+    return sorted(aid for aid, a in doc["assets"].items()
+                  if aid in have and a["kind"] in ("image", "rig") and not a.get("pictures"))
+
+
+def forget_pictures(doc: dict, aids: list[str]) -> None:
+    """Take pictures out of the edit's assets, unless a clip, a rig or a flip-book still shows them (their files
+    stay: an earlier revision may show them)."""
+    shown = {c.get("asset") for c in doc["clips"]}
+    for a in doc["assets"].values():
+        shown.update(p["asset"] for p in a.get("parts") or [])
+        shown.update(sid for p in a.get("parts") or [] for sid in (p.get("shapes") or {}).values())
+        shown.update(a.get("pictures") or [])
+    for aid in set(aids) - shown:
+        doc["assets"].pop(aid, None)
+
+
+def kept_drawing(project: Path, doc: dict | None, aid: str) -> tuple[str, dict]:
+    """The drawing behind a picture or a character of the edit that was drawn in the app, for the drawing tool:
+    ("picture" or "character", its JSON). A character's parts come in the rig's order, with the names, pivots and
+    parents the Inspector has given them since. Raises ValueError when there is no drawing to open."""
+    asset = ((doc or {}).get("assets") or {}).get(aid)
+    kept = read_drawn(project, aid) if asset else None
+    if not kept:
+        raise ValueError("That was not drawn in the app, so there is no drawing to open")
+    if asset["kind"] == "image" and isinstance(kept.get("shapes"), list):
+        return "picture", kept
+    if asset["kind"] != "rig" or not isinstance(kept.get("parts"), list):
+        raise ValueError("That was not drawn in the app, so there is no drawing to open")
+    mine = {p.get("id"): p for p in kept["parts"] if isinstance(p, dict)}
+    Wp, Hp = asset["width"], asset["height"]
+    k = Wp / float(kept.get("width") or Wp)
+    names = {p["id"]: p.get("name") or p["id"] for p in asset["parts"]}
+    parts = []
+    for p in asset["parts"]:
+        if p["id"] not in mine:
+            raise ValueError(f"The part {names[p['id']]} was not drawn in the app, so this character cannot be "
+                             "opened in the drawing tool")
+        pic = doc["assets"].get(p["asset"]) or {}
+        bw = p["w"] / 100 * Wp
+        bh = bw * (pic.get("height") or 1) / (pic.get("width") or 1)
+        left, top = p["x"] / 100 * Wp - bw / 2, p["y"] / 100 * Hp - bh / 2
+        part = dict(mine[p["id"]], name=names[p["id"]],
+                    pivot=[_tidy((left + p["px"] / 100 * bw) / k), _tidy((top + p["py"] / 100 * bh) / k)])
+        part.pop("parent", None)
+        if p.get("parent") in names:
+            part["parent"] = names[p["parent"]]
+        parts.append(part)
+    return "character", dict(kept, name=asset.get("name") or kept.get("name") or "", parts=parts)
+
+
+def draw_item(project: Path, spec, replace: str | None = None) -> tuple[str, dict]:
+    """A picture drawn in the app's drawing tool (as clean_picture takes it) into the project's edit. Without a
+    background it is cut out around its shapes and see-through, CHARACTER_SIZE pixels on its longer side: an item,
+    or a one-piece character, to place over a scene. With a background it is the whole canvas, BACKDROP_SIDE pixels
+    on its longer side: a backdrop. A move is left out: this picture is a still. `replace`: the id of a picture
+    drawn here before, to draw it again in place (its clips show the new one). The drawing is kept beside the edit
+    (drawn_path). One new revision. Returns the asset id and the saved document."""
+    kept = tidy_picture(spec)
+    for s in kept["shapes"]:
+        s.pop("to", None)
+    kept.pop("seconds", None)
+    kept.pop("play", None)
+    kept["by"] = "you"
+    d = clean_picture(kept)
+    W, H = d["width"], d["height"]
+    if d["background"]:
+        k = BACKDROP_SIDE / max(W, H)
+        img = picture_image(d, (max(1, round(W * k)), max(1, round(H * k))), supersample=2).convert("RGB")
+    else:
+        x0, y0, x1, y1 = shapes_box([d["shapes"]])
+        k = config.CHARACTER_SIZE / max(x1 - x0, y1 - y0, 1.0)
+        box = (math.floor(x0 * k) - 1, math.floor(y0 * k) - 1, math.ceil(x1 * k) + 1, math.ceil(y1 * k) + 1)
+        img = render_shapes(d["shapes"], box, k)
+    dest_dir = project / editor.EDITOR_DIR / "media"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    with editor.editor_lock(project):
+        doc = editor.load_document(project)
+        if doc is None:
+            raise ValueError("This video has no edit yet; open the editor first")
+        old = None
+        if replace:
+            old, before = doc["assets"].get(replace), read_drawn(project, replace)
+            if (not old or old["kind"] != "image" or old.get("pictures") or not before
+                    or not isinstance(before.get("shapes"), list)):
+                raise ValueError("That picture was not drawn in the app, so it cannot be drawn again")
+        aid = replace or editor.new_id()
+        dest = dest_dir / (f"{aid}_{uuid.uuid4().hex[:6]}.png" if replace else f"{aid}.png")   # (an earlier revision keeps its file)
+        img.save(dest, "PNG")
+        try:
+            asset = editor.describe_asset(dest, "image", d["name"] or (old or {}).get("name") or "Drawing")
+            asset["file"] = dest.relative_to(project).as_posix()
+            asset["meta"] = (f"{'Backdrop' if d['background'] else 'Drawing'} · drawn in the app · "
+                             f"{asset['width']}×{asset['height']}")
+            asset["prov"] = {"provider": YOUR_DRAWING, "chosen": "upload", "text": "Your drawing · drawn in the app"}
+            if old:
+                asset["added"] = old.get("added") or asset["added"]
+                if old.get("voice"):
+                    asset["voice"] = old["voice"]
+                for c in doc["clips"]:
+                    if c.get("asset") == aid:
+                        c.pop("saved", None)   # (the library holds the earlier drawing: it can be saved again)
+            doc["assets"][aid] = asset
+            doc = editor.save_document(project, doc, None)
+        except Exception:
+            dest.unlink(missing_ok=True)
+            raise
+        keep_drawn(project, aid, kept)
+    common.log(f"Drew {asset['name']}{' again' if old else ''}: {len(d['shapes'])} shape(s), "
+               f"{asset['width']}×{asset['height']}")
+    return aid, doc

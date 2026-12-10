@@ -2485,6 +2485,7 @@ def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
                      "waveform": (f"/api/projects/{slug}/editor/waveform/{aid}"
                                   if a["kind"] == "audio" or a.get("audio") else None)}
     return {"doc": doc, "urls": urls, "mouths": pl.mouth_tracks(p, doc), "voices": pl.editor_voices(p, doc),
+            "drawn": pl.drawn_ids(p, doc),   # what was drawn in the app: the drawing tool can open it again
             "frames": pl.timeline_length(doc) if doc else 0,
             "size": list(pl.canvas_size(doc)) if doc else None, "tracks": pl.TRACKS, "state": pl.editor_state(p),
             "preview": pl.import_preview(p), "styles": pl.style_texts(doc),
@@ -2659,6 +2660,31 @@ def api_editor_draw(slug):
         item, saved = pl.save_character(p, aid, "")
         doc = saved or doc
     return jsonify(dict(editor_payload(slug, p, doc), asset=aid, library=item["id"] if item else None))
+
+
+@app.get("/api/projects/<slug>/editor/drawn/<aid>")
+def api_editor_drawn_one(slug, aid):
+    """The drawing behind a picture or a character that was drawn in the app, for the drawing tool to open."""
+    p = project_dir(slug)
+    kind, kept = pl.kept_drawing(p, pl.load_document(p), aid)
+    return jsonify({"kind": kind, "drawing": kept})
+
+
+@app.post("/api/projects/<slug>/editor/drawn")
+def api_editor_drawn(slug):
+    """What the creator drew in the drawing tool, into the edit (TASK-101): a picture (`kind` "picture": cut out
+    and see-through, or a backdrop when it has a background) or a character (`kind` "character": a rig of its
+    parts, with a voice of its own). `replace` names one drawn here before, to draw it again in place. Free: the
+    app renders it."""
+    p = project_dir(slug)
+    require_idle(slug)
+    data = body()
+    replace = str(data.get("replace") or "") or None
+    if data.get("kind") == "character":
+        aid, doc = pl.draw_character(p, data.get("drawing"), by="you", replace=replace)
+    else:
+        aid, doc = pl.draw_item(p, data.get("drawing"), replace=replace)
+    return jsonify(dict(editor_payload(slug, p, doc), asset=aid))
 
 
 @app.post("/api/projects/<slug>/editor/flip")
@@ -3615,6 +3641,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "KOKORO_ENGINE": "choice", "KOKORO_LOCAL_DIR": "folder",
     "FAL_STT_MODEL": "text", "FAL_STT_COST_PER_MIN": "float",
     "DRAWING_MODEL": "text", "DRAWING_STYLE": "text", "DRAWING_SECONDS": "float",
+    "DRAW_COLOURS": "text", "DRAW_STEADY": "bool",
     "EDITOR_CHUNK_SECONDS": "float", "EDITOR_DUCK_DB": "float", "CHARACTER_SIZE": "float", "KIDS_VOICE": "voice", "KIDS_VOICE_SPEED": "float", "CHARACTER_VOICES": "voices",
     "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text", "AI_CHARACTER_PROMPT": "text",
     "LIBRARY_DIR": "folder", "INSTAGRAM_API": "choice", "INSTAGRAM_UPLOAD": "choice", "INSTAGRAM_API_VERSION": "text",
@@ -3672,6 +3699,7 @@ def current_settings() -> dict:
             "EDITOR_CHUNK_SECONDS": pl.EDITOR_CHUNK_SECONDS, "EDITOR_DUCK_DB": pl.EDITOR_DUCK_DB,
             "CHARACTER_SIZE": pl.CHARACTER_SIZE, "KIDS_VOICE": pl.KIDS_VOICE, "KIDS_VOICE_SPEED": pl.KIDS_VOICE_SPEED,
             "DRAWING_MODEL": pl.DRAWING_MODEL, "DRAWING_STYLE": pl.DRAWING_STYLE, "DRAWING_SECONDS": pl.DRAWING_SECONDS,
+            "DRAW_COLOURS": pl.DRAW_COLOURS, "DRAW_STEADY": pl.DRAW_STEADY,
             "CHARACTER_VOICES": pl.CHARACTER_VOICES,
             "AI_STYLE_CARTOON": pl.AI_STYLE_CARTOON,
             "AI_STYLE_ANIME": pl.AI_STYLE_ANIME, "AI_STYLE_REALISTIC": pl.AI_STYLE_REALISTIC,

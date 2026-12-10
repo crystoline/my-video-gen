@@ -1507,7 +1507,7 @@ function visualCard({ s, i, slots, auto, filled }) {
         h("button", { class: "small", disabled: busy, title: "Use the scene’s search terms", onclick: () =>
           startJob("find_visual", { scene: i }, aiSearch ? `Generate a new AI image for scene ${i + 1}?` : null) },
           aiSearch ? "Generate image" : v ? "Next result" : "Find for me"),
-        drawButton(s, i, busy),
+        drawButton(s, i, busy), ownDrawButton(s, i, busy),
         main && !isThumb ? h("button", { class: "small", onclick: () => { d._thumbScene = s; markDirty(); renderProject(); } }, "Use as thumbnail") : null) : null,
     ].filter(Boolean));
   }
@@ -1540,7 +1540,7 @@ function drawingRow(s, i, main, busy) {
   const moves = d && (d.shapes || []).some(x => x.to);
   return h("div", { class: "row chart-actions drawing-actions" },
     d ? chip((d.name || "Drawing") + (moves ? ` · moves ${d.seconds || ""} s` : ""), shown ? "ok" : "accent") : null,
-    drawButton(s, i, busy),
+    drawButton(s, i, busy), ownDrawButton(s, i, busy),
     d ? h("button", { class: "small", disabled: busy, onclick: () => startJob("use_drawing", { scene: i }) },
       shown ? "Render drawing again" : "Use drawing as visual") : null,
     d ? h("button", { class: "small", title: "The scene keeps its visual; only the drawing is removed from the script",
@@ -1552,7 +1552,32 @@ function drawButton(s, i, busy) {
   return h("button", { class: "small draw-claude", disabled: busy || noKey,
     title: noKey ? "Add your Anthropic API key in .env first"
       : "Claude draws this scene as a diagram or a simple illustration, exactly, with a move when it shows a change",
-    onclick: () => openDrawRequest(s, i) }, s.drawing ? "Claude draws it again" : "Claude draws it");
+    onclick: () => openDrawRequest(s, i) }, s.drawing && s.drawing.by !== "you" ? "Claude draws it again" : "Claude draws it");
+}
+
+// Draw it yourself (TASK-101): the app's drawing tool (webui/draw.js) on the scene's own drawing, Claude's included.
+// What it saves is the scene's drawing, kept with the script; Save and use as visual renders it straight away.
+let drawModule = null;
+function ownDrawButton(s, i, busy) {
+  return h("button", { class: "small draw-own", disabled: busy,
+    title: "Open the drawing tool: pen, shapes, arrows and text, and one simple move when the picture shows a change",
+    onclick: () => openDrawTool(s, i) }, s.drawing ? "Edit drawing" : "Draw it yourself");
+}
+async function openDrawTool(s, i) {
+  let tool;
+  try { tool = await (drawModule ||= import("/static/draw.js")); }
+  catch (e) { drawModule = null; toast(`The drawing tool could not load (${e.message})`, true); return; }
+  const settings = S.status.settings || {};
+  tool.openDrawing({ h, toast, kind: "scene", drawing: s.drawing || null, title: `Scene ${i + 1}: draw its picture`,
+    note: isSilent(s) ? "" : s.narration, colours: settings.DRAW_COLOURS, steady: settings.DRAW_STEADY !== false,
+    seconds: Number(settings.DRAWING_SECONDS) || 4,
+    saves: [{ id: "keep", label: "Save drawing" }, { id: "use", label: "Save and use as visual", primary: true }],
+    onSave: async (drawing, id) => {
+      s.drawing = drawing;
+      markDirty();
+      renderProject();
+      if (id === "use") startJob("use_drawing", { scene: i });
+    } });
 }
 
 // What Claude should draw for a scene: its narration by itself, or what the creator adds
@@ -1566,6 +1591,8 @@ function openDrawRequest(s, i) {
       "right for how something works, the parts of a thing, a comparison, or one simple change shown as a move. ",
       "It reads the scene's narration; add what it should show if you have something in mind. The price is shown before it starts."),
     h("p", { class: "visual-narration muted small" }, isSilent(s) ? "Silent scene" : s.narration),
+    s.drawing && s.drawing.by === "you" ? h("p", { class: "small warn-text", id: "draw-replaces" },
+      `Claude's drawing takes the place of the one you drew${s.drawing.name ? ` (“${s.drawing.name}”)` : ""}. Yours is not kept.`) : null,
     h("label", {}, h("span", {}, "What it should show"), hint),
     h("div", { class: "row" }, h("span", { class: "grow" }),
       h("button", { onclick: () => overlay.remove() }, "Cancel"),
@@ -2817,9 +2844,11 @@ function aiPanel(vals) {
       "Every generation asks first and shows its price; check fal.ai's pricing page if you change models. Videos with AI visuals are always marked as containing synthetic media when uploaded."));
 }
 
-// Drawings Claude makes for scenes (TASK-100): the model, the look they share and how long a move takes
+// Drawings (TASK-100, TASK-101): what Claude draws for scenes (the model, the look they share, how long a move
+// takes), and the creator's own drawing tool (its colours, a steadied pen)
 function drawingsPanel(vals) {
-  return h("div", { class: "panel stack", id: "set-drawings" }, h("h2", {}, "Drawings by Claude"),
+  return h("div", { class: "panel stack", id: "set-drawings" }, h("h2", {}, "Drawings"),
+    h("h3", {}, "By Claude"),
     h("p", { class: "muted small" }, "On the Visuals tab, “Claude draws it” makes a scene's picture as flat shapes with labels and arrows, which the app renders exactly: ",
       "a diagram, the parts of a thing, a comparison, or one simple change shown as a move. Each drawing is one Claude call (two when the first cannot be used); its price is shown before it starts. ",
       "Rendering a drawing is free."),
@@ -2832,7 +2861,18 @@ function drawingsPanel(vals) {
           oninput: e => { vals.DRAWING_SECONDS = Number(e.target.value); } })),
       h("label", { style: "grid-column:1/-1" }, h("span", {}, "The look the drawings share, in a sentence (at most 200 characters; empty = flat, clean explainer illustration)"),
         h("input", { id: "drawing-style", value: vals.DRAWING_STYLE || "", maxlength: 200, style: "width:100%",
-          oninput: e => { vals.DRAWING_STYLE = e.target.value; } }))));
+          oninput: e => { vals.DRAWING_STYLE = e.target.value; } }))),
+    h("h3", {}, "By you: the drawing tool"),
+    h("p", { class: "muted small" }, "“Draw it yourself” on a scene's card (the Visuals tab) and “Draw” in the Editor's media bin open the drawing tool: ",
+      "pen, shapes, lines, arrows and text, in the same flat shapes, which the app renders exactly. A scene's picture can show one simple move; ",
+      "in the Editor a drawing is an item cut out around what you drew, a backdrop, or a character in parts whose mouth opens when it speaks. Drawing is free."),
+    h("div", { class: "field-grid" },
+      h("label", { style: "grid-column:1/-1" }, h("span", {}, "Your colours, as hex colours separated by spaces (up to 24; empty = the tool's own). For example: #111827 #ffffff #ef4444 #3b82f6"),
+        h("input", { id: "draw-colours", value: vals.DRAW_COLOURS || "", maxlength: 200, style: "width:100%",
+          oninput: e => { vals.DRAW_COLOURS = e.target.value; } })),
+      h("label", { class: "row", style: "grid-column:1/-1" }, h("input", { type: "checkbox", id: "draw-steady", checked: vals.DRAW_STEADY !== false,
+        onchange: e => { vals.DRAW_STEADY = e.target.checked; } }),
+        h("span", { style: "margin:0" }, "Steady the pen: a freehand line keeps fewer points and is joined by a curve (off = exactly as drawn)"))));
 }
 
 // The Editor tab: the shared library's folder, the preview proxies, the revisions kept, the export's chunks and the

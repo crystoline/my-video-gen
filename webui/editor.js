@@ -192,6 +192,7 @@ class Editor {
     this.rev = p.doc ? p.doc.rev : 0;
     this.urls = p.urls || {};
     this.mouths = p.mouths || {};   // a mouth track per narration with word timings
+    this.drawn = new Set(p.drawn || []);   // what was drawn in the app: the drawing tool opens it again (TASK-101)
     this.dirty = false; this.conflict = null; this.saveError = null;
     if (!keepHistory) { this.past = []; this.future = []; }
     if (this.doc && this.sel && !this.clip(this.sel)) this.sel = null;
@@ -1732,7 +1733,9 @@ class Editor {
         h("div", { class: "ed-item-thumb" + (it.kind ? ` ${it.kind}` : " title") }, it.aid && this.thumbUrl(it.aid)
           ? h("img", { src: this.thumbUrl(it.aid), alt: "" }) : null),
         h("div", { class: "ed-item-text" }, h("div", { class: "ed-item-name" }, it.name), h("div", { class: "muted small" }, it.meta)),
-        it.kind === "image" && !it.flip ? h("button", { class: "ed-add ed-cut", title: "Cut out characters: a picture with several on it becomes a picture for each",
+        it.aid && this.drawn.has(it.aid) ? h("button", { class: "ed-add ed-redraw", title: "Open in the drawing tool", "aria-label": `Edit the drawing ${it.name}`,
+          onclick: () => this.openDraw(it.aid) }, "\u270e") : null,   // TASK-101
+        it.kind === "image" && !it.flip && !(it.aid && this.drawn.has(it.aid)) ? h("button", { class: "ed-add ed-cut", title: "Cut out characters: a picture with several on it becomes a picture for each",
           "aria-label": `Cut out characters from ${it.name}`, onclick: () => this.openSheet(it.aid) }, "\u2702") : null,   // TASK-052
         it.kind === "audio" && it.track !== "mus" ? h("button", { class: "ed-add ed-music", title: "Add as music at playhead", "aria-label": "Add as music",
           onclick: () => this.addItem({ ...it, track: "mus" }) }, "\u266a") : null,   // any sound can be music (TASK-047)
@@ -1745,6 +1748,7 @@ class Editor {
       h("div", { class: "ed-bin-actions" },
         h("button", { class: "ed-ai", onclick: () => this.openGenerate() }, "Generate with AI"),
         h("button", { class: "ed-ai", onclick: () => this.openNarrate() }, "Narrate with AI"),
+        h("button", { class: "ed-draw", title: "Draw a picture or a character yourself", onclick: () => this.openDraw() }, "Draw"),
         h("button", { onclick: () => this.openRig() }, "Assemble character"),
         h("button", { onclick: () => this.openFlip() }, "Make a flip-book"),
         h("button", { onclick: () => file.click() }, "Import media"), file),
@@ -2003,6 +2007,31 @@ class Editor {
       this.update(["modal"]);
     }
   }
+  // ---------------------------------------------------------------- Draw (TASK-101): the drawing tool over the Editor
+  // A new drawing is a picture (an item cut out around what was drawn and see-through, or a backdrop when it has a
+  // background) or a character in parts; one drawn here before opens again and is drawn in place when saved.
+  async openDraw(aid = null) {
+    const toast = this.ctx.toast, settings = (this.ctx.status || {}).settings || {};
+    if (this.dirty && !(await this.save("leave"))) { toast("The edit could not be saved first", true); return; }
+    let kept = null, tool;
+    try {
+      if (aid) kept = await this.ctx.api("GET", `${this.base}/drawn/${encodeURIComponent(aid)}`);
+      tool = await import("./draw.js");
+    } catch (e) { toast(aid ? e.message : `The drawing tool could not load (${e.message})`, true); return; }
+    const name = aid ? (this.doc.assets[aid] || {}).name || "The drawing" : "";
+    tool.openDrawing({ h: this.h, toast, kind: kept ? kept.kind : "picture", kinds: kept ? null : ["picture", "character"],
+      drawing: kept ? kept.drawing : null, title: kept ? `Edit ${name}` : "Draw", colours: settings.DRAW_COLOURS, steady: settings.DRAW_STEADY !== false,
+      saves: [{ id: "save", label: kept ? "Save changes" : "Add to the edit", primary: true }],
+      onSave: async (drawing, _id, kind) => {
+        const p = await this.ctx.api("POST", `${this.base}/drawn`, { kind, drawing, replace: aid });
+        this.setPayload(p, true);
+        this.update();
+        if (!aid) { const it = this.binItems().find(x => x.aid === p.asset); if (it) this.addItem(it); }
+        toast(aid ? `${name} is drawn again` : kind === "character" ? `${drawing.name} is on the timeline; its parts and poses are in the Inspector`
+          : "Your drawing is in Project media and on the timeline");
+      } });
+  }
+
   // ---------------------------------------------------------------- flip-books: pictures shown in turn (TASK-056)
   openFlip() {
     const pics = this.singlePictures();
@@ -2821,6 +2850,8 @@ class Editor {
     }
     const flip = !!(a && (a.pictures || []).length);   // a flip-book is its pictures: what takes one picture is off
     out.push(section(null,
+      c.asset && this.drawn.has(c.asset) ? h("button", { class: "ed-draw-edit", title: "Open it in the drawing tool; saving draws it again in place",
+        onclick: () => this.openDraw(c.asset) }, "Edit drawing…") : null,
       c.track === "char" ? (this.isSaved(c)
         ? h("button", { disabled: true, title: "This character is in the library (the bin's Library tab)" }, "Saved in library")
         : flip ? h("button", { disabled: true, title: "A flip-book is not saved to the library yet; save one of its pictures" }, "Save to library")

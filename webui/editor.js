@@ -103,6 +103,26 @@ function pointLineDistance(p, a, b) {
   return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
 }
 
+// What a character's part may hold (editor.py's Part): its centre and its width, in percent of the character's box
+const PART_AT = [-100, 200], PART_WIDE = [1, 400];
+// A character's parts with one of them placed anew: its centre ("x", "y") or its width ("w"); any other key is only
+// set. With `carry`, the parts that follow it, through their parents, go with it: moved by as much, or, when it is
+// made wider or narrower, grown with it about its centre. So a head keeps its mouth where it is on the face.
+export function partsCarried(parts, pid, key, v, carry = true) {
+  const me = parts.find(p => p.id === pid);
+  if (!me) return parts;
+  const byId = Object.fromEntries(parts.map(p => [p.id, p])), placed = key === "x" || key === "y" || key === "w";
+  const follows = p => { let cur = p.parent, n = 0; while (cur && n++ < 64) { if (cur === pid) return true; cur = (byId[cur] || {}).parent; } return false; };
+  const hold = (x, [lo, hi]) => Math.round(clamp(x, lo, hi) * 1000) / 1000;
+  const was = me[key], f = key === "w" && was > 0 ? v / was : 1;
+  return parts.map(p => {
+    if (p.id === pid) return { ...p, [key]: v };
+    if (!carry || !placed || !follows(p)) return p;
+    if (key !== "w") return { ...p, [key]: hold(p[key] + (v - was), PART_AT) };
+    return { ...p, x: hold(me.x + (p.x - me.x) * f, PART_AT), y: hold(me.y + (p.y - me.y) * f, PART_AT), w: hold(p.w * f, PART_WIDE) };
+  });
+}
+
 // The keyframes of a path: its points spread evenly over the clip's len frames, at the pose's scale, turn and
 // opacity. A short clip can put two points on one frame: the first wins.
 export function pathKeyframes(points, len, pose) {
@@ -2154,7 +2174,8 @@ class Editor {
     if (!parts.some(p => p.id === ui.part)) ui.part = parts[0] && parts[0].id;
     if (ui.pose !== REST_POSE && !poses[ui.pose]) ui.pose = REST_POSE;
     const part = parts.find(p => p.id === ui.part), i = parts.indexOf(part), current = ui.pose;
-    const setPart = (key, v) => this.commit(d => { d.assets[c.asset].parts.find(p => p.id === part.id)[key] = v; }, true, ["preview"]);
+    const setPart = (key, v) => this.placePart(c.asset, part.id, key, v);
+    const followers = part ? parts.filter(p => p.id !== part.id && this.partDescends(a, p.id, part.id)).length : 0;
     const inClip = this.frame >= c.start && this.frame <= endOf(c);
     const pp = part && current !== REST_POSE ? { ...PART_POSE, ...(poses[current][part.id] || {}) } : null;
     const keys = c.poses || [];
@@ -2167,6 +2188,9 @@ class Editor {
           slider("Width", 10, 200, Math.round(part.w), `${Math.round(part.w)}%`, v => setPart("w", v)),
           slider("Centre X", -50, 150, Math.round(part.x), `${Math.round(part.x)}%`, v => setPart("x", v)),
           slider("Centre Y", -50, 150, Math.round(part.y), `${Math.round(part.y)}%`, v => setPart("y", v)),
+          followers ? h("label", { class: "row", title: "Its width and centre move them too: by as much, or grown with it about its centre. Untick to place this part alone." },
+            h("input", { type: "checkbox", "aria-label": "Take along the parts that follow it", checked: !ui.alone, onchange: e => { ui.alone = !e.target.checked; } }),
+            followers === 1 ? "Take along the part that follows it" : `Take along the ${followers} parts that follow it`) : null,
           slider("Pivot X", 0, 100, Math.round(part.px), `${Math.round(part.px)}%`, v => setPart("px", v)),
           slider("Pivot Y", 0, 100, Math.round(part.py), `${Math.round(part.py)}%`, v => setPart("py", v)),
           h("label", { class: "ed-slider" }, h("span", { class: "muted small" }, "Follows"),
@@ -2235,6 +2259,12 @@ class Editor {
       const c = d.clips.find(x => x.id === id);
       if (pid) c.mouth = own && !nar ? { part: pid, own: true } : { part: pid, nar: nar || null }; else delete c.mouth;
     }, false, ["preview", "inspector"]);
+  }
+  // A part placed anew from the Inspector. Its centre and its width take the parts that follow it along, unless the
+  // Inspector's box is unticked for this character (rigUi[aid].alone)
+  placePart(aid, pid, key, v) {
+    const carry = !(this.rigUi[aid] || {}).alone;
+    this.commit(d => { const a = d.assets[aid]; a.parts = partsCarried(a.parts, pid, key, v, carry); }, true, ["preview"]);
   }
   setPartParent(aid, pid, parent) {
     this.commit(d => { d.assets[aid].parts.find(p => p.id === pid).parent = parent || null; }, false, ["preview", "inspector"]);

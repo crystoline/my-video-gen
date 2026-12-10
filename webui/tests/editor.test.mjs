@@ -312,7 +312,7 @@ globalThis.fetch = async (url, opts) => {
   return { status: 200, ok: true, json: async () => payloadFor(server.doc) };
 };
 
-const { mountEditor, timecode, laneLayout, assetHue, assetColor, simplifyPath, pathKeyframes } = await import("../editor.js");
+const { mountEditor, timecode, laneLayout, assetHue, assetColor, simplifyPath, pathKeyframes, partsCarried } = await import("../editor.js");
 const toasts = [];
 const ctx = { slug: "x", api, h, toast: m => toasts.push(m), status: {}, project: { title: "Why is Mars red?", topic: "Why is Mars red?", slug: "x" } };
 const settle = () => new Promise(r => setTimeout(r, 5));
@@ -746,6 +746,29 @@ test("a character assembled from pictures: parts, a parent, poses set along the 
   ed.doc.assets.rig1.parts[0].w = 40;   // the part at the back narrower (as a drawn character's leg)
   assert.equal(ed.thumbUrl("rig1"), ed.urls.rover.file, "a rig's thumbnail is its widest part, not the one at the back");
   ed.doc.assets.rig1.parts[0].w = 100;
+  // Placing a part from the Inspector takes the parts that follow it along (p2 follows p1); unticked, it goes alone
+  const kept = JSON.stringify(ed.doc.assets.rig1.parts), placed = () => Object.fromEntries(ed.doc.assets.rig1.parts.map(p => [p.id, [p.x, p.y, p.w]]));
+  const was = placed();
+  ed.rigUi.rig1.part = "p1";
+  ed.update(["inspector"]);
+  assert.ok(insp().includes("Take along the part that follows it"), "the part others follow says so");
+  ed.placePart("rig1", "p1", "x", was.p1[0] + 10);
+  ed.placePart("rig1", "p1", "y", was.p1[1] - 5);
+  assert.deepEqual(placed(), { p2: [was.p2[0] + 10, was.p2[1] - 5, was.p2[2]], p1: [was.p1[0] + 10, was.p1[1] - 5, was.p1[2]] }, "moved together");
+  ed.placePart("rig1", "p2", "x", was.p2[0] + 30);
+  assert.deepEqual([placed().p2[0], placed().p1[0]], [was.p2[0] + 30, was.p1[0] + 10], "the part that follows moves alone");
+  ed.placePart("rig1", "p1", "w", was.p1[2] / 2);
+  assert.deepEqual(placed().p2, [was.p1[0] + 10 + 10, was.p2[1] - 5, was.p2[2] / 2], "half as wide: what follows is half as wide and half as far from its centre");
+  ed.placePart("rig1", "p1", "px", 20);
+  assert.deepEqual([ed.doc.assets.rig1.parts.find(p => p.id === "p1").px, placed().p2[0]], [20, was.p1[0] + 20], "a pivot is the part's own");
+  ed.rigUi.rig1.alone = true;
+  ed.placePart("rig1", "p1", "x", was.p1[0] - 20);
+  assert.deepEqual([placed().p1[0], placed().p2[0]], [was.p1[0] - 20, was.p1[0] + 20], "unticked: the part is placed alone");
+  ed.rigUi.rig1.alone = false;
+  ed.rigUi.rig1.part = "p2";
+  ed.update(["inspector"]);
+  assert.ok(!insp().includes("Take along"), "a part nothing follows has no such box");
+  ed.doc.assets.rig1.parts = JSON.parse(kept);
   ed.newPose("rig1", REST_POSE);
   assert.deepEqual(Object.keys(ed.doc.assets.rig1.poses), ["Pose 1"]);
   assert.deepEqual(ed.clip(id).poses, [{ f: 0, pose: "Pose 1" }], "a new pose is set at the playhead");
@@ -787,6 +810,26 @@ test("a character assembled from pictures: parts, a parent, poses set along the 
   assert.ok(root.querySelector("#ed-modal").textContent.includes("2 parts"), "the save dialog says what travels with a rig");
   ed.modal = null;
   ed.unmount();
+});
+
+test("a part placed anew takes along the parts that follow it, through their parents", () => {
+  const parts = [{ id: "body", x: 50, y: 60, w: 40, px: 50, py: 50, parent: null }, { id: "head", x: 50, y: 30, w: 30, px: 50, py: 90, parent: "body" },
+    { id: "mouth", x: 52, y: 36, w: 8, px: 50, py: 50, parent: "head" }, { id: "hat", x: 50, y: 12, w: 20, px: 50, py: 50, parent: null }];
+  const at = (ps, id) => { const p = ps.find(x => x.id === id); return [p.x, p.y, p.w]; };
+  const moved = partsCarried(parts, "head", "y", 40);
+  assert.deepEqual([at(moved, "head"), at(moved, "mouth"), at(moved, "body"), at(moved, "hat")], [[50, 40, 30], [52, 46, 8], [50, 60, 40], [50, 12, 20]], "the head with its mouth; not what it follows");
+  assert.deepEqual(parts[2], { id: "mouth", x: 52, y: 36, w: 8, px: 50, py: 50, parent: "head" }, "the list given is left as it was");
+  const all = partsCarried(parts, "body", "x", 70);
+  assert.deepEqual([at(all, "body")[0], at(all, "head")[0], at(all, "mouth")[0], at(all, "hat")[0]], [70, 70, 72, 50], "the body with the head and the head's mouth");
+  const wider = partsCarried(parts, "head", "w", 45);   // half as wide again, about (50, 30)
+  assert.deepEqual([at(wider, "head"), at(wider, "mouth")], [[50, 30, 45], [53, 39, 12]]);
+  assert.deepEqual(at(partsCarried(parts, "head", "y", 40, false), "mouth"), [52, 36, 8], "alone when asked");
+  assert.deepEqual(at(partsCarried(parts, "head", "py", 10), "mouth"), [52, 36, 8], "a pivot moves nothing else");
+  assert.equal(partsCarried(parts, "head", "py", 10)[1].py, 10);
+  const far = partsCarried(parts, "body", "x", 199), huge = partsCarried(parts, "body", "w", 400);
+  assert.deepEqual([at(far, "mouth")[0], at(huge, "head")[2], at(huge, "mouth")[2]], [200, 300, 80], "what follows stays inside what a part may hold");
+  assert.ok(at(huge, "head")[1] === -100 && at(huge, "mouth")[1] === -100, "also above the box");
+  assert.equal(partsCarried(parts, "nobody", "x", 10), parts);
 });
 
 test("a template: offered on the Start screen, a new edit started from it, and the edit saved as one from the bar", async () => {

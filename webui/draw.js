@@ -593,6 +593,10 @@ class DrawTool {
     this.svg.addEventListener("pointermove", e => this.move(e));
     this.svg.addEventListener("pointerup", e => this.up(e));
     this.svg.addEventListener("pointercancel", e => this.up(e));
+    this.svg.addEventListener("lostpointercapture", e => this.up(e));   // however a drag ends, it ends
+    // A finger's stroke is the tool's own. Left to the browser, a quick one counts as a fling, and the browser then
+    // swallows the tap that follows within a moment: a tool's button or Undo would not answer.
+    this.svg.addEventListener("touchstart", e => { if (e.cancelable) e.preventDefault(); }, { passive: false });
     this.svg.addEventListener("pointerleave", () => { this.hover = null; if (this.ring) this.ring.setAttribute("visibility", "hidden"); });
     this.top = h("div", { class: "draw-top" });
     this.tools = h("div", { class: "draw-tools", role: "toolbar", "aria-label": "Drawing tools" });
@@ -892,6 +896,10 @@ class DrawTool {
 
   down(e) {
     if (e.button !== 0 || this.busy || this.playing) return;
+    // One pointer draws at a time: a second touch while a finger draws (a palm, another finger) is left out. The
+    // same pointer pressed again means its release was never heard: what it was doing is finished first.
+    if (this.drag) { if (e.pointerId !== this.pointer) return; this.up(e); }
+    this.pointer = e.pointerId;
     e.preventDefault();
     if (document.activeElement && document.activeElement !== document.body && this.root.contains(document.activeElement)) document.activeElement.blur();
     try { this.svg.setPointerCapture(e.pointerId); } catch { /* (a synthetic pointer has nothing to capture) */ }
@@ -932,6 +940,7 @@ class DrawTool {
   }
   move(e) {
     const d = this.drag;
+    if (d && e.pointerId !== this.pointer) return;   // (another touch, while one draws)
     if (this.tool === "erase") {   // the ring shows what the eraser reaches
       this.hover = this.point(e);
       if (this.ring) { this.ring.setAttribute("cx", this.hover[0]); this.ring.setAttribute("cy", this.hover[1]); this.ring.setAttribute("visibility", "visible"); }
@@ -970,6 +979,7 @@ class DrawTool {
   }
   up(e) {
     const d = this.drag;
+    if (d && e.pointerId !== this.pointer) return;   // (another touch lifted: the one that draws goes on)
     this.drag = null;
     if (!d) return;
     try { this.svg.releasePointerCapture(e.pointerId); } catch { /* (nothing was captured) */ }

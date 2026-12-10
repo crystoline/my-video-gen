@@ -238,6 +238,10 @@ test("the starter figure is a character with a mouth, pivots and parents that ex
   const out = fromModel("character", toModel("character", { name: "Figure", parts: FIGURE }));
   assert.equal(out.parts.length, FIGURE.length);
   assert.deepEqual(out.parts.find(p => p.name === "Left arm").pivot, [178, 368]);
+  // Named so that the app can give it starter poses (TASK-104): two arms, two legs that turn at the hip, a head
+  assert.deepEqual(names, ["Left leg", "Right leg", "Body", "Left arm", "Right arm", "Head", "Mouth"]);
+  assert.deepEqual(out.parts.slice(0, 2).map(p => [p.parent, p.pivot]), [["Body", [254, 585]], ["Body", [346, 585]]]);
+  assert.deepEqual(out.parts.filter(p => !p.parent).map(p => p.name), ["Body"], "one part carries the rest");
 });
 
 test("every tool has a key of its own", () => {

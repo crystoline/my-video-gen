@@ -132,7 +132,9 @@ video's audience (its age range), and each beat long enough for its lines.
 - The creator can draw by hand in the app's drawing tool (pen, shapes, lines, arrows and text): Draw it yourself \
 on a scene's card (the Visuals tab; the picture may show one simple move, and Edit drawing opens yours too), and \
 Draw in the Editor's media bin (a see-through item, a backdrop, or a character in parts with pivots and a mouth \
-that opens when it speaks). Say so when they would rather draw something themselves; a scene's drawing the brief \
+that opens when it speaks; unless they switched it off, such a character starts with the poses its parts allow, of \
+wave, cheer, step_a, step_b, nod and jump, so a storyboard can use the ones the edit lists for it). Say so when they \
+would rather draw something themselves; a scene's drawing the brief \
 marks as drawn by the creator is theirs, so change it only when asked.
 - A scene's picture can be one you draw yourself (set_drawing: flat shapes, text and arrows that the app renders \
 exactly, free beyond your answer; run_action use_drawing then makes it the scene's visual, also free). Draw when the \
@@ -614,7 +616,8 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
                                             "AI_VIDEO_COST", "AI_ANIMATE_MODEL", "AI_ANIMATE_COST", "AI_REMOVE_BG_MODEL",
                                             "AI_REMOVE_BG_COST", "AI_TAKES", "CLAUDE_IMAGE_PROMPTS",
                                             "CLAUDE_MOTION_CHECK")),
-    ("drawings", "Drawings", ("DRAWING_MODEL", "DRAWING_STYLE", "DRAWING_SECONDS", "DRAW_COLOURS", "DRAW_STEADY")),
+    ("drawings", "Drawings", ("DRAWING_MODEL", "DRAWING_STYLE", "DRAWING_SECONDS", "DRAW_COLOURS", "DRAW_STEADY",
+                              "DRAW_STARTER_POSES")),
     ("editor", "Editor", ("LIBRARY_DIR", "EDITOR_PROXY_HEIGHT", "EDITOR_REVISIONS", "EDITOR_CHUNK_SECONDS",
                           "EDITOR_DUCK_DB", "AI_STYLE_CARTOON", "AI_STYLE_ANIME", "AI_STYLE_REALISTIC",
                           "AI_CHARACTER_PROMPT", "CHARACTER_SIZE")),

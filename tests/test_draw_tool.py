@@ -254,16 +254,18 @@ def test_a_picture_drawn_by_hand_is_cut_out_or_a_backdrop(client, monkeypatch):
 
 def test_the_tools_colours_and_its_steady_pen_are_settings(client):
     s = client.get("/api/status").get_json()["settings"]
-    assert s["DRAW_COLOURS"] == "" and s["DRAW_STEADY"] is True
-    r = client.put("/api/settings", headers=H, json={"DRAW_COLOURS": " #111827   #ef4444 ", "DRAW_STEADY": False})
+    assert s["DRAW_COLOURS"] == "" and s["DRAW_STEADY"] is True and s["DRAW_STARTER_POSES"] is True
+    r = client.put("/api/settings", headers=H, json={"DRAW_COLOURS": " #111827   #ef4444 ", "DRAW_STEADY": False,
+                                                     "DRAW_STARTER_POSES": False})
     assert r.status_code == 200, r.get_json()
-    assert (pl.DRAW_COLOURS, pl.DRAW_STEADY) == ("#111827 #ef4444", False)
+    assert (pl.DRAW_COLOURS, pl.DRAW_STEADY, pl.DRAW_STARTER_POSES) == ("#111827 #ef4444", False, False)
     s = client.get("/api/status").get_json()["settings"]
-    assert s["DRAW_COLOURS"] == "#111827 #ef4444" and s["DRAW_STEADY"] is False
-    assert client.put("/api/settings", headers=H, json={"DRAW_COLOURS": "", "DRAW_STEADY": True}).status_code == 200
-    assert (pl.DRAW_COLOURS, pl.DRAW_STEADY) == ("", True)
+    assert s["DRAW_COLOURS"] == "#111827 #ef4444" and s["DRAW_STEADY"] is False and s["DRAW_STARTER_POSES"] is False
+    assert client.put("/api/settings", headers=H, json={"DRAW_COLOURS": "", "DRAW_STEADY": True,
+                                                        "DRAW_STARTER_POSES": True}).status_code == 200
+    assert (pl.DRAW_COLOURS, pl.DRAW_STEADY, pl.DRAW_STARTER_POSES) == ("", True, True)
     names = [k for _, _, keys in pl.ASSIST_SETTING_SECTIONS for k in keys]
-    assert {"DRAW_COLOURS", "DRAW_STEADY", "DRAWING_MODEL"} <= set(names)
+    assert {"DRAW_COLOURS", "DRAW_STEADY", "DRAW_STARTER_POSES", "DRAWING_MODEL"} <= set(names)
 
 
 def test_the_renderer_answers_the_vectors_the_tool_is_held_to():
@@ -303,9 +305,17 @@ console.log(JSON.stringify({ figure: fromModel('character', toModel('character',
     assert drawing.tidy_picture(out["scene"]) == out["scene"], "the tool writes a scene's drawing just as the script keeps it"
     assert out["scene"]["shapes"][0]["to"] == {"x": 900, "rotate": 45, "fill": None} and out["scene"]["seconds"] == 4
     d = pl.clean_drawing(out["figure"])
-    assert [x["name"] for x in d["parts"]] == ["Legs", "Body", "Left arm", "Right arm", "Head", "Mouth"]
-    assert d["parts"][5]["auto"] and d["parts"][5]["parent"] == "Head" and d["parts"][2]["pivot"] == (178.0, 368.0)
-    assert pl.tidy_drawing(d, "you")["parts"][5]["mouth"] == "auto"
+    assert [x["name"] for x in d["parts"]] == ["Left leg", "Right leg", "Body", "Left arm", "Right arm", "Head", "Mouth"]
+    assert d["parts"][6]["auto"] and d["parts"][6]["parent"] == "Head" and d["parts"][3]["pivot"] == (178.0, 368.0)
+    assert pl.tidy_drawing(d, "you")["parts"][6]["mouth"] == "auto"
+    # The figure's names give it every starter pose (TASK-104)
+    poses = pl.starter_poses(d)
+    assert list(poses) == ["wave", "cheer", "step_a", "step_b", "nod", "jump"]
+    assert poses["wave"] == {"Right arm": {"rot": -150.0, "dx": 0.0, "dy": 0.0}}, "the arm on the right goes up and out"
+    assert {k: v["rot"] for k, v in poses["cheer"].items()} == {"Left arm": 160.0, "Right arm": -160.0}
+    assert {k: v["rot"] for k, v in poses["step_a"].items()} == {"Left leg": 20.0, "Right arm": -12.0}, "one leg steps out, the far arm with it"
+    assert {k: v["rot"] for k, v in poses["step_b"].items()} == {"Right leg": -20.0, "Left arm": 12.0}, "then the other: the legs never cross"
+    assert poses["nod"] == {"Head": {"rot": 8.0, "dx": 0.0, "dy": 0.0}} and poses["jump"] == {"Body": {"rot": 0.0, "dx": 0.0, "dy": -48.0}}
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not installed")
@@ -335,9 +345,219 @@ console.log(JSON.stringify(fromModel('scene', scene)));
     assert drawing.tidy_picture(marked)["shapes"] == out["shapes"][2:]
 
 
+# ---------------------------------------------------------------------------- drawn characters (TASK-104)
+def put_doc(client, slug, doc) -> dict:
+    r = client.put(f"/api/projects/{slug}/editor", headers=H, json={"doc": doc, "rev": doc["rev"]})
+    assert r.status_code == 200, r.get_json()
+    return r.get_json()["doc"]
+
+
+def test_a_character_drawn_by_hand_starts_with_poses(client, monkeypatch):
+    monkeypatch.setattr(pl, "CHARACTER_SIZE", 400)
+    slug, p = animation(client, "Dot with poses")
+    out = drawn(client, slug, kind="character", drawing=figure()).get_json()
+    rid, doc = out["asset"], out["doc"]
+    # One arm, which sticks out to the right of its shoulder: it goes up to 30 degrees of straight up. No legs, no head
+    assert doc["assets"][rid]["poses"] == {"wave": {"p2": {"rot": -60.0, "dx": 0.0, "dy": 0.0}},
+                                           "jump": {"p1": {"rot": 0.0, "dx": 0.0, "dy": -6.0}}}
+    # They are the Inspector's from then on: changed there, they stay when the character is drawn again
+    doc["assets"][rid]["poses"] = {"wave": {"p2": {"rot": -25, "dx": 0, "dy": 0}}}
+    put_doc(client, slug, doc)
+    back = kept(client, slug, rid).get_json()["drawing"]
+    out = drawn(client, slug, kind="character", drawing=back, replace=rid).get_json()
+    assert out["doc"]["assets"][rid]["poses"] == {"wave": {"p2": {"rot": -25.0, "dx": 0.0, "dy": 0.0}}}
+    # Left without any, it gets them again when it is drawn again: here with a second arm and legs
+    doc = out["doc"]
+    doc["assets"][rid]["poses"] = {}
+    put_doc(client, slug, doc)
+    limb = {"type": "rect", "x": 0, "y": 0, "w": 30, "h": 100, "r": 0, "fill": "#88aaff", "stroke": None, "width": 0}
+    more = dict(back, parts=[*back["parts"],
+                             {"name": "Arm left", "parent": "Body", "pivot": [105, 195], "shapes": [dict(limb, x=10, y=180, w=100, h=30)]},
+                             {"name": "leg_left", "parent": "Body", "pivot": [150, 350], "shapes": [dict(limb, x=135, y=345)]},
+                             {"name": "leg_right", "parent": "Body", "pivot": [250, 350], "shapes": [dict(limb, x=235, y=345)]}])
+    out = drawn(client, slug, kind="character", drawing=more, replace=rid).get_json()
+    rig = out["doc"]["assets"][rid]
+    ids = {x["name"]: x["id"] for x in rig["parts"]}
+    assert set(rig["poses"]) == {"wave", "cheer", "step_a", "step_b", "jump"}
+    turns = lambda pose: {name: rig["poses"][pose][pid]["rot"] for name, pid in ids.items() if pid in rig["poses"][pose]}   # noqa: E731
+    assert turns("wave") == {"Arm": -60.0} and turns("cheer") == {"Arm": -70.0, "Arm left": 70.0}
+    assert turns("step_a") == {"leg_left": 20.0, "Arm": -12.0} and turns("step_b") == {"leg_right": -20.0, "Arm left": 12.0}
+    # Switched off, a new character has none; its own poses and Claude's are never touched
+    monkeypatch.setattr(pl, "DRAW_STARTER_POSES", False)
+    none = drawn(client, slug, kind="character", drawing=figure(name="Plain")).get_json()
+    assert none["doc"]["assets"][none["asset"]]["poses"] == {}
+    monkeypatch.setattr(pl, "DRAW_STARTER_POSES", True)
+    own = drawn(client, slug, kind="character", drawing=figure(name="Bower", poses={"bow": {"Body": {"rot": 10}}})).get_json()
+    assert own["doc"]["assets"][own["asset"]]["poses"] == {"bow": {"p1": {"rot": 10.0, "dx": 0.0, "dy": 0.0}}}
+    claude = client.post(f"/api/projects/{slug}/editor/draw", headers=H, json={"drawing": pip(poses={}), "library": False}).get_json()
+    assert claude["doc"]["assets"][claude["asset"]]["poses"] == {}, "Claude draws its own poses, or none"
+
+
+def test_starter_poses_are_found_from_the_parts_names():
+    square = [{"type": "rect", "x": 100, "y": 100, "w": 40, "h": 40, "fill": "#333333"}]
+    down = lambda x: [{"type": "rect", "x": x, "y": 200, "w": 20, "h": 100, "fill": "#333333"}]   # noqa: E731
+
+    def poses(*parts):
+        spec = {"name": "T", "width": 400, "height": 500, "parts": list(parts)}
+        found = pl.starter_poses(pl.clean_drawing(spec))
+        assert pl.clean_drawing(dict(spec, poses=found))["poses"] == found, "they are poses as a drawing gives them"
+        return found
+
+    # Nothing it can name: it can still jump, every part that follows nothing
+    only = poses({"name": "Blob", "shapes": square}, {"name": "Hat", "shapes": square}, {"name": "Bow", "parent": "Hat", "shapes": square})
+    assert only == {"jump": {"Blob": {"rot": 0.0, "dx": 0.0, "dy": -30.0}, "Hat": {"rot": 0.0, "dx": 0.0, "dy": -30.0}}}
+    # A forearm follows its arm, a foot its leg: the arm and the leg are the limbs. One pair of legs in one part cannot step
+    got = poses({"name": "Body", "shapes": square},
+                {"name": "Upper arm", "parent": "Body", "pivot": [310, 200], "shapes": down(300)},
+                {"name": "Forearm hand", "parent": "Upper arm", "shapes": down(300)},
+                {"name": "Legs", "parent": "Body", "shapes": down(110)},
+                {"name": "An elegant hat", "parent": "Body", "shapes": square},
+                {"name": "FACE", "parent": "Body", "shapes": square},
+                {"name": "Mouth", "parent": "FACE", "mouth": "auto", "shapes": [SMILE]})
+    assert list(got) == ["wave", "nod", "jump"] and got["nod"] == {"FACE": {"rot": 8.0, "dx": 0.0, "dy": 0.0}}
+    assert got["wave"] == {"Upper arm": {"rot": -150.0, "dx": 0.0, "dy": 0.0}}, "it hangs on the right of the middle: up and out to the right"
+    # Wings on either side, hanging down: each goes out from the middle; four legs step in turn
+    bird = poses({"name": "Body", "shapes": [{"type": "rect", "x": 100, "y": 100, "w": 200, "h": 100, "fill": "#333333"}]},
+                 {"name": "wing-1", "parent": "Body", "pivot": [110, 200], "shapes": down(100)},
+                 {"name": "wing-2", "parent": "Body", "pivot": [290, 200], "shapes": down(280)},
+                 *({"name": f"Foot {n}", "parent": "Body", "pivot": [x + 10, 200], "shapes": down(x)} for n, x in enumerate((120, 160, 200, 240), start=1)))
+    assert {k: v["rot"] for k, v in bird["cheer"].items()} == {"wing-1": 160.0, "wing-2": -160.0}
+    assert bird["wave"] == {"wing-2": {"rot": -150.0, "dx": 0.0, "dy": 0.0}}
+    assert [bird["step_a"][f"Foot {n}"]["rot"] for n in (1, 2, 3, 4)] == [20.0, -20.0, 20.0, -20.0]
+    assert bird["step_b"]["Foot 1"]["rot"] == -20.0 and list(bird["jump"]) == ["Body"]
+    assert (bird["step_a"]["wing-1"]["rot"], bird["step_a"]["wing-2"]["rot"]) == (-12.0, 12.0), "the arms swing against the legs"
+    # Seen from the side, two legs overlap: a stride each way
+    side = poses({"name": "Body", "shapes": square},
+                 {"name": "Near leg", "parent": "Body", "pivot": [120, 200], "shapes": down(110)},
+                 {"name": "Far leg", "parent": "Body", "pivot": [128, 200], "shapes": down(118)})
+    assert {k: v["rot"] for k, v in side["step_a"].items()} == {"Near leg": 20.0, "Far leg": -20.0}
+    assert {k: v["rot"] for k, v in side["step_b"].items()} == {"Near leg": -20.0, "Far leg": 20.0}
+
+
+def test_the_tool_opens_a_character_as_the_inspector_placed_it(client, monkeypatch):
+    monkeypatch.setattr(pl, "CHARACTER_SIZE", 400)
+    slug, p = animation(client, "Dot moved in the Inspector")
+    out = drawn(client, slug, kind="character", drawing=figure()).get_json()
+    rid, doc = out["asset"], out["doc"]
+    first = kept(client, slug, rid).get_json()["drawing"]
+    assert first["parts"][1]["shapes"] == figure()["parts"][1]["shapes"], "untouched, it opens as it was drawn"
+    # In the Inspector: the arm a tenth of the box to the left and lower, and twice as wide
+    arm = doc["assets"][rid]["parts"][1]
+    assert (arm["x"], arm["y"], arm["w"]) == (85.0, 48.75, 25.5)
+    arm.update(x=75.0, y=58.75, w=51.0)
+    doc = put_doc(client, slug, doc)
+    back = kept(client, slug, rid).get_json()["drawing"]
+    assert back["parts"][1]["shapes"] == [{"type": "rect", "x": 200, "y": 205, "w": 200, "h": 60, "r": 0, "fill": "#88aaff",
+                                           "stroke": None, "width": 0}], "the tool shows the arm where the edit does"
+    assert back["parts"][1]["pivot"] == [210, 235], "and its shoulder with it"
+    assert back["parts"][0] == first["parts"][0] and back["parts"][2] == first["parts"][2], "what the Inspector left alone is as drawn"
+    assert kept(client, slug, rid).get_json()["drawing"] == back, "opening it changes nothing"
+    # Saved from the tool as it is: the arm stays where the Inspector put it, drawn at its new size
+    out = drawn(client, slug, kind="character", drawing=back, replace=rid).get_json()
+    assets = out["doc"]["assets"]
+    arm = assets[rid]["parts"][1]
+    assert (arm["x"], arm["y"]) == (75.0, 58.75) and arm["w"] == pytest.approx(51.0, abs=0.6) and arm["px"] == pytest.approx(5.9, abs=0.5)
+    assert assets[arm["asset"]]["width"] == 202, "200 units and a pixel around"
+    again = kept(client, slug, rid).get_json()["drawing"]
+    assert again["parts"][1]["shapes"] == back["parts"][1]["shapes"] and again["parts"][1]["pivot"] == [210, 235]
+    # A nudge of less than a pixel and a half is not a change; one that would leave the drawing's reach opens as drawn
+    doc = out["doc"]
+    doc["assets"][rid]["parts"][1]["x"] = 75.3
+    put_doc(client, slug, doc)
+    assert kept(client, slug, rid).get_json()["drawing"]["parts"][1]["shapes"] == back["parts"][1]["shapes"]
+    drew = pl.clean_drawing(first)["parts"][1]
+    assert pl.as_placed(first["parts"][1], drew, {"x": 85.0, "y": 48.75, "w": 25.5}, 1.0, 400, 400, 400.0, 400.0) == {}
+    assert pl.as_placed(first["parts"][1], drew, {"x": 900.0, "y": 48.75, "w": 25.5}, 1.0, 400, 400, 400.0, 400.0) == {}
+    moved = pl.as_placed(first["parts"][1], drew, {"x": 60.0, "y": 48.75, "w": 25.5}, 1.0, 400, 400, 400.0, 400.0)
+    assert moved["shapes"][0]["x"] == 190 and moved["shapes"][0]["w"] == 100, "moved only: its size is as drawn"
+
+
+def test_a_drawing_saved_to_the_library_opens_in_another_video(client, monkeypatch):
+    monkeypatch.setattr(pl, "CHARACTER_SIZE", 400)
+    slug_a, pa = animation(client, "Library drawings one")
+    slug_b, pb = animation(client, "Library drawings two")
+    rid = drawn(client, slug_a, kind="character", drawing=figure()).get_json()["asset"]
+    star = drawn(client, slug_a, kind="picture", drawing=dict(DISC, name="Star")).get_json()["asset"]
+    other = upload(client, slug_a, rgba_png(), "rover.png").get_json()["asset"]
+    doc = client.get(f"/api/projects/{slug_a}/editor").get_json()["doc"]
+    doc["assets"][rid]["parts"][1]["name"] = "Right arm"   # (in the Inspector since)
+    doc["clips"] += [{"id": "dot", "track": "char", "asset": rid, "start": 0, "len": 30, "x": 50, "y": 50, "scale": 100},
+                     {"id": "star", "track": "char", "asset": star, "start": 0, "len": 30, "x": 30, "y": 30, "scale": 50}]
+    put_doc(client, slug_a, doc)
+    items = {}
+    for name, aid in (("Dot", rid), ("Star", star), ("Rover", other)):
+        r = client.post("/api/library", json={"project": slug_a, "asset": aid, "name": name}, headers=H)
+        assert r.status_code == 200, r.get_json()
+        items[name] = r.get_json()["item"]
+    lib = pl.library_dir()
+    assert items["Dot"]["drawing"] == f"{items['Dot']['id']}.drawing.json" and items["Star"]["drawing"] == f"{items['Star']['id']}.drawing.json"
+    assert "drawing" not in items["Rover"], "a picture that was not drawn has none"
+    kept_rig = pl.load_json(lib / items["Dot"]["drawing"])
+    assert kept_rig == kept(client, slug_a, rid).get_json()["drawing"], "as the tool opens it"
+    assert kept_rig["parts"][1]["name"] == "Right arm" and kept_rig["by"] == "you"
+    # Added to another video: each is kept there under its new id, and the tool opens it
+    added = {}
+    for name in ("Dot", "Star", "Rover"):
+        r = client.post(f"/api/projects/{slug_b}/editor/library", json={"item": items[name]["id"]}, headers=H)
+        assert r.status_code == 200, r.get_json()
+        out = r.get_json()
+        added[name] = out["asset"]
+    assert out["drawn"] == sorted([added["Dot"], added["Star"]]) and added["Dot"] != rid and added["Star"] != star
+    back = kept(client, slug_b, added["Dot"]).get_json()
+    assert back["kind"] == "character" and back["drawing"] == kept_rig
+    pic = kept(client, slug_b, added["Star"]).get_json()
+    assert pic["kind"] == "picture" and pic["drawing"]["name"] == "Star" and pic["drawing"]["shapes"][0]["fill"] == "#ff0000"
+    assert kept(client, slug_b, added["Rover"]).status_code == 400
+    # Drawn again there, in place: the rig keeps its id, its parts' ids, its poses and its voice; it is the creator's own
+    was = out["doc"]["assets"][added["Dot"]]
+    assert set(was["poses"]) == {"wave", "jump"} and was["prov"]["library"] == items["Dot"]["id"]
+    again = json.loads(json.dumps(back["drawing"]))
+    again["parts"][0]["shapes"][0]["fill"] = "#22aa44"
+    r = drawn(client, slug_b, kind="character", drawing=again, replace=added["Dot"])
+    assert r.status_code == 200, r.get_json()
+    assets = r.get_json()["doc"]["assets"]
+    now = assets[added["Dot"]]
+    assert [x["id"] for x in now["parts"]] == ["p1", "p2", "p3"] and now["poses"] == was["poses"] and now.get("voice") == was.get("voice")
+    assert now["meta"] == "Character rig · 3 parts · drawn by you" and not now["prov"].get("ai")
+    with Image.open(pb / assets[now["parts"][0]["asset"]]["file"]) as img:
+        assert img.getpixel((101, 101)) == (0x22, 0xaa, 0x44, 255)
+    r = drawn(client, slug_b, kind="picture", drawing=dict(pic["drawing"], background="#000000"), replace=added["Star"])
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json()["doc"]["assets"][added["Star"]]["meta"].startswith("Backdrop")
+    assert kept(client, slug_a, rid).get_json()["drawing"]["parts"][0]["shapes"][0]["fill"] == "#2266ff", "the first video's is its own"
+    # A template carries the drawings of what it shows
+    r = client.post("/api/library", json={"project": slug_a, "template": True, "name": "Drawn things"}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    template = r.get_json()["item"]
+    assert {k for k in template["files"] if k.endswith(".drawing")} == {f"{rid}.drawing", f"{star}.drawing"}
+    r = client.post("/api/projects", json={"kind": "animation", "title": "Library drawings three", "canvas": "16:9",
+                                           "template": template["id"]}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    slug_c = r.get_json()["slug"]
+    assert client.get(f"/api/projects/{slug_c}/editor").get_json()["drawn"] == sorted([rid, star])
+    assert kept(client, slug_c, rid).get_json()["drawing"] == kept_rig
+    # Removed from the library, the drawings go with their items; the videos keep theirs
+    files = [items["Dot"]["drawing"], items["Star"]["drawing"], *(f for k, f in template["files"].items() if k.endswith(".drawing"))]
+    assert all((lib / f).is_file() for f in files)
+    for item in (*items.values(), template):
+        assert client.delete(f"/api/library/{item['id']}", headers=H).status_code == 200
+    assert not any((lib / f).exists() for f in files)
+    assert kept(client, slug_b, added["Star"]).status_code == 200 and kept(client, slug_c, star).status_code == 200
+    # An item saved before drawings were kept has none: it is added as a picture, as before
+    old = client.post("/api/library", json={"project": slug_a, "asset": star, "name": "Old star"}, headers=H).get_json()["item"]
+    index = pl.library_index()
+    next(it for it in index if it["id"] == old["id"]).pop("drawing")
+    pl.save_library_index(index)
+    (lib / old["drawing"]).unlink()
+    r = client.post(f"/api/projects/{slug_b}/editor/library", json={"item": old["id"]}, headers=H)
+    assert r.status_code == 200 and r.get_json()["asset"] not in r.get_json()["drawn"]
+    assert client.delete(f"/api/library/{old['id']}", headers=H).status_code == 200
+
+
 def test_the_assistant_knows_the_creator_can_draw(client, fakes, on):
     system = pl.assistant.ASSIST_SYSTEM
     assert "Draw it yourself" in system and "Draw in the Editor's media bin" in system
+    assert "starts with the poses its parts allow, of wave, cheer, step_a, step_b, nod and jump" in " ".join(system.split())
     slug, P = new_project(client, "Hand drawing topic")
     script = project(client, slug)["script"]
     script["scenes"][0]["drawing"] = dict(DISC, name="My sun")

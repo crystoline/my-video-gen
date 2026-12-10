@@ -76,7 +76,7 @@ def configure() -> None:
     global CLAUDE_IMAGE_PROMPTS, CLAUDE_MOTION_CHECK, CLAUDE_DIRECTION, AUTO_AI_IMAGES, AUTO_AI_CLIPS, AUTO_APPLY_FIXES
     global SCENE_PAUSE, END_PAUSE, EDITOR_REVISIONS, EDITOR_PROXY_HEIGHT, EDITOR_CHUNK_SECONDS, EDITOR_DUCK_DB, LIBRARY_DIR
     global AI_STYLE_CARTOON, AI_STYLE_ANIME, AI_STYLE_REALISTIC, CHARACTER_SIZE, AI_CHARACTER_PROMPT
-    global DRAWING_MODEL, DRAWING_STYLE, DRAWING_SECONDS, DRAW_COLOURS, DRAW_STEADY
+    global DRAWING_MODEL, DRAWING_STYLE, DRAWING_SECONDS, DRAW_COLOURS, DRAW_STEADY, DRAW_STARTER_POSES
     global ASSISTANT, ASSISTANT_MODEL, ASSISTANT_EFFORT, ASSISTANT_MAX_STEPS, ASSISTANT_FRAMES, ASSISTANT_FALLBACK, ASSISTANT_DIR
     global ASSISTANT_CHIPS, ASSISTANT_SUGGESTIONS, ASSISTANT_STREAM, KEEP_UPLOADS, ASSISTANT_LOOK, ASSISTANT_MAX_CHIPS
     global ASSISTANT_CACHE_HOUR, ASSISTANT_FILE_CHARS
@@ -191,6 +191,8 @@ def configure() -> None:
     # its own), and whether a freehand line is steadied (fewer points, joined by a curve)
     DRAW_COLOURS = " ".join((os.getenv("DRAW_COLOURS") or "").split())[:200]
     DRAW_STEADY = _flag("DRAW_STEADY", True)
+    # A character drawn by hand starts with a few poses found from its parts' names (drawing.starter_poses)
+    DRAW_STARTER_POSES = _flag("DRAW_STARTER_POSES", True)
     # The shared library of characters and rendered clips saved from the Editor (index.json, the files, thumbs/);
     # relative to the MyVideoGen folder unless absolute
     LIBRARY_DIR = _path("LIBRARY_DIR", "library")

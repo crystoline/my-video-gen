@@ -2877,7 +2877,11 @@ function drawingsPanel(vals) {
           oninput: e => { vals.DRAW_COLOURS = e.target.value; } })),
       h("label", { class: "row", style: "grid-column:1/-1" }, h("input", { type: "checkbox", id: "draw-steady", checked: vals.DRAW_STEADY !== false,
         onchange: e => { vals.DRAW_STEADY = e.target.checked; } }),
-        h("span", { style: "margin:0" }, "Steady the pen: a freehand line keeps fewer points and is joined by a curve (off = exactly as drawn)"))));
+        h("span", { style: "margin:0" }, "Steady the pen: a freehand line keeps fewer points and is joined by a curve (off = exactly as drawn)")),
+      h("label", { class: "row", style: "grid-column:1/-1" }, h("input", { type: "checkbox", id: "draw-starter-poses", checked: vals.DRAW_STARTER_POSES !== false,
+        onchange: e => { vals.DRAW_STARTER_POSES = e.target.checked; } }),
+        h("span", { style: "margin:0;flex:1;min-width:0" }, "Starter poses: a character you draw gets poses from its parts' names (an arm waves, two arms cheer, two legs step, the head nods, the whole character jumps). ",
+          "Change or delete them in the Inspector (off = no poses until you make them)"))));
 }
 
 // The Editor tab: the shared library's folder, the preview proxies, the revisions kept, the export's chunks and the

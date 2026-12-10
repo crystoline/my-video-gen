@@ -417,7 +417,8 @@ export function fromModel(kind, m) {
 // A simple figure to start a character from (600 × 800): parts with their pivots and what each follows
 const SKIN = "#f5d0a9", SHIRT = "#3b82f6", LEGS = "#1f2937", line = { stroke: INK, width: 6 };
 export const FIGURE = [
-  { name: "Legs", shapes: [{ type: "rect", x: 222, y: 560, w: 64, h: 196, r: 26, fill: LEGS, ...line }, { type: "rect", x: 314, y: 560, w: 64, h: 196, r: 26, fill: LEGS, ...line }] },
+  { name: "Left leg", parent: "Body", pivot: [254, 585], shapes: [{ type: "rect", x: 222, y: 560, w: 64, h: 196, r: 26, fill: LEGS, ...line }] },
+  { name: "Right leg", parent: "Body", pivot: [346, 585], shapes: [{ type: "rect", x: 314, y: 560, w: 64, h: 196, r: 26, fill: LEGS, ...line }] },
   { name: "Body", shapes: [{ type: "rect", x: 200, y: 330, w: 200, h: 270, r: 60, fill: SHIRT, ...line }] },
   { name: "Left arm", parent: "Body", pivot: [178, 368], shapes: [{ type: "rect", x: 150, y: 345, w: 56, h: 200, r: 28, fill: SHIRT, ...line },
     { type: "ellipse", cx: 178, cy: 548, rx: 30, ry: 30, fill: SKIN, ...line }] },
@@ -740,6 +741,8 @@ class DrawTool {
         this.count() ? null : h("button", { type: "button", class: "small", id: "draw-figure", onclick: () => this.figure() }, "Start from a simple figure")),
       h("label", { class: "draw-pick" }, h("span", { class: "muted small" }, "Name"),
         h("input", { id: "draw-part-name", maxlength: 40, value: part.name, onchange: e => this.renamePart(e.target.value) })),
+      this.o.starters ? h("p", { class: "muted small", id: "draw-starters" }, "The name counts: a new character starts with poses for the parts called arm, leg and head ",
+        "(Left arm, Right leg). An arm waves, two arms cheer, two legs step, the head nods, and every character can jump.") : null,
       h("label", { class: "draw-pick" }, h("span", { class: "muted small" }, "Follows"),
         h("select", { id: "draw-part-parent", onchange: e => { part.parent = e.target.value || null; this.commit(); this.render(); } },
           h("option", { value: "", selected: !part.parent ? true : null }, "Nothing (the whole character)"),
@@ -1203,7 +1206,8 @@ class DrawTool {
 
 // Open the tool over the page. o: {h, toast, kind ("scene", "picture" or "character"), kinds (the ones the creator
 // may switch between), drawing (a kept one to change), title, note, colours, steady, seconds,
-// traces: [{label, url}] (pictures of the page to draw over),
+// traces: [{label, url}] (pictures of the page to draw over), starters (a new character gets starter poses from
+// its parts' names: say so beside a part's name),
 // saves: [{id, label, primary}], onSave(drawing, id, kind) (it may refuse by throwing), onClose}
 export function openDrawing(o) {
   const tool = new DrawTool(o);

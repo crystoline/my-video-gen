@@ -2026,13 +2026,16 @@ class Editor {
       .slice(0, TRACE_PICTURES).map(([id, a]) => ({ label: a.name || id, url: this.urls[id].file }));
     tool.openDrawing({ h: this.h, toast, kind: kept ? kept.kind : "picture", kinds: kept ? null : ["picture", "character"], traces,
       drawing: kept ? kept.drawing : null, title: kept ? `Edit ${name}` : "Draw", colours: settings.DRAW_COLOURS, steady: settings.DRAW_STEADY !== false,
+      starters: !kept && settings.DRAW_STARTER_POSES !== false,
       saves: [{ id: "save", label: kept ? "Save changes" : "Add to the edit", primary: true }],
       onSave: async (drawing, _id, kind) => {
         const p = await this.ctx.api("POST", `${this.base}/drawn`, { kind, drawing, replace: aid });
         this.setPayload(p, true);
         this.update();
         if (!aid) { const it = this.binItems().find(x => x.aid === p.asset); if (it) this.addItem(it); }
-        toast(aid ? `${name} is drawn again` : kind === "character" ? `${drawing.name} is on the timeline; its parts and poses are in the Inspector`
+        const poses = kind === "character" ? Object.keys((this.doc.assets[p.asset] || {}).poses || {}) : [];
+        toast(aid ? `${name} is drawn again` : kind === "character" ? `${drawing.name} is on the timeline`
+          + (poses.length ? `, with poses to start from (${poses.join(", ")})` : "") + "; its parts and poses are in the Inspector"
           : "Your drawing is in Project media and on the timeline");
       } });
   }

@@ -15,13 +15,14 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-from . import common, config, editor
+from . import common, config, drawing, editor
 
 INDEX_FILE = "index.json"
 THUMBS_DIR = "thumbs"
 LIBRARY_KINDS = {"character": "Character", "render": "Rendered clip", "rig": "Character rig", "template": "Template"}
 THUMB_SIZE = 192       # a thumbnail's longer side, in pixels
 NO_ALPHA_NOTE = "No transparency: the picture keeps its background (background removal is later work)"
+DRAWING_SUFFIX = ".drawing.json"   # beside an item that was drawn in the app: the drawing, for the drawing tool
 
 _library_lock = threading.RLock()
 
@@ -118,8 +119,41 @@ def set_item_voice(item_id: str, voice_id: str, name: str = "") -> dict:
     return dict(item)
 
 
-def _save_picture(project: Path, asset: dict, name: str) -> dict:
-    """A picture of the edit copied into the library with a thumbnail (save_character's plain case)."""
+def _drawing_of(project: Path, doc: dict, aid: str) -> dict | None:
+    """The drawing behind a picture or a character that was drawn in the app, as the drawing tool opens it (a
+    character with what the Inspector has changed since); None when it was not drawn there."""
+    try:
+        return drawing.kept_drawing(project, doc, aid)[1]
+    except (ValueError, KeyError, TypeError):   # (not drawn here, or a kept drawing that cannot be read)
+        return None
+
+
+def _keep_drawing(stem: str, drawn: dict | None) -> dict:
+    """A drawing written into the library as <stem>.drawing.json (TASK-104): {"drawing": its file name} for the
+    item, or {} without a drawing. The caller holds the library's lock."""
+    if not drawn:
+        return {}
+    path = library_dir() / f"{stem}{DRAWING_SUFFIX}"
+    common.save_json(path, drawn)
+    return {"drawing": path.name}
+
+
+def _restore_drawing(project: Path, path: Path | None, aid: str) -> None:
+    """A library drawing kept beside the video's edit under the asset's id there, so Edit drawing… opens it in
+    this video too. Nothing happens without a readable drawing."""
+    if not path or not path.is_file():
+        return
+    try:
+        kept = common.load_json(path)
+    except ValueError:
+        return
+    if isinstance(kept, dict):
+        drawing.keep_drawn(project, aid, kept)
+
+
+def _save_picture(project: Path, asset: dict, name: str, drawn: dict | None = None) -> dict:
+    """A picture of the edit copied into the library with a thumbnail (save_character's plain case), and its
+    drawing when it was drawn in the app."""
     src = project / asset["file"]
     if not src.is_file():
         raise ValueError(f"The file {asset['file']} is missing from the video's folder")
@@ -142,7 +176,7 @@ def _save_picture(project: Path, asset: dict, name: str) -> dict:
                 "height": asset.get("height"), "alpha": alpha, "frames": None,
                 "note": "" if alpha else NO_ALPHA_NOTE, "project": project.name,
                 "project_title": _project_title(project), "prov": dict(asset.get("prov") or {}),
-                "created": datetime.now().isoformat(timespec="seconds")} | _voice_of(asset)
+                "created": datetime.now().isoformat(timespec="seconds")} | _voice_of(asset) | _keep_drawing(item_id, drawn)
         index.append(item)
         save_library_index(index)
     return item
@@ -166,10 +200,10 @@ def _rig_thumbnail(project: Path, doc: dict, rig: dict, dest: Path) -> None:
     canvas.save(dest, "PNG")
 
 
-def _save_rig(project: Path, doc: dict, rig: dict, name: str) -> dict:
+def _save_rig(project: Path, doc: dict, rig: dict, name: str, drawn: dict | None = None) -> dict:
     """A character rig copied into the library: every part's picture (as <item>-<part>.png, a mouth's other shapes
     as <item>-<part>-<shape>.png), the parts with their places, pivots, parents, shapes and provenance, the saved
-    poses, and a thumbnail of the rig at rest."""
+    poses, a thumbnail of the rig at rest, and its drawing when it was drawn in the app."""
     for part in rig["parts"]:
         for aid in (part["asset"], *(part.get("shapes") or {}).values()):
             a = doc["assets"].get(aid) or {}
@@ -209,7 +243,7 @@ def _save_rig(project: Path, doc: dict, rig: dict, name: str) -> dict:
                 "width": rig.get("width"), "height": rig.get("height"), "alpha": True, "frames": None,
                 "parts": parts, "poses": dict(rig.get("poses") or {}), "note": "", "project": project.name,
                 "project_title": _project_title(project), "prov": dict(rig.get("prov") or {}),
-                "created": datetime.now().isoformat(timespec="seconds")} | _voice_of(rig)
+                "created": datetime.now().isoformat(timespec="seconds")} | _voice_of(rig) | _keep_drawing(item_id, drawn)
         index.append(item)
         save_library_index(index)
     return item
@@ -259,6 +293,7 @@ def _add_rig(project: Path, item: dict) -> tuple[str, dict]:
                               "prov": dict(item.get("prov") or {}, library=item["id"], from_project=item.get("project"))
                               } | _voice_of(item)
         doc = editor.save_document(project, doc, None)
+        _restore_drawing(project, library_item_path(item, "drawing"), rid)   # (the parts keep their ids)
     return rid, doc
 
 
@@ -276,14 +311,15 @@ def save_character(project: Path, aid: str, name: str, clip_id: str | None = Non
         asset = doc["assets"].get(aid)
         if not asset:
             raise ValueError("That picture is no longer in the edit")
+        drawn = _drawing_of(project, doc, aid)
         if asset["kind"] == "rig":
-            item = _save_rig(project, doc, asset, name)
+            item = _save_rig(project, doc, asset, name, drawn)
         elif asset.get("pictures"):
             raise ValueError("A flip-book is not saved to the library yet; save one of its pictures instead")
         elif asset["kind"] != "image":
             raise ValueError("Only a picture or a character rig can be saved as a character")
         else:
-            item = _save_picture(project, asset, name)
+            item = _save_picture(project, asset, name, drawn)
         item_id = item["id"]
         changed = False
         for c in doc["clips"]:
@@ -397,6 +433,8 @@ def add_library_item(project: Path, item_id: str) -> tuple[str, dict]:
                 asset.update(_voice_of(item))
             doc["assets"][aid] = asset
             doc = editor.save_document(project, doc, None)
+            if kind == "image":
+                _restore_drawing(project, library_item_path(item, "drawing"), aid)
     editor.start_derived(project, aid, kind)   # a render's proxy for the preview
     return aid, doc
 
@@ -410,7 +448,7 @@ def remove_library_item(item_id: str) -> list[dict]:
             raise ValueError("That library item no longer exists")
         index.remove(item)
         save_library_index(index)
-        for key in ("file", "thumb"):
+        for key in ("file", "thumb", "drawing"):
             path = library_item_path(item, key)
             if path:
                 path.unlink(missing_ok=True)
@@ -487,6 +525,10 @@ def save_template(project: Path, name: str, note: str = "") -> dict:
                         files[f"{aid}.align"] = a["align"] = adest.name
                     else:
                         a.pop("align", None)
+                kept = _keep_drawing(f"{item_id}-{aid}", _drawing_of(project, doc, aid))
+                if kept:   # drawn in the app: the video that starts from the template can open it in the tool
+                    copied.append(lib / kept["drawing"])
+                    files[f"{aid}.drawing"] = kept["drawing"]
                 stored["assets"][aid] = a
             path = lib / f"{item_id}.json"
             common.save_json(path, stored)
@@ -553,6 +595,9 @@ def apply_template(project: Path, item_id: str) -> dict:
             if current:
                 editor.keep_revision(project, current, "replace")
             doc = editor.save_document(project, dict(stored, assets=assets), None, keep="template")
+            for key, rel in (item.get("files") or {}).items():
+                if key.endswith(".drawing") and key[:-len(".drawing")] in assets:
+                    _restore_drawing(project, lib / rel, key[:-len(".drawing")])
     for aid, kind in derived:
         editor.start_derived(project, aid, kind)
     common.log(f"Library: {project.name} starts from the template {item['name']} ({item_id}): {len(doc['clips'])} clips")

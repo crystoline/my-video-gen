@@ -14,6 +14,7 @@ from __future__ import annotations
 import functools
 import json
 import math
+import re
 import subprocess
 import uuid
 import zlib
@@ -386,6 +387,103 @@ def render_shapes(shapes: list[dict], box: tuple[int, int, int, int], k: float,
     return canvas.resize((X1 - X0, Y1 - Y0), Image.BOX)   # an average of each pixel's samples: no halo
 
 
+def part_place(p: dict, k: float, Wp: int, Hp: int) -> tuple[tuple, tuple, dict]:
+    """Where a checked part lands in its rig: the box of its shapes in the drawing's units (a mouth's other shapes
+    included), the pixels its picture covers at k pixels a unit, and its place as the rig keeps it ({x, y}: its
+    middle, and w: its width, in % of the rig's Wp x Hp box)."""
+    drawings = [p["shapes"], *([p["mouth"][m] for m in editor.MOUTH_SHAPES] if p["mouth"] else [])]
+    units = shapes_box(drawings)
+    box = (math.floor(units[0] * k) - 1, math.floor(units[1] * k) - 1, math.ceil(units[2] * k) + 1, math.ceil(units[3] * k) + 1)
+    bw, bh = box[2] - box[0], box[3] - box[1]
+    return units, box, {"x": round((box[0] + bw / 2) / Wp * 100, 3), "y": round((box[1] + bh / 2) / Hp * 100, 3),
+                        "w": round(bw / Wp * 100, 3)}
+
+
+# Starter poses (TASK-104): a character drawn by hand has none, so the app finds a few from its parts' names
+STARTER_LIMBS = {"arm": ("arm", "hand", "wing", "paw", "flipper"), "leg": ("leg", "foot", "feet"),
+                 "head": ("head", "face")}
+STARTER_STEP = 20.0     # degrees a leg swings each way in a stride
+STARTER_SWING = 12.0    # degrees an arm swings against it
+STARTER_NOD = 8.0       # degrees the head tips
+STARTER_JUMP = 0.06     # how far the whole character rises, of the drawing's height
+
+
+def starter_poses(d: dict) -> dict:
+    """Poses for a character drawn by hand (a checked drawing), found from its parts' names, pivots and places, in
+    the names Claude's characters use, so a storyboard can ask for them: wave (the arm furthest right goes up),
+    cheer (two arms or more), step_a and step_b (two legs side by side, as seen from the front: one steps out, then
+    the other, the far arm with it; legs that overlap, or more than two: a stride each way, the arms swinging
+    against it), nod (the head) and jump (everything that follows nothing rises). An arm is a part with arm, hand, wing,
+    paw or flipper in its name, a leg has leg, foot or feet, a head has head or face; a part that follows another
+    of its kind (a forearm, a foot) moves with it. As clean_drawing gives poses: {pose: {part name: {rot, dx,
+    dy}}}, the drawing's units. jump is always there."""
+    H = d["height"]
+
+    def limbs(kind: str) -> list[dict]:
+        words = STARTER_LIMBS[kind]
+        found = [p for p in d["parts"] if not p["mouth"]
+                 and any(w in words or w.rstrip("s") in words for w in re.sub(r"[^a-z]+", " ", p["name"].lower()).split())]
+        names = {p["name"] for p in found}
+        return [p for p in found if p["parent"] not in names]
+
+    def reach(p: dict) -> tuple[float, float, float]:   # where it turns (x), and the way it points from there
+        x0, y0, x1, y1 = shapes_box([p["shapes"]])
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        px, py = p["pivot"] or (cx, cy)
+        return px, cx - px, cy - py
+
+    x0, _, x1, _ = shapes_box([p["shapes"] for p in d["parts"]])
+    middle = (x0 + x1) / 2
+
+    def lift(p: dict, short: float) -> float:
+        """Degrees (clockwise) that raise an arm to `short` degrees of straight up, the way it leans; one that
+        hangs straight down goes out from the character's middle."""
+        px, vx, vy = reach(p)
+        length = math.hypot(vx, vy)
+        off = math.degrees(math.acos(max(-1.0, min(1.0, -vy / length)))) if length > 1e-6 else 180.0
+        leans = length > 1e-6 and abs(vx) > 0.15 * length
+        side = (1 if vx > 0 else -1) if leans else (1 if px >= middle else -1)
+        return round(-side * max(15.0, min(165.0, off - short)), 1)
+
+    def turn(rot: float) -> dict:
+        return {"rot": rot, "dx": 0.0, "dy": 0.0}
+
+    arms = sorted(limbs("arm"), key=lambda p: reach(p)[0])
+    legs = sorted(limbs("leg"), key=lambda p: reach(p)[0])
+    heads = limbs("head")
+    poses = {}
+    if arms:
+        poses["wave"] = {arms[-1]["name"]: turn(lift(arms[-1], 30.0))}
+    if len(arms) > 1:
+        poses["cheer"] = {p["name"]: turn(lift(p, 20.0)) for p in arms}
+    if len(legs) > 1:
+        def wide(p: dict) -> float:
+            box = shapes_box([p["shapes"]])
+            return box[2] - box[0]
+
+        def out(p: dict, by: float) -> dict:   # away from the character's middle
+            return turn(by if reach(p)[0] < middle else -by)
+
+        if len(legs) == 2 and reach(legs[1])[0] - reach(legs[0])[0] > 0.6 * (wide(legs[0]) + wide(legs[1])) / 2:
+            poses["step_a"] = {legs[0]["name"]: out(legs[0], STARTER_STEP)}   # (crossing them would look like a fall)
+            poses["step_b"] = {legs[1]["name"]: out(legs[1], STARTER_STEP)}
+            if len(arms) > 1:
+                poses["step_a"][arms[-1]["name"]] = out(arms[-1], STARTER_SWING)
+                poses["step_b"][arms[0]["name"]] = out(arms[0], STARTER_SWING)
+        else:
+            for name, way in (("step_a", 1.0), ("step_b", -1.0)):
+                poses[name] = {p["name"]: turn(way * (STARTER_STEP if i % 2 == 0 else -STARTER_STEP))
+                               for i, p in enumerate(legs)}
+                if len(arms) > 1:
+                    poses[name].update({p["name"]: turn(way * (-STARTER_SWING if i % 2 == 0 else STARTER_SWING))
+                                        for i, p in enumerate(arms)})
+    if heads:
+        poses["nod"] = {heads[0]["name"]: turn(STARTER_NOD)}
+    poses["jump"] = {p["name"]: {"rot": 0.0, "dx": 0.0, "dy": -round(STARTER_JUMP * H, 2)}
+                     for p in d["parts"] if not p["parent"]}
+    return poses
+
+
 def draw_character(project: Path, spec, job_id: str | None = None, by: str = "claude",
                    replace: str | None = None) -> tuple[str, dict]:
     """A drawing (as clean_drawing takes it) into the project's edit as a character rig: each part's picture
@@ -393,6 +491,8 @@ def draw_character(project: Path, spec, job_id: str | None = None, by: str = "cl
     as drawn, turning each about its pivot and following its parent, with the drawing's poses, and its voice: the
     drawing's, else one of CHARACTER_VOICES that neither the narrator nor another character of the edit speaks in.
     `by`: "claude" (the Assistant's drawing, AI-generated) or "you" (drawn in the app's drawing tool, TASK-101).
+    A character drawn by "you" comes without poses: with DRAW_STARTER_POSES it gets starter_poses' (TASK-104), when
+    it is first drawn and when it is drawn again while it has none.
     `replace`: the id of a rig drawn here before, to draw it again in place. Its clips, its voice and its saved
     poses stay; a part that names the rig part it was (`id`) keeps that id, so the poses still move it; the old
     parts' pictures leave the edit unless something else shows them; and it is the earlier drawing's `by` that
@@ -451,15 +551,12 @@ def draw_character(project: Path, spec, job_id: str | None = None, by: str = "cl
                     used.add(f"p{n}")
             parts = []
             for p in d["parts"]:
-                drawings = [p["shapes"], *([p["mouth"][m] for m in editor.MOUTH_SHAPES] if p["mouth"] else [])]
-                x0, y0, x1, y1 = shapes_box(drawings)
-                box = (math.floor(x0 * k) - 1, math.floor(y0 * k) - 1, math.ceil(x1 * k) + 1, math.ceil(y1 * k) + 1)
+                (x0, y0, x1, y1), box, place = part_place(p, k, Wp, Hp)
                 bw, bh = box[2] - box[0], box[3] - box[1]
                 label = f"{d['name']} · {p['name']}"
                 part = {"id": ids[p["name"]], "name": p["name"],
-                        "asset": picture(render_shapes(p["shapes"], box, k), label),
-                        "x": round((box[0] + bw / 2) / Wp * 100, 3), "y": round((box[1] + bh / 2) / Hp * 100, 3),
-                        "w": round(bw / Wp * 100, 3), "parent": ids.get(p["parent"]) if p["parent"] else None}
+                        "asset": picture(render_shapes(p["shapes"], box, k), label), **place,
+                        "parent": ids.get(p["parent"]) if p["parent"] else None}
                 px, py = p["pivot"] if p["pivot"] else ((x0 + x1) / 2, (y0 + y1) / 2)
                 part["px"] = round(min(200.0, max(-100.0, (px * k - box[0]) / bw * 100)), 3)
                 part["py"] = round(min(200.0, max(-100.0, (py * k - box[1]) / bh * 100)), 3)
@@ -467,13 +564,19 @@ def draw_character(project: Path, spec, job_id: str | None = None, by: str = "cl
                     part["shapes"] = {m: picture(render_shapes(p["mouth"][m], box, k), f"{label} · {m}")
                                       for m in editor.MOUTH_SHAPES}
                 parts.append(part)
+            def as_rig(named: dict) -> dict:   # a drawing's poses (part names, its units) as a rig keeps them
+                return {name: {ids[pname]: {"rot": round(m["rot"], 3), "dx": round(m["dx"] / W * 100, 3),
+                                            "dy": round(m["dy"] / H * 100, 3)} for pname, m in moves.items()}
+                        for name, moves in named.items()}
+
+            starters = mine and config.DRAW_STARTER_POSES
             if old:   # its saved poses stay, for the parts that are still there
                 poses = {name: {pid: move for pid, move in moves.items() if pid in used}
                          for name, moves in (old.get("poses") or {}).items()}
+                if starters and not old.get("poses"):   # (one drawn before there were starter poses, or left without)
+                    poses = as_rig(starter_poses(d))
             else:
-                poses = {name: {ids[pname]: {"rot": round(m["rot"], 3), "dx": round(m["dx"] / W * 100, 3),
-                                             "dy": round(m["dy"] / H * 100, 3)} for pname, m in moves.items()}
-                         for name, moves in d["poses"].items()}
+                poses = as_rig(d["poses"] or (starter_poses(d) if starters else {}))
             rid = replace or editor.new_id()
             rig = {"kind": "rig", "added": (old or {}).get("added") or editor.now_stamp(), "file": "",
                    "name": d["name"], "width": Wp, "height": Hp, "alpha": True,
@@ -979,10 +1082,56 @@ def forget_pictures(doc: dict, aids: list[str]) -> None:
         doc["assets"].pop(aid, None)
 
 
+def placed_shape(s: dict, f: float, c0: tuple[float, float], c1: tuple[float, float]) -> dict:
+    """A kept shape (as tidy_shape writes it) grown f times about c0, which lands on c1."""
+    def at(x: float, y: float) -> tuple[float, float]:
+        return c1[0] + (x - c0[0]) * f, c1[1] + (y - c0[1]) * f
+
+    out = dict(s)
+    if isinstance(s.get("points"), list):
+        out["points"] = [list(at(x, y)) for x, y in s["points"]]
+    for a, b in (("cx", "cy"), ("x", "y")):
+        if a in s:
+            out[a], out[b] = at(s[a], s[b])
+    for key in ("rx", "ry", "r", "w", "h", "width", "size"):
+        if isinstance(s.get(key), (int, float)) and not isinstance(s[key], bool):
+            out[key] = s[key] * f
+    return out
+
+
+def as_placed(part: dict, drew: dict, at: dict, k: float, Wp: int, Hp: int, W: float, H: float) -> dict:
+    """A kept part's shapes (and a drawn mouth's) moved and resized the way the Inspector has moved and resized
+    the part since it was drawn (TASK-104), so the drawing tool shows the character as the edit does and drawing it
+    again keeps that: {shapes, mouth}. {} when the part is where it was drawn, within a pixel and a half, or when
+    the change would take a shape out of the drawing's reach (it then opens as drawn). `drew` is the part as
+    clean_drawing reads it, `at` the rig's part."""
+    _, _, was = part_place(drew, k, Wp, Hp)
+    near_x, near_y = 150 / Wp, 150 / Hp   # a pixel and a half, in % of the box
+    resized = abs(at["w"] - was["w"]) > 2 * near_x
+    if not resized and abs(at["x"] - was["x"]) <= near_x and abs(at["y"] - was["y"]) <= near_y:
+        return {}
+    f = at["w"] / was["w"] if resized else 1.0
+    c0 = (was["x"] / 100 * Wp / k, was["y"] / 100 * Hp / k)
+    c1 = (at["x"] / 100 * Wp / k, at["y"] / 100 * Hp / k)
+
+    def move(shapes: list) -> list:
+        return [tidy_shape(clean_shape("A shape", placed_shape(s, f, c0, c1), W, H)) for s in shapes]
+
+    try:
+        out = {"shapes": move(part["shapes"])}
+        if isinstance(part.get("mouth"), dict):
+            out["mouth"] = {m: move(v) for m, v in part["mouth"].items()}
+    except (ValueError, TypeError, KeyError):
+        return {}
+    return out
+
+
 def kept_drawing(project: Path, doc: dict | None, aid: str) -> tuple[str, dict]:
     """The drawing behind a picture or a character of the edit that was drawn in the app, for the drawing tool:
     ("picture" or "character", its JSON). A character's parts come in the rig's order, with the names, pivots and
-    parents the Inspector has given them since. Raises ValueError when there is no drawing to open."""
+    parents the Inspector has given them since, and where the Inspector has moved or resized a part, its shapes
+    moved and resized the same (as_placed): the tool shows the character as the edit does. Raises ValueError when
+    there is no drawing to open."""
     asset = ((doc or {}).get("assets") or {}).get(aid)
     kept = read_drawn(project, aid) if asset else None
     if not kept:
@@ -993,7 +1142,12 @@ def kept_drawing(project: Path, doc: dict | None, aid: str) -> tuple[str, dict]:
         raise ValueError("That was not drawn in the app, so there is no drawing to open")
     mine = {p.get("id"): p for p in kept["parts"] if isinstance(p, dict)}
     Wp, Hp = asset["width"], asset["height"]
-    k = Wp / float(kept.get("width") or Wp)
+    W, H = float(kept.get("width") or Wp), float(kept.get("height") or Hp)
+    k = max(Wp, Hp) / max(W, H)   # (as draw_character took it: the longer side is CHARACTER_SIZE pixels)
+    try:   # each part as it was drawn, to see what the Inspector has moved or resized since
+        drew = {p["id"]: p for p in clean_drawing(kept)["parts"]}
+    except ValueError:
+        drew = {}
     names = {p["id"]: p.get("name") or p["id"] for p in asset["parts"]}
     parts = []
     for p in asset["parts"]:
@@ -1009,6 +1163,8 @@ def kept_drawing(project: Path, doc: dict | None, aid: str) -> tuple[str, dict]:
         part.pop("parent", None)
         if p.get("parent") in names:
             part["parent"] = names[p["parent"]]
+        if p["id"] in drew:
+            part.update(as_placed(part, drew[p["id"]], p, k, Wp, Hp, W, H))
         parts.append(part)
     return "character", dict(kept, name=asset.get("name") or kept.get("name") or "", parts=parts)
 

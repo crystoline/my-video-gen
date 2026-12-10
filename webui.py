@@ -189,6 +189,7 @@ STAGES = {
     "extras": ("On-screen text", "script"), "direction": ("Script", "script"), "prepare": ("Script", "script"), "voiceover": ("Voiceover", "script"), "revoice": ("Voiceover", "script"),
     "visuals": ("Visuals", "visuals"), "find_visual": ("Visuals", "visuals"), "pick_visual": ("Visuals", "visuals"),
     "generate_visual": ("Visuals", "visuals"), "use_chart": ("Visuals", "visuals"), "write_prompt": ("Visuals", "visuals"),
+    "use_drawing": ("Visuals", "visuals"), "draw_scene": ("Visuals", "visuals"),
     "animate_visual": ("Visuals", "visuals"),
     "render": ("Render", "video"), "thumbnail": ("Thumbnail", "video"), "preview": ("Sound preview", "video"),
     "chapters": ("Chapters", "video"), "translate": ("Translations", "video"), "dub": ("Dubbed version", "video"),
@@ -199,7 +200,8 @@ STAGES = {
 }
 EDITOR_ACTIONS = {"editor_export", "editor_generate", "editor_publish", "editor_remove_bg", "editor_instagram",
                   "editor_cut_sheet", "editor_narrate", "editor_align"}   # jobs of the Editor: they need its document, not a script
-SCENE_VISUAL_ACTIONS = {"find_visual", "pick_visual", "generate_visual", "use_chart", "write_prompt", "animate_visual"}
+SCENE_VISUAL_ACTIONS = {"find_visual", "pick_visual", "generate_visual", "use_chart", "write_prompt", "animate_visual",
+                        "use_drawing", "draw_scene"}
 # A job that succeeds also settles earlier failures of these actions (a render fetches missing visuals and needs
 # the voiceover done, so it also completes a build; a build does all three)
 SETTLES = {"voiceover": {"revoice"}, "render": {"visuals", "build"},
@@ -656,6 +658,11 @@ def clean_script(new: dict, old: dict, origin: list | None = None) -> dict:
             scene["callout"] = callout
         if chart:
             scene["chart"] = chart
+        if s.get("drawing"):   # the scene's drawing (TASK-100): Claude's, or the creator's own
+            try:
+                scene["drawing"] = pl.tidy_picture(s["drawing"])
+            except ValueError as e:
+                raise ValueError(f"Scene {k}'s drawing: {e}") from None
         pause = s.get("pause")
         if pause is not None and narration:   # quiet after the narration; absent = SCENE_PAUSE (a silent scene has none)
             if isinstance(pause, bool) or not isinstance(pause, (int, float)) or not 0 <= pause <= pl.MAX_PAUSE:
@@ -1064,6 +1071,33 @@ def job_use_chart(slug: str, scene: int, shot: int = 1) -> None:
     if not chart:
         raise RuntimeError(f"Scene {scene + 1} has no chart yet")
     pl.use_chart(p, scene, chart, shot=shot)
+    show_shot(p, scene, shot)
+
+
+def job_use_drawing(slug: str, scene: int, shot: int = 1) -> None:
+    """The scene's drawing becomes its visual: a picture, or a clip when it moves (free: the app draws it)."""
+    p = pl.PROJECTS_DIR / slug
+    script = need_script(p)
+    drawing = script["scenes"][scene].get("drawing")
+    if not drawing:
+        raise RuntimeError(f"Scene {scene + 1} has no drawing yet")
+    pl.use_drawing(p, scene, drawing, shot=shot)
+    show_shot(p, scene, shot)
+
+
+def job_draw_scene(slug: str, scene: int, hint: str = "", shot: int = 1) -> None:
+    """Claude draws the scene's picture (paid: one Claude call, or two when the first drawing cannot be used), the
+    script keeps it, and it becomes the scene's visual."""
+    p = pl.PROJECTS_DIR / slug
+    script = need_script(p)
+    pl.log(f"Claude is drawing scene {scene + 1}" + (f": {hint}" if hint else " from its narration"))
+    drawing = pl.scene_drawing(p, script, scene, hint)
+    script["scenes"][scene]["drawing"] = drawing
+    pl.save_json(p / "script.json", script)
+    moving = sum(1 for s in drawing["shapes"] if s.get("to"))
+    pl.log(f"Scene {scene + 1}'s drawing “{drawing['name']}”: {_count(len(drawing['shapes']), 'shape')}"
+           + (f", {moving} of them moving for {drawing['seconds']:g} s" if moving else ""))
+    pl.use_drawing(p, scene, drawing, shot=shot)
     show_shot(p, scene, shot)
 
 
@@ -1520,6 +1554,7 @@ NEEDS = {
     "create": ("claude",), "factcheck": ("claude",), "rewrite": ("claude",), "extras": ("claude",),
     "direction": ("claude",), "prepare": ("claude",),
     "chapters": ("claude",), "translate": ("claude",), "dub": ("claude",), "write_prompt": ("claude",),
+    "draw_scene": ("claude", "ffmpeg"), "use_drawing": ("ffmpeg",),
     "upload": ("youtube",), "upload_short": ("youtube",), "editor_export": ("ffmpeg",), "editor_generate": ("fal",),
     "editor_publish": ("youtube",), "editor_remove_bg": ("fal",), "editor_instagram": ("instagram",),
     "editor_cut_sheet": ("fal",), "editor_narrate": ("voice",), "editor_align": ("elevenlabs",),
@@ -1597,13 +1632,18 @@ def setup_problems(p: Path, action: str, speaks: dict | None = None) -> list[str
 # the average of the latest recorded ones is used (costs.json, see videogen/costs.py)
 CLAUDE_COST = {"write": 0.03, "plan": 0.01, "research": 0.03, "search": 0.01, "factcheck": 0.01, "pick": 0.01,
                "chapters": 0.01, "extras": 0.01, "translate": 0.01, "prompts": 0.01, "direction": 0.01, "music": 0.01,
-               "motion": 0.01}
+               "motion": 0.01, "draw": 0.15}
+# A drawing is mostly answer (its shapes, and the thinking that places them), so its guess follows the model's price
+DRAW_TOKENS = {"input_tokens": 1500, "output_tokens": 7000}
 
 
 def claude_cost(task: str, recorded: list[dict], searches: int = 0) -> float:
     """One Claude call of this kind: the average of the latest recorded ones with the model now set, else the guess
     (plus its web searches)."""
     measured = pl.measured_cost(task, pl.task_model(task), recorded)
+    if measured is None and task == "draw":
+        blank = dict.fromkeys(("cache_write_tokens", "cache_write_1h_tokens", "cache_read_tokens", "searches"), 0)
+        measured = pl.claude_usd(pl.task_model(task), dict(blank, **DRAW_TOKENS))   # (None: a model without a price)
     return measured if measured is not None else CLAUDE_COST[task] + searches * CLAUDE_COST["search"]
 
 
@@ -1745,6 +1785,8 @@ def estimate_costs(p: Path, script: dict, action: str, data: dict) -> list[dict]
         items += visual_costs(script, [scene], recorded)
     elif action == "write_prompt":
         items.append(_cost("Claude", f"write the image prompt for scene {scene + 1}", claude_cost("prompts", recorded)))
+    elif action == "draw_scene":
+        items.append(_cost("Claude", f"draw the picture for scene {scene + 1}", claude_cost("draw", recorded)))
     elif action == "generate_visual":
         video = data.get("kind") == "video"
         count = visual_count(data)
@@ -1879,6 +1921,19 @@ def api_start_job(slug):
         shot = check_shot(p, i, data.get("shot") or 1)
         job = start(f"Use the chart for scene {i + 1}" + (f", shot {shot}" if shot > 1 else ""),
                     job_use_chart, slug=slug, scene=i, shot=shot)
+    elif action == "use_drawing":
+        i = scene_index()
+        if not script["scenes"][i].get("drawing"):
+            raise ValueError(f"Scene {i + 1} has no drawing yet")
+        shot = check_shot(p, i, data.get("shot") or 1)
+        job = start(f"Use the drawing for scene {i + 1}" + (f", shot {shot}" if shot > 1 else ""),
+                    job_use_drawing, slug=slug, scene=i, shot=shot)
+    elif action == "draw_scene":
+        i = scene_index()
+        hint = " ".join(str(data.get("prompt") or "").split())[:600]
+        shot = check_shot(p, i, data.get("shot") or 1)
+        job = start(f"Claude draws scene {i + 1}" + (f", shot {shot}" if shot > 1 else ""),
+                    job_draw_scene, slug=slug, scene=i, hint=hint, shot=shot)
     elif action == "dub":
         language = str(data.get("language") or "")
         if language not in pl.LANGUAGES:
@@ -2010,15 +2065,16 @@ def api_estimate(slug):
             out["voice"] = voice_facts(speaks)
         return jsonify(out)
     script = need_script(p)
-    if action in ("revoice", "find_visual", "generate_visual", "animate_visual") or (
-            action == "use_chart" and data.get("shot")):
+    if action in ("revoice", "find_visual", "generate_visual", "animate_visual", "draw_scene") or (
+            action in ("use_chart", "use_drawing") and data.get("shot")):
         i = data.get("scene")
         if not isinstance(i, int) or not 0 <= i < len(script["scenes"]):
             raise ValueError("Unknown scene")
-        if action in ("generate_visual", "use_chart") and data.get("shot"):
+        if action in ("generate_visual", "use_chart", "use_drawing", "draw_scene") and data.get("shot"):
             shot = check_shot(p, i, data["shot"])
-            where = placement(p, script, i, shot, "video" if action == "generate_visual" and (
-                data.get("kind") == "video" or data.get("source")) else "image",
+            where = placement(p, script, i, shot, "video" if (action == "generate_visual" and (
+                data.get("kind") == "video" or data.get("source"))) or (
+                action == "use_drawing" and (script["scenes"][i].get("drawing") or {}).get("seconds")) else "image",
                 visual_count(data) if action == "generate_visual" else 1)
             if where:   # (what the scene would show then: the Assistant's card says it)
                 return jsonify(dict(estimate_summary(estimate_costs(p, script, action, data)), placement=where))
@@ -3558,6 +3614,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "MINIMAX_MODEL": "text", "MINIMAX_COST_PER_1K": "float", "KOKORO_COST_PER_1K": "float", "VOICE_TIMINGS": "choice",
     "KOKORO_ENGINE": "choice", "KOKORO_LOCAL_DIR": "folder",
     "FAL_STT_MODEL": "text", "FAL_STT_COST_PER_MIN": "float",
+    "DRAWING_MODEL": "text", "DRAWING_STYLE": "text", "DRAWING_SECONDS": "float",
     "EDITOR_CHUNK_SECONDS": "float", "EDITOR_DUCK_DB": "float", "CHARACTER_SIZE": "float", "KIDS_VOICE": "voice", "KIDS_VOICE_SPEED": "float", "CHARACTER_VOICES": "voices",
     "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text", "AI_CHARACTER_PROMPT": "text",
     "LIBRARY_DIR": "folder", "INSTAGRAM_API": "choice", "INSTAGRAM_UPLOAD": "choice", "INSTAGRAM_API_VERSION": "text",
@@ -3614,6 +3671,7 @@ def current_settings() -> dict:
             "EDITOR_REVISIONS": pl.EDITOR_REVISIONS, "EDITOR_PROXY_HEIGHT": pl.EDITOR_PROXY_HEIGHT,
             "EDITOR_CHUNK_SECONDS": pl.EDITOR_CHUNK_SECONDS, "EDITOR_DUCK_DB": pl.EDITOR_DUCK_DB,
             "CHARACTER_SIZE": pl.CHARACTER_SIZE, "KIDS_VOICE": pl.KIDS_VOICE, "KIDS_VOICE_SPEED": pl.KIDS_VOICE_SPEED,
+            "DRAWING_MODEL": pl.DRAWING_MODEL, "DRAWING_STYLE": pl.DRAWING_STYLE, "DRAWING_SECONDS": pl.DRAWING_SECONDS,
             "CHARACTER_VOICES": pl.CHARACTER_VOICES,
             "AI_STYLE_CARTOON": pl.AI_STYLE_CARTOON,
             "AI_STYLE_ANIME": pl.AI_STYLE_ANIME, "AI_STYLE_REALISTIC": pl.AI_STYLE_REALISTIC,

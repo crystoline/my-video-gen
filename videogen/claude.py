@@ -49,8 +49,8 @@ def response_text(resp) -> str:
 
 def task_model(task: str) -> str:
     """The model that does this kind of call, from the settings."""
-    return {"research": config.FACTCHECK_MODEL, "pick": config.VISION_MODEL,
-            "motion": config.VISION_MODEL}.get(task, config.ANTHROPIC_MODEL)
+    return {"research": config.FACTCHECK_MODEL, "pick": config.VISION_MODEL, "motion": config.VISION_MODEL,
+            "draw": config.DRAWING_MODEL or config.ANTHROPIC_MODEL}.get(task, config.ANTHROPIC_MODEL)
 
 
 def usage_counts(usage) -> dict:
@@ -130,6 +130,20 @@ def claude_json(model: str, system: str, prompt: str, schema: type[BaseModel], m
         return schema.model_validate_json(text)
     except ValueError as e:
         raise RuntimeError(f"Claude's answer did not match the {schema.__name__} schema: {e}\n{text[:500]}") from e
+
+
+def claude_answer(model: str, system: str, messages: list, max_tokens: int = 16000, task: str = "",
+                  doing: str = "answer"):
+    """A plain answer to a conversation, as the response (no schema, and no tool forced, which these models refuse:
+    the caller reads the text, checks it, and can ask again by adding the answer's content, unchanged, and what was
+    wrong). The model thinks as much as the question needs; the answer is streamed, so a long one does not time out.
+    `task` names the call in the video's costs; `doing` words a refusal or a cut-off answer."""
+    with anthropic_client().messages.stream(model=model, max_tokens=max_tokens, system=system, messages=messages,
+                                            thinking={"type": "adaptive"}) as stream:
+        resp = stream.get_final_message()
+    record_usage(model, task, [resp])   # billed even if the answer is refused or cut off
+    check_stop(resp, doing)
+    return resp
 
 
 def claude_research(model: str, system: str, prompt: str, max_searches: int,

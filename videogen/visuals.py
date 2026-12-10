@@ -36,7 +36,8 @@ PROVIDER_LICENSES = {"Pexels": "Pexels License", "Pixabay": "Pixabay Content Lic
                      "NASA": "NASA media guidelines (check partner credits)", "AI (fal.ai)": "AI-generated (fal.ai terms)"}
 # How a visual was chosen, kept in assets.json as "chosen": auto (first search result), fallback (a broader or
 # other search after the planned one found nothing), claude (Claude's pick), you (picked in the web UI),
-# upload (your own file, uploaded or picked from My own), ai (generated for a scene set to AI-generated), chart
+# upload (your own file, uploaded or picked from My own), ai (generated for a scene set to AI-generated), chart,
+# drawing (the scene's drawing, Claude's or the creator's own, rendered by the app)
 PER_PAGE = 15
 
 

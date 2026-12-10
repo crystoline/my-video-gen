@@ -76,6 +76,7 @@ def configure() -> None:
     global CLAUDE_IMAGE_PROMPTS, CLAUDE_MOTION_CHECK, CLAUDE_DIRECTION, AUTO_AI_IMAGES, AUTO_AI_CLIPS, AUTO_APPLY_FIXES
     global SCENE_PAUSE, END_PAUSE, EDITOR_REVISIONS, EDITOR_PROXY_HEIGHT, EDITOR_CHUNK_SECONDS, EDITOR_DUCK_DB, LIBRARY_DIR
     global AI_STYLE_CARTOON, AI_STYLE_ANIME, AI_STYLE_REALISTIC, CHARACTER_SIZE, AI_CHARACTER_PROMPT
+    global DRAWING_MODEL, DRAWING_STYLE, DRAWING_SECONDS
     global ASSISTANT, ASSISTANT_MODEL, ASSISTANT_EFFORT, ASSISTANT_MAX_STEPS, ASSISTANT_FRAMES, ASSISTANT_FALLBACK, ASSISTANT_DIR
     global ASSISTANT_CHIPS, ASSISTANT_SUGGESTIONS, ASSISTANT_STREAM, KEEP_UPLOADS, ASSISTANT_LOOK, ASSISTANT_MAX_CHIPS
     global ASSISTANT_CACHE_HOUR, ASSISTANT_FILE_CHARS
@@ -175,6 +176,17 @@ def configure() -> None:
     EDITOR_DUCK_DB = float(os.getenv("EDITOR_DUCK_DB") or 6)
     # A character Claude draws (the Assistant's draw_character): the longer side of its box in pixels
     CHARACTER_SIZE = int(float(os.getenv("CHARACTER_SIZE") or 1024))
+    # A drawing Claude makes for a scene (the Visuals tab's "Claude draws it", TASK-100): the model that draws
+    # (empty = ANTHROPIC_MODEL), the look its drawings share (part of what Claude is told), and how long a
+    # drawing's move takes unless Claude gives it another length (1 to 12 seconds)
+    DRAWING_MODEL = (os.getenv("DRAWING_MODEL") or "").strip()
+    DRAWING_STYLE = " ".join((os.getenv("DRAWING_STYLE") or "Flat, clean explainer illustration: simple bold shapes, "
+                              "a few calm colours, a plain background that suits the subject (dark when the picture "
+                              "shows light), outlines of one width or none.").split())
+    try:
+        DRAWING_SECONDS = min(12.0, max(1.0, float(os.getenv("DRAWING_SECONDS") or 4)))
+    except ValueError:
+        DRAWING_SECONDS = 4.0
     # The shared library of characters and rendered clips saved from the Editor (index.json, the files, thumbs/);
     # relative to the MyVideoGen folder unless absolute
     LIBRARY_DIR = _path("LIBRARY_DIR", "library")

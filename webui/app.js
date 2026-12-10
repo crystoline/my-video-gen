@@ -643,6 +643,7 @@ async function saveDraft() {
     scenes: d.scenes.map(s => ({ narration: s.narration, seconds: isSilent(s) ? Number(s.seconds) : null,
       visual: { source: s.visual.source, query: s.visual.query, prompt: s.visual.prompt, motion: s.visual.motion },
       callout: s.callout && s.callout.text ? s.callout : null, chart: s.chart || null, shots: s.shots || null,
+      drawing: s.drawing || null,
       transition: s.transition || null, music: s.music || null, pause: isSilent(s) || s.pause == null ? null : Number(s.pause) })),
   };
   const ti = d._thumbScene ? d.scenes.indexOf(d._thumbScene) : -1;
@@ -704,6 +705,13 @@ function watchProjectJob(job) {
       const rewrites = j.action === "create" || j.action === "rewrite" || j.action === "factcheck";
       if (rewrites && S.dirty) toast("The script changed on the server; your unsaved edits were replaced.", true);
       await loadProject(!rewrites);
+      if (j.action === "draw_scene" && S.dirty && S.draft) {   // Claude's drawing joins the unsaved edits
+        for (const s of S.draft.scenes) {
+          const saved = s._orig != null && S.project.script ? S.project.script.scenes[s._orig] : null;
+          if (saved && saved.drawing) s.drawing = saved.drawing;
+        }
+        renderProject();
+      }
     }
   });
 }
@@ -1348,9 +1356,10 @@ function fetchVisuals() { startJob("visuals"); }
 
 // How a visual was chosen (assets.json "chosen"), and the group it is counted in on the Visuals tab
 const CHOSEN = { auto: "Automatic", fallback: "Fallback search", claude: "Claude's pick", you: "Your pick",
-  upload: "Your file", ai: "AI-generated", chart: "Your chart" };
+  upload: "Your file", ai: "AI-generated", chart: "Your chart", drawing: "Drawing" };
 const SHOT_GROUPS = { missing: "Missing", fallback: "Fallback", auto: "Automatic", claude: "Claude's pick",
-  you: "Your choice", upload: "Your choice", chart: "Your choice", ai: "AI-generated", unknown: "Not recorded" };
+  you: "Your choice", upload: "Your choice", chart: "Your choice", drawing: "Your choice", ai: "AI-generated",
+  unknown: "Not recorded" };
 const shotGroup = a => !a || !a.url ? "Missing" : SHOT_GROUPS[a.chosen] || SHOT_GROUPS.unknown;
 
 // The draft's requested shots include empty slots and carry saved timing when the requested count still matches.
@@ -1498,6 +1507,7 @@ function visualCard({ s, i, slots, auto, filled }) {
         h("button", { class: "small", disabled: busy, title: "Use the scene’s search terms", onclick: () =>
           startJob("find_visual", { scene: i }, aiSearch ? `Generate a new AI image for scene ${i + 1}?` : null) },
           aiSearch ? "Generate image" : v ? "Next result" : "Find for me"),
+        drawButton(s, i, busy),
         main && !isThumb ? h("button", { class: "small", onclick: () => { d._thumbScene = s; markDirty(); renderProject(); } }, "Use as thumbnail") : null) : null,
     ].filter(Boolean));
   }
@@ -1519,7 +1529,52 @@ function visualCard({ s, i, slots, auto, filled }) {
         s.chart ? chip(s.chart.title || "Bar chart", main?.source === "chart" ? "ok" : "accent") : null,
         h("button", { class: "small", onclick: () => openChartEditor(s) }, s.chart ? "Edit chart" : "Make a chart"),
         s.chart ? h("button", { class: "small", disabled: busy, onclick: () => startJob("use_chart", { scene: i }) },
-          main?.source === "chart" ? "Redraw chart" : "Use chart as visual") : null)));
+          main?.source === "chart" ? "Redraw chart" : "Use chart as visual") : null),
+      drawingRow(s, i, main, busy)));
+}
+
+// A scene's drawing (TASK-100): flat shapes, text and arrows that the app renders exactly, still or with a simple
+// move. Claude draws it from the narration (paid, shown first), and it becomes the scene's visual.
+function drawingRow(s, i, main, busy) {
+  const d = s.drawing, shown = main?.source === "drawing";
+  const moves = d && (d.shapes || []).some(x => x.to);
+  return h("div", { class: "row chart-actions drawing-actions" },
+    d ? chip((d.name || "Drawing") + (moves ? ` · moves ${d.seconds || ""} s` : ""), shown ? "ok" : "accent") : null,
+    drawButton(s, i, busy),
+    d ? h("button", { class: "small", disabled: busy, onclick: () => startJob("use_drawing", { scene: i }) },
+      shown ? "Render drawing again" : "Use drawing as visual") : null,
+    d ? h("button", { class: "small", title: "The scene keeps its visual; only the drawing is removed from the script",
+      onclick: () => { delete s.drawing; markDirty(); renderProject(); } }, "Remove drawing") : null);
+}
+
+function drawButton(s, i, busy) {
+  const noKey = S.status.keys.anthropic === false;
+  return h("button", { class: "small draw-claude", disabled: busy || noKey,
+    title: noKey ? "Add your Anthropic API key in .env first"
+      : "Claude draws this scene as a diagram or a simple illustration, exactly, with a move when it shows a change",
+    onclick: () => openDrawRequest(s, i) }, s.drawing ? "Claude draws it again" : "Claude draws it");
+}
+
+// What Claude should draw for a scene: its narration by itself, or what the creator adds
+function openDrawRequest(s, i) {
+  const overlay = h("div", { class: "modal-back", onclick: e => { if (e.target === overlay) overlay.remove(); } });
+  const hint = h("textarea", { id: "draw-hint", rows: 4, maxlength: 600, style: "width:100%",
+    placeholder: "Optional. For example: a hand holding a torch above a table; the torch tilts and the circle of light stretches into a dimmer oval" });
+  overlay.append(h("div", { class: "modal panel stack", style: "max-width:640px" },
+    h("h2", {}, `Claude draws scene ${i + 1}`),
+    h("p", { class: "muted small" }, "Claude draws the picture in flat shapes, with labels and arrows where they help, and the app renders it exactly as drawn: ",
+      "right for how something works, the parts of a thing, a comparison, or one simple change shown as a move. ",
+      "It reads the scene's narration; add what it should show if you have something in mind. The price is shown before it starts."),
+    h("p", { class: "visual-narration muted small" }, isSilent(s) ? "Silent scene" : s.narration),
+    h("label", {}, h("span", {}, "What it should show"), hint),
+    h("div", { class: "row" }, h("span", { class: "grow" }),
+      h("button", { onclick: () => overlay.remove() }, "Cancel"),
+      h("button", { class: "primary", id: "draw-start", onclick: () => {
+        overlay.remove();
+        startJob("draw_scene", { scene: i, prompt: hint.value.trim() });
+      } }, "Draw it"))));
+  document.body.append(overlay);
+  hint.focus();
 }
 
 // How a scene is put together, saved with the script: how many visuals it shows (each gets an equal share, but a
@@ -2612,6 +2667,7 @@ function renderSettings(voiced) {
             .map(([k, label]) => h("option", { value: k, selected: Number(v.SHOT_SECONDS) === k ? true : null }, label))))),
     providersPanel(vals),
     aiPanel(vals),
+    drawingsPanel(vals),
     editorPanel(vals),
     instagramPanel(vals, save),
     assistantPanel(vals),
@@ -2759,6 +2815,24 @@ function aiPanel(vals) {
       "With video clips on, each AI image in the picker can be animated into a clip, which usually looks more real than a clip made from words alone. ",
       "Tuned for FLUX.2 (fal-ai/flux-2-pro, 1920×1080), Seedream 4.5 (2560×1440), Nano Banana Pro (16:9, 2K) and Kling clips without sound; other models get FLUX's standard 16:9 size. ",
       "Every generation asks first and shows its price; check fal.ai's pricing page if you change models. Videos with AI visuals are always marked as containing synthetic media when uploaded."));
+}
+
+// Drawings Claude makes for scenes (TASK-100): the model, the look they share and how long a move takes
+function drawingsPanel(vals) {
+  return h("div", { class: "panel stack", id: "set-drawings" }, h("h2", {}, "Drawings by Claude"),
+    h("p", { class: "muted small" }, "On the Visuals tab, “Claude draws it” makes a scene's picture as flat shapes with labels and arrows, which the app renders exactly: ",
+      "a diagram, the parts of a thing, a comparison, or one simple change shown as a move. Each drawing is one Claude call (two when the first cannot be used); its price is shown before it starts. ",
+      "Rendering a drawing is free."),
+    h("div", { class: "field-grid" },
+      h("label", {}, h("span", {}, "Model that draws (empty = the model that writes scripts; a stronger model draws better and costs more)"),
+        h("input", { id: "drawing-model", value: vals.DRAWING_MODEL || "", maxlength: 80, style: "width:100%",
+          oninput: e => { vals.DRAWING_MODEL = e.target.value; } })),
+      h("label", {}, h("span", {}, "A move takes this long unless Claude gives it another length, in seconds (1-12)"),
+        h("input", { id: "drawing-seconds", type: "number", min: 1, max: 12, step: 0.5, value: vals.DRAWING_SECONDS, style: "width:7rem",
+          oninput: e => { vals.DRAWING_SECONDS = Number(e.target.value); } })),
+      h("label", { style: "grid-column:1/-1" }, h("span", {}, "The look the drawings share, in a sentence (at most 200 characters; empty = flat, clean explainer illustration)"),
+        h("input", { id: "drawing-style", value: vals.DRAWING_STYLE || "", maxlength: 200, style: "width:100%",
+          oninput: e => { vals.DRAWING_STYLE = e.target.value; } }))));
 }
 
 // The Editor tab: the shared library's folder, the preview proxies, the revisions kept, the export's chunks and the

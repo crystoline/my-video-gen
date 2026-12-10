@@ -30,7 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import config, common, claude, channels
+from . import config, common, claude, channels, drawing
 
 ASSIST_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 ASSIST_COMPACT_BETA = "compact-2026-01-12"
@@ -49,7 +49,7 @@ buttons; you have nothing else (no files, no shell, no web).
 How the app works. A video is a project with a script of scenes. Each scene has narration (voiced by ElevenLabs, or by MiniMax or Kokoro through \
 fal.ai; Kokoro's voices can also be read on the creator's computer, free: the setting KOKORO_ENGINE), \
 a visual (stock footage, NASA or archive pictures, cartoons and animation, an AI image or clip from fal.ai, a chart, \
-or the creator's own file), and settings such as \
+a drawing in flat shapes that the app renders exactly, or the creator's own file), and settings such as \
 its shots, transition, pause after it and music. The steps are: the script (written by Claude and fact-checked, or \
 pasted by the creator) -> the creator's review -> voiceover -> visuals -> render -> upload to YouTube; a Short, \
 translations and a dubbed version are optional. The Editor is a timeline editor (tracks of clips, characters, \
@@ -129,6 +129,14 @@ is said as lines in order, the narrator's (speaker empty) and each character's (
 read in its speaker's own voice, one after another, and a speaker's mouth moves with its own lines only. A video for \
 children is narrated in the soft children's voice by itself. Keep the story, the words and the pace right for the \
 video's audience (its age range), and each beat long enough for its lines.
+- A scene's picture can be one you draw yourself (set_drawing: flat shapes, text and arrows that the app renders \
+exactly, free beyond your answer; run_action use_drawing then makes it the scene's visual, also free). Draw when the \
+scene needs something exact: how a thing works, its parts with labels, a comparison of shapes or sizes, a path, or \
+one simple change shown as a move (a torch tilting so its circle of light stretches into an oval). AI pictures and \
+clips often get such geometry, lettering and movement wrong, so offer a drawing when the creator is unhappy with \
+one for that reason; real footage or an AI picture stays right for a scene that needs a real look. After \
+use_drawing, look_at_visuals at the scene and fix what is off (text over the subject, parts that do not meet, \
+something cut by the edge) with set_drawing again.
 - After each message a note says what the creator is looking at: the page, the selected scene, and in the \
 Editor the selected clip and the playhead. "This scene", "this clip", "here" and "now" mean those.
 - A picture the creator attaches comes after a note naming it (attachment a…): answer about it from what you see, \
@@ -147,8 +155,8 @@ character in each of its poses, and a picture of its media: look after you draw 
 (a frame of each place) or move characters, and fix what is wrong (a character too small or off the frame, two on \
 top of each other, a background that does not match) before you say it is done.
 - Edits to a script or an edit are free and undoable: make them when asked, then say what changed. They include a \
-scene's on-screen text (set_on_screen_text) and its bar chart (set_chart with numbers from the narration, then \
-run_action use_chart to show it). Each result gives \
+scene's on-screen text (set_on_screen_text), its bar chart (set_chart with numbers from the narration, then \
+run_action use_chart to show it) and its drawing (set_drawing, then run_action use_drawing). Each result gives \
 a change id for undo. Changed narration needs voicing again (paid): say so, and offer it. Edit tools \
 refuse while the page has unsaved edits; then ask the creator to save first. Characters already in the edit \
 are changed where they are, with editor_apply: poses (new poses, at the moments they are wanted), talk (who a mouth \
@@ -461,6 +469,12 @@ def scene_line(i: int, scene: dict, info: dict, start: float, seconds: float) ->
         chart = scene["chart"]
         look.append(f"chart “{chart.get('title')}” ({len(chart.get('items') or [])} bars"
                     + (", shown" if asset.get("source") == "chart" else ", not shown yet") + ")")
+    if scene.get("drawing"):
+        pic = scene["drawing"]
+        moving = sum(1 for shape in pic.get("shapes") or [] if shape.get("to"))
+        look.append(f"drawing “{pic.get('name') or 'Drawing'}” ({len(pic.get('shapes') or [])} shapes"
+                    + (f", {moving} moving" if moving else "")
+                    + (", shown" if asset.get("source") == "drawing" else ", not shown yet") + ")")
     lines.append("  " + "; ".join(look))
     return lines
 
@@ -529,7 +543,8 @@ def tool_project_brief(host, slug, project):
 
 
 @assist_tool("scene_details", "One scene in full: its script entry (narration, visual, shots, transition, pause, "
-             "music, on-screen text), its narration's state and length, its visual and every shot with kind, length "
+             "music, on-screen text, its chart, and its drawing with every shape, to change it with set_drawing), "
+             "its narration's state and length, its visual and every shot with kind, length "
              "and provenance, and how the render shares the scene among the shots.",
              {"project": PROJECT_PROP, "scene": {"type": "integer", "description": "The scene's number, from 1"}},
              says=lambda a: f"Reading scene {a['scene']}")
@@ -593,6 +608,7 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
                                             "AI_VIDEO_COST", "AI_ANIMATE_MODEL", "AI_ANIMATE_COST", "AI_REMOVE_BG_MODEL",
                                             "AI_REMOVE_BG_COST", "AI_TAKES", "CLAUDE_IMAGE_PROMPTS",
                                             "CLAUDE_MOTION_CHECK")),
+    ("drawings", "Drawings by Claude", ("DRAWING_MODEL", "DRAWING_STYLE", "DRAWING_SECONDS")),
     ("editor", "Editor", ("LIBRARY_DIR", "EDITOR_PROXY_HEIGHT", "EDITOR_REVISIONS", "EDITOR_CHUNK_SECONDS",
                           "EDITOR_DUCK_DB", "AI_STYLE_CARTOON", "AI_STYLE_ANIME", "AI_STYLE_REALISTIC",
                           "AI_CHARACTER_PROMPT", "CHARACTER_SIZE")),
@@ -610,7 +626,7 @@ ASSIST_SECTION_NOTES = {
     "setup": "Whether each key is set and each sign-in done (setup_status tells); keys themselves are never shown.",
 }
 ASSIST_SECRET = re.compile(r"KEY|TOKEN|SECRET|PASSWORD")
-ASSIST_CHOSEN = ("auto", "fallback", "claude", "you", "upload", "ai", "chart")   # assets.json "chosen" with a meaning
+ASSIST_CHOSEN = ("auto", "fallback", "claude", "you", "upload", "ai", "chart", "drawing")   # assets.json "chosen" with a meaning
 _setting_notes: dict = {"key": None, "notes": {}}
 
 
@@ -1690,6 +1706,53 @@ def tool_set_chart(host, slug, project, scene, title, unit, bars):
     return out
 
 
+@assist_tool("set_drawing", "Draw a scene's picture yourself, as flat shapes the app renders exactly (free beyond "
+             "this answer): a diagram, a labelled explainer or a simple illustration, with a move when the scene "
+             "shows something changing. The script keeps it; run_action use_drawing (free) then makes it the scene's "
+             "visual. Empty shapes remove the scene's drawing. Undoable. " + drawing.PICTURE_HELP + " "
+             + drawing.PICTURE_ADVICE,
+             {"project": PROJECT_PROP, "scene": SCENE_PROP,
+              "name": {"type": "string", "description": "A few words that name the drawing"},
+              "width": {"type": "number", "description": "The drawing's width in its own units (1600 for 16:9)"},
+              "height": {"type": "number", "description": "Its height (900 for 16:9)"},
+              "background": {"type": "string", "description": "The colour behind the shapes (#rrggbb); empty for white"},
+              "shapes": {"type": "array", "items": {"type": "object"},
+                         "description": "The shapes from back to front; empty removes the drawing"},
+              "seconds": {"type": "number", "description": "How long the move takes (1 to 12) when shapes have a to; "
+                                                           "0 for the usual length"},
+              "play": {"type": "string", "description": "back (there and back, again and again) or hold (once, then "
+                                                        "it stays); empty for back"}},
+             kind="edit", says=lambda a: f"Drawing scene {a['scene']}'s picture")
+def tool_set_drawing(host, slug, project, scene, shapes, name="", width=0, height=0, background="", seconds=0, play=""):
+    picture = None
+    if shapes:
+        try:
+            picture = drawing.tidy_picture({"name": name, "width": width or None, "height": height or None,
+                                            "background": background or None, "shapes": shapes,
+                                            "seconds": seconds or None, "play": play or None, "by": "claude"})
+        except ValueError as e:
+            raise AssistantError(f"The drawing cannot be used: {e}") from None
+
+    def edit(s, origin):
+        i = assist_scene(s["scenes"], scene)
+        old = s["scenes"][i].get("drawing")
+        if picture is None:
+            if not old:
+                raise AssistantError(f"Scene {i + 1} has no drawing to remove")
+            s["scenes"][i].pop("drawing")
+            return f"scene {i + 1}'s drawing “{old.get('name') or 'Drawing'}” removed"
+        s["scenes"][i]["drawing"] = picture
+        moving = sum(1 for shape in picture["shapes"] if shape.get("to"))
+        return (f"scene {i + 1}'s drawing set to “{picture['name'] or 'Drawing'}” ({len(picture['shapes'])} shapes"
+                + (f", {moving} moving for {picture['seconds']:g} s" if moving else "") + ")"
+                + (f" in place of “{old.get('name') or 'Drawing'}”" if old else ""))
+    out = script_change(host, slug, project, edit)
+    if picture is not None:
+        out["next"] = ("run_action use_drawing for this scene renders it and makes it the scene's visual (free); then "
+                       "look_at_visuals shows how it came out")
+    return out
+
+
 @assist_tool("set_shots", "How many different visuals a scene shows (0 = Automatic: as many as fill it). Undoable.",
              {"project": PROJECT_PROP, "scene": SCENE_PROP,
               "shots": {"type": "integer", "description": "1 to 4, or 0 for Automatic"}},
@@ -1903,6 +1966,7 @@ ASSIST_ACTIONS = {
     "write_prompt": ("Write the image prompt for scene {scene}", "Claude; scene"),
     "use_chart": ("Use the chart for scene {scene}", "scene; options.shot (1 = the main visual, the default; "
                   "2 or more = an extra shot beside the scene's picture)"),
+    "use_drawing": ("Use the drawing for scene {scene}", "free; scene; options.shot (as use_chart's)"),
     "extras": ("Suggest on-screen text and charts", "Claude"),
     "direction": ("Suggest transitions, picture motion and pauses", "Claude"),
     "render": ("Render the video", "fetches missing visuals first"),
@@ -1997,7 +2061,7 @@ def placed_note(action: str, data: dict, placement: dict | None = None) -> str |
     shot = data.get("shot")
     shot = shot if isinstance(shot, int) and not isinstance(shot, bool) and shot >= 1 else 0
     scene = int(data.get("scene", -1)) + 1
-    if action == "use_chart":
+    if action in ("use_chart", "use_drawing"):
         return f"Then shown as shot {shot} of scene {scene}, beside its main visual" if shot > 1 else None
     if action != "generate_visual":
         return None

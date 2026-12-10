@@ -101,6 +101,7 @@ FR-1 through FR-32 describe existing pipeline capabilities.
 - **FR-16** Give long scenes extra shots, one about every `SHOT_SECONDS`, at most 3 per scene. A scene can instead set its own number of visuals, 1 to 6, shown one after another and split evenly.
 - **FR-16a** Pause after each scene's narration for `SCENE_PAUSE`, or for the scene's own `pause` (0 to 3 s); Claude's scene direction gives a few striking lines a longer one (1 to 2.5 s) and adds a few silent scenes after big moments.
 - **FR-17** Show a per-scene callout timed to a chosen word, and suggest bar charts where narration compares amounts; a chart can become the scene's visual (`CALLOUTS`).
+- **FR-17a** A scene can have a drawing: flat shapes, text and arrows in the scene's own JSON, which the app renders exactly as a picture, or as a clip when shapes move (`to`, over 1 to 12 seconds, there and back or held at the end). Claude draws one from the narration and the creator's hint (**Claude draws it**, one paid call, shown first; `DRAWING_MODEL`, `DRAWING_STYLE`, `DRAWING_SECONDS`), the Assistant draws one itself (`set_drawing`), and rendering is free. For what AI images and clips get wrong: exact geometry, labels and one specific movement. (Addition, TASK-100.)
 
 ### Render and outputs
 
@@ -210,7 +211,7 @@ Setup takes three keys at minimum (Anthropic, ElevenLabs key and voice ID) plus 
 | `script.json`, `factcheck.json`, `factcheck_notes.md`, `review.md` | Script, fact-check result and review notes |
 | `.approved` | Marks the script as approved, so narration may start |
 | `audio/`, `timeline.json`, `narration.wav` | Per-scene narration clips, word timings and scene lengths |
-| `assets/`, `assets.json`, `rejected_assets.json`, `ai/`, `charts/` | Visuals, their credits, rejected results, AI generations and chart images |
+| `assets/`, `assets.json`, `rejected_assets.json`, `ai/`, `charts/`, `drawings/` | Visuals, their credits, rejected results, AI generations, chart images and rendered drawings |
 | `segments/`, `video_only.mp4`, `final.mp4` | Rendered scenes, the joined picture and the final mix |
 | `render.json` | What the final video and thumbnail were made from, to name what changed since |
 | `captions.srt`, `thumbnail.jpg`, `short/`, `translations/` | Captions, thumbnail, the Short and translated versions |

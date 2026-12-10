@@ -115,7 +115,7 @@ def run_job(job: Job) -> None:
         log_spend(job, folder)
         job.error = str(e) or type(e).__name__
         job.lines.append(f"[{datetime.now():%H:%M:%S}] FAILED: {job.error}")
-        if not isinstance(e, pl.AssistantError):
+        if not isinstance(e, (pl.AssistantError, pl.PictureCannotMove)):
             traceback.print_exc()
     finally:
         job.finished = time.time()
@@ -925,11 +925,18 @@ def described_prompt(p: Path, scene: int, kind: str, fallback: str) -> str:
 
 
 def job_generate_visual(slug: str, prompt: str, kind: str, count: int, source: str | None = None,
-                        scene: int | None = None, shot: int = 0, describe: bool = False) -> None:
+                        scene: int | None = None, shot: int = 0, describe: bool = False,
+                        motion: str | None = None, check: bool | None = None) -> None:
     """Generate AI visuals (kept in the video's AI visuals). With a shot, the first one is then used there: the
     scene's main visual (1) or an extra shot, which the scene is set to show. With `describe`, Claude first
-    describes the scene's picture from its narration (TASK-097)."""
+    describes the scene's picture from its narration (TASK-097). An AI image to animate (`source`, moving as
+    `motion`) is looked at by Claude first (TASK-098): its move, or no clip."""
     p = pl.PROJECTS_DIR / slug
+    if source and scene is not None and motion is not None and pl.motion_checked(check):
+        still = next((x for x in pl.ai_items(p) if x["id"] == source and x["kind"] == "image"), None)
+        if still:
+            move = pl.motion_for(p, scene, p / "ai" / still["file"], motion, check)
+            prompt = pl.animation_prompt(move, still.get("prompt") or "")
     if describe and scene is not None and not source:
         prompt = described_prompt(p, scene, kind, prompt)
     new = pl.generate_ai_visual(p, prompt, kind, count, source=source)
@@ -951,8 +958,14 @@ def job_generate_visual(slug: str, prompt: str, kind: str, count: int, source: s
                            f"used as {placed_where(scene, at)}: {e}") from e
 
 
-def job_animate_visual(slug: str, scene: int, shot: int, motion: str) -> None:
-    pl.animate_visual(pl.PROJECTS_DIR / slug, scene, shot, motion)
+def job_animate_visual(slug: str, scene: int, shot: int, motion: str, check: bool | None = None) -> None:
+    pl.animate_visual(pl.PROJECTS_DIR / slug, scene, shot, motion, check)
+
+
+def asked_check(data: dict) -> bool | None:
+    """A request's `check` (whether Claude looks at the picture before it is animated): true, false, or None for
+    what Settings say."""
+    return data["check"] if isinstance(data.get("check"), bool) else None
 
 
 def job_pick_visual(slug: str, scene: int, candidate: dict, query: str, shot: int = 1) -> None:
@@ -1578,7 +1591,8 @@ def setup_problems(p: Path, action: str, speaks: dict | None = None) -> list[str
 # Rough Claude costs in USD per call, used until calls of that kind are recorded with the model now set; then
 # the average of the latest recorded ones is used (costs.json, see videogen/costs.py)
 CLAUDE_COST = {"write": 0.03, "plan": 0.01, "research": 0.03, "search": 0.01, "factcheck": 0.01, "pick": 0.01,
-               "chapters": 0.01, "extras": 0.01, "translate": 0.01, "prompts": 0.01, "direction": 0.01, "music": 0.01}
+               "chapters": 0.01, "extras": 0.01, "translate": 0.01, "prompts": 0.01, "direction": 0.01, "music": 0.01,
+               "motion": 0.01}
 
 
 def claude_cost(task: str, recorded: list[dict], searches: int = 0) -> float:
@@ -1728,6 +1742,8 @@ def estimate_costs(p: Path, script: dict, action: str, data: dict) -> list[dict]
         video = data.get("kind") == "video"
         count = visual_count(data)
         if data.get("source"):
+            if pl.motion_checked(asked_check(data)):
+                items.append(_cost("Claude", "look at the picture and write its move", claude_cost("motion", recorded)))
             items.append(_cost("fal.ai", "animate an AI image into a 5-second clip", pl.AI_ANIMATE_COST))
         else:
             if data.get("describe") is True and can_describe() and not (
@@ -1738,6 +1754,9 @@ def estimate_costs(p: Path, script: dict, action: str, data: dict) -> list[dict]
                                if video else _count(count, "AI image"),
                                count * (pl.AI_VIDEO_COST if video else pl.AI_IMAGE_COST)))
     elif action == "animate_visual":
+        if pl.motion_checked(asked_check(data)):
+            items.append(_cost("Claude", f"look at scene {scene + 1}'s picture and write its move",
+                               claude_cost("motion", recorded)))
         items.append(_cost("fal.ai", f"animate the picture of scene {scene + 1} into a 5-second clip", pl.AI_ANIMATE_COST))
     elif action in ("factcheck", "rewrite"):
         if action == "rewrite":
@@ -1864,13 +1883,14 @@ def api_start_job(slug):
             raise ValueError("AI videos are switched off in Settings" if kind == "video" and pl.ai_enabled()
                              else "AI visuals are switched off in Settings, or FAL_KEY is not in .env")
         prompt = " ".join(str(data.get("prompt") or "").split())[:1500]
+        motion = None
         if source:
             still = pl.import_ai_item(p, source)   # (one made for another video is copied in first)
             if not still or still["kind"] != "image":
                 raise ValueError("Only an AI-generated image can be animated here")
             # (prompt: how it should move; none given = the scene's suggested motion, else a slow push-in)
-            prompt = pl.animation_prompt(prompt or (script["scenes"][i].get("visual") or {}).get("motion") or "",
-                                         still.get("prompt") or "")
+            motion = prompt or (script["scenes"][i].get("visual") or {}).get("motion") or ""
+            prompt = pl.animation_prompt(motion, still.get("prompt") or "")
         # (TASK-097) describe: Claude first describes the scene's picture from its narration, when it has none yet
         describe = data.get("describe") is True and not source and can_describe()
         if not prompt and not describe:
@@ -1882,7 +1902,8 @@ def api_start_job(slug):
                  f"Generate AI {'clip' if kind == 'video' else kind}{'s' if count > 1 else ''} for scene {i + 1}") + \
             (f", shot {shot}" if shot > 1 else "")
         job = start(label, job_generate_visual, slug=slug, prompt=prompt, kind=kind, count=count,
-                    source=source or None, scene=i, shot=shot, describe=describe)
+                    source=source or None, scene=i, shot=shot, describe=describe, motion=motion,
+                    check=asked_check(data))
     elif action == "animate_visual":   # the picture a scene shows, from any source, becomes a clip in its place
         i = scene_index()
         shot = data.get("shot") or 1
@@ -1897,7 +1918,7 @@ def api_start_job(slug):
         # How it should move: as asked, else the scene's suggested motion (Claude's), else a slow push-in
         motion = " ".join(str(data.get("prompt") or (script["scenes"][i].get("visual") or {}).get("motion") or "").split())[:500]
         job = start(f"Animate the picture of scene {i + 1}" + (f", shot {shot}" if shot > 1 else ""),
-                    job_animate_visual, slug=slug, scene=i, shot=shot, motion=motion)
+                    job_animate_visual, slug=slug, scene=i, shot=shot, motion=motion, check=asked_check(data))
     elif action == "pick_visual":
         i = scene_index()
         cid = str(data.get("candidate", ""))
@@ -3498,6 +3519,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "VISUAL_PROVIDERS": "providers", "ALLOW_SHARE_ALIKE": "bool", "KEEP_UPLOADS": "bool", "AUTO_PICK": "choice",
     "AI_VISUALS": "choice", "AI_IMAGE_MODEL": "text", "AI_VIDEO_MODEL": "text", "AI_IMAGE_COST": "float",
     "AI_VIDEO_COST": "float", "AI_ANIMATE_MODEL": "text", "AI_ANIMATE_COST": "float", "CLAUDE_IMAGE_PROMPTS": "bool",
+    "CLAUDE_MOTION_CHECK": "bool",
     "AI_REMOVE_BG_MODEL": "text", "AI_REMOVE_BG_COST": "float", "AI_TAKES": "float",
     "CLAUDE_DIRECTION": "bool", "AUTO_AI_IMAGES": "float", "AUTO_AI_CLIPS": "float", "AUTO_APPLY_FIXES": "bool",
     "ELEVENLABS_COST_PER_1K": "float", "ELEVENLABS_STT_COST_PER_HOUR": "float", "EDITOR_REVISIONS": "float", "EDITOR_PROXY_HEIGHT": "float",
@@ -3547,7 +3569,8 @@ def current_settings() -> dict:
             "AI_IMAGE_COST": pl.AI_IMAGE_COST, "AI_VIDEO_COST": pl.AI_VIDEO_COST,
             "AI_ANIMATE_MODEL": pl.AI_ANIMATE_MODEL, "AI_ANIMATE_COST": pl.AI_ANIMATE_COST,
             "AI_REMOVE_BG_MODEL": pl.AI_REMOVE_BG_MODEL, "AI_REMOVE_BG_COST": pl.AI_REMOVE_BG_COST, "AI_TAKES": pl.AI_TAKES,
-            "CLAUDE_IMAGE_PROMPTS": pl.CLAUDE_IMAGE_PROMPTS, "CLAUDE_DIRECTION": pl.CLAUDE_DIRECTION,
+            "CLAUDE_IMAGE_PROMPTS": pl.CLAUDE_IMAGE_PROMPTS, "CLAUDE_MOTION_CHECK": pl.CLAUDE_MOTION_CHECK,
+            "CLAUDE_DIRECTION": pl.CLAUDE_DIRECTION,
             "AUTO_AI_IMAGES": pl.AUTO_AI_IMAGES, "AUTO_AI_CLIPS": pl.AUTO_AI_CLIPS, "AUTO_APPLY_FIXES": pl.AUTO_APPLY_FIXES,
             "ELEVENLABS_COST_PER_1K": pl.ELEVENLABS_COST_PER_1K, "ELEVENLABS_STT_COST_PER_HOUR": pl.ELEVENLABS_STT_COST_PER_HOUR,
             "ELEVENLABS_MODEL": pl.ELEVENLABS_MODEL, "ELEVENLABS_STT_MODEL": pl.ELEVENLABS_STT_MODEL,

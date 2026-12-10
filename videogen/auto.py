@@ -305,7 +305,9 @@ def prepare(project: Path, script: dict | None, stage: Callable[[str, int, int],
             continue
         try:
             common.log(f"Animating scene {i + 1}'s picture")
-            visuals.animate_visual(project, i, 1, (script["scenes"][i].get("visual") or {}).get("motion") or "")
+            # (a picture Claude finds unable to show the move stays a picture, and the script is left alone)
+            visuals.animate_visual(project, i, 1, (script["scenes"][i].get("visual") or {}).get("motion") or "",
+                                   rewrite=False)
             animated += 1
         except Exception as e:
             common.log(f"  Could not animate scene {i + 1} ({str(e)[:160]}); it stays a picture")

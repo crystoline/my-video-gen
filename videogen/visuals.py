@@ -1339,6 +1339,104 @@ def animation_prompt(motion: str, picture: str) -> str:
     return " ".join((f"{move}. The picture: {picture}" if picture.strip() else move).split())[:1500]
 
 
+# --- Before a clip is paid for, Claude looks at the picture it starts from (TASK-098) ----------------------
+MOTION_PREVIEW = 768   # the longest side of the picture as Claude is shown it
+
+
+class MotionPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    fits: bool = Field(description="Whether this picture can show the move as the narration means it")
+    motion: str = Field(description="When it fits: the move written for this picture, in at most 50 words: what in "
+                                    "the picture moves and how, what stays still, then the camera. Otherwise empty")
+    problem: str = Field(description="When it does not fit: one sentence on what the picture lacks or shows wrongly "
+                                     "for this move. Otherwise empty")
+    picture: str = Field(description="When it does not fit: the picture that would work as the move's first frame, "
+                                     "in 40 to 80 words of what the camera sees, without style words. Otherwise empty")
+
+
+MOTION_SYSTEM = """You direct how one still picture becomes a 5-second clip. An image-to-video model animates the picture you are shown: the picture is the clip's first frame, and the model keeps what is in it. It moves what is there well (a hand, a beam of light, water, smoke, clouds, a slow camera move), and a simple thing can come into the frame, but it does not rearrange the scene, swap one object for another, or make a thing move in a way nothing in the picture would cause.
+
+You get the narration the clip is shown under, the move that was asked for, and the picture. Decide whether this picture can show that move as the narration means it.
+
+If it can, write the move for this picture: name the things in it that move, how and how far, in the order it happens, what stays still, and what the camera does (one move, or a still camera). Things move for a reason a viewer can see: an object that is tilted, lifted or turned is moved by the hand that holds it. Keep to what the narration says happens, slow enough for five seconds, with no cuts.
+
+If it cannot (what should move is missing, lies where it could not do that, points the wrong way, or nothing in the picture could move it), say what is wrong in one sentence, and describe the picture that would work as the move's first frame: what the camera sees at the first moment, with everything that moves and whatever moves it in the frame, and where its result shows. No style words, no text in the picture, no identifiable faces."""
+
+
+class PictureCannotMove(RuntimeError):
+    """The picture a clip would start from cannot show the move asked for (Claude looked at it): nothing was sent to
+    fal.ai. `problem` says why, and `picture` describes the picture that would work."""
+
+    def __init__(self, message: str, problem: str = "", picture: str = ""):
+        super().__init__(message)
+        self.problem, self.picture = problem, picture
+
+
+def plan_motion(scene: dict, path: Path, motion: str) -> MotionPlan | None:
+    """Claude looks at the picture (a small copy) with the scene's narration and the move asked for, and says whether
+    the picture can show it: the move written for this picture, or what is wrong and the picture that would work.
+    None when the picture cannot be read."""
+    data = local_preview(path, MOTION_PREVIEW)
+    if not data:
+        return None
+    asked = " ".join((motion or ANIMATE_MOTION).split())
+    content = [{"type": "text", "text": f"Narration over the clip:\n{scene.get('narration', '')}\n\n"
+                                        f"The move asked for: {asked}\n\nThe picture:"},
+               {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}},
+               {"type": "text", "text": "Can this picture show that move? Write the move for it, or say what is wrong "
+                                        "and describe the picture that would work."}]
+    return claude.claude_json(config.VISION_MODEL, MOTION_SYSTEM, content, MotionPlan, max_tokens=1500, task="motion")
+
+
+def motion_checked(check: bool | None = None) -> bool:
+    """Whether Claude looks at a picture before it is animated: as asked (`check`), else CLAUDE_MOTION_CHECK, and
+    never without a Claude key."""
+    return bool(os.getenv("ANTHROPIC_API_KEY")) and bool(config.CLAUDE_MOTION_CHECK if check is None else check)
+
+
+def motion_for(project: Path, i: int, path: Path, motion: str, check: bool | None = None, rewrite: bool = True) -> str:
+    """The move to animate scene i's picture (the file at `path`) with. When Claude looks first (motion_checked): the
+    move it wrote for this picture; or, when the picture cannot show the move, PictureCannotMove, before anything is
+    uploaded or paid for, with the picture that would work kept as the scene's image prompt (`rewrite`; an
+    unattended run leaves the script alone). When Claude cannot be asked, the move as given."""
+    if not motion_checked(check):
+        return motion
+    script_path = project / "script.json"
+    script = common.load_json(script_path) if script_path.exists() else {}
+    scenes = script.get("scenes") or []
+    scene = scenes[i] if 0 <= i < len(scenes) else {}
+    common.log("Claude is looking at the picture before it is animated")
+    try:
+        plan = plan_motion(scene, path, motion)
+    except Exception as e:   # Claude unavailable: the picture is animated as asked
+        common.log(f"  Claude could not look at it ({type(e).__name__}: {str(e)[:150]}); animating it as asked")
+        return motion
+    if plan is None:
+        common.log("  The picture could not be read for Claude; animating it as asked")
+        return motion
+    move = " ".join(plan.motion.split())[:500]
+    if plan.fits:
+        if move:
+            common.log(f"  The move, written for this picture: {move}")
+        return move or motion
+    problem = (" ".join(plan.problem.split())[:300] or "The picture cannot show this move").rstrip(".")
+    better = " ".join(plan.picture.split())[:1500]
+    advice = ""
+    if better and rewrite and scene:
+        visual = scene.setdefault("visual", {})
+        if (visual.get("prompt") or "").strip():
+            common.log(f"  Scene {i + 1}'s image prompt was: {visual['prompt']}")
+        visual["prompt"] = better
+        common.save_json(script_path, script)
+        advice = (f" A picture that could show it is now scene {i + 1}'s image prompt (the picker's AI-generated "
+                  f"source): “{better}” Generate it, then animate that one.")
+    elif better:
+        advice = f" A picture that could show it: “{better}”"
+    raise PictureCannotMove("Claude looked at the picture before animating it, and nothing was sent to fal.ai: "
+                            f"{problem}.{advice} To animate this picture as it is, untick “Claude looks at the "
+                            "picture first”.", problem, better)
+
+
 AI_MAX_CLIPS = 3     # clips made in one go (each one a request of its own)
 AI_CLIP_SECONDS = 5  # how long a generated clip is
 
@@ -1449,17 +1547,21 @@ def scene_slot(manifest: list, i: int, shot: int = 1) -> dict | None:
     return found[0] if found else None
 
 
-def animate_visual(project: Path, i: int, shot: int = 1, motion: str = "") -> dict:
+def animate_visual(project: Path, i: int, shot: int = 1, motion: str = "", check: bool | None = None,
+                   rewrite: bool = True) -> dict:
     """Animate the picture scene i shows (its main visual, or extra shot `shot`) into a 5-second clip, from any
     source: a generated image, a stock or archive picture, or your own. The clip is kept in ai/ and takes the
     picture's place. A picture fal.ai does not have is uploaded first, and where fal.ai keeps it is remembered,
-    so trying again does not upload it again."""
+    so trying again does not upload it again. Claude looks at the picture first (motion_for, TASK-098): `check`
+    says whether (None: as Settings say), `rewrite` whether a picture that would work becomes the scene's prompt."""
     manifest = common.load_manifest(project)
     picture = scene_slot(manifest, i, shot)
     problem = animate_problem(picture)
     if problem:
         raise RuntimeError(problem)
     still = next((x for x in ai_items(project) if x["id"] == picture.get("id") and x["kind"] == "image"), None)
+    motion = motion_for(project, i, project / "ai" / still["file"] if still else Path(picture["path"]), motion,
+                        check, rewrite)
     if still:   # (an AI image: animated from its own file, with its prompt to say what it shows)
         clip = generate_ai_visual(project, animation_prompt(motion, still.get("prompt") or ""), "video",
                                   source=still["id"])[0]

@@ -72,7 +72,7 @@ def configure() -> None:
     global FAL_KEY, AI_VISUALS, AI_IMAGE_MODEL, AI_VIDEO_MODEL, AI_IMAGE_COST, AI_VIDEO_COST, AI_ANIMATE_MODEL, AI_ANIMATE_COST
     global AI_REMOVE_BG_MODEL, AI_REMOVE_BG_COST, AI_TAKES
     global INSTAGRAM_ACCESS_TOKEN, INSTAGRAM_USER_ID, INSTAGRAM_API, INSTAGRAM_UPLOAD, INSTAGRAM_API_VERSION
-    global CLAUDE_IMAGE_PROMPTS, CLAUDE_DIRECTION, AUTO_AI_IMAGES, AUTO_AI_CLIPS, AUTO_APPLY_FIXES
+    global CLAUDE_IMAGE_PROMPTS, CLAUDE_MOTION_CHECK, CLAUDE_DIRECTION, AUTO_AI_IMAGES, AUTO_AI_CLIPS, AUTO_APPLY_FIXES
     global SCENE_PAUSE, END_PAUSE, EDITOR_REVISIONS, EDITOR_PROXY_HEIGHT, EDITOR_CHUNK_SECONDS, EDITOR_DUCK_DB, LIBRARY_DIR
     global AI_STYLE_CARTOON, AI_STYLE_ANIME, AI_STYLE_REALISTIC, CHARACTER_SIZE, AI_CHARACTER_PROMPT
     global ASSISTANT, ASSISTANT_MODEL, ASSISTANT_EFFORT, ASSISTANT_MAX_STEPS, ASSISTANT_FRAMES, ASSISTANT_FALLBACK, ASSISTANT_DIR
@@ -147,6 +147,9 @@ def configure() -> None:
     # Claude writes each AI-generated scene's image prompt from the narration (about a cent per video); off = the
     # scene's visual search words are the prompt
     CLAUDE_IMAGE_PROMPTS = _flag("CLAUDE_IMAGE_PROMPTS", True)
+    # Before a picture is animated into a clip, Claude looks at it and writes the move for what is really in it;
+    # when the picture cannot show the move, the clip is not made and Claude describes the picture that would
+    CLAUDE_MOTION_CHECK = _flag("CLAUDE_MOTION_CHECK", True)
     # When Claude writes a script, it also suggests transitions for its dramatic moments and how each picture could
     # move when animated (one more call, about a cent)
     CLAUDE_DIRECTION = _flag("CLAUDE_DIRECTION", True)

@@ -101,6 +101,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-095 | A storyboard plays to its end: the music plays again (crossfading) to fill it, the pictures and music last until a last line that runs over ends, and backgrounds are named after their place | Assistant / Editor | P1 | 1 | DONE |
 | TASK-096 | Assistant: see the edit (look_at_edit: frames as exported, a drawn character in its poses, the media), and draw the characters that talk, making one with AI only when asked | Assistant | P1 | 2 | DONE |
 | TASK-097 | A generated picture starts from a description of the scene, not its search words: Claude describes it before the picker's Generate, and prompts show things as they are really used, at the first moment of the scene's move | Visuals | P1 | 1 | DONE |
+| TASK-098 | Before a picture is animated, Claude looks at it: the move is written for what is in the picture, or the clip is not made and the picture that would work becomes the scene's prompt (`CLAUDE_MOTION_CHECK`) | Visuals | P1 | 2 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -1258,4 +1259,23 @@ Verification: VERIFIED by `tests/test_describe_first.py` (3 new tests).
 - A scene with the motion "Still camera as the beam tilts." reaches Claude as "(search words: flashlight beam on table; when animated: Still camera as the beam tilts.)", a scene without one as before, and the system prompt carries the three new rules.
 - Generate with `describe` on a scene that has only search words: the estimate lists Claude then fal.ai, one prompt is written, and fal.ai gets "Written prompt for scene 1." with the video's style. The next Generate writes nothing and is priced as fal.ai alone. Words of your own go as they are, no words are refused (400), and no words with `describe` get the description.
 - A clip from words ends "Movement: Slow push-in as the beam tilts." With the setting off, or Claude failing, fal.ai gets the words as sent and nothing is saved.
+
+## TASK-098: Claude looks at a picture before it is animated
+
+The same scene's picture (a lit flashlight lying on a table) was animated with the move Claude had suggested from the script alone: "Still camera on the table as the flashlight beam tilts, the bright circle stretching into a dimmer oval". The image-to-video model animates what the picture holds, so the flashlight rolled a little: no hand was there to tilt it and no circle to stretch. The clip cost $0.35. The move is written before any picture exists, and nothing compared it with the picture that was made ([PRD.md](PRD.md) FR-15).
+
+- [x] `plan_motion` (`visuals.py`): Claude is shown a 768 px copy of the picture with the scene's narration and the move asked for (`MOTION_SYSTEM`, the vision model, task `motion`). It answers that the picture fits, with the move written for what is in it, or that it does not, with one sentence on what is wrong and the picture that would work as the move's first frame.
+- [x] `motion_for`: used by `animate_visual` and by `generate_visual` with a `source`, before anything is uploaded or paid. A fitting picture is animated with Claude's move. A picture that cannot show the move stops the job (`PictureCannotMove`): the error says why, and the picture that would work becomes the scene's image prompt, with the earlier prompt written to the log. When Claude cannot be asked, the picture is animated as asked.
+- [x] `CLAUDE_MOTION_CHECK` (on by default; Settings → AI visuals, `.env.example`, the Assistant's settings list). A request's `check` overrides it for one clip: the Animate dialog has a ticked box "Claude looks at the picture first". The estimate lists Claude's look before fal.ai's clip.
+- [x] An unattended run (`auto.py`) keeps a picture that cannot show its move as a picture and leaves the script alone (`rewrite=False`).
+- [x] The Assistant's instructions say what a stopped animation means and what to do next; `animate_visual` takes `options.check`.
+
+Verification: VERIFIED by `tests/test_motion_check.py` (5 new tests) and a headless-Edge walkthrough (w43, 2026-12-10) against a second server on copies.
+
+- Claude gets the narration, "The move asked for: Still camera as the beam tilts", and a 768 x 432 JPEG of a 1600 x 900 picture, on the vision model as task `motion`. An unreadable picture is not sent.
+- With the setting off nothing is asked unless `check` is true; with it on, `check` false skips it. A fitting picture returns Claude's move, or the move as given when Claude wrote none. A misfit raises with the problem and the picture: with `rewrite` off the script keeps its prompt, otherwise the picture that would work replaces it. Claude failing, or no key, animates as asked.
+- A scene's stock picture: the estimate lists Claude then fal.ai (fal.ai alone with `check` false). A misfit fails the job with "nothing was sent to fal.ai: No hand holds the flashlight, which lies on the table.", no upload, no fal.ai request or cost, the scene still a picture, and the new prompt saved. A fitting picture sends Claude's move to fal.ai and the scene becomes a clip. `check` false sends "Clouds drift past" unseen by Claude.
+- An AI image (`generate_visual` with `source`): the same, with the move followed by "The picture: a flashlight on a table".
+- The setting saves through Settings, and the Assistant's instructions name the look.
+- In the browser (w43, on the stars copy; this also covers TASK-097): the picker's AI-generated source for scene 1 held "star field Milky Way." and the style, with the note "These are only the search words…" and the box "Claude describes the picture first" ticked. Generate asked "Claude first describes the picture for scene 1 from its narration (about 1¢). Then: Generate 2 image(s) with fal.ai for about $0.09?"; after typing other words the box was unticked and the question was fal.ai's alone. "Animate image" on scene 1 opened with "Claude looks at the picture first" ticked, and asked for "Claude: look at scene 1's picture and write its move (about $0.01)" and "fal.ai: animate the picture of scene 1 into a 5-second clip (about $0.35)"; unticked, for fal.ai alone. Settings → AI visuals showed the switch on. Every confirm was dismissed: no job started, nothing was saved, and the console stayed clean.
 

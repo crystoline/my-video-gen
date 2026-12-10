@@ -49,7 +49,8 @@ def response_text(resp) -> str:
 
 def task_model(task: str) -> str:
     """The model that does this kind of call, from the settings."""
-    return {"research": config.FACTCHECK_MODEL, "pick": config.VISION_MODEL}.get(task, config.ANTHROPIC_MODEL)
+    return {"research": config.FACTCHECK_MODEL, "pick": config.VISION_MODEL,
+            "motion": config.VISION_MODEL}.get(task, config.ANTHROPIC_MODEL)
 
 
 def usage_counts(usage) -> dict:

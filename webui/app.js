@@ -1220,11 +1220,11 @@ async function animateScene(i, shot) {
     toast("To animate pictures, set AI visuals to “Images and short video clips” in Settings", true); return;
   }
   const where = `scene ${i + 1}` + (shot > 1 ? `, shot ${shot}` : "");
-  const motion = await chooseMotion(`Animate the picture of ${where}`, (S.draft.scenes[i].visual || {}).motion,
+  const how = await chooseMotion(`Animate the picture of ${where}`, (S.draft.scenes[i].visual || {}).motion,
     `The clip takes the picture's place in ${where} and is disclosed to YouTube as AI-made. A picture fal.ai does not ` +
     "have yet is uploaded first (about a minute on a slow connection).");
-  if (motion === null) return;
-  startJob("animate_visual", { scene: i, shot, prompt: motion });
+  if (how === null) return;
+  startJob("animate_visual", { scene: i, shot, prompt: how.motion, ...("check" in how ? { check: how.check } : {}) });
 }
 
 // Use only part of a clip: where it starts and ends (empty = the clip's own start or end). The video plays in the
@@ -1321,16 +1321,21 @@ function chooseMotion(title, suggested, note) {
     function done(value) { overlay.remove(); document.removeEventListener("keydown", onKey); resolve(value); }
     overlay.addEventListener("click", e => { if (e.target === overlay) done(null); });
     const price = Number(S.status.settings.AI_ANIMATE_COST || 0).toFixed(2);
+    // (TASK-098) Claude looks at the picture before the clip is made (Settings → AI visuals sets the default)
+    const canCheck = Boolean(S.status.keys.anthropic);
+    const look = h("input", { type: "checkbox", checked: canCheck && S.status.settings.CLAUDE_MOTION_CHECK !== false,
+      "aria-label": "Claude looks at the picture first" });
     overlay.append(h("div", { class: "modal panel stack", role: "dialog", "aria-label": title, style: "max-width:40rem" },
       h("h2", { style: "margin:0" }, title),
       h("p", { class: "muted small", style: "margin:0" }, `A 5-second clip made with fal.ai, about $${price}. ${note || ""}`),
       h("label", {}, h("span", {}, "How should it move?"), sel),
       text,
+      canCheck ? h("label", { class: "row", style: "flex-wrap:nowrap;align-items:flex-start" }, look, h("span", { style: "margin:0;flex:1" }, "Claude looks at the picture first (about 1¢): it writes the move for what is really in the picture. When the picture cannot show the move, it stops before the clip is paid for and describes the picture that would.")) : null,
       h("div", { class: "row", style: "justify-content:flex-end" },
         h("button", { type: "button", onclick: () => done(null) }, "Cancel"),
         h("button", { type: "button", class: "primary", onclick: () => {
           if (!text.value.trim()) { toast("Say how it should move, or pick one of the moves", true); return; }
-          done(text.value.trim());
+          done({ motion: text.value.trim(), ...(canCheck ? { check: look.checked } : {}) });
         } }, "Animate…"))));
     document.body.append(overlay);
     document.addEventListener("keydown", onKey);
@@ -1797,14 +1802,22 @@ async function openPicker(i, shot) {
   }
 
   async function animate(c) {
-    const motion = await chooseMotion("Animate this AI image", (s.visual || {}).motion,
+    const how = await chooseMotion("Animate this AI image", (s.visual || {}).motion,
       "The clip is kept with this video's AI visuals, to pick like the others.");
-    if (motion === null) return;
+    if (how === null) return;
     try {
       const job = await api("POST", `/api/projects/${encodeURIComponent(slug)}/jobs`,
-        { action: "generate_visual", scene: i, kind: "video", source: c.id, prompt: motion });
+        { action: "generate_visual", scene: i, kind: "video", source: c.id, prompt: how.motion,
+          ...("check" in how ? { check: how.check } : {}) });
       status.replaceChildren(h("span", { class: "row" }, h("span", { class: "spinner" }), "Animating… (this takes a few minutes; the clip appears here when it is ready)"));
-      follow(job, null, j => { if (!closed && j.status === "done") search(1); else if (!closed) status.textContent = j.error || ""; });
+      follow(job, null, async j => {
+        if (j.status === "done") { if (!closed) search(1); return; }
+        if (how.check) {   // Claude may have put the picture that would work in the scene's prompt: show it in the box
+          await loadProject(true);
+          if (!closed) { aiPrompt.value = ""; await search(1); }
+        }
+        if (!closed) status.textContent = j.error || "";
+      });
     } catch (e) { toast(e.message, true); }
   }
 
@@ -2693,6 +2706,9 @@ function aiPanel(vals) {
     h("label", { class: "row" }, h("input", { type: "checkbox", checked: vals.CLAUDE_IMAGE_PROMPTS,
       onchange: e => { vals.CLAUDE_IMAGE_PROMPTS = e.target.checked; } }),
       h("span", { style: "margin:0" }, "Claude writes the image prompts for scenes set to AI-generated, from the narration, with one look for the whole video (about a cent per video), and describes a picture before the picker's Generate makes it from search words alone. Off: the visual search words are the prompt.")),
+    h("label", { class: "row" }, h("input", { type: "checkbox", checked: vals.CLAUDE_MOTION_CHECK,
+      onchange: e => { vals.CLAUDE_MOTION_CHECK = e.target.checked; } }),
+      h("span", { style: "margin:0" }, "Before a picture is animated, Claude looks at it and writes the move for what is really in it (about a cent). When the picture cannot show the move, the clip is not made and Claude describes the picture that would. Off: the move is sent as written.")),
     h("p", { class: "muted small" }, "Generate visuals from the picker's “AI-generated” source, or set a scene's source to AI-generated so “Fetch visuals” makes an image for it (never a video). ",
       "With video clips on, each AI image in the picker can be animated into a clip, which usually looks more real than a clip made from words alone. ",
       "Tuned for FLUX.2 (fal-ai/flux-2-pro, 1920×1080), Seedream 4.5 (2560×1440), Nano Banana Pro (16:9, 2K) and Kling clips without sound; other models get FLUX's standard 16:9 size. ",

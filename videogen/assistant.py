@@ -87,7 +87,9 @@ scene goes where it is wanted through generate_visual's options.shot (1 replaces
 a shot), which places it, and shows it, once it is made. Its options.prompt says in full what the camera sees \
 (the subject and how it is held or placed, who does what as hands or an anonymous figure, the setting, the light), \
 never a few search words; a picture that will be animated is described as the first frame of its move, with \
-everything that moves, and whatever moves it, in the picture. Cover the whole scene in that one card: compare the scene's \
+everything that moves, and whatever moves it, in the picture. Before a picture is animated the app has Claude \
+look at it: when it cannot show the move, the job stops unpaid, says why, and puts the picture that would work in \
+the scene's image prompt; generate that picture (options.describe), then animate it. Cover the whole scene in that one card: compare the scene's \
 length (the brief gives it) with what is made (a clip lasts 5 s and plays again to fill a longer scene; a picture \
 stays as long as it is given), and ask for enough (options.count: up to 3 clips or 4 pictures, placed in shots \
 one after another). The card says how long each is on screen; never offer a clip that would repeat without saying so.
@@ -587,7 +589,8 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
     ("sources", "Visual sources", ("VISUAL_PROVIDERS", "AUTO_PICK", "ALLOW_SHARE_ALIKE", "KEEP_UPLOADS")),
     ("ai", "AI-generated visuals (fal.ai)", ("AI_VISUALS", "AI_IMAGE_MODEL", "AI_IMAGE_COST", "AI_VIDEO_MODEL",
                                             "AI_VIDEO_COST", "AI_ANIMATE_MODEL", "AI_ANIMATE_COST", "AI_REMOVE_BG_MODEL",
-                                            "AI_REMOVE_BG_COST", "AI_TAKES", "CLAUDE_IMAGE_PROMPTS")),
+                                            "AI_REMOVE_BG_COST", "AI_TAKES", "CLAUDE_IMAGE_PROMPTS",
+                                            "CLAUDE_MOTION_CHECK")),
     ("editor", "Editor", ("LIBRARY_DIR", "EDITOR_PROXY_HEIGHT", "EDITOR_REVISIONS", "EDITOR_CHUNK_SECONDS",
                           "EDITOR_DUCK_DB", "AI_STYLE_CARTOON", "AI_STYLE_ANIME", "AI_STYLE_REALISTIC",
                           "AI_CHARACTER_PROMPT", "CHARACTER_SIZE")),
@@ -1892,7 +1895,9 @@ ASSIST_ACTIONS = {
                         "clip), options.shot (where the results go: the first in that shot, the next in the shots "
                         "after it; 1 = the scene's main visual, 2 or more = extra shots, which the scene is then set "
                         "to show; 0 = only kept in the AI visuals, to pick later)"),
-    "animate_visual": ("Animate the picture of scene {scene}", "fal.ai; scene; options.prompt (how it moves), options.shot"),
+    "animate_visual": ("Animate the picture of scene {scene}",
+                       "fal.ai; scene; options.prompt (how it moves), options.shot, options.check (false: without "
+                       "Claude's look at the picture first)"),
     "write_prompt": ("Write the image prompt for scene {scene}", "Claude; scene"),
     "use_chart": ("Use the chart for scene {scene}", "scene; options.shot (1 = the main visual, the default; "
                   "2 or more = an extra shot beside the scene's picture)"),

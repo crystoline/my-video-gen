@@ -308,6 +308,33 @@ console.log(JSON.stringify({ figure: fromModel('character', toModel('character',
     assert pl.tidy_drawing(d, "you")["parts"][5]["mouth"] == "auto"
 
 
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not installed")
+def test_what_the_eraser_leaves_and_what_was_locked_or_hidden_is_kept_like_any_shape():
+    """(TASK-103) The eraser cuts a line into lines; a lock and a hide are the tool's own, for as long as it is open."""
+    code = """
+import { toModel, fromModel, erased } from './webui/draw.js';
+const scene = toModel('scene', null);
+const wave = { type: 'line', points: [[100, 300], [400, 420], [700, 300], [1000, 420], [1300, 300]], smooth: true, fill: null, stroke: '#111827', width: 12, arrow: 'end' };
+scene.parts[0].shapes.push(...erased(wave, [700, 300], 40),
+  { type: 'rect', x: 100, y: 500, w: 300, h: 200, r: 0, fill: '#92400e', stroke: null, width: 0, _lock: true },
+  { type: 'ellipse', cx: 900, cy: 600, rx: 90, ry: 90, fill: '#facc15', stroke: null, width: 0, _hide: true });
+console.log(JSON.stringify(fromModel('scene', scene)));
+"""
+    r = subprocess.run(["node", "--input-type=module", "-e", code], capture_output=True, text=True, cwd=ROOT)
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout)
+    assert drawing.tidy_picture(out) == out, "what is left of a cut line is a line the script keeps as it is"
+    assert [(s["type"], s.get("arrow")) for s in out["shapes"]] == [("line", None), ("line", "end"), ("rect", None), ("ellipse", None)]
+    left, right = out["shapes"][:2]
+    assert left["smooth"] and right["smooth"] and left["points"][0] == [100, 300] and right["points"][-1] == [1300, 300]
+    assert left["points"][-1][0] < 660 < 740 < right["points"][0][0], "46 units either side of the eraser's middle are gone"
+    assert all(len(s["points"]) <= pl.DRAW_MAX_POINTS for s in (left, right))
+    assert not any(k.startswith("_") for s in out["shapes"] for k in s)
+    # A mark that reaches the app all the same is dropped, not kept and not refused
+    marked = dict(out, shapes=[dict(out["shapes"][2], _lock=True), dict(out["shapes"][3], _hide=True)])
+    assert drawing.tidy_picture(marked)["shapes"] == out["shapes"][2:]
+
+
 def test_the_assistant_knows_the_creator_can_draw(client, fakes, on):
     system = pl.assistant.ASSIST_SYSTEM
     assert "Draw it yourself" in system and "Draw in the Editor's media bin" in system

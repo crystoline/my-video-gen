@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { spline, arrowHeads, paletteFrom, COLOURS, rgba, hex, solid, withOpacity, opacityOf, centreOf, rawBox, boxOf, hits, turn,
   simplify, strokePoints, atStart, atEnd, withEnd, shapeAt, moved, scaled, fitted, resized, turned, flipped, endMoved, restyled,
-  toModel, fromModel, FIGURE, MAX_POINTS, MOVES, TOOLS } from "../draw.js";
+  toModel, fromModel, FIGURE, MAX_POINTS, MOVES, TOOLS, erased, labelOf } from "../draw.js";
 
 const vectors = JSON.parse(fs.readFileSync(new URL("../../tests/vectors/draw.json", import.meta.url), "utf8"));
 
@@ -245,4 +245,65 @@ test("every tool has a key of its own", () => {
   assert.equal(new Set(keys).size, keys.length);
   assert.deepEqual(TOOLS.map(t => t[0]), ["select", "pen", "blob", "line", "arrow", "rect", "ellipse", "text", "erase"]);
   assert.ok(boxOf([box(), circle()]).every(Number.isFinite));
+});
+
+test("the eraser cuts a line where it passes, and leaves every other shape whole", () => {
+  const line = stroke();   // from (0, 0) to (100, 0), 10 wide
+  assert.equal(erased(line, [50, 40], 10)[0], line, "out of reach: the shape itself comes back");
+  const cut = erased(line, [50, 0], 10);   // the eraser's 10 and half the line's width: 35 to 65 goes
+  assert.equal(cut.length, 2);
+  const [a, b] = cut;
+  assert.deepEqual([a.points[0], b.points.at(-1), a.points.length, b.points.length], [[0, 0], [100, 0], 2, 2]);
+  assert.ok(a.points[1][0] > 30 && a.points[1][0] <= 35 && b.points[0][0] >= 65 && b.points[0][0] < 70, JSON.stringify([a.points, b.points]));
+  assert.deepEqual([a.stroke, a.width, a.fill, "rotate" in a, "arrow" in a], ["#000000", 10, null, false, false]);
+  const end = erased(line, [100, 0], 10);
+  assert.equal(end.length, 1);
+  assert.ok(end[0].points[1][0] > 80 && end[0].points[1][0] <= 85);
+  assert.deepEqual(erased(stroke({ points: [[0, 0], [12, 0]] }), [6, 0], 10), [], "nothing is left of a short line");
+  assert.equal(erased(stroke({ points: [[0, 0], [40, 0]] }), [32, 0], 10).length, 1, "a stub shorter than the line is wide goes with the rest");
+  // An arrowhead stays on the piece that keeps that end
+  assert.deepEqual(erased(stroke({ arrow: "both" }), [50, 0], 10).map(s => s.arrow), ["start", "end"]);
+  assert.deepEqual(erased(stroke({ arrow: "end" }), [50, 0], 10).map(s => s.arrow), [undefined, "end"]);
+  assert.deepEqual(erased(stroke({ arrow: "end" }), [100, 0], 10).map(s => s.arrow), [undefined]);
+  // A turned line is cut where it is shown, and its pieces are no longer turned
+  const up = stroke({ rotate: 90 });   // shown from (50, -50) to (50, 50)
+  assert.equal(erased(up, [10, 0], 10)[0], up);
+  const halves = erased(up, [50, 0], 10);
+  assert.equal(halves.length, 2);
+  assert.ok(halves.every(s => !("rotate" in s) && s.points.every(q => Math.abs(q[0] - 50) < 0.01)), JSON.stringify(halves.map(s => s.points)));
+  // A smooth pen line keeps its curve on both sides of the cut
+  const wave = stroke({ points: [[0, 0], [50, 40], [100, 0], [150, 40], [200, 0]], smooth: true, width: 4 });
+  const sides = erased(wave, [100, 0], 8);
+  assert.equal(sides.length, 2);
+  for (const s of sides) {
+    assert.ok(s.smooth && s.points.length >= 3 && s.points.length <= MAX_POINTS, `${s.points.length} points`);
+    for (const q of spline(s.points, false)) assert.ok(hits(wave, q[0], q[1], 1.5), `(${q}) is off the line that was drawn`);
+    assert.ok(s.points.every(q => Math.hypot(q[0] - 100, q[1]) > 9.9), "nothing is left under the eraser");
+  }
+  // Every other shape, and a line that moves, comes back as it is
+  const disc = circle(), moving = withEnd(stroke(), stroke({ points: [[0, 50], [100, 50]] }));
+  assert.equal(erased(disc, [100, 100], 10)[0], disc);
+  assert.equal(erased(moving, [50, 0], 10)[0], moving);
+});
+
+test("the list of shapes names each one", () => {
+  const bend = [[0, 0], [5, 5], [9, 0]];
+  assert.deepEqual([labelOf(box()), labelOf(circle()), labelOf(circle({ rx: 60 })), labelOf(stroke()), labelOf(stroke({ arrow: "end" })),
+    labelOf(stroke({ points: bend })), labelOf({ type: "polygon", points: bend })],
+    ["Rectangle", "Circle", "Ellipse", "Line", "Arrow", "Pen line", "Shape"]);
+  assert.equal(labelOf({ type: "text", text: "The pool of light on the table" }), "“The pool of light…”");
+  assert.equal(labelOf({ type: "text", text: "Sun" }), "“Sun”");
+  assert.equal(labelOf(withEnd(box(), box({ x: 300 }))), "Rectangle · moves");
+});
+
+test("a locked or hidden shape is saved like any other, without its mark", () => {
+  const m = toModel("scene", null);
+  m.parts[0].shapes.push({ ...box(), _lock: true }, withEnd({ ...circle(), _hide: true }, circle({ cx: 300 })));
+  assert.equal(moved(m.parts[0].shapes[0], 5, 5)._lock, true, "a change keeps the mark while the picture is drawn");
+  assert.equal(atEnd(m.parts[0].shapes[1])._hide, true);
+  const out = fromModel("scene", m);
+  assert.deepEqual(out.shapes[0], box());
+  assert.deepEqual([Object.keys(out.shapes[1]).filter(k => k[0] === "_"), out.shapes[1].to], [[], { cx: 300 }]);
+  const item = fromModel("picture", m), body = fromModel("character", { ...m, parts: [{ ...m.parts[0], name: "Body", mouth: null, pivot: null, parent: null }] });
+  assert.ok(![...item.shapes, ...body.parts[0].shapes].some(s => "_lock" in s || "_hide" in s));
 });

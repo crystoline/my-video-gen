@@ -26,6 +26,7 @@ const PATH_TOLERANCE = 1.5;  // percent of the canvas: a freehand stroke keeps t
 const PATH_MAX_POINTS = 24;  // the most keyframes a drawn path writes
 const DEFAULT_LEN = { image: 90, title: 75 };
 const FLIP_RATE = 8;   // pictures a second a new flip-book plays at (editor.FLIP_RATE)
+const TRACE_PICTURES = 40;   // the most pictures of an edit the drawing tool offers to trace over
 
 // A flip-book's picture at `offset` frames into its clip (null for a plain picture), as editor.flip_picture: the
 // pictures show in turn at the asset's rate, the first at the clip's start
@@ -2019,7 +2020,11 @@ class Editor {
       tool = await import("./draw.js");
     } catch (e) { toast(aid ? e.message : `The drawing tool could not load (${e.message})`, true); return; }
     const name = aid ? (this.doc.assets[aid] || {}).name || "The drawing" : "";
-    tool.openDrawing({ h: this.h, toast, kind: kept ? kept.kind : "picture", kinds: kept ? null : ["picture", "character"],
+    // Pictures to trace over (TASK-103): the edit's own, without the parts of its characters and the drawing itself
+    const parts = new Set(Object.values(this.doc.assets).flatMap(a => (a.kind === "rig" ? a.parts.flatMap(p => [p.asset, ...Object.values(p.shapes || {})]) : [])));
+    const traces = this.singlePictures().filter(([id]) => id !== aid && !parts.has(id) && this.urls[id] && this.urls[id].file)
+      .slice(0, TRACE_PICTURES).map(([id, a]) => ({ label: a.name || id, url: this.urls[id].file }));
+    tool.openDrawing({ h: this.h, toast, kind: kept ? kept.kind : "picture", kinds: kept ? null : ["picture", "character"], traces,
       drawing: kept ? kept.drawing : null, title: kept ? `Edit ${name}` : "Draw", colours: settings.DRAW_COLOURS, steady: settings.DRAW_STEADY !== false,
       saves: [{ id: "save", label: kept ? "Save changes" : "Add to the edit", primary: true }],
       onSave: async (drawing, _id, kind) => {

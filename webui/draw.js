@@ -189,6 +189,49 @@ export function strokePoints(points, tol, max = MAX_POINTS) {
   return out.map(([x, y]) => [r2(x), r2(y)]);
 }
 
+// ---------------------------------------------------------------- the eraser
+// What is left of a shape when the eraser (a disc of radius r about p) has passed over it. A line is cut where the
+// eraser touched it and comes back as the pieces on either side (none when nothing is left); an arrowhead stays on
+// the piece that keeps that end. Any other shape comes back as it is, [s] itself: the eraser takes those whole, by
+// a click. So does a line that moves (its two moments cannot both be cut) and a line the eraser did not reach.
+export function erased(s, p, r) {
+  if (s.type !== "line" || s.to || !hits(s, p[0], p[1], r)) return [s];
+  const c = centreOf(s), own = s.points.map(q => (s.rotate ? turn(q, c, s.rotate) : q));
+  const path = s.smooth && own.length > 2 ? spline(own, false) : own;
+  const step = Math.max(r / 3, 0.25), dense = [path[0]];   // points close enough that the cut is where the eraser is
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1], b = path[i], n = Math.max(1, Math.ceil(dist(a, b) / step));
+    for (let k = 1; k <= n; k++) dense.push([a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]);
+  }
+  const reach = r + (s.width || 0) / 2, runs = [];
+  let run = null;
+  dense.forEach((q, i) => {
+    if (dist(q, p) <= reach) { run = null; return; }
+    if (!run) runs.push(run = { from: i, pts: [] });
+    run.pts.push(q);
+  });
+  if (runs.length === 1 && runs[0].pts.length === dense.length) return [s];
+  const { rotate, arrow, ...base } = s, least = Math.max(s.width || 0, 1), last = dense.length - 1, pieces = [];
+  for (const { from, pts } of runs) {
+    let len = 0;
+    for (let i = 1; i < pts.length; i++) len += dist(pts[i - 1], pts[i]);
+    if (pts.length < 2 || len < least) continue;   // a stub shorter than the line is wide is rubbed out with the rest
+    const start = from === 0 && (arrow === "start" || arrow === "both"), end = from + pts.length - 1 === last && (arrow === "end" || arrow === "both");
+    const piece = { ...base, points: strokePoints(pts, s.smooth ? Math.max(0.3, least / 12) : 0.01) };
+    if (start || end) piece.arrow = start && end ? "both" : start ? "start" : "end";
+    pieces.push(piece);
+  }
+  return pieces;
+}
+// What the list of shapes calls one
+export function labelOf(s) {
+  const moves = s.to ? " · moves" : "";
+  if (s.type === "text") return `“${s.text.length > 18 ? s.text.slice(0, 17) + "…" : s.text}”` + moves;
+  if (s.type === "line") return (s.arrow ? "Arrow" : s.points.length > 2 ? "Pen line" : "Line") + moves;
+  if (s.type === "ellipse") return (Math.abs(s.rx - s.ry) < 0.01 ? "Circle" : "Ellipse") + moves;
+  return (s.type === "rect" ? "Rectangle" : "Shape") + moves;
+}
+
 // ---------------------------------------------------------------- a shape's move (its `to`)
 export function atStart(s) { const { to, ...rest } = s; return rest; }   // the shape as drawn
 export function atEnd(s) { const { to, ...rest } = s; return { ...rest, ...(to || {}) }; }   // at the end of its move
@@ -328,7 +371,7 @@ export function restyled(s, key, value, ink = INK, thick = 4) {
 function tidyShape(s) {
   const out = {};
   for (const [k, v] of Object.entries(s)) {
-    if (v === undefined || (k === "smooth" && !v) || (k === "rotate" && !v) || (k === "arrow" && !v)) continue;
+    if (v === undefined || k[0] === "_" || (k === "smooth" && !v) || (k === "rotate" && !v) || (k === "arrow" && !v)) continue;   // (_lock, _hide: the tool's own marks)
     if (k === "points") out.points = v.map(([a, b]) => [r2(a), r2(b)]);
     else if (k === "to") { const to = tidyShape(v); if (v.rotate === 0) to.rotate = 0; if (Object.keys(to).length) out.to = to; }
     else out[k] = typeof v === "number" ? r2(v) : v;
@@ -426,9 +469,12 @@ export const TOOLS = [
   ["rect", "Rectangle", "r", "M4 6h16v12H4z", "Drag from corner to corner. Shift makes a square."],
   ["ellipse", "Ellipse", "e", "M3.5 12a8.5 6.5 0 1 0 17 0a8.5 6.5 0 1 0-17 0z", "Drag from corner to corner. Shift makes a circle."],
   ["text", "Text", "t", "M6 6h12 M12 6v13 M9.5 19h5", "Type the words below, then click where they go."],
-  ["erase", "Eraser", "x", "M8 19l-4-4L14 5l6 6-8 8z M9.5 9.5l6 6 M8 19h11", "Click or drag over shapes to remove them."],
+  ["erase", "Eraser", "x", "M8 19l-4-4L14 5l6 6-8 8z M9.5 9.5l6 6 M8 19h11", "Drag over a line to rub part of it out; click a filled shape or a text to remove it whole."],
 ];
 const DRAWS = ["pen", "blob", "line", "arrow", "rect", "ellipse"];
+const EYE = "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z M12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5z", EYE_OFF = EYE + " M4 4l16 16";
+const LOCK = "M6 11h12v9H6z M8.5 11V8a3.5 3.5 0 0 1 7 0v3", LOCK_OFF = "M6 11h12v9H6z M8.5 11V8a3.5 3.5 0 0 1 6.7-1.4";
+const small = d => icon(d).replace('width="20" height="20"', 'width="15" height="15"');
 const angleAt = (p, c) => Math.atan2(p[1] - c[1], p[0] - c[0]) * 180 / Math.PI;
 
 class DrawTool {
@@ -443,7 +489,9 @@ class DrawTool {
     this.view = "start";                   // a scene's picture: as drawn, or at the end of its move
     const big = Math.max(this.m.width, this.m.height);
     this.style = { fill: this.palette.find(c => c !== INK && c !== "#ffffff") || this.palette[0], ink: INK, stroke: INK,
-      width: Math.round(big / 160), size: Math.round(big / 16), text: "", opacity: 100, r: 0 };
+      width: Math.round(big / 160), size: Math.round(big / 16), text: "", opacity: 100, r: 0, eraser: Math.round(big / 40) };
+    this.trace = null;                     // a picture under the canvas to draw over: {url, name, own, opacity, top}; never kept
+    this.hover = null;                     // where the pointer is, for the eraser's ring
     this.first = JSON.stringify(this.m);
     this.past = [this.first]; this.at = 0;
     this.drag = null; this.busy = false; this.note = ""; this.bad = false; this.leaving = false; this.playing = false;
@@ -486,6 +534,7 @@ class DrawTool {
     this.svg.addEventListener("pointermove", e => this.move(e));
     this.svg.addEventListener("pointerup", e => this.up(e));
     this.svg.addEventListener("pointercancel", e => this.up(e));
+    this.svg.addEventListener("pointerleave", () => { this.hover = null; if (this.ring) this.ring.setAttribute("visibility", "hidden"); });
     this.top = h("div", { class: "draw-top" });
     this.tools = h("div", { class: "draw-tools", role: "toolbar", "aria-label": "Drawing tools" });
     this.side = h("div", { class: "draw-side" });
@@ -503,6 +552,7 @@ class DrawTool {
   close() {
     document.removeEventListener("keydown", this.onKey, true);
     window.removeEventListener("resize", this.onResize);
+    this.setTrace(null, false);
     this.root.remove();
     if (this.o.onClose) this.o.onClose();
   }
@@ -562,6 +612,12 @@ class DrawTool {
           onchange: e => this.set(key, Number(e.target.value)) }), out);
     };
     const act = (id, text, fn, title) => h("button", { type: "button", class: "small", id, title, onclick: fn }, text);
+    if (this.tool === "erase") {
+      const most = Math.round(this.big / 8), least = Math.max(2, Math.round(this.big / 200));
+      setKids(this.options, slider("draw-eraser", "Eraser size", least, most, 1, clamp(Math.round(st.eraser), least, most), "eraser"),
+        h("span", { class: "muted small" }, "It leaves alone what is locked or hidden in the list of shapes, and a line where a filled shape covers it."));
+      return;
+    }
     setKids(this.options,
       liney && !texty ? null : this.swatches("draw-fill", texty ? "Colour" : "Fill", fill, c => this.set("fill", c), texty ? null : "No fill"),
       this.swatches("draw-stroke", "Outline", stroke, c => this.set("stroke", c), liney ? null : "No outline"),
@@ -580,7 +636,8 @@ class DrawTool {
       shown && shown.type === "rect" ? slider("draw-round", "Round corners", 0, Math.round(Math.min(shown.w, shown.h) / 2), 1, clamp(Math.round(shown.r || 0), 0, Math.round(Math.min(shown.w, shown.h) / 2)), "r")
         : !shown && this.tool === "rect" ? slider("draw-round", "Round corners", 0, Math.round(this.big / 8), 1, clamp(Math.round(st.r || 0), 0, Math.round(this.big / 8)), "r") : null,
       n ? h("div", { class: "draw-acts", role: "group", "aria-label": "The picked shapes" },
-        act("draw-front", "To front", () => this.order("front"), "In front of every other shape (])"), act("draw-back-one", "To back", () => this.order("back"), "Behind every other shape ([)"),
+        act("draw-front", "To front", () => this.order("front"), "In front of every other shape (])"), act("draw-forward", "Forward", () => this.shift(1), "One place forward (Ctrl+])"),
+        act("draw-backward", "Backward", () => this.shift(-1), "One place back (Ctrl+[)"), act("draw-back-one", "To back", () => this.order("back"), "Behind every other shape ([)"),
         act("draw-copy", "Duplicate", () => this.duplicate(), "Ctrl+D"), act("draw-flip", "Flip", () => this.flip(), "Mirror left to right"),
         this.kind === "scene" && this.picked().some(j => this.shapes[j].to) ? act("draw-still", "Clear its move", () => this.still(), "The shape stays as it is at the start") : null,
         act("draw-delete", "Delete", () => this.remove(), "Delete")) : null);
@@ -600,8 +657,60 @@ class DrawTool {
           h("option", { value: `${w}x${hh}`, selected: w === m.width && hh === m.height ? true : null }, t)))));
     if (this.kind === "scene") kids.push(...this.moveControls());
     if (this.kind === "character") kids.push(...this.partControls());
+    kids.push(...this.listControls(), ...this.traceControls());
     kids.push(h("p", { class: "muted small draw-count" }, `${this.count()} of ${MAX_SHAPES} shapes`));
     setKids(this.side, kids);
+  }
+  // The shapes of the part being drawn on, the one in front first: pick one that another covers, lock one so a
+  // click or the eraser cannot touch it, hide one while drawing under it. A locked or hidden shape is still saved.
+  listControls() {
+    const h = this.h, part = this.m.parts[this.part], list = part.shapes, what = this.kind === "character" ? "character" : "picture";
+    const hidden = list.filter(s => s._hide).length, locked = list.filter(s => s._lock).length;
+    const mark = (s, j, key, on, off, onTitle, offTitle) => h("button", { type: "button", class: "draw-mark" + (s[key] ? " on" : ""), "data-mark": key.slice(1),
+      "aria-pressed": String(!!s[key]), title: s[key] ? onTitle : offTitle, "aria-label": `${s[key] ? onTitle : offTitle}: ${labelOf(s)}`, onclick: () => this.mark(j, key) },
+      h("span", { html: small(s[key] ? on : off) }));
+    const rows = list.map((s, j) => {
+      const shown = this.shown(s), colour = shown.type === "line" || !shown.fill ? shown.stroke : shown.fill, off = !!(s._lock || s._hide);
+      return h("div", { class: "draw-row" + (this.sel.has(j) ? " on" : "") + (s._hide ? " hidden" : ""), role: "listitem", "data-shape": j },
+        h("button", { type: "button", class: "draw-row-pick", disabled: off, "aria-pressed": String(this.sel.has(j)),
+          title: off ? "Unlock it or show it to pick it" : "Pick this shape (Shift adds it to what is picked)", onclick: e => this.pickRow(j, e.shiftKey) },
+          h("span", { class: "draw-chip", style: `background:${colour ? solid(colour) : "transparent"}` }), h("span", { class: "draw-row-name" }, labelOf(shown))),
+        mark(s, j, "_hide", EYE_OFF, EYE, "Show it again", "Hide it while you draw"),
+        mark(s, j, "_lock", LOCK, LOCK_OFF, "Unlock it", "Lock it: a click or the eraser cannot touch it"));
+    }).reverse();
+    return [h("h3", {}, this.kind === "character" ? `Shapes of ${part.name}` : "Shapes"),
+      list.length ? h("div", { class: "draw-list", role: "list", "aria-label": "The shapes, the one in front first" }, rows)
+        : h("p", { class: "muted small" }, "Nothing is drawn here yet."),
+      hidden || locked ? h("p", { class: "muted small", id: "draw-marked" }, [hidden ? `${hidden} hidden` : "", locked ? `${locked} locked` : ""].filter(Boolean).join(", "),
+        ` while you draw. Everything is still part of the ${what}.`) : null];
+  }
+  // A picture under the canvas to draw over: one the page offers (the scene's picture, the edit's pictures) or a
+  // file from this computer, which stays in the browser. A guide only: never part of what is saved.
+  traceControls() {
+    const h = this.h, t = this.trace, offered = this.o.traces || [], at = t && !t.own ? offered.findIndex(x => x.url === t.url) : -1;
+    const file = h("input", { type: "file", id: "draw-trace-input", accept: "image/*", hidden: true,
+      onchange: e => { const f = e.target.files && e.target.files[0]; if (f) this.setTrace({ url: URL.createObjectURL(f), name: f.name, own: true }); } });
+    return [h("h3", {}, "Trace"),
+      h("p", { class: "muted small" }, "Put a picture under the canvas and draw over it. It is a guide only: it is not saved with the drawing."),
+      offered.length || t ? h("select", { id: "draw-trace", "aria-label": "The picture to trace", onchange: e => this.setTrace(e.target.value === "" ? null : offered[Number(e.target.value)]) },
+        h("option", { value: "", selected: !t ? true : null }, "No picture"),
+        offered.map((x, k) => h("option", { value: String(k), selected: at === k ? true : null }, x.label)),
+        t && at < 0 ? h("option", { value: "own", selected: true }, `${t.name} (from this computer)`) : null) : null,
+      h("div", { class: "row" }, h("button", { type: "button", class: "small", id: "draw-trace-file", onclick: () => file.click() }, "A picture from this computer…"), file),
+      t ? [(() => {
+        const out = h("output", { class: "muted small" }, `${t.opacity}%`);
+        return h("label", { class: "draw-slider" }, h("span", { class: "muted small" }, "Strength"),
+          h("input", { type: "range", id: "draw-trace-opacity", min: 10, max: 100, step: 5, value: t.opacity,
+            oninput: e => { t.opacity = Number(e.target.value); out.textContent = `${t.opacity}%`; this.draw(); } }), out);
+      })(),
+      h("label", { class: "draw-check" }, h("input", { type: "checkbox", id: "draw-trace-top", checked: !!t.top, onchange: e => { t.top = e.target.checked; this.draw(); } }),
+        "Over the drawing")] : null];
+  }
+  setTrace(t, show = true) {
+    const old = this.trace;
+    if (old && old.own && (!t || t.url !== old.url)) URL.revokeObjectURL(old.url);
+    this.trace = t ? { url: t.url, name: t.name || t.label || "Picture", own: !!t.own, opacity: old ? old.opacity : 45, top: old ? old.top : false } : null;
+    if (show) this.render();
   }
   moveControls() {
     const h = this.h, m = this.m, moving = m.parts[0].shapes.filter(s => s.to).length;
@@ -660,7 +769,9 @@ class DrawTool {
     const paper = el("rect", { class: "draw-paper" + (this.view === "end" ? " end" : ""), x: 0, y: 0, width: m.width, height: m.height,
       fill: clear ? "url(#draw-check)" : m.background || "#ffffff" });
     const shapes = el("g", { class: "draw-shapes" });
-    m.parts.forEach((p, i) => shapes.append(el("g", { "data-part": i }, ...p.shapes.map(s => shapeNode(t == null ? this.shown(s) : shapeAt(s, t))))));
+    m.parts.forEach((p, i) => shapes.append(el("g", { "data-part": i }, ...p.shapes.filter(s => !s._hide).map(s => shapeNode(t == null ? this.shown(s) : shapeAt(s, t))))));
+    const tr = this.trace, traced = tr ? el("image", { class: "draw-trace", href: tr.url, x: 0, y: 0, width: m.width, height: m.height,
+      opacity: tr.opacity / 100, preserveAspectRatio: "xMidYMid meet" }) : null;
     this.liveG = el("g", { class: "draw-live" });
     const over = el("g", { class: "draw-over" });
     const f = t == null && this.tool === "select" ? this.frame() : null;
@@ -678,7 +789,10 @@ class DrawTool {
       const a = this.drag.start, b = this.drag.end;
       over.append(el("rect", { class: "draw-frame", x: Math.min(a[0], b[0]), y: Math.min(a[1], b[1]), width: Math.abs(b[0] - a[0]), height: Math.abs(b[1] - a[1]) }));
     }
-    this.svg.replaceChildren(defs, paper, shapes, this.liveG, over);
+    this.ring = this.tool === "erase" && t == null ? el("circle", { class: "draw-ring", r: this.style.eraser, cx: this.hover ? this.hover[0] : 0, cy: this.hover ? this.hover[1] : 0,
+      visibility: this.hover ? "visible" : "hidden" }) : null;
+    if (this.ring) over.append(this.ring);
+    this.svg.replaceChildren(...[defs, paper, traced && !tr.top ? traced : null, shapes, traced && tr.top ? traced : null, this.liveG, over].filter(Boolean));
   }
   point(e) { const m = this.svg.getScreenCTM(); return [(e.clientX - m.e) / m.a, (e.clientY - m.f) / m.d]; }
   // The picked shapes' box, how far it is turned, and its centre (one shape keeps its own turn)
@@ -709,7 +823,7 @@ class DrawTool {
   pick(p, u) {   // the shape in front at a point: {part, j}
     for (let i = this.m.parts.length - 1; i >= 0; i--) {
       const list = this.m.parts[i].shapes;
-      for (let j = list.length - 1; j >= 0; j--) if (hits(this.shown(list[j]), p[0], p[1], 5 * u)) return { part: i, j };
+      for (let j = list.length - 1; j >= 0; j--) if (!list[j]._lock && !list[j]._hide && hits(this.shown(list[j]), p[0], p[1], 5 * u)) return { part: i, j };
     }
     return null;
   }
@@ -722,7 +836,7 @@ class DrawTool {
     try { this.svg.setPointerCapture(e.pointerId); } catch { /* (a synthetic pointer has nothing to capture) */ }
     const p = this.point(e), u = this.unit, t = this.tool;
     if (t === "select") return this.grab(p, u, e);
-    if (t === "erase") { this.drag = { kind: "erase", n: 0 }; this.eraseAt(p, u); return; }
+    if (t === "erase") { this.drag = { kind: "erase", n: 0, start: p, moved: false }; this.hover = p; this.eraseAt(p, u); return; }
     if (t === "text") return this.placeText(p);
     if (this.count() >= MAX_SHAPES) { this.say(`A drawing holds up to ${MAX_SHAPES} shapes; this one is full`, true); return; }
     this.drag = { kind: t, start: p, end: p, pts: [p] };
@@ -757,10 +871,14 @@ class DrawTool {
   }
   move(e) {
     const d = this.drag;
+    if (this.tool === "erase") {   // the ring shows what the eraser reaches
+      this.hover = this.point(e);
+      if (this.ring) { this.ring.setAttribute("cx", this.hover[0]); this.ring.setAttribute("cy", this.hover[1]); this.ring.setAttribute("visibility", "visible"); }
+    }
     if (!d) return;
     const p = this.point(e), u = this.unit, part = this.m.parts[this.part];
     if (DRAWS.includes(d.kind)) return this.live(p, e);
-    if (d.kind === "erase") return this.eraseAt(p, u);
+    if (d.kind === "erase") { if (dist(p, d.start) > 3 * u) d.moved = true; return this.eraseAt(p, u); }
     if (d.kind === "marquee") { d.end = p; this.draw(); return; }
     if (d.kind === "pivot") { part.pivot = [r2(p[0]), r2(p[1])]; this.draw(); return; }
     if (d.kind === "move") {
@@ -800,11 +918,20 @@ class DrawTool {
       this.render();
       return;
     }
+    if (d.kind === "erase") {
+      if (!d.n && !d.moved) {   // a click that rubbed no line out: the shape under it goes whole
+        const hit = this.pick(d.start, this.unit);
+        if (hit) { this.m.parts[hit.part].shapes.splice(hit.j, 1); d.n = 1; }
+      }
+      if (d.n) { this.sel = new Set(); this.commit(); }
+      this.render();
+      return;
+    }
     if (d.kind === "marquee") {
       const x0 = Math.min(d.start[0], d.end[0]), y0 = Math.min(d.start[1], d.end[1]), x1 = Math.max(d.start[0], d.end[0]), y1 = Math.max(d.start[1], d.end[1]);
       if (x1 - x0 > 3 * this.unit || y1 - y0 > 3 * this.unit) this.shapes.forEach((s, j) => {
         const b = boxOf([this.shown(s)]);
-        if (b[0] >= x0 && b[1] >= y0 && b[2] <= x1 && b[3] <= y1) this.sel.add(j);
+        if (!s._lock && !s._hide && b[0] >= x0 && b[1] >= y0 && b[2] <= x1 && b[3] <= y1) this.sel.add(j);
       });
     }
     this.commit();
@@ -849,13 +976,53 @@ class DrawTool {
     const s = this.made(d, false);
     this.liveG.replaceChildren(...(s ? [shapeNode(s)] : []));
   }
+  // The eraser at p: every line it reaches, unless a filled shape lies over it there, is cut where it is touched
   eraseAt(p, u) {
-    const hit = this.pick(p, u);
-    if (!hit) return;
-    this.m.parts[hit.part].shapes.splice(hit.j, 1);
+    const r = this.style.eraser, parts = this.m.parts;
+    let total = this.count(), cut = false;
+    const covered = (i, j) => parts.some((part, a) => a >= i && part.shapes.some((x, b) => (a > i || b > j) && !x._hide && x.type !== "line" && x.fill
+      && hits(this.shown(x), p[0], p[1], 0)));
+    parts.forEach((part, i) => {
+      const out = [];
+      let changed = false;
+      part.shapes.forEach((s, j) => {
+        const left = s._lock || s._hide || s.type !== "line" || s.to || covered(i, j) ? [s] : erased(s, p, r);
+        if ((left.length === 1 && left[0] === s) || total - 1 + left.length > MAX_SHAPES) { out.push(s); return; }
+        out.push(...left); total += left.length - 1; changed = true;
+      });
+      if (changed) { part.shapes = out; cut = true; }
+    });
+    if (!cut) return;
     this.sel = new Set();
     this.drag.n += 1;
     this.draw();
+  }
+  // The list of shapes: pick one by its row, lock it or hide it, move what is picked one place
+  pickRow(j, add) {
+    this.tool = "select"; this.note = "";
+    if (!add) this.sel = new Set([j]);
+    else if (this.sel.has(j)) this.sel.delete(j);
+    else this.sel.add(j);
+    this.render();
+  }
+  mark(j, key) {
+    const s = { ...this.shapes[j] };
+    if (s[key]) delete s[key]; else s[key] = true;
+    this.shapes[j] = s;
+    this.sel.delete(j);
+    this.commit(); this.render();
+  }
+  shift(by) {
+    const list = this.shapes, picked = this.picked(), on = new Set(picked);
+    if (!picked.length) return;
+    for (const j of by > 0 ? [...picked].reverse() : picked) {
+      const to = j + by;
+      if (to < 0 || to >= list.length || on.has(to)) continue;
+      [list[j], list[to]] = [list[to], list[j]];
+      on.delete(j); on.add(to);
+    }
+    this.sel = on;
+    this.commit(); this.render();
   }
   placeText(p) {
     const text = this.style.text.replace(/\s+/g, " ").trim().slice(0, TEXT_MAX);
@@ -1004,7 +1171,9 @@ class DrawTool {
     if (mod && k === "z") { done(); this.step(e.shiftKey ? 1 : -1); }
     else if (mod && k === "y") { done(); this.step(1); }
     else if (mod && k === "d") { done(); this.duplicate(); }
-    else if (mod && k === "a") { done(); this.tool = "select"; this.sel = new Set(this.shapes.map((_, j) => j)); this.render(); }
+    else if (mod && k === "a") { done(); this.tool = "select"; this.sel = new Set(this.shapes.map((s, j) => (s._lock || s._hide ? -1 : j)).filter(j => j >= 0)); this.render(); }
+    else if (mod && e.key === "]") { done(); this.shift(1); }
+    else if (mod && e.key === "[") { done(); this.shift(-1); }
     else if (mod) return;
     else if (e.key === "Delete" || e.key === "Backspace") { done(); this.remove(); }
     else if (e.key === "ArrowLeft") { done(); this.nudge(-far, 0); }
@@ -1034,6 +1203,7 @@ class DrawTool {
 
 // Open the tool over the page. o: {h, toast, kind ("scene", "picture" or "character"), kinds (the ones the creator
 // may switch between), drawing (a kept one to change), title, note, colours, steady, seconds,
+// traces: [{label, url}] (pictures of the page to draw over),
 // saves: [{id, label, primary}], onSave(drawing, id, kind) (it may refuse by throwing), onClose}
 export function openDrawing(o) {
   const tool = new DrawTool(o);

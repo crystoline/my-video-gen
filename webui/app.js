@@ -1568,9 +1568,14 @@ async function openDrawTool(s, i) {
   try { tool = await (drawModule ||= import("/static/draw.js")); }
   catch (e) { drawModule = null; toast(`The drawing tool could not load (${e.message})`, true); return; }
   const settings = S.status.settings || {};
+  // Pictures to trace over (TASK-103): the ones the scene shows now, but not the drawing itself
+  const info = s._orig != null ? S.project.scene_info[s._orig] : null;
+  const shown = info && info.asset ? [info.asset, ...(info.asset.shots || [])] : [];
+  const traces = shown.filter(v => v && v.url && v.kind === "image" && v.source !== "drawing")
+    .map((v, n, all) => ({ label: all.length > 1 ? `This scene's picture ${n + 1}` : "This scene's picture", url: v.url }));
   tool.openDrawing({ h, toast, kind: "scene", drawing: s.drawing || null, title: `Scene ${i + 1}: draw its picture`,
     note: isSilent(s) ? "" : s.narration, colours: settings.DRAW_COLOURS, steady: settings.DRAW_STEADY !== false,
-    seconds: Number(settings.DRAWING_SECONDS) || 4,
+    seconds: Number(settings.DRAWING_SECONDS) || 4, traces,
     saves: [{ id: "keep", label: "Save drawing" }, { id: "use", label: "Save and use as visual", primary: true }],
     onSave: async (drawing, id) => {
       s.drawing = drawing;

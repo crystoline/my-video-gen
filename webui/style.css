@@ -408,6 +408,7 @@ table.kv td:first-child { color: var(--muted); width: 40%; }
   display: flex; flex-direction: column; gap: .5rem; }
 .draw-side h3 { margin: .3rem 0 0; font-size: .95rem; }
 .draw-side p { margin: 0; }
+.draw-side > * { flex: none; }   /* a long panel scrolls; nothing in it is squeezed */
 .draw-note { max-height: 6.5em; overflow: auto; padding: .4rem .5rem; background: var(--code); border-radius: 8px; }
 .draw-parts { display: flex; flex-wrap: wrap; gap: .3rem; }
 .draw-swatches { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; }
@@ -424,6 +425,19 @@ table.kv td:first-child { color: var(--muted); width: 40%; }
 .draw-acts { display: flex; flex-wrap: wrap; gap: .3rem; margin-left: auto; }
 .draw-status { margin: 0; padding: .35rem .8rem; font-size: .85rem; color: var(--muted); background: var(--panel); border-top: 1px solid var(--line); min-height: 1.9rem; }
 .draw-status.bad { color: var(--bad); font-weight: 600; }
+.draw-trace { pointer-events: none; }
+.draw-ring { fill: rgba(255, 255, 255, .25); stroke: var(--accent); stroke-width: 1.5px; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; pointer-events: none; }
+.draw-list { display: flex; flex-direction: column; gap: 2px; max-height: 13.5rem; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; padding: 3px; }
+.draw-row { display: flex; align-items: center; gap: 2px; border-radius: 6px; }
+.draw-row.on { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.draw-row.hidden .draw-row-name { text-decoration: line-through; color: var(--muted); }
+.draw-row-pick { flex: 1; min-width: 0; display: flex; align-items: center; gap: .4rem; padding: .15rem .35rem; border: 0; background: none; text-align: left; font-size: .84rem; }
+.draw-row-pick:disabled { opacity: .6; }
+.draw-row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.draw-chip { width: .85rem; height: .85rem; flex: none; border-radius: 3px; border: 1px solid var(--line); }
+.draw-mark { min-width: 0; padding: .15rem .25rem; border: 0; background: none; color: var(--muted); display: flex; }
+.draw-mark.on { color: var(--accent); }
+.draw-mark span { display: flex; }
 @media (max-width: 900px) {
   .draw-side { width: 12.5rem; }
   .draw-tool { min-width: 3.4rem; }

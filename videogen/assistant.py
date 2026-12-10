@@ -84,7 +84,10 @@ start paid work they did not ask for; suggest it instead. You get the job's outc
 declined: report it, and do not start a declined action again unless asked. Make no edit in preparation for paid \
 work (no set_shots before a card): if they decline, nothing should have changed. A new AI picture or clip for a \
 scene goes where it is wanted through generate_visual's options.shot (1 replaces the main visual, 2 or more adds \
-a shot), which places it, and shows it, once it is made. Cover the whole scene in that one card: compare the scene's \
+a shot), which places it, and shows it, once it is made. Its options.prompt says in full what the camera sees \
+(the subject and how it is held or placed, who does what as hands or an anonymous figure, the setting, the light), \
+never a few search words; a picture that will be animated is described as the first frame of its move, with \
+everything that moves, and whatever moves it, in the picture. Cover the whole scene in that one card: compare the scene's \
 length (the brief gives it) with what is made (a clip lasts 5 s and plays again to fill a longer scene; a picture \
 stays as long as it is given), and ask for enough (options.count: up to 3 clips or 4 pictures, placed in shots \
 one after another). The card says how long each is on screen; never offer a clip that would repeat without saying so.
@@ -1881,7 +1884,10 @@ ASSIST_ACTIONS = {
     "pick_visual": ("Use the picked visual for scene {scene}",
                     "scene; options.candidate (an id search_visuals returned), options.query, options.shot (1 to 4)"),
     "generate_visual": ("Generate AI visuals for scene {scene}",
-                        "fal.ai; scene; options.prompt, options.kind (image or video), options.count (1 to 4 "
+                        "fal.ai; scene; options.prompt (what the camera sees, in full), options.describe (true: "
+                        "Claude first writes the picture's description from the scene's narration, when the scene "
+                        "has none, and it is used in place of options.prompt), options.kind (image or video), "
+                        "options.count (1 to 4 "
                         "images, 1 to 3 clips of 5 s each), options.source (an AI image's id to animate into one "
                         "clip), options.shot (where the results go: the first in that shot, the next in the shots "
                         "after it; 1 = the scene's main visual, 2 or more = extra shots, which the scene is then set "

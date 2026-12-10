@@ -680,6 +680,8 @@ IMAGE_PROMPT_SYSTEM = """You are the art director of a faceless documentary YouT
 
 A prompt describes only what the camera sees, in 40 to 80 words: the subject and what it is doing, the setting with details true to its place and period, the shot size (wide, medium or close-up) and camera angle, the light and time of day, and the atmosphere. Use concrete, visible things, and turn an abstract idea in the narration into a literal scene that shows it. Vary shot sizes and angles from one scene to the next. Never quote the narration, and never ask for text, captions, labels, logos, writing on signs, or watermarks.
 
+Show things the way they are really used. A tool, a lamp or an instrument that is in use is held by a hand or stands on something that would hold it: nothing floats, balances impossibly, lies switched on by itself or works on its own, and whoever does something is an anonymous figure or only their hands. When the narration describes a demonstration, an experiment or something changing ("shine it straight down, then tilt it"), show it being done at its first moment: whoever or whatever does it, the thing in its starting position, and its result in the frame (the circle of light on the table, the shadow on the wall), with room for what happens next. Some scenes come with how their picture will move when it is animated: compose that still as the first frame of the move, with everything that moves, and whatever moves it, already in the picture.
+
 Never show a real, identifiable person's face: show people from behind, at a distance, in silhouette, or as anonymous figures who are not the focus. Do not present a scene as an authentic photograph of a real event; reconstruct it as a scene.
 
 The style is one line on the look all of the video's images share (photographic medium, lens and depth of field, colour palette, grain, mood of the light), with no subject matter. It is added after every prompt, so do not repeat it in the prompts."""
@@ -690,7 +692,12 @@ def write_image_prompts(script: dict, scenes: list[int], channel: dict | None = 
     if it has none yet, from the whole narration. Changes `script` in place; returns how many prompts it wrote."""
     channel = channel or channels.get_channel(None)
     style = (script.get("image_style") or "").strip()
-    numbered = "\n".join(f"{k}. {spoken(s)} (search words: {(s.get('visual') or {}).get('query', '')})"
+
+    def moves(s) -> str:   # (TASK-097) how the scene's picture will move: its still is that move's first frame
+        motion = " ".join(str((s.get("visual") or {}).get("motion") or "").split())
+        return f"; when animated: {motion}" if motion else ""
+
+    numbered = "\n".join(f"{k}. {spoken(s)} (search words: {(s.get('visual') or {}).get('query', '')}{moves(s)})"
                          for k, s in enumerate(script["scenes"], start=1))
     wanted = sorted({i for i in scenes if 0 <= i < len(script["scenes"])})
     if not wanted:

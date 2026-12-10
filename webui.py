@@ -896,11 +896,42 @@ def job_find_visual(slug: str, scene: int) -> None:
     pl.refetch_visual(p, script, timeline_for(p, script), scene)
 
 
+def can_describe() -> bool:
+    """Whether Claude can describe a scene's picture before it is generated (Settings, and a Claude key)."""
+    return bool(pl.CLAUDE_IMAGE_PROMPTS and os.getenv("ANTHROPIC_API_KEY"))
+
+
+def described_prompt(p: Path, scene: int, kind: str, fallback: str) -> str:
+    """(TASK-097) The prompt for a scene's picture as Claude describes it from the narration: written now when the
+    scene has none yet (and kept in script.json), then the video's style. A clip made from words also says how it
+    moves (the scene's motion). When Claude cannot be asked, the words as sent (else the search words)."""
+    script = need_script(p)
+    visual = script["scenes"][scene].setdefault("visual", {})
+    style = pl.video_image_style(p, script)
+    if not (visual.get("prompt") or "").strip():
+        pl.log(f"Claude is describing the picture for scene {scene + 1} from its narration")
+        try:
+            pl.write_image_prompts(script, [scene], pl.project_channel(p))
+        except Exception as e:   # Claude unavailable: the words given still make a picture
+            pl.log(f"  Claude could not describe it ({type(e).__name__}: {str(e)[:150]}); using the words as given")
+            return fallback or pl.ai_prompt(script["scenes"][scene], style)
+        pl.save_json(p / "script.json", script)
+    if not (visual.get("prompt") or "").strip():
+        return fallback or pl.ai_prompt(script["scenes"][scene], style)
+    pl.log(f"Scene {scene + 1}'s picture: {visual['prompt']}")
+    text = pl.ai_prompt(script["scenes"][scene], pl.video_image_style(p, script))   # (the style may be new too)
+    motion = " ".join(str(visual.get("motion") or "").split()).rstrip(".")
+    return " ".join(f"{text} Movement: {motion}.".split())[:1500] if kind == "video" and motion else text
+
+
 def job_generate_visual(slug: str, prompt: str, kind: str, count: int, source: str | None = None,
-                        scene: int | None = None, shot: int = 0) -> None:
+                        scene: int | None = None, shot: int = 0, describe: bool = False) -> None:
     """Generate AI visuals (kept in the video's AI visuals). With a shot, the first one is then used there: the
-    scene's main visual (1) or an extra shot, which the scene is set to show."""
+    scene's main visual (1) or an extra shot, which the scene is set to show. With `describe`, Claude first
+    describes the scene's picture from its narration (TASK-097)."""
     p = pl.PROJECTS_DIR / slug
+    if describe and scene is not None and not source:
+        prompt = described_prompt(p, scene, kind, prompt)
     new = pl.generate_ai_visual(p, prompt, kind, count, source=source)
     pl.log("Kept in the AI visuals: " + ", ".join(item["id"] for item in new))
     if not shot or scene is None:
@@ -1699,6 +1730,10 @@ def estimate_costs(p: Path, script: dict, action: str, data: dict) -> list[dict]
         if data.get("source"):
             items.append(_cost("fal.ai", "animate an AI image into a 5-second clip", pl.AI_ANIMATE_COST))
         else:
+            if data.get("describe") is True and can_describe() and not (
+                    (script["scenes"][scene].get("visual") or {}).get("prompt") or "").strip():
+                items.append(_cost("Claude", f"describe the picture for scene {scene + 1} from its narration",
+                                   claude_cost("prompts", recorded)))
             items.append(_cost("fal.ai", (_count(count, "5-second AI video clip") if count > 1 else "a 5-second AI video clip")
                                if video else _count(count, "AI image"),
                                count * (pl.AI_VIDEO_COST if video else pl.AI_IMAGE_COST)))
@@ -1836,7 +1871,9 @@ def api_start_job(slug):
             # (prompt: how it should move; none given = the scene's suggested motion, else a slow push-in)
             prompt = pl.animation_prompt(prompt or (script["scenes"][i].get("visual") or {}).get("motion") or "",
                                          still.get("prompt") or "")
-        if not prompt:
+        # (TASK-097) describe: Claude first describes the scene's picture from its narration, when it has none yet
+        describe = data.get("describe") is True and not source and can_describe()
+        if not prompt and not describe:
             raise ValueError("Describe what the AI should make")
         count = visual_count(dict(data, kind=kind))
         # (a shot: the results are then used from there on; none: they are only kept in the AI visuals, to pick later)
@@ -1845,7 +1882,7 @@ def api_start_job(slug):
                  f"Generate AI {'clip' if kind == 'video' else kind}{'s' if count > 1 else ''} for scene {i + 1}") + \
             (f", shot {shot}" if shot > 1 else "")
         job = start(label, job_generate_visual, slug=slug, prompt=prompt, kind=kind, count=count,
-                    source=source or None, scene=i, shot=shot)
+                    source=source or None, scene=i, shot=shot, describe=describe)
     elif action == "animate_visual":   # the picture a scene shows, from any source, becomes a clip in its place
         i = scene_index()
         shot = data.get("shot") or 1

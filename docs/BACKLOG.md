@@ -100,6 +100,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-094 | Assistant: change characters already in the edit (poses at their moments, a drawn character recast in a picture's place keeping the voiced lines), remove many clips in one step with a short note, timed poses in a storyboard | Assistant | P1 | 2 | DONE |
 | TASK-095 | A storyboard plays to its end: the music plays again (crossfading) to fill it, the pictures and music last until a last line that runs over ends, and backgrounds are named after their place | Assistant / Editor | P1 | 1 | DONE |
 | TASK-096 | Assistant: see the edit (look_at_edit: frames as exported, a drawn character in its poses, the media), and draw the characters that talk, making one with AI only when asked | Assistant | P1 | 2 | DONE |
+| TASK-097 | A generated picture starts from a description of the scene, not its search words: Claude describes it before the picker's Generate, and prompts show things as they are really used, at the first moment of the scene's move | Visuals | P1 | 1 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -1242,4 +1243,19 @@ Verification: VERIFIED by `tests/test_look_at_edit.py` (2 new tests) and a headl
 - Sunny's poses come side by side (rest, jump, step_a, step_b, wave), its body in each cell. The picture comes on white with its size, and an unknown id says so. No times or assets, 7 times and a negative time are refused, and so is a look with `ASSISTANT_LOOK` off.
 - The system prompt draws characters that talk, says that only a drawn character's mouth moves, keeps AI characters for when they are asked for, and names `look_at_edit`.
 - In the browser (w42): the four kids' pictures and the backyard were kept, and storyboard.csv was laid out (12 beats, 230 s). Its plan card named each background by its place ("Make the background “Outer space” with AI", "… “Spaceship interior” …"), with no "Generate in the Editor" left (TASK-095), and was declined with Not now. Pip was drawn. "Look at the edit" showed a "Looking at the edit" row, and the answer listed frames at 1 s and 4 s ("background “backyard_night.png”; characters Leo.png, Luna.png") and Pip in its poses (rest, hop, step_a, step_b, wave). The Generate dialog's Character note and Settings → Assistant's look switch read the new words. No job started, nothing was saved in Settings, and the console stayed clean.
+
+## TASK-097: A generated picture starts from a description of the scene
+
+In "Why does Earth have seasons", scene 10 says "Shine it straight down on a table and you get a small bright circle. Tilt it, and the same light smears into a long, dimmer oval." Its picture was generated from the scene's four search words ("flashlight beam on table") and the video's style: a lit flashlight lying on a table, with no hand and no circle of light. Only 1 of the video's 30 scenes had a written description: Claude wrote them for "Fetch visuals" and "Next result", but the picker's Generate sent whatever its box held, and the box held the search words ([PRD.md](PRD.md) FR-15).
+
+- [x] The picker's Generate has Claude describe the picture first while the box holds only the search words: `generate_visual`'s `describe` (`described_prompt` in `webui.py`), a ticked box in the picker that typing your own words unticks. The description is kept in `script.json`, so it is written once. A clip made from words also gets the scene's motion. With `CLAUDE_IMAGE_PROMPTS` off, or when Claude fails, the words as sent make the picture.
+- [x] `IMAGE_PROMPT_SYSTEM`: things are shown as they are really used (held by a hand, standing on something; nothing floats or works by itself), a demonstration is shown at its first moment with its result in the frame, and a scene that comes with a move is composed as that move's first frame. `write_image_prompts` gives Claude each scene's motion ("when animated: …").
+- [x] The estimate lists Claude's description before fal.ai's picture while it is still to be written.
+- [x] The Assistant's instructions: `generate_visual`'s prompt says in full what the camera sees, and a picture to animate is described as the first frame of its move (`options.describe` has Claude write it).
+
+Verification: VERIFIED by `tests/test_describe_first.py` (3 new tests).
+
+- A scene with the motion "Still camera as the beam tilts." reaches Claude as "(search words: flashlight beam on table; when animated: Still camera as the beam tilts.)", a scene without one as before, and the system prompt carries the three new rules.
+- Generate with `describe` on a scene that has only search words: the estimate lists Claude then fal.ai, one prompt is written, and fal.ai gets "Written prompt for scene 1." with the video's style. The next Generate writes nothing and is priced as fal.ai alone. Words of your own go as they are, no words are refused (400), and no words with `describe` get the description.
+- A clip from words ends "Movement: Slow push-in as the beam tilts." With the setting off, or Claude failing, fal.ai gets the words as sent and nothing is saved.
 

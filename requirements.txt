@@ -9,3 +9,6 @@ google-api-python-client
 google-auth-oauthlib
 google-auth-httplib2
 flask>=3
+# Optional: Kokoro's voices read on this computer, free (KOKORO_ENGINE=local; Settings > Voice generation gives the
+# commands for the package and its model files):
+#   pip install -U kokoro-onnx

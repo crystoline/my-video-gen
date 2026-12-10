@@ -113,6 +113,10 @@ def settings_problems() -> list[str]:
     if config.VOICE_TIMINGS not in ("exact", "even"):
         problems.append(f"VOICE_TIMINGS is '{config.VOICE_TIMINGS}'; use exact (heard by speech-to-text) or even "
                         "(spread over the clip)")
+    if config.KOKORO_ENGINE not in ("fal", "local"):
+        problems.append(f"KOKORO_ENGINE is '{config.KOKORO_ENGINE}'; use fal (through fal.ai) or local (on this computer)")
+    elif voice.kokoro_local() and not voice.kokoro_local_status()["ready"]:
+        problems.append(f"KOKORO_ENGINE is local, but {voice.kokoro_local_status()['problem']}")
     if config.MINIMAX_COST_PER_1K < 0 or config.KOKORO_COST_PER_1K < 0 or config.FAL_STT_COST_PER_MIN < 0:
         problems.append("MINIMAX_COST_PER_1K, KOKORO_COST_PER_1K and FAL_STT_COST_PER_MIN cannot be negative")
     if not 0 <= config.ELEVENLABS_COST_PER_1K <= 5:
@@ -139,8 +143,14 @@ def preflight(upload_enabled: bool, unattended: bool) -> None:
             problems.append(f"{tool} is not installed or not on PATH")
     # The default channel's voice says which keys narration needs: fal.ai's for MiniMax and Kokoro
     speaks_in = channels.channel_voice(channels.get_channel())
-    keys = ("ANTHROPIC_API_KEY", "FAL_KEY") if channels.parse_voice(speaks_in["id"])[0] in voice.FAL_VOICES else \
-        ("ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY") + (() if speaks_in["id"] else ("ELEVENLABS_VOICE_ID",))
+    provider = channels.parse_voice(speaks_in["id"])[0]
+    if voice.speaks_here(provider):   # (TASK-099) Kokoro on this computer needs no voice key, only its files
+        keys = ("ANTHROPIC_API_KEY",)
+        if not voice.kokoro_local_status()["ready"]:
+            problems.append(voice.kokoro_local_status()["problem"])
+    else:
+        keys = ("ANTHROPIC_API_KEY", "FAL_KEY") if provider in voice.FAL_VOICES else \
+            ("ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY") + (() if speaks_in["id"] else ("ELEVENLABS_VOICE_ID",))
     for name in keys:
         if not os.getenv(name):
             problems.append(f"{name} is missing from .env")

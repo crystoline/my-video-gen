@@ -59,7 +59,11 @@ def smoke_checks() -> list[dict]:
     voice_id = smoke_voice() if config.ELEVENLABS_API_KEY else ""
     el_missing = "" if config.ELEVENLABS_API_KEY else "ELEVENLABS_API_KEY is missing from .env"
     provider, vid = channels.parse_voice(smoke_voice())
-    if provider in voice.FAL_VOICES:   # the default channel speaks through fal.ai (MiniMax or Kokoro)
+    if voice.speaks_here(provider):   # (TASK-099) the default channel's Kokoro voice is read on this computer
+        narrate = {"id": "narrate", "service": costs.LOCAL_SERVICE,
+                   "what": f"read “{SMOKE_TEXT}” aloud (Kokoro on this computer, voice {vid})",
+                   "usd": 0.0, "unit": "free", "blocked": voice.kokoro_local_status()["problem"]}
+    elif provider in voice.FAL_VOICES:   # the default channel speaks through fal.ai (MiniMax or Kokoro)
         narrate = {"id": "narrate", "service": "fal.ai",
                    "what": f"read “{SMOKE_TEXT}” aloud ({voice.fal_voice_model(provider, vid)}, voice {vid})",
                    "usd": voice.fal_voice_usd(provider, len(SMOKE_TEXT), timings=False),
@@ -148,9 +152,13 @@ def smoke_fal(state: dict) -> str:
 def smoke_narrate(state: dict) -> str:
     mp3, align = state["tmp"] / "smoke.mp3", state["tmp"] / "smoke.align.json"
     provider, vid = channels.parse_voice(smoke_voice())
-    if provider in voice.FAL_VOICES:   # (fal_speak records the spend)
-        voice.fal_speak(SMOKE_TEXT, mp3, None, provider, vid, what=f"Live check: “{SMOKE_TEXT}” read aloud",
-                        task=SMOKE_TASK)
+    if provider in voice.FAL_VOICES:   # (fal_speak records the spend; Kokoro on this computer spends nothing)
+        if voice.speaks_here(provider):
+            voice.kokoro_local_speak(SMOKE_TEXT, mp3, None, vid, what=f"Live check: “{SMOKE_TEXT}” read aloud",
+                                     task=SMOKE_TASK)
+        else:
+            voice.fal_speak(SMOKE_TEXT, mp3, None, provider, vid, what=f"Live check: “{SMOKE_TEXT}” read aloud",
+                            task=SMOKE_TASK)
         if not mp3.exists() or mp3.stat().st_size == 0:
             raise RuntimeError("fal.ai answered without a sound")
         try:
@@ -158,7 +166,7 @@ def smoke_narrate(state: dict) -> str:
         except (RuntimeError, OSError, ValueError):
             seconds = 0.0
         state["sound"], state["seconds"] = mp3, seconds or SMOKE_SECONDS
-        return f"{mp3.stat().st_size:,} bytes of sound from {voice.fal_voice_model(provider, vid)}"
+        return f"{mp3.stat().st_size:,} bytes of sound from {voice.voice_model(provider, vid)}"
     voice.tts(SMOKE_TEXT, mp3, align, voice_id=smoke_voice())
     costs.record_cost("ElevenLabs", SMOKE_TASK, f"Live check: “{SMOKE_TEXT}” read aloud", characters=len(SMOKE_TEXT),
                       model=config.ELEVENLABS_MODEL)

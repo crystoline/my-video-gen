@@ -677,7 +677,7 @@ async function startJob(action, extra, question) {
     if (S.dirty && !(await saveDraft())) return;   // the estimate and the job both use the saved script
     if (!here()) return;
     const est = await api("POST", `/api/projects/${encodeURIComponent(slug)}/estimate`, body);
-    if (action === "voiceover" && !est.elevenlabs_chars) { toast("Voiceover is up to date."); return; }
+    if (action === "voiceover" && !est.items.length) { toast("Voiceover is up to date."); return; }
     let text = question || "";
     if (est.items.length) {
       const usage = est.elevenlabs_chars ? await api("GET", "/api/elevenlabs").catch(() => null) : null;
@@ -1864,8 +1864,8 @@ function voiceLabel(v) {
 }
 
 // Choose a voice: a provider's voices (ElevenLabs', MiniMax's, Kokoro's), each with a sample to play, a filter, or an
-// ID pasted. A MiniMax or Kokoro sample is made through fal.ai the first time (paid, less than a cent: asked first),
-// then kept. onPick({ id, name }); with `fallback` (a button's text) the choice can also be cleared (id "").
+// ID pasted. A MiniMax or Kokoro sample is made through fal.ai the first time (paid, less than a cent: asked first;
+// free and unasked while Kokoro is read on this computer), then kept. onPick({ id, name }); with `fallback` (a button's text) the choice can also be cleared (id "").
 function openVoicePicker({ heading, current, fallback, onPick }) {
   const overlay = h("div", { class: "modal-back", onclick: e => { if (e.target === overlay) close(); } });
   const onKey = e => { if (e.key === "Escape") close(); };
@@ -1889,7 +1889,7 @@ function openVoicePicker({ heading, current, fallback, onPick }) {
   };
   const makeSample = async (v, btn) => {
     const usd = info.sample_usd || 0;
-    if (!confirm(`Make a sample of ${v.name}? fal.ai reads one sentence in it, for ${usd < 0.01 ? "less than a cent" : `about $${usd.toFixed(2)}`}. The sample is kept, so it plays for free after this.`)) return;
+    if (!info.local && !confirm(`Make a sample of ${v.name}? fal.ai reads one sentence in it, for ${usd < 0.01 ? "less than a cent" : `about $${usd.toFixed(2)}`}. The sample is kept, so it plays for free after this.`)) return;
     btn.disabled = true;
     btn.textContent = "Making…";
     try {
@@ -1907,7 +1907,7 @@ function openVoicePicker({ heading, current, fallback, onPick }) {
       return h("div", { class: "voice-row" + (now ? " current" : "") },
         h("div", { class: "grow" }, h("strong", {}, v.name), v.about || v.group ? h("div", { class: "muted small" }, v.about || v.group) : null),
         v.preview ? h("button", { class: "small", title: `Play a sample of ${v.name}`, onclick: () => play(v.preview) }, "▶ Sample")
-          : v.sample ? h("button", { class: "small", title: "Make a sample through fal.ai (paid, less than a cent; asked first)", onclick: e => makeSample(v, e.currentTarget) }, "▶ Sample…")
+          : v.sample ? h("button", { class: "small", title: info.local ? "Make a sample on this computer (free)" : "Make a sample through fal.ai (paid, less than a cent; asked first)", onclick: e => makeSample(v, e.currentTarget) }, "▶ Sample…")
           : null,
         now ? chip("current", "ok") : h("button", { class: "small primary", onclick: () => pick(v.id, v.name) }, "Use"));
     }));
@@ -1951,6 +1951,49 @@ function openVoicePicker({ heading, current, fallback, onPick }) {
   load();
 }
 
+// Where Kokoro's voices are read (TASK-099): through fal.ai, or on this computer with the kokoro-onnx package. The
+// box under the choice says what is installed, gives the commands for what is missing and reads a test sentence.
+function kokoroLocalFields(v, vals) {
+  const box = h("div", { class: "stack", id: "kokoro-local", style: "gap:.4rem" },
+    h("p", { class: "muted small", style: "margin:0" }, "Checking this computer…"));
+  const player = h("div", { class: "row" });
+  const check = async () => {
+    let s;
+    try { s = await api("GET", "/api/voices/kokoro-local"); }
+    catch (e) { box.replaceChildren(h("p", { class: "small", style: "margin:0" }, e.message)); return; }
+    const again = h("button", { type: "button", class: "small", onclick: check }, "Check again");
+    const test = h("button", { type: "button", class: "small", onclick: async e => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "Reading…";
+      try {
+        const r = await api("POST", "/api/voices/kokoro-local/test", {});
+        player.replaceChildren(h("audio", { controls: true, autoplay: true, src: r.preview }),
+          h("span", { class: "muted small" }, `${r.seconds.toFixed(1)} s of sound, read in ${r.took.toFixed(1)} s`));
+      } catch (err) { toast(err.message, true); }
+      btn.disabled = false;
+      btn.textContent = "Read a test sentence";
+    } }, "Read a test sentence");
+    box.replaceChildren(...(s.ready
+      ? [h("p", { class: "small", style: "margin:0" }, chip("Installed", "ok"), ` Kokoro can read on this computer: ${s.model} in ${s.folder}.`),
+        h("div", { class: "row" }, test, again), player]
+      : [h("p", { class: "small", style: "margin:0" }, chip("Not installed", "warn"),
+          ` To read Kokoro's voices on this computer, ${s.missing.join(", ")} ${s.missing.length === 1 ? "is" : "are"} still needed. Run these in a terminal, then check again:`),
+        h("pre", { style: "margin:0" }, s.steps.join("\n")),
+        h("div", { class: "row" }, again)]));
+  };
+  check();
+  return {
+    fields: [
+      h("label", {}, h("span", {}, "Where Kokoro's voices are read (this computer needs the one-time install below)"),
+        h("select", { id: "kokoro-engine", onchange: e => { vals.KOKORO_ENGINE = e.target.value; } },
+          [["fal", "fal.ai (paid)"], ["local", "This computer (free)"]]
+            .map(([k, label]) => h("option", { value: k, selected: v.KOKORO_ENGINE === k ? true : null }, label)))),
+      h("label", {}, h("span", {}, "Folder of Kokoro's model files (in the MyVideoGen folder)"),
+        h("input", { id: "kokoro-folder", value: v.KOKORO_LOCAL_DIR || "", maxlength: 120, style: "width:100%", oninput: e => { vals.KOKORO_LOCAL_DIR = e.target.value; } }))],
+    box };
+}
+
 // Settings' voices for children's videos and cartoon characters (TASK-081): the children's narrator (KIDS_VOICE),
 // read at its own speed, and the voices a character is given when it first speaks (CHARACTER_VOICES), each one that
 // the narrator and the video's other characters do not use. Kept in vals, saved with the other settings.
@@ -1988,7 +2031,7 @@ function kidsVoiceFields(v, vals, num) {
     h("div", { class: "stack", style: "gap:.25rem" },
       h("span", {}, "Character voices: a cartoon character without a voice of its own is given the first of these that the narrator and the video's other characters do not use. Choose one character's voice in the Editor's Inspector (Voice)."),
       chips),
-    h("p", { class: "muted small", style: "margin:0" }, "MiniMax and Kokoro voices need FAL_KEY, ElevenLabs' need ELEVENLABS_API_KEY: a voice whose key is missing is skipped."),
+    h("p", { class: "muted small", style: "margin:0" }, "MiniMax and Kokoro voices need FAL_KEY (Kokoro read on this computer needs no key), ElevenLabs' need ELEVENLABS_API_KEY: a voice whose key is missing is skipped."),
   ];
 }
 
@@ -2470,6 +2513,7 @@ function renderSettings(voiced) {
     oninput: e => { vals[key] = Number(e.target.value); } });
   const previewProject = h("select", {}, voiced.map(p => h("option", { value: p.slug }, p.title)));
   const previewPlayer = h("div", {});
+  const kokoroLocal = kokoroLocalFields(v, vals);
   const save = async () => {
     try { S.status = await api("PUT", "/api/settings", vals); toast("Settings saved to .env"); syncAssistant(); return true; }
     catch (e) { toast(e.message, true); return false; }
@@ -2511,7 +2555,7 @@ function renderSettings(voiced) {
         } }, "Save and preview 45 s"), previewPlayer) : h("p", { class: "muted small" }, "Previews need a video with a voiceover.")),
     musicLibraryPanel(voiced),
     h("div", { class: "panel stack", id: "set-voice" }, h("h2", {}, "Voice generation"),
-      h("p", { class: "muted small", style: "margin:0" }, "Choose the voice for each channel in Channels, or for one video on the Video tab (Voice): ElevenLabs' voices, or MiniMax and Kokoro through fal.ai. Speed applies to every voice."),
+      h("p", { class: "muted small", style: "margin:0" }, "Choose the voice for each channel in Channels, or for one video on the Video tab (Voice): ElevenLabs' voices, or MiniMax and Kokoro through fal.ai. Kokoro can also be read on this computer, free (below). Speed applies to every voice."),
       h("h3", { style: "margin:.25rem 0 0" }, "ElevenLabs"),
       h("div", { class: "field-grid" },
         h("label", {}, h("span", {}, "Stability (0-1, higher is calmer and steadier)"), num("VOICE_STABILITY", 0, 1, 0.05)),
@@ -2524,19 +2568,21 @@ function renderSettings(voiced) {
           num("ELEVENLABS_STT_COST_PER_HOUR", 0, 20, 0.01)),
         h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.VOICE_SPEAKER_BOOST, onchange: e => { vals.VOICE_SPEAKER_BOOST = e.target.checked; } }),
           h("span", { style: "margin:0" }, "Speaker boost (off can sound less harsh)"))),
-      h("h3", { style: "margin:.5rem 0 0" }, "MiniMax and Kokoro (through fal.ai, with FAL_KEY)"),
+      h("h3", { style: "margin:.5rem 0 0" }, "MiniMax and Kokoro (through fal.ai, with FAL_KEY; Kokoro also on this computer)"),
       h("div", { class: "field-grid" },
         h("label", {}, h("span", {}, "MiniMax model on fal.ai (speech-2.8-hd sounds best; speech-2.8-turbo is quicker and cheaper)"),
           h("input", { value: v.MINIMAX_MODEL || "", maxlength: 200, style: "width:100%", oninput: e => { vals.MINIMAX_MODEL = e.target.value; } })),
         h("label", {}, h("span", {}, "What 1,000 characters cost with MiniMax, USD (fal.ai's price: 0.10 for HD, 0.06 for Turbo)"), num("MINIMAX_COST_PER_1K", 0, 5, 0.01)),
         h("label", {}, h("span", {}, "What 1,000 characters cost with Kokoro, USD (fal.ai's price)"), num("KOKORO_COST_PER_1K", 0, 5, 0.01)),
-        h("label", {}, h("span", {}, "Word timings for the captions and a speaking character's mouth"),
+        ...kokoroLocal.fields,
+        h("label", {}, h("span", {}, "Word timings for the captions and a speaking character's mouth (fal.ai's voices; Kokoro on this computer times each sentence itself)"),
           h("select", { onchange: e => { vals.VOICE_TIMINGS = e.target.value; } },
             [["exact", "Exact: heard by speech-to-text (priced per minute, below)"], ["even", "Even: spread over each clip (free; captions may run a little early or late)"]]
               .map(([k, label]) => h("option", { value: k, selected: v.VOICE_TIMINGS === k ? true : null }, label)))),
         h("label", {}, h("span", {}, "Speech-to-text model on fal.ai (for exact timings)"),
           h("input", { value: v.FAL_STT_MODEL || "", maxlength: 200, style: "width:100%", oninput: e => { vals.FAL_STT_MODEL = e.target.value; } })),
         h("label", {}, h("span", {}, "What a minute of speech-to-text costs, USD (fal.ai's price)"), num("FAL_STT_COST_PER_MIN", 0, 1, 0.005))),
+      kokoroLocal.box,
       ...kidsVoiceFields(v, vals, num),
       h("p", { class: "muted small" }, "These only affect narration generated after you save. To hear them on an existing scene, use Re-voice on the Script tab (it costs that scene's characters). A scene keeps the voice it was narrated in until it is narrated again.")),
     h("div", { class: "panel stack", id: "set-video" }, h("h2", {}, "Video"),

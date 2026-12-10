@@ -46,7 +46,8 @@ videos (science, Earth, space) and short animations. You talk with that creator 
 in the app for them with the tools you are given. The tools are the app's own functions, with the same checks as its \
 buttons; you have nothing else (no files, no shell, no web).
 
-How the app works. A video is a project with a script of scenes. Each scene has narration (voiced by ElevenLabs), \
+How the app works. A video is a project with a script of scenes. Each scene has narration (voiced by ElevenLabs, or by MiniMax or Kokoro through \
+fal.ai; Kokoro's voices can also be read on the creator's computer, free: the setting KOKORO_ENGINE), \
 a visual (stock footage, NASA or archive pictures, cartoons and animation, an AI image or clip from fal.ai, a chart, \
 or the creator's own file), and settings such as \
 its shots, transition, pause after it and music. The steps are: the script (written by Claude and fact-checked, or \
@@ -581,7 +582,8 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
     ("music", "Music library", ()),
     ("voice", "Voice generation", ("VOICE_STABILITY", "VOICE_SIMILARITY", "VOICE_STYLE", "VOICE_SPEED",
                                    "VOICE_SPEAKER_BOOST", "ELEVENLABS_COST_PER_1K", "ELEVENLABS_STT_COST_PER_HOUR",
-                                   "MINIMAX_MODEL", "MINIMAX_COST_PER_1K", "KOKORO_COST_PER_1K", "VOICE_TIMINGS",
+                                   "MINIMAX_MODEL", "MINIMAX_COST_PER_1K", "KOKORO_COST_PER_1K", "KOKORO_ENGINE",
+                                   "KOKORO_LOCAL_DIR", "VOICE_TIMINGS",
                                    "FAL_STT_MODEL", "FAL_STT_COST_PER_MIN", "KIDS_VOICE", "KIDS_VOICE_SPEED",
                                    "CHARACTER_VOICES")),
     ("video", "Video", ("TRANSITION", "CROSSFADE", "SCENE_PAUSE", "END_PAUSE", "AUTO_AI_IMAGES", "AUTO_AI_CLIPS",
@@ -1880,7 +1882,7 @@ ASSIST_ACTIONS = {
     "factcheck": ("Fact-check the script again", "Claude, with web searches"),
     "rewrite": ("Write a new script", "Claude; options.minutes (the length, default 6)"),
     "prepare": ("Prepare the whole video", "Claude's suggestions and the visuals plan, up to the AI budget"),
-    "voiceover": ("Narrate the scenes that need it", "the video's voice (ElevenLabs, or MiniMax or Kokoro through fal.ai)"),
+    "voiceover": ("Narrate the scenes that need it", "the video's voice (ElevenLabs, MiniMax through fal.ai, or Kokoro through fal.ai or on this computer)"),
     "revoice": ("Narrate scene {scene} again", "the video's voice; scene"),
     "visuals": ("Fetch the missing visuals", "stock, NASA, cartoon and archive searches; AI pictures for scenes set to ai"),
     "find_visual": ("Find another visual for scene {scene}", "scene"),
@@ -2932,8 +2934,10 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None, 
                          "of voices)")
     for value in dict.fromkeys(want.values()):
         if not voice.voice_ready(value):
-            warnings.append(f"The voice {voice.voice_label(voice.as_voice(value))} cannot speak until its provider's "
-                            "key is set (Settings → Voices and narration)")
+            spoken = voice.as_voice(value)
+            warnings.append(f"The voice {voice.voice_label(spoken)} cannot speak until "
+                            + ("Kokoro is installed on this computer (Settings → Voice generation gives the commands)"
+                               if voice.speaks_here(spoken["provider"]) else "its provider's key is set in .env"))
     if warnings:
         out["warnings"] = warnings
     if to_make:

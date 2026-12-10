@@ -1539,8 +1539,13 @@ def setup_problems(p: Path, action: str, speaks: dict | None = None) -> list[str
             needs = ("ffmpeg",)
     speaks = (speaks or pl.video_voice(p)) if "voice" in needs else {}
     whose = f"{speaks['character']}'s voice" if speaks.get("character") and not speaks.get("narrator") else "this video's voice"
-    if speaks and speaks["provider"] in pl.FAL_VOICES:   # (MiniMax and Kokoro speak through fal.ai)
-        if not pl.FAL_KEY:
+    if speaks and speaks["provider"] in pl.FAL_VOICES:   # (MiniMax and Kokoro speak through fal.ai, or Kokoro here)
+        if pl.speaks_here(speaks["provider"]):   # (TASK-099) on this computer: no key, but the package and its files
+            local = pl.kokoro_local_status()
+            if not local["ready"]:
+                problems.append(f"{local['problem']}. {whose[0].upper()}{whose[1:]} is a Kokoro voice; Kokoro can "
+                                "also be set back to fal.ai there.")
+        elif not pl.FAL_KEY:
             problems.append(f"Add your fal.ai key (FAL_KEY) to .env: {whose} "
                             f"({pl.VOICE_PROVIDERS[speaks['provider']]}) speaks through fal.ai.")
         language = pl.video_language(p)
@@ -1615,6 +1620,8 @@ def narration_cost(p: Path, chars: int, what: str, voice: dict | None = None) ->
     (priced when ELEVENLABS_COST_PER_1K is set), or fal.ai's price for a MiniMax or Kokoro voice, with the word
     timings (at least a cent shown)."""
     v = voice or pl.video_voice(p)
+    if pl.speaks_here(v["provider"]):   # (TASK-099) read on this computer: free
+        return dict(_cost(pl.LOCAL_SERVICE, f"{what} with Kokoro on this computer ({chars:,} characters)"), free=True)
     if v["provider"] in pl.FAL_VOICES:
         return _cost("fal.ai", f"{what} with {pl.VOICE_PROVIDERS[v['provider']]} ({chars:,} characters)",
                      max(pl.fal_voice_usd(v["provider"], chars), 0.01))
@@ -1791,6 +1798,8 @@ def estimate_summary(items: list[dict]) -> dict:
     usd = round(sum(it["usd"] or 0 for it in items), 2)
 
     def amount(it):
+        if it.get("free"):
+            return "free"
         money = f"about ${it['usd']:.2f}" if it["usd"] else ""
         if it["chars"]:
             return f"{it['chars']:,} characters" + (f", {money}" if money else "")
@@ -2077,12 +2086,15 @@ def api_voices():
     if provider not in pl.VOICE_PROVIDERS:
         raise ValueError("Unknown voice provider")
     fal = provider in pl.FAL_VOICES
-    about = {"provider": provider, "note": voice_note(provider),
+    here = pl.speaks_here(provider)   # (TASK-099) Kokoro read on this computer: free, and it needs no key
+    about = {"provider": provider, "note": voice_note(provider), "local": here,
              "sample_usd": pl.fal_voice_usd(provider, len(pl.SAMPLE_TEXT), timings=False) if fal else None}
     try:
         voices = pl.list_voices(provider)
     except (RuntimeError, OSError, ValueError) as e:   # (requests' errors are OSErrors)
         return jsonify(dict(about, voices=[], error=str(e)[:300]))
+    if here:
+        return jsonify(dict(about, voices=voices, error=pl.kokoro_local_status()["problem"] or None))
     missing = fal and not pl.FAL_KEY
     return jsonify(dict(about, voices=voices, error="Add your fal.ai key (FAL_KEY) to .env to narrate with these "
                                                     "voices or hear their samples." if missing else None))
@@ -2094,6 +2106,9 @@ def voice_note(provider: str) -> str:
         return (f"Recommended: natural voices that read many languages, through fal.ai (FAL_KEY), about "
                 f"${pl.MINIMAX_COST_PER_1K:.2f} per 1,000 characters. Another MiniMax voice ID can be pasted too, "
                 "such as English_expressive_narrator.")
+    if pl.speaks_here(provider):
+        return ("Light and free, American and British English only: read on this computer (Settings → Voice "
+                "generation), with nothing sent anywhere.")
     if provider == "kokoro":
         return (f"Light and cheap, American and British English only: through fal.ai (FAL_KEY), about "
                 f"${pl.KOKORO_COST_PER_1K:.2f} per 1,000 characters.")
@@ -2103,12 +2118,29 @@ def voice_note(provider: str) -> str:
 @app.post("/api/voices/sample")
 def api_voice_sample():
     """A MiniMax or Kokoro voice's sample: one sentence read through fal.ai (paid, less than a cent; the browser
-    asks first), made once and kept."""
+    asks first) or, for Kokoro while it is read on this computer, here (free), made once and kept."""
     try:
         path = pl.voice_sample(body().get("voice"))
-    except RuntimeError as e:   # (fal.ai refused, or no FAL_KEY: nothing was made)
+    except RuntimeError as e:   # (fal.ai refused, no FAL_KEY, or Kokoro is not installed here: nothing was made)
         return jsonify({"error": str(e)[:300]}), 502
     return jsonify({"preview": f"/api/voices/sample/{path.name}"})
+
+
+@app.get("/api/voices/kokoro-local")
+def api_kokoro_local():
+    """Whether Kokoro can read on this computer (TASK-099): what is installed, and the commands for what is not."""
+    return jsonify(pl.kokoro_local_status())
+
+
+@app.post("/api/voices/kokoro-local/test")
+def api_kokoro_local_test():
+    """One sentence read by Kokoro on this computer, whatever KOKORO_ENGINE says (free): Settings' test."""
+    try:
+        made = pl.kokoro_local_test(str(body().get("voice") or "af_heart"))
+    except RuntimeError as e:   # (not installed, or it could not start: nothing was made)
+        return jsonify({"error": str(e)[:300]}), 502
+    return jsonify({"preview": f"/api/voices/sample/{made['file']}?t={int(time.time() * 1000)}",
+                    "seconds": made["seconds"], "took": made["took"]})
 
 
 @app.get("/api/voices/sample/<name>")
@@ -2845,7 +2877,7 @@ def start_editor_narrate(p: Path, slug: str, doc: dict, data: dict, retry: dict)
     name = " ".join(str(data.get("name") or "").split())[:80]
     speaker = str(data.get("speaker") or "") or None
     v = narrate_voice(p, data, doc)
-    by = pl.VOICE_PROVIDERS.get(v["provider"], "ElevenLabs")
+    by = pl.provider_label(v["provider"])
     who = f" as {v['character']}" if speaker and not v.get("narrator") else ""
     return enqueue(slug, "editor_narrate", f"Narrate {len(text):,} characters{who} with {by}", job_editor_narrate,
                    retry=retry, slug=slug, text=text, name=name, speaker=speaker)
@@ -3524,6 +3556,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "CLAUDE_DIRECTION": "bool", "AUTO_AI_IMAGES": "float", "AUTO_AI_CLIPS": "float", "AUTO_APPLY_FIXES": "bool",
     "ELEVENLABS_COST_PER_1K": "float", "ELEVENLABS_STT_COST_PER_HOUR": "float", "EDITOR_REVISIONS": "float", "EDITOR_PROXY_HEIGHT": "float",
     "MINIMAX_MODEL": "text", "MINIMAX_COST_PER_1K": "float", "KOKORO_COST_PER_1K": "float", "VOICE_TIMINGS": "choice",
+    "KOKORO_ENGINE": "choice", "KOKORO_LOCAL_DIR": "folder",
     "FAL_STT_MODEL": "text", "FAL_STT_COST_PER_MIN": "float",
     "EDITOR_CHUNK_SECONDS": "float", "EDITOR_DUCK_DB": "float", "CHARACTER_SIZE": "float", "KIDS_VOICE": "voice", "KIDS_VOICE_SPEED": "float", "CHARACTER_VOICES": "voices",
     "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text", "AI_CHARACTER_PROMPT": "text",
@@ -3533,7 +3566,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "ASSISTANT_STREAM": "bool",
     "ASSISTANT_DIR": "folder",
 }
-FOLDER_DEFAULTS = {"LIBRARY_DIR": "library", "ASSISTANT_DIR": "assistant"}
+FOLDER_DEFAULTS = {"LIBRARY_DIR": "library", "ASSISTANT_DIR": "assistant", "KOKORO_LOCAL_DIR": "models/kokoro"}
 
 
 def providers_status() -> list[dict]:
@@ -3576,6 +3609,7 @@ def current_settings() -> dict:
             "ELEVENLABS_MODEL": pl.ELEVENLABS_MODEL, "ELEVENLABS_STT_MODEL": pl.ELEVENLABS_STT_MODEL,
             "MINIMAX_MODEL": pl.MINIMAX_MODEL, "MINIMAX_COST_PER_1K": pl.MINIMAX_COST_PER_1K,
             "KOKORO_COST_PER_1K": pl.KOKORO_COST_PER_1K, "VOICE_TIMINGS": pl.VOICE_TIMINGS,
+            "KOKORO_ENGINE": pl.KOKORO_ENGINE, "KOKORO_LOCAL_DIR": rel_to_app(Path(pl.KOKORO_LOCAL_DIR)),
             "FAL_STT_MODEL": pl.FAL_STT_MODEL, "FAL_STT_COST_PER_MIN": pl.FAL_STT_COST_PER_MIN,
             "EDITOR_REVISIONS": pl.EDITOR_REVISIONS, "EDITOR_PROXY_HEIGHT": pl.EDITOR_PROXY_HEIGHT,
             "EDITOR_CHUNK_SECONDS": pl.EDITOR_CHUNK_SECONDS, "EDITOR_DUCK_DB": pl.EDITOR_DUCK_DB,
@@ -3765,7 +3799,7 @@ def api_status():
                      "list": [{"id": c["id"], "name": c["name"], "minutes": c["minutes"], "age": pl.video_age({}, c)}
                               for c in ch["channels"]]},
         "languages": pl.LANGUAGES, "ages": list(pl.AGES.items()),   # (in order)
-        "voice_providers": list(pl.VOICE_PROVIDERS.items()),
+        "voice_providers": [[k, pl.provider_label(k)] for k in pl.VOICE_PROVIDERS],   # (Kokoro says where it is read)
         "assistant": {"on": pl.ASSISTANT == "on", "model": pl.ASSISTANT_MODEL, "chips": pl.ASSISTANT_CHIPS},
     })
 
@@ -3791,6 +3825,8 @@ def api_save_settings():
                 raise ValueError(f"Unknown transition: {updates[key]}")
             if key == "VOICE_TIMINGS" and updates[key] not in ("exact", "even"):
                 raise ValueError("VOICE_TIMINGS is exact or even")
+            if key == "KOKORO_ENGINE" and updates[key] not in ("fal", "local"):
+                raise ValueError("KOKORO_ENGINE is fal (through fal.ai) or local (on this computer)")
         elif kind == "text":
             updates[key] = " ".join(str(value or "").split())[:200]
         elif kind == "voice":   # a voice as the pickers keep one, or "" for none

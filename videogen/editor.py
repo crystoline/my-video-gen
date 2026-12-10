@@ -860,7 +860,7 @@ def editor_narrate(project: Path, text: str, name: str = "", job_id: str | None 
     if doc is None:
         raise ValueError("This video has no edit yet; open the editor first")
     spoken_in, picked = speaker_voice(project, doc, speaker)
-    by = channels.VOICE_PROVIDERS.get(spoken_in["provider"], "ElevenLabs")
+    by = voice.provider_label(spoken_in["provider"])
     aid = new_id()
     dest_dir = project / EDITOR_DIR / "media"
     dest_dir.mkdir(parents=True, exist_ok=True)
@@ -874,7 +874,7 @@ def editor_narrate(project: Path, text: str, name: str = "", job_id: str | None 
         mp3.unlink(missing_ok=True)
         align.unlink(missing_ok=True)
         raise
-    model = (voice.fal_voice_model(spoken_in["provider"], spoken_in["voice_id"])
+    model = (voice.voice_model(spoken_in["provider"], spoken_in["voice_id"])
              if spoken_in["provider"] in voice.FAL_VOICES else config.ELEVENLABS_MODEL)
     if progress:
         progress("Adding the narration to the edit", 2, 2)
@@ -1245,7 +1245,7 @@ def import_scenes(project: Path, canvas: str = "16:9") -> dict:
             frames = max(1, int(common.media_duration(files["mp3"]) * fps))
             aid = f"n{i:02d}"
             made_in = files["voice"].read_text(encoding="utf-8").strip() if files["voice"].exists() else ""
-            by = channels.VOICE_PROVIDERS.get(channels.parse_voice(made_in)[0], "ElevenLabs")
+            by = voice.provider_label(channels.parse_voice(made_in)[0])
             assets[aid] = {"kind": "audio", "file": _relative(project, files["mp3"]), "name": f"Narration · scene {i + 1}",
                            "frames": frames, "align": _relative(project, files["json"]) if files["json"].exists() else None,
                            "meta": f"Narration · {clock_text(frames)}",

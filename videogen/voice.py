@@ -6,8 +6,13 @@ from __future__ import annotations
 
 import base64
 import difflib
+import importlib
+import importlib.util
 import re
+import sys
+import threading
 import time
+import wave
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -59,10 +64,13 @@ def as_voice(value, name: str = "", source: str = "") -> dict:
 
 
 def voice_ready(value) -> bool:
-    """Whether a voice can speak now: its provider's key is set (fal.ai's for MiniMax and Kokoro)."""
+    """Whether a voice can speak now: its provider's key is set (fal.ai's for MiniMax and Kokoro), or, for Kokoro
+    read on this computer (KOKORO_ENGINE local), its package and model files are there."""
     provider, vid = channels.parse_voice(value)
     if not vid or provider not in channels.VOICE_PROVIDERS:
         return False
+    if speaks_here(provider):
+        return kokoro_local_status()["ready"]
     return bool(config.FAL_KEY if provider in FAL_VOICES else config.ELEVENLABS_API_KEY)
 
 
@@ -146,6 +154,9 @@ def speak(text: str, mp3: Path, align_path: Path, prev_text: str = "", next_text
     the one being charged)."""
     voice = voice or {}
     speed = voice.get("speed") or config.VOICE_SPEED
+    if speaks_here(voice.get("provider")):   # (TASK-099) Kokoro on this computer: free, and nothing is sent
+        kokoro_local_speak(text, mp3, align_path, voice["voice_id"], what, project, speed=speed)
+        return
     if voice.get("provider") in FAL_VOICES:
         fal_speak(text, mp3, align_path, voice["provider"], voice["voice_id"], language, what, project, speed=speed)
         return
@@ -193,7 +204,10 @@ def fal_voice_model(provider: str, vid: str) -> str:
 
 def fal_voice_usd(provider: str, chars: int, seconds: float | None = None, timings: bool = True) -> float:
     """What fal.ai charges to read `chars` characters (Settings' prices), with the word timings of the sound
-    (`seconds` of it; guessed from the characters when None) when they are heard (VOICE_TIMINGS exact)."""
+    (`seconds` of it; guessed from the characters when None) when they are heard (VOICE_TIMINGS exact). Nothing
+    for Kokoro read on this computer (KOKORO_ENGINE local)."""
+    if speaks_here(provider):
+        return 0.0
     usd = chars / 1000 * (config.MINIMAX_COST_PER_1K if provider == "minimax" else config.KOKORO_COST_PER_1K)
     if timings and config.VOICE_TIMINGS == "exact":
         usd += (chars / CHARS_PER_SECOND if seconds is None else seconds) / 60 * config.FAL_STT_COST_PER_MIN
@@ -335,6 +349,187 @@ def text_alignment(text: str, answer: dict) -> dict:
     return spread_alignment([(w, s, e) for w, (s, e) in zip(words, times)])
 
 
+# ---------------------------------------------------------------------------- Kokoro on this computer (TASK-099)
+# Kokoro's model is small enough for a processor: with the kokoro-onnx package and its model files in
+# KOKORO_LOCAL_DIR, KOKORO_ENGINE=local reads Kokoro's voices here, free, and nothing is sent anywhere. The package
+# is imported only when a voice is read, so the app runs without it.
+KOKORO_LOCAL_PACKAGE = "kokoro_onnx"   # the module that `pip install kokoro-onnx` adds
+KOKORO_LOCAL_MODELS = ("kokoro-v1.0.onnx", "kokoro-v1.0.fp16.onnx", "kokoro-v1.0.int8.onnx")   # the first one found
+KOKORO_LOCAL_VOICES = "voices-v1.0.bin"
+KOKORO_LOCAL_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/"
+KOKORO_LOCAL_SIZES = {"kokoro-v1.0.onnx": "326 MB", "voices-v1.0.bin": "28 MB"}
+KOKORO_LOCAL_MODEL = "kokoro-onnx"   # what the ledger and a narration's provenance name as the model
+KOKORO_LOCAL_PAUSE = 0.3             # seconds of silence between two sentences
+# A full stop after one of these does not end a sentence (nor does one after a single letter: an initial)
+SENTENCE_ABBREVIATIONS = frozenset(("mr", "mrs", "ms", "dr", "prof", "st", "mt", "vs", "no", "fig", "e.g", "i.e", "u.s"))
+_kokoro_lock = threading.Lock()   # one reading at a time: the model uses every core by itself
+_kokoro_loaded: dict = {}         # {"key": (the model file and the voices file, and when each changed), "engine"}
+
+
+def kokoro_local() -> bool:
+    """Whether Kokoro's voices are read on this computer (KOKORO_ENGINE local) and not through fal.ai."""
+    return config.KOKORO_ENGINE == "local"
+
+
+def speaks_here(provider) -> bool:
+    """Whether a provider's voices are read on this computer: Kokoro's, while KOKORO_ENGINE is local."""
+    return provider == "kokoro" and kokoro_local()
+
+
+def provider_label(provider) -> str:
+    """A voice provider as the app names it: "Kokoro (this computer)" while Kokoro is read here."""
+    if speaks_here(provider):
+        return "Kokoro (this computer)"
+    return channels.VOICE_PROVIDERS.get(provider or "", "ElevenLabs")
+
+
+def voice_model(provider: str, vid: str) -> str:
+    """The model a MiniMax or Kokoro voice speaks through: fal.ai's, or kokoro-onnx on this computer."""
+    return KOKORO_LOCAL_MODEL if speaks_here(provider) else fal_voice_model(provider, vid)
+
+
+def kokoro_local_status() -> dict:
+    """What reading Kokoro's voices on this computer needs, and what is still missing: {"engine" (KOKORO_ENGINE),
+    "ready", "package" (kokoro-onnx is installed), "model" (the model file found, "" for none), "voices" (the voices
+    file is there), "folder", "missing" (in words), "steps" (the commands that add what is missing), "problem" (one
+    sentence, "" when ready)}. Nothing is loaded."""
+    folder = Path(config.KOKORO_LOCAL_DIR)
+    try:
+        package = KOKORO_LOCAL_PACKAGE in sys.modules or importlib.util.find_spec(KOKORO_LOCAL_PACKAGE) is not None
+    except (ImportError, ValueError):
+        package = False
+    model = next((name for name in KOKORO_LOCAL_MODELS if (folder / name).is_file()), "")
+    voices = (folder / KOKORO_LOCAL_VOICES).is_file()
+    missing, steps = [], []
+    if not package:
+        missing.append("the kokoro-onnx package")
+        steps.append(f'"{sys.executable}" -m pip install -U kokoro-onnx')
+    for name, there in ((KOKORO_LOCAL_MODELS[0], bool(model)), (KOKORO_LOCAL_VOICES, voices)):
+        if not there:
+            missing.append(f"{name} ({KOKORO_LOCAL_SIZES[name]})")
+            steps.append(f'curl -L --create-dirs -o "{folder / name}" {KOKORO_LOCAL_URL}{name}')
+    problem = ""
+    if missing:
+        listed = missing[0] if len(missing) == 1 else f"{', '.join(missing[:-1])} and {missing[-1]}"
+        problem = (f"Kokoro cannot be read on this computer yet: {listed} {'is' if len(missing) == 1 else 'are'} "
+                   "missing (Settings, Voice generation, gives the commands that install them)")
+    return {"engine": config.KOKORO_ENGINE, "ready": not missing, "package": package, "model": model, "voices": voices,
+            "folder": str(folder), "missing": missing, "steps": steps, "problem": problem}
+
+
+def kokoro_local_engine():
+    """Kokoro's model on this computer, loaded the first time a voice is read and kept (a changed model file is
+    loaded again). Raises RuntimeError saying what is missing, or why it could not start."""
+    status = kokoro_local_status()
+    if not status["ready"]:
+        raise RuntimeError(status["problem"])
+    folder = Path(config.KOKORO_LOCAL_DIR)
+    model, voices = folder / status["model"], folder / KOKORO_LOCAL_VOICES
+    key = (str(model), model.stat().st_mtime_ns, str(voices), voices.stat().st_mtime_ns)
+    if _kokoro_loaded.get("key") != key:
+        try:
+            engine = importlib.import_module(KOKORO_LOCAL_PACKAGE).Kokoro(str(model), str(voices))
+        except Exception as e:   # (the package's and onnxruntime's own errors: said as they are)
+            raise RuntimeError(f"Kokoro could not start on this computer ({type(e).__name__}: {str(e)[:200]})") from None
+        _kokoro_loaded.clear()
+        _kokoro_loaded.update(key=key, engine=engine)
+    return _kokoro_loaded["engine"]
+
+
+def spoken_sentences(text: str) -> list[list[str]]:
+    """The words of `text`, sentence by sentence. A sentence ends at a word closed by . ! ? or … (quotes and brackets
+    after it allowed), but not at a title or an abbreviation (Dr., U.S.), an initial (J.) or before a word in lower
+    case: where it is not sure, it does not split."""
+    words, out, now = text.split(), [], []
+    for k, word in enumerate(words):
+        now.append(word)
+        bare = word.rstrip("\"'”’)]»")
+        after = words[k + 1].lstrip("\"'“‘([«") if k + 1 < len(words) else ""
+        if not after or bare[-1:] not in ".!?…":
+            continue
+        if bare.endswith(".") and not bare.endswith(".."):
+            stem = bare[:-1].lstrip("\"'“‘([«").lower()
+            if stem in SENTENCE_ABBREVIATIONS or len(stem) == 1:
+                continue
+        if after[:1].islower():
+            continue
+        out.append(now)
+        now = []
+    if now:
+        out.append(now)
+    return out
+
+
+def kokoro_local_speak(text: str, mp3: Path, align_path: Path | None, vid: str, what: str = "Narration",
+                       project: Path | None = None, task: str = "narrate", speed: float | None = None) -> None:
+    """Narrate `text` in a Kokoro voice on this computer into `mp3` (free: nothing leaves the computer), and its
+    timings into `align_path` (none when None). It is read sentence by sentence with KOKORO_LOCAL_PAUSE between
+    them, so every sentence starts and ends at its true time; inside a sentence the words share its time by their
+    length. The ledger keeps it at no cost, with its characters."""
+    import numpy as np   # (beside the engine: only a reading needs it)
+    sentences = spoken_sentences(text)
+    if not sentences:
+        raise ValueError("No words to read")
+    speed = min(2.0, max(0.5, float(config.VOICE_SPEED if speed is None else speed)))
+    lang = "en-gb" if vid[:1] == "b" else "en-us"
+    parts, spans, rate, at = [], [], 0, 0
+    with _kokoro_lock:
+        engine = kokoro_local_engine()
+        try:
+            known = list(engine.get_voices())
+        except Exception:   # (an engine that cannot list its voices is asked for this one all the same)
+            known = []
+        if known and vid not in known:
+            raise RuntimeError(f"Kokoro has no voice {vid} on this computer: {KOKORO_LOCAL_VOICES} has {len(known)} "
+                               f"voices, such as {', '.join(known[:3])}")
+        for words in sentences:
+            try:
+                samples, heard_at = engine.create(" ".join(words), voice=vid, speed=speed, lang=lang)
+            except Exception as e:
+                raise RuntimeError(f"Kokoro could not read this on this computer ({type(e).__name__}: "
+                                   f"{str(e)[:200]})") from None
+            samples = np.asarray(samples, dtype=np.float32).reshape(-1)
+            if not len(samples) or int(heard_at) <= 0 or (rate and int(heard_at) != rate):
+                raise RuntimeError("Kokoro answered without a sound on this computer")
+            rate = int(heard_at)
+            if parts:
+                gap = np.zeros(round(KOKORO_LOCAL_PAUSE * rate), dtype=np.float32)
+                parts.append(gap)
+                at += len(gap)
+            spans.append((words, at / rate, (at + len(samples)) / rate))
+            parts.append(samples)
+            at += len(samples)
+    pcm = (np.clip(np.concatenate(parts), -1.0, 1.0) * 32767).astype("<i2")
+    part = mp3.with_name(f"{mp3.stem}.local.wav")
+    try:
+        with wave.open(str(part), "wb") as f:
+            f.setnchannels(1)
+            f.setsampwidth(2)
+            f.setframerate(rate)
+            f.writeframes(pcm.tobytes())
+        common.run(["ffmpeg", "-y", "-i", part, "-ar", "44100", "-ac", "1", "-b:a", "128k", mp3])
+    finally:
+        part.unlink(missing_ok=True)
+    costs.record_cost(costs.LOCAL_SERVICE, task, what, 0.0, project=project, characters=len(text),
+                      model=KOKORO_LOCAL_MODEL, voice=vid)
+    if align_path is None:
+        return
+    align_path.unlink(missing_ok=True)
+    common.save_json(align_path, spread_alignment([(w, s, e) for words, start, end in spans
+                                                   for w, (s, e) in zip(words, _spread(words, start, end))]))
+
+
+def kokoro_local_test(vid: str = "af_heart") -> dict:
+    """The sample sentence read by Kokoro on this computer, whatever KOKORO_ENGINE says (Settings' test, free):
+    {"file" (its name among the voice samples), "seconds" (of sound), "took" (seconds it took to read)}."""
+    vid = channels.parse_voice(channels.clean_voice(f"kokoro:{vid}"))[1]
+    path = samples_dir() / "kokoro-local-test.mp3"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    started = time.time()
+    kokoro_local_speak(SAMPLE_TEXT, path, None, vid, what=f"Kokoro on this computer: a test sentence ({vid})")
+    return {"file": path.name, "seconds": round(common.media_duration(path), 2), "took": round(time.time() - started, 2)}
+
+
 def samples_dir() -> Path:
     """Where the samples made of MiniMax and Kokoro voices are kept (in the library folder)."""
     return Path(config.LIBRARY_DIR) / "voice-samples"
@@ -345,8 +540,8 @@ def sample_path(provider: str, vid: str) -> Path:
 
 
 def voice_sample(value: str) -> Path:
-    """A sample of a MiniMax or Kokoro voice: one sentence read through fal.ai (paid, less than a cent), made the
-    first time it is asked for and kept."""
+    """A sample of a MiniMax or Kokoro voice: one sentence read through fal.ai (paid, less than a cent) or, for
+    Kokoro while it is read on this computer, here (free), made the first time it is asked for and kept."""
     provider, vid = channels.parse_voice(channels.clean_voice(value))
     if provider not in FAL_VOICES:
         raise ValueError("ElevenLabs gives its voices' samples itself")
@@ -356,7 +551,10 @@ def voice_sample(value: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(f"{path.stem}.part.mp3")
     try:
-        fal_speak(SAMPLE_TEXT, part, None, provider, vid, what=f"Voice sample: {provider}:{vid}")
+        if speaks_here(provider):
+            kokoro_local_speak(SAMPLE_TEXT, part, None, vid, what=f"Voice sample: {provider}:{vid}")
+        else:
+            fal_speak(SAMPLE_TEXT, part, None, provider, vid, what=f"Voice sample: {provider}:{vid}")
         part.replace(path)
     finally:
         part.unlink(missing_ok=True)
@@ -532,7 +730,7 @@ def make_voiceover(project: Path, script: dict) -> list[dict]:
         chars = sum(len(scenes[i]["narration"].strip()) for i in todo)
         voice = video_voice(project)   # the video's own, its channel's or the default
         common.log(f"Voiceover: {len(todo)} scene(s) to synthesize, {chars} characters, voice "
-                   f"{voice['name'] or voice['id'] or 'the default'} ({channels.VOICE_PROVIDERS.get(voice['provider'], '?')})")
+                   f"{voice['name'] or voice['id'] or 'the default'} ({provider_label(voice['provider'])})")
     language = channels.video_language(project)
     tl_path = project / "timeline.json"
     before = common.load_json(tl_path) if tl_path.exists() else []   # (what the narration files were padded to)

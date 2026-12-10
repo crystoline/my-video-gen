@@ -29,7 +29,8 @@ TASK_LABELS = {
     "direction": "Transitions and picture motion", "music": "Music pauses", "smoke": "Live check of the services",
     "image": "AI images", "video": "AI video clips", "assistant": "Assistant",
 }
-SERVICES = ("Claude", "ElevenLabs", "fal.ai")
+LOCAL_SERVICE = "This computer"   # work done here at no cost (Kokoro's voices read locally, TASK-099): kept for its count
+SERVICES = ("Claude", "ElevenLabs", "fal.ai", LOCAL_SERVICE)
 
 _project: ContextVar[Path | None] = ContextVar("cost_project", default=None)
 _job: ContextVar[str | None] = ContextVar("cost_job", default=None)
@@ -122,7 +123,7 @@ def cost_summary(entries: list[dict]) -> dict:
                  for k, v in rows.items()]
     task_list.sort(key=lambda t: (-t["usd"], -t["characters"]))
     return {"usd": round(total, 4), "calls": len(entries),
-            "characters": sum(s["characters"] for s in service_list),
+            "characters": sum(s["characters"] for s in service_list if s["service"] == "ElevenLabs"),
             "searches": sum(s["searches"] for s in service_list),
             "unpriced": sum(s["unpriced"] for s in service_list if s["service"] != "ElevenLabs"),
             "elevenlabs_priced": config.ELEVENLABS_COST_PER_1K > 0,
@@ -138,8 +139,11 @@ def describe_costs(summary: dict) -> str:
     characters". Empty when nothing was spent."""
     if not summary["calls"]:
         return ""
-    parts, characters = [], ""
+    parts, characters, here = [], "", ""
     for s in summary["services"]:
+        if s["service"] == LOCAL_SERVICE:   # (free: told by its characters, not as a price)
+            here = f"{s['characters']:,} characters read on this computer (free)"
+            continue
         if s["service"] == "ElevenLabs" and not summary["elevenlabs_priced"]:
             characters = f"{s['characters']:,} ElevenLabs characters"
             continue
@@ -151,8 +155,9 @@ def describe_costs(summary: dict) -> str:
                 detail += f", {s['searches']} web search{'es' if s['searches'] != 1 else ''}"
         parts.append(f"{s['service']} {usd_text(s['usd'])} ({detail})")
     text = f"{usd_text(summary['usd'])}: {', '.join(parts)}" if parts else ""
-    if characters:
-        text = f"{text} and {characters}" if text else characters
+    for more in (characters, here):
+        if more:
+            text = f"{text} and {more}" if text else more
     if summary["unpriced"]:
         text += f" ({summary['unpriced']} Claude call(s) with a model that has no price here)"
     return text

@@ -66,6 +66,7 @@ def configure() -> None:
     global ELEVENLABS_MODEL, ELEVENLABS_COST_PER_1K, ELEVENLABS_STT_MODEL, ELEVENLABS_STT_COST_PER_HOUR
     global VOICE_STABILITY, VOICE_SIMILARITY, VOICE_STYLE, VOICE_SPEAKER_BOOST, VOICE_SPEED
     global MINIMAX_MODEL, MINIMAX_COST_PER_1K, KOKORO_COST_PER_1K, VOICE_TIMINGS, FAL_STT_MODEL, FAL_STT_COST_PER_MIN
+    global KOKORO_ENGINE, KOKORO_LOCAL_DIR
     global KIDS_VOICE, KIDS_VOICE_SPEED, CHARACTER_VOICES
     global VOICE_TONE, PEXELS_API_KEY, PIXABAY_API_KEY, MUSIC_PATH, MUSIC_VOLUME, MUSIC_DUCKING, CROSSFADE, TRANSITION
     global UNSPLASH_ACCESS_KEY, SMITHSONIAN_API_KEY, VISUAL_PROVIDERS, ALLOW_SHARE_ALIKE, AUTO_PICK, VISION_MODEL
@@ -95,6 +96,10 @@ def configure() -> None:
     MINIMAX_MODEL = (os.getenv("MINIMAX_MODEL") or "fal-ai/minimax/speech-2.8-hd").strip()
     MINIMAX_COST_PER_1K = float(os.getenv("MINIMAX_COST_PER_1K") or 0.10)
     KOKORO_COST_PER_1K = float(os.getenv("KOKORO_COST_PER_1K") or 0.02)
+    # Where Kokoro's voices are read (TASK-099): fal = through fal.ai (priced above), local = on this computer, free,
+    # with the kokoro-onnx package and its model files in KOKORO_LOCAL_DIR (nothing is sent anywhere)
+    KOKORO_ENGINE = (os.getenv("KOKORO_ENGINE") or "fal").strip().lower()
+    KOKORO_LOCAL_DIR = _path("KOKORO_LOCAL_DIR", "models/kokoro")
     # A fal.ai voice's word timings (captions, a speaking character's mouth): exact = heard by speech-to-text
     # (FAL_STT_MODEL, priced per minute of sound), even = the words spread over the clip (free)
     VOICE_TIMINGS = (os.getenv("VOICE_TIMINGS") or "exact").strip().lower()

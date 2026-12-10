@@ -233,6 +233,33 @@ def test_sound_settings_are_validated_saved_in_place_and_applied(client):
     assert st["settings"]["VOICE_TONE"] == "warm" and st["voice_tones"] == ["natural", "soft", "warm"]
 
 
+def test_the_settings_page_can_save_what_it_loaded(client):
+    """The page keeps every setting the status gave it and sends them all back, changed or not."""
+    loaded = client.get("/api/status").get_json()["settings"]
+    shown_only = sorted(k for k in loaded if k not in wu.SETTINGS)
+    assert shown_only == ["ELEVENLABS_MODEL", "ELEVENLABS_STT_MODEL"], "shown on the page, set in .env"
+    before = wu.ENV_PATH.read_text(encoding="utf-8")
+    r = client.put("/api/settings", json=loaded, headers=H)
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json()["settings"] == loaded, "saving what is shown changes nothing"
+    env = wu.ENV_PATH.read_text(encoding="utf-8")
+    for key in shown_only:
+        assert env.count(f"{key}=") == before.count(f"{key}="), "what is only shown is not written"
+    # One change among everything else, as the page sends it
+    r = client.put("/api/settings", json=dict(loaded, VOICE_TONE="warm", DRAW_STEADY=False), headers=H)
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json()["settings"] == dict(loaded, VOICE_TONE="warm", DRAW_STEADY=False)
+    assert pl.VOICE_TONE == "warm" and "\nVOICE_TONE=warm\n" in wu.ENV_PATH.read_text(encoding="utf-8")
+    # A changed value of what is only shown is still refused by name, and nothing is saved
+    env = wu.ENV_PATH.read_text(encoding="utf-8")
+    for bad in (dict(loaded, ELEVENLABS_MODEL="eleven_v3", VOICE_TONE="soft"), {"ELEVENLABS_STT_MODEL": "other"},
+                {"ANTHROPIC_API_KEY": ""}, {"NO_SUCH_SETTING": 1}):
+        r = client.put("/api/settings", json=bad, headers=H)
+        name = next(k for k in bad if k not in wu.SETTINGS and bad[k] != loaded.get(k, object()))
+        assert r.status_code == 400 and r.get_json()["error"] == f"{name} cannot be changed here: set it in .env", bad
+    assert pl.VOICE_TONE == "warm" and wu.ENV_PATH.read_text(encoding="utf-8") == env
+
+
 def test_elevenlabs_requests_carry_every_voice_setting(monkeypatch, tmp_path):
     sent = {}
 

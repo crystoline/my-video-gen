@@ -3894,10 +3894,13 @@ def api_status():
 def api_save_settings():
     data = body()
     updates = {}
+    shown = current_settings()
     for key, value in data.items():
         kind = SETTINGS.get(key)
         if kind is None:
-            raise ValueError(f"{key} cannot be changed here")
+            if key in shown and value == shown[key]:
+                continue   # shown on the page but set in .env (the voice models): the page sends it back as it came
+            raise ValueError(f"{key} cannot be changed here: set it in .env")
         if kind == "bool":
             updates[key] = "true" if value else "false"
         elif kind == "float":

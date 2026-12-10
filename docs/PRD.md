@@ -126,7 +126,7 @@ FR-1 through FR-32 describe existing pipeline capabilities.
 - **FR-29** Show views, watch time, average view duration and likes per video, plus its Short's views.
 - **FR-30** Show the share of viewers still watching at each scene's start and end, and the three scenes that lose the most.
 - **FR-31** Suggest new topics from the channel's subject, past performance and the current queue.
-- **FR-32** Save settings from the web interface to `.env` so the command line uses them too, and show ElevenLabs characters left this month.
+- **FR-32** Save settings from the web interface to `.env` so the command line uses them too, and show ElevenLabs characters left this month. The page sends back every setting it shows; one that is only shown there (the ElevenLabs voice and speech-to-text models, set in `.env`) is left as it is, and a change to it is refused by name. (Fixed in TASK-102.)
 - **FR-33** Check the services live from the command line (`--smoke`): the plan of one smallest call to each service with its price first, the calls only with `--yes`, each recorded, a failure never stopping the others; the tests never make them.
 
 ## Non-functional requirements

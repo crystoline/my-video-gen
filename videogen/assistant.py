@@ -162,8 +162,10 @@ character in each of its poses, and a picture of its media: look after you draw 
 (a frame of each place) or move characters, and fix what is wrong (a character too small or off the frame, two on \
 top of each other, a background that does not match) before you say it is done.
 - Edits to a script or an edit are free and undoable: make them when asked, then say what changed. They include a \
-scene's on-screen text (set_on_screen_text), its bar chart (set_chart with numbers from the narration, then \
-run_action use_chart to show it) and its drawing (set_drawing, then run_action use_drawing). Each result gives \
+scene's on-screen text (set_on_screen_text), its chart (set_chart with numbers from the narration: bars, columns, \
+a line, a pie or a ring, still or building up, on a colour or over the scene's picture when that helps; then \
+run_action use_chart to show it, as the scene's visual or with options.shot beside its other visuals) and its \
+drawing (set_drawing, then run_action use_drawing). Each result gives \
 a change id for undo. Changed narration needs voicing again (paid): say so, and offer it. Edit tools \
 refuse while the page has unsaved edits; then ask the creator to save first. Characters already in the edit \
 are changed where they are, with editor_apply: poses (new poses, at the moments they are wanted), talk (who a mouth \
@@ -473,9 +475,9 @@ def scene_line(i: int, scene: dict, info: dict, start: float, seconds: float) ->
     if callout.get("text"):
         look.append(f"on-screen text “{callout['text']}”" + (f" (from “{callout['anchor']}”)" if callout.get("anchor") else ""))
     if scene.get("chart"):
-        chart = scene["chart"]
-        look.append(f"chart “{chart.get('title')}” ({len(chart.get('items') or [])} bars"
-                    + (", shown" if asset.get("source") == "chart" else ", not shown yet") + ")")
+        made, at = scene["chart"], assist_chart_shot(asset)
+        look.append(f"chart “{made.get('title')}” ({chart.chart_words(made)}; "
+                    + ("shown" if at == 1 else f"shown as shot {at}" if at else "not shown yet") + ")")
     if scene.get("drawing"):
         pic = scene["drawing"]
         moving = sum(1 for shape in pic.get("shapes") or [] if shape.get("to"))
@@ -1668,20 +1670,48 @@ def tool_set_on_screen_text(host, slug, project, scene, text, anchor):
     return out
 
 
-@assist_tool("set_chart", "A scene's bar chart, which the app draws (free): a title, the unit and 2 to 8 bars, each a "
-             "label and a number stated in the narration or the fact-check, never invented. Then run_action use_chart "
-             "(free) makes it the scene's picture. Empty bars remove the chart. Undoable.",
+def assist_chart_shot(asset: dict | None) -> int:
+    """Which of a scene's visuals is its chart: 1 for the main visual, 2 or more for an extra shot, 0 for none."""
+    slots = [asset or {}] + [s or {} for s in (asset or {}).get("shots") or []]
+    return next((k for k, s in enumerate(slots, 1) if s.get("source") == "chart"), 0)
+
+
+@assist_tool("set_chart", "A scene's chart, which the app draws from numbers, exactly and free: a title, the unit and "
+             "2 to 8 values, each a label and a number stated in the narration or the fact-check, never invented. Its "
+             "kind follows what the numbers are: bar to compare amounts (the usual choice), column for a few amounts "
+             "with short labels, line for one quantity at points in order (years, steps), pie or donut only for the "
+             "parts of one whole, never to compare amounts that are close. It can build up when it appears (bars and "
+             "columns grow, a line is drawn, a pie fills, the numbers count up) or be a still picture, and can fill "
+             "the frame or sit on a card over a colour or over the picture the scene shows now. This sets the whole "
+             "chart: to change one thing, give the rest again as scene_details shows it. Then run_action use_chart "
+             "(free) shows it: as the scene's visual, or with options.shot beside the scene's other visuals. Empty "
+             "bars remove the chart. Undoable.",
              {"project": PROJECT_PROP, "scene": SCENE_PROP,
               "title": {"type": "string", "description": "At most 60 characters, e.g. “Days in each half of the year”"},
               "unit": {"type": "string", "description": "The values' unit, e.g. “days” or “°”, at most 12 characters; "
                                                        "empty when none"},
-              "bars": {"type": "array", "description": "2 to 8 bars in the order shown; empty removes the chart",
+              "bars": {"type": "array", "description": "2 to 8 values in the order shown (each a bar, a column, a "
+                                                        "point of the line or a part of the pie); empty removes the chart",
                        "items": {"type": "object", "additionalProperties": False, "required": ["label", "value"],
                                  "properties": {"label": {"type": "string", "description": "At most 24 characters"},
-                                                "value": {"type": "number", "description": "0 or more"}}}}},
+                                                "value": {"type": "number", "description": "0 or more"}}}},
+              "kind": {"type": "string", "enum": ["", *chart.CHART_KINDS], "description": "Empty for bars"},
+              "look": {"type": "string", "enum": ["", *chart.CHART_THEMES],
+                       "description": "Empty for the look set in Settings"},
+              "build": {"type": "string", "enum": ["", "on", "off"],
+                        "description": "on: it builds up when it appears (a clip); off: a still picture; empty: as "
+                                       "Settings say"},
+              "seconds": {"type": "number", "description": "How long the build takes, 0.5 to 6; 0 for the length set "
+                                                           "in Settings"},
+              "background": {"type": "string",
+                             "description": "What is behind the chart. Empty: nothing, it fills the frame. A colour "
+                                            "as #rrggbb, or scene for the picture this scene shows now (softened and "
+                                            "dimmed): the chart is then on a card. To keep a picture a chart already "
+                                            "has, give its name as scene_details shows it (bg_….jpg)"}},
              kind="edit", says=lambda a: f"Setting scene {a['scene']}'s chart")
-def tool_set_chart(host, slug, project, scene, title, unit, bars):
+def tool_set_chart(host, slug, project, scene, title, unit, bars, kind="", look="", build="", seconds=0, background=""):
     title, unit, lim = assist_words(title), assist_words(unit), ASSIST_CHART_LIMITS
+    kind, look, build, background = (str(x or "").strip() for x in (kind, look, build, background))
     items = []
     for k, bar in enumerate(bars or [], 1):
         label, value = assist_words((bar or {}).get("label")), (bar or {}).get("value")
@@ -1697,21 +1727,55 @@ def tool_set_chart(host, slug, project, scene, title, unit, bars):
             raise AssistantError(f"A chart needs a title of 1 to {lim['title']} characters")
         if len(unit) > lim["unit"]:
             raise AssistantError(f"The unit is at most {lim['unit']} characters, not “{unit}”")
+        if kind and kind not in chart.CHART_KINDS:
+            raise AssistantError(f"A chart's kind is one of {', '.join(chart.CHART_KINDS)}, not “{kind}”")
+        if kind in ("pie", "donut") and not sum(it["value"] for it in items) > 0:
+            raise AssistantError("A pie or a ring needs parts that add up to more than 0")
+        if look and look not in chart.CHART_THEMES:
+            raise AssistantError(f"A chart's look is dark or light, not “{look}”")
+        if build not in ("", "on", "off"):
+            raise AssistantError(f"build is on, off or empty, not “{build}”")
+        low, high = chart.CHART_BUILD
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or (
+                seconds and not low <= seconds <= high):
+            raise AssistantError(f"A chart builds up in {low:g} to {high:g} seconds (0 for the length in Settings)")
+        if background and background != "scene" and not chart.CHART_COLOUR.fullmatch(background) and (
+                not chart.CHART_PICTURE.fullmatch(background)):
+            raise AssistantError("A chart's background is empty, a colour as #rrggbb, “scene” for the picture the "
+                                 "scene shows now, or the name of a picture kept for this video's charts (bg_….jpg)")
+    name, at = tool_project(host, slug, project), []
 
     def edit(s, origin):
         i = assist_scene(s["scenes"], scene)
+        at.append(i)
         old = (s["scenes"][i].get("chart") or {}).get("title")
         if not items:
             if not s["scenes"][i].get("chart"):
                 raise AssistantError(f"Scene {i + 1} has no chart to remove")
             s["scenes"][i].pop("chart")
             return f"scene {i + 1}'s chart “{old}” removed"
-        s["scenes"][i]["chart"] = chart.clean_chart({"title": title, "unit": unit, "items": items})
-        return (f"scene {i + 1}'s chart set to “{title}” ({len(items)} bars)"
+        behind = background
+        if background == "scene":   # what the scene shows now is kept for the chart (the Visuals tab's own way)
+            behind = host.call("POST", f"/api/projects/{name}/chart/background", {"scene": i, "shot": 1})["background"]
+        elif chart.CHART_PICTURE.fullmatch(background) and not chart.chart_picture_path(config.PROJECTS_DIR / name, background):
+            raise AssistantError(f"This video keeps no picture {background} for its charts: give “scene”, a colour, "
+                                 "or leave the background empty")
+        made = chart.clean_chart({"title": title, "unit": unit, "items": items, "type": kind, "theme": look,
+                                  "animate": {"on": True, "off": False}.get(build), "seconds": seconds or None,
+                                  "background": behind})
+        s["scenes"][i]["chart"] = made
+        return (f"scene {i + 1}'s chart set to “{title}” ({chart.chart_words(made)})"
                 + (f" in place of “{old}”" if old else ""))
     out = script_change(host, slug, project, edit)
     if items:
-        out["next"] = "run_action use_chart for this scene draws it and makes it the scene's picture (free)"
+        manifest = common.load_manifest(config.PROJECTS_DIR / name)
+        shown = assist_chart_shot(manifest[at[0]] if at[0] < len(manifest) else None)
+        if shown:   # the scene's picture or clip of the chart is the one made before this change
+            out["next"] = ("the scene still shows the chart as it was: run_action use_chart"
+                           + (f" with options.shot {shown}" if shown > 1 else "") + " draws it again (free)")
+        else:
+            out["next"] = ("run_action use_chart for this scene draws it (free): as the scene's visual, or with "
+                           "options.shot 2 or more beside the scene's other visuals")
     return out
 
 
@@ -1973,8 +2037,9 @@ ASSIST_ACTIONS = {
                        "fal.ai; scene; options.prompt (how it moves), options.shot, options.check (false: without "
                        "Claude's look at the picture first)"),
     "write_prompt": ("Write the image prompt for scene {scene}", "Claude; scene"),
-    "use_chart": ("Use the chart for scene {scene}", "scene; options.shot (1 = the main visual, the default; "
-                  "2 or more = an extra shot beside the scene's picture)"),
+    "use_chart": ("Use the chart for scene {scene}", "free; scene; options.shot (1 = the main visual, the default; "
+                  "2 or more = an extra shot beside the scene's other visuals). A chart that builds up is drawn as "
+                  "a clip, which takes about a quarter of a minute"),
     "use_drawing": ("Use the drawing for scene {scene}", "free; scene; options.shot (as use_chart's)"),
     "extras": ("Suggest on-screen text and charts", "Claude"),
     "direction": ("Suggest transitions, picture motion and pauses", "Claude"),

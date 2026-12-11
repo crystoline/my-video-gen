@@ -2,7 +2,9 @@
 what the tools return, how a turn ends), what each turn costs, and what the dock is shown."""
 from __future__ import annotations
 
+import io
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -1801,14 +1803,14 @@ def test_a_chart_is_set_from_the_chat_and_drawn_as_the_scene_picture(client, fak
     assert client.put("/api/settings", headers=H, json={"CHART_ANIMATE": False}).status_code == 200   # (a picture: no FFmpeg here)
     bars = [{"label": "Northern winter", "value": 89}, {"label": "Northern summer", "value": 93.6}]
     out = tool(slug, "set_chart", project="", scene=3, title="Days in each half", unit="days", bars=bars)
-    assert out["done"] == "scene 3's chart set to “Days in each half” (2 bars)" and "use_chart" in out["next"]
+    assert out["done"] == "scene 3's chart set to “Days in each half” (2 bars, still)" and "use_chart" in out["next"]
     chart = pl.load_json(p / "script.json")["scenes"][2]["chart"]
     assert chart == {"title": "Days in each half", "unit": "days", "items": [{"label": "Northern winter", "value": 89.0},
                                                                              {"label": "Northern summer", "value": 93.6}]}
-    assert "chart “Days in each half” (2 bars, not shown yet)" in tool(slug, "project_brief", project="")
+    assert "chart “Days in each half” (2 bars, still; not shown yet)" in tool(slug, "project_brief", project="")
     run_job(client, slug, action="use_chart", scene=2)   # (what run_action use_chart starts: free, no card)
     assert pl.load_manifest(p)[2]["source"] == "chart"
-    assert "chart “Days in each half” (2 bars, shown)" in tool(slug, "project_brief", project="")
+    assert "chart “Days in each half” (2 bars, still; shown)" in tool(slug, "project_brief", project="")
     for kw, why in ((dict(bars=bars[:1]), "2 to 8 bars, not 1"),
                     (dict(bars=bars * 5), "2 to 8 bars, not 10"),
                     (dict(bars=[bars[0], {"label": "", "value": 1}]), "Bar 2 needs a label"),
@@ -1825,6 +1827,66 @@ def test_a_chart_is_set_from_the_chat_and_drawn_as_the_scene_picture(client, fak
     assert tool(slug, "undo", project="", change=out["change"])["undone"] == out["change"]
     assert pl.load_json(p / "script.json")["scenes"][2]["chart"]["title"] == "Days in each half"
     assert "Scene 1 has no chart to remove" in tool_error(slug, "set_chart", project="", scene=1, title="", unit="", bars=[])
+
+
+def test_a_chart_from_the_chat_has_a_kind_a_look_a_build_and_a_background(client, fakes, on):
+    slug, p = new_project(client, "Chart kinds from chat topic")
+    parts = [{"label": "Nitrogen", "value": 78}, {"label": "Oxygen", "value": 21}, {"label": "The rest", "value": 1}]
+    base = dict(project="", scene=2, title="What the air is made of", unit="%", bars=parts)
+    items = [{"label": b["label"], "value": float(b["value"])} for b in parts]
+
+    def kept():
+        return pl.load_json(p / "script.json")["scenes"][1]["chart"]
+
+    out = tool(slug, "set_chart", **base, kind="donut", look="light", build="off", seconds=0, background="#0B1F3A")
+    assert out["done"] == "scene 2's chart set to “What the air is made of” (a ring of 3 parts, on #0b1f3a, still)"
+    assert "options.shot" in out["next"]
+    assert kept() == {"title": "What the air is made of", "unit": "%", "items": items, "type": "donut", "theme": "light",
+                      "animate": False, "background": "#0b1f3a"}
+    # Claude sends every input; a null where one does not apply is the default, and the chart keeps only what was chosen
+    out = tool(slug, "set_chart", **base, kind=None, look=None, build=None, seconds=None, background=None)
+    assert kept() == {"title": "What the air is made of", "unit": "%", "items": items}
+    assert out["done"].endswith("(3 bars, building up in 2 s) in place of “What the air is made of”")
+    # The picture the scene shows now goes behind the chart, kept for the video's charts
+    assert "Scene 2 has no visual there yet" in tool_error(slug, "set_chart", **base, kind="pie", background="scene")
+    r = client.post(f"/api/projects/{slug}/scenes/1/visual", headers=H, content_type="multipart/form-data",
+                    data={"file": (io.BytesIO(png_bytes((200, 40, 40))), "sky.png"), "credit": "", "shot": "1"})
+    assert r.status_code == 200, r.get_json()
+    out = tool(slug, "set_chart", **base, kind="pie", build="on", seconds=1.5, background="scene")
+    picture = kept()["background"]
+    assert re.fullmatch(r"bg_[0-9a-f]{12}\.jpg", picture) and (p / "charts" / picture).is_file()
+    assert (kept()["type"], kept()["animate"], kept()["seconds"]) == ("pie", True, 1.5)
+    assert "(a pie of 3 parts, over a picture, building up in 1.5 s)" in out["done"]
+    assert ("chart “What the air is made of” (a pie of 3 parts, over a picture, building up in 1.5 s; not shown yet)"
+            in tool(slug, "project_brief", project=""))
+    # A kept picture is given again by its name; the chart, still now, is shown beside the scene's picture
+    tool(slug, "set_chart", **base, kind="pie", build="off", background=picture)
+    assert kept()["background"] == picture and kept()["animate"] is False
+    run_job(client, slug, action="use_chart", scene=1, shot=2)   # (what run_action use_chart with options.shot 2 starts)
+    assert "(a pie of 3 parts, over a picture, still; shown as shot 2)" in tool(slug, "project_brief", project="")
+    out = tool(slug, "set_chart", **base, kind="column", build="off", background=picture)
+    assert out["next"] == "the scene still shows the chart as it was: run_action use_chart with options.shot 2 draws it again (free)"
+    for kw, why in ((dict(kind="radar"), "kind must be one of"),
+                    (dict(look="neon"), "look must be one of"),
+                    (dict(build="yes"), "build must be one of"),
+                    (dict(seconds=9), "builds up in 0.5 to 6 seconds"),
+                    (dict(seconds=0.2), "builds up in 0.5 to 6 seconds"),
+                    (dict(background="blue"), "background is empty, a colour as #rrggbb"),
+                    (dict(background="bg_0123456789ab.jpg"), "keeps no picture bg_0123456789ab.jpg"),
+                    (dict(kind="pie", bars=[{"label": "a", "value": 0}, {"label": "b", "value": 0}]), "add up to more than 0")):
+        assert why in tool_error(slug, "set_chart", **{**base, **kw}), kw
+    assert kept()["type"] == "column"                                   # (a refused call changes nothing)
+    # A chart is not a background for a chart
+    run_job(client, slug, action="use_chart", scene=1)
+    assert "is a chart itself" in tool_error(slug, "set_chart", **base, background="scene")
+    out = tool(slug, "set_chart", **base, kind="line", build="off", background=picture)
+    assert out["next"] == "the scene still shows the chart as it was: run_action use_chart draws it again (free)"
+    # What Claude is told
+    d = next(t for t in pl.assist_definitions() if t["name"] == "set_chart")
+    assert d["input_schema"]["required"] == ["project", "scene", "title", "unit", "bars", "kind", "look", "build",
+                                             "seconds", "background"]
+    assert d["input_schema"]["properties"]["kind"]["enum"] == ["", "bar", "column", "line", "pie", "donut"]
+    assert "a pie or a ring" in pl.assistant.ASSIST_SYSTEM and "beside the scene's other visuals" in pl.ASSIST_ACTIONS["use_chart"][1]
 
 
 def test_the_assistant_is_told_it_can_set_on_screen_text_and_charts(client, on):

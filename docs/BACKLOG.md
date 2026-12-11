@@ -111,6 +111,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-105 | The eraser leaves the rest of a freehand line where it was drawn, clears its whole way, and rubs out an outline that has no fill | Drawings | P1 | 2 | DONE |
 | TASK-106 | The drawing tool by touch (one pointer draws at a time, a tap after a quick stroke is answered), and a part placed in the Inspector takes along the parts that follow it | Drawings | P2 | 2 | DONE |
 | TASK-107 | Charts that build up, in five kinds and two looks, over a colour or a picture, as a scene's visual or beside its other visuals | Visuals | P1 | 5 | DONE |
+| TASK-108 | Assistant: a chart's kind, look, build-up and background set from the chat, and shown beside a scene's other visuals | Assistant | P1 | 2 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -1487,3 +1488,21 @@ Verification: VERIFIED by `tests/test_charts.py` (13 tests), the changed tests i
 - The console and the requests stayed clean in all four parts, and nothing was asked: making a chart is free.
 - Measured: a chart's picture at 1920 by 1080 is drawn in about 0.2 s; a scene's clip (60 s at 30 frames a second) takes about 16 s to make and is 0.3 to 1.1 MB.
 - Not tried: a real suggestion by Claude with a kind (the next **Suggest on-screen text and charts** on a real script is the check), and an upload with a chart in it.
+
+## TASK-108: The Assistant works with the new charts
+
+The creator, 2026-12-11, point 4 of the message quoted in TASK-107: "Assistant should be able to work with this chart". After TASK-107 the Assistant could still only set a chart's title, unit and values: every chart it made was bars, in the look and build Settings gave, with nothing behind it, and its words still spoke of "bars" and "the scene's picture".
+
+- [x] `set_chart` takes `kind` (bar, column, line, pie, donut), `look` (dark, light), `build` (on, off), `seconds` (0.5 to 6) and `background` (a colour, `scene`, or a kept picture's name). Each is optional: left empty (or null) it follows Settings → Charts, or means none. The chart is kept as the dialog keeps it (`chart.clean_chart`), so only what was chosen is stored.
+- [x] `background: scene` keeps the picture the scene shows now for the chart, through the route behind the dialog's **Use this scene's picture**. A scene whose own visual is a chart is refused with the route's words.
+- [x] Refused with what is wrong, nothing changed: an unknown kind or look; a pie or a ring whose parts add up to 0; a build that is not on or off; seconds outside 0.5 to 6; a background that is neither a colour, `scene` nor a kept picture's name; a kept picture this video does not have.
+- [x] The change card and the brief say what the chart is, in the words of the Visuals tab's chip ("a ring of 3 parts, over a picture, building up in 1.5 s").
+- [x] The result's `next` tells Claude how to show it: `run_action use_chart` as the scene's visual, or with `options.shot` 2 or more beside its other visuals. When the scene already shows its chart, it says the scene still shows the chart as it was and names the shot to draw again.
+- [x] The brief says where each chart is shown: "shown", "shown as shot 2" or "not shown yet".
+- [x] The system prompt and the `use_chart` action's words name the kinds, the build-up, the background and the extra shot, and say a chart that builds up takes about a quarter of a minute to draw.
+
+Verification: VERIFIED by `tests/test_assistant.py` (the chart test of TASK-083 with its new words, and `test_a_chart_from_the_chat_has_a_kind_a_look_a_build_and_a_background`) and a headless-Edge walkthrough (w59, 2026-12-11) on a copy of a project against a fake Claude. The real Claude has not called the tool with its new parameters.
+
+- Tests: a ring in the light look, still, on a colour; nulls for what was left out give bars as Settings decide; `scene` after an upload keeps that picture and names it; a kept picture given by name stays; drawn with `options.shot` 2 the brief says "shown as shot 2" and the next change says which shot to draw again; the eight refusals, each with nothing changed; a scene whose visual is a chart; the tool's schema (the five new parameters, their enums); the prompt's and the action's words.
+- Walkthrough (w59): "Please make a ring chart for scene 5" in the dock on the Visuals tab. The fake Claude called `set_chart` (three parts, ring, building up in 1.5 s, background `scene`); the card said "Scene 5's chart set to “What the air is made of” (a ring of 3 parts, over a picture, building up in 1.5 s)" with **Undo**. On the result it called `run_action use_chart` with `options.shot` 2, which ran without a card (it is free) and showed "Use the chart for scene 5 · done". Afterwards the scene kept its Pixabay picture as its main visual and showed the chart's clip (60 s) as shot 2; its card said "2 / 2 ready", its Shot count 2, and its row "What the air is made of · Ring · builds up" with **Redraw chart (shot 2)**. The console and the requests stayed clean; nothing was asked.
+- Not tried: the real Claude choosing a kind and a background by itself. `python pipeline.py --smoke --yes --only assistant` (about $0.06) checks that the API accepts the tools as they are now.

@@ -1798,6 +1798,7 @@ def test_on_screen_text_is_set_replaced_and_removed(client, fakes, on, monkeypat
 
 def test_a_chart_is_set_from_the_chat_and_drawn_as_the_scene_picture(client, fakes, on):
     slug, p = new_project(client, "Chart from chat topic")
+    assert client.put("/api/settings", headers=H, json={"CHART_ANIMATE": False}).status_code == 200   # (a picture: no FFmpeg here)
     bars = [{"label": "Northern winter", "value": 89}, {"label": "Northern summer", "value": 93.6}]
     out = tool(slug, "set_chart", project="", scene=3, title="Days in each half", unit="days", bars=bars)
     assert out["done"] == "scene 3's chart set to “Days in each half” (2 bars)" and "use_chart" in out["next"]

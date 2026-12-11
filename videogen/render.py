@@ -12,7 +12,6 @@ import os
 import re
 import subprocess
 import textwrap
-import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -1023,73 +1022,6 @@ def write_callout_ass(callout: dict, out: Path, size: tuple[int, int]) -> Path:
              f"{{\\fad(250,300)\\fscx85\\fscy85\\t(0,250,\\fscx100\\fscy100)}}{ass_text(callout['text'])}"]
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return out
-
-
-def compact_number(v: float) -> str:
-    """1,284 / 12.9K / 4.2M: in full below ten thousand, compact above."""
-    for start, unit, suffix in ((1e12, 1e12, "T"), (1e9, 1e9, "B"), (1e6, 1e6, "M"), (1e4, 1e3, "K")):
-        if abs(v) >= start:
-            return f"{v / unit:.1f}".rstrip("0").rstrip(".") + suffix
-    return f"{v:,.2f}".rstrip("0").rstrip(".") if v != int(v) else f"{int(v):,}"
-
-
-def render_chart(chart: dict, out: Path, size: tuple[int, int] = (1920, 1080)) -> Path:
-    """A single-series horizontal bar chart as a picture: dark surface, one blue, values at the bar tips."""
-    from PIL import Image, ImageDraw
-    w, h = size
-    surface, ink, ink2, baseline, bar = "#1a1a19", "#f0efec", "#c3c2b7", "#383835", "#3987e5"
-    img = Image.new("RGB", size, surface)
-    d = ImageDraw.Draw(img)
-    s = w / 1920
-    title_font, label_font, value_font = load_font(int(64 * s)), load_font(int(40 * s)), load_font(int(40 * s))
-    left, top = int(120 * s), int(100 * s)
-    d.text((left, top), chart.get("title") or "", font=title_font, fill=ink)
-    unit = chart.get("unit") or ""
-    if unit:
-        d.text((left, top + int(84 * s)), f"in {unit}", font=label_font, fill=ink2)
-    items = chart["items"]
-    peak = max(it["value"] for it in items) or 1
-    label_w = max(d.textlength(it["label"], font=label_font) for it in items)
-    x0 = left + int(label_w) + int(40 * s)            # the baseline the bars grow from
-    value_room = int(260 * s)
-    area_top, area_bottom = top + int(200 * s), h - int(110 * s)
-    slot = (area_bottom - area_top) / len(items)
-    thick = int(min(72 * s, slot * 0.55))
-    radius = max(4, int(12 * s))
-    d.line([(x0, area_top - int(10 * s)), (x0, area_bottom)], fill=baseline, width=max(1, int(2 * s)))
-    for k, it in enumerate(items):
-        cy = area_top + slot * k + slot / 2
-        length = max(radius * 2, (w - left - value_room - x0) * it["value"] / peak)
-        y1, y2 = int(cy - thick / 2), int(cy + thick / 2)
-        d.rounded_rectangle([x0, y1, x0 + length, y2], radius=radius, fill=bar)
-        d.rectangle([x0, y1, x0 + radius, y2], fill=bar)   # square at the baseline, rounded at the data end
-        d.text((x0 - int(24 * s), cy), it["label"], font=label_font, fill=ink2, anchor="rm")
-        value = compact_number(it["value"]) + (f" {unit}" if unit and len(unit) <= 4 else "")
-        d.text((x0 + length + int(20 * s), cy), value, font=value_font, fill=ink, anchor="lm")
-    img.save(out)
-    return out
-
-
-def use_chart(project: Path, i: int, chart: dict, shot: int = 1) -> dict:
-    """Make scene i's chart its visual (the picture gets the usual slow zoom): its main visual, or extra shot
-    number `shot`."""
-    chart = writer.clean_chart(chart)
-    if not chart:
-        raise ValueError("A chart needs at least two bars with numbers")
-    folder = project / "charts"
-    folder.mkdir(exist_ok=True)
-    png = render_chart(chart, folder / f"chart_{i:02d}_{uuid.uuid4().hex[:6]}.png")
-    manifest = common.load_manifest(project)
-    asset = {"kind": "image", "url": "", "id": f"chart:{png.stem}", "credit": "", "query": chart["title"],
-             "source": "chart", "provider": "MyVideoGen chart", "license": "Made from your numbers", "chosen": "chart"}
-    if shot > 1:
-        if i >= len(manifest) or not manifest[i]:
-            raise RuntimeError(f"Scene {i + 1} needs its main visual before extra shots")
-        visuals.store_shot(project, manifest, i, shot, asset, copy_from=png)
-    else:
-        visuals.store_asset(project, manifest, i, asset, copy_from=png)
-    common.log(f"Scene {i + 1} now shows the chart “{chart['title']}”" + (f" as shot {shot}" if shot > 1 else ""))
-    return asset
 
 
 def load_font(size: int):

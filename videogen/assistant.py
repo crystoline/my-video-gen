@@ -30,7 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import config, common, claude, channels, drawing
+from . import config, common, claude, channels, drawing, chart
 
 ASSIST_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 ASSIST_COMPACT_BETA = "compact-2026-01-12"
@@ -618,6 +618,7 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
                                             "CLAUDE_MOTION_CHECK")),
     ("drawings", "Drawings", ("DRAWING_MODEL", "DRAWING_STYLE", "DRAWING_SECONDS", "DRAW_COLOURS", "DRAW_STEADY",
                               "DRAW_STARTER_POSES")),
+    ("charts", "Charts", ("CHART_ANIMATE", "CHART_SECONDS", "CHART_THEME")),
     ("editor", "Editor", ("LIBRARY_DIR", "EDITOR_PROXY_HEIGHT", "EDITOR_REVISIONS", "EDITOR_CHUNK_SECONDS",
                           "EDITOR_DUCK_DB", "AI_STYLE_CARTOON", "AI_STYLE_ANIME", "AI_STYLE_REALISTIC",
                           "AI_CHARACTER_PROMPT", "CHARACTER_SIZE")),
@@ -1621,7 +1622,7 @@ def tool_set_visual(host, slug, project, scene, source, query):
 
 
 ASSIST_CALLOUT_CHARS = 32   # (writer.clean_callout keeps this many; the Script tab's field takes as many)
-ASSIST_CHART_LIMITS = {"title": 60, "unit": 12, "label": 24, "bars": (2, 8)}   # (as writer.clean_chart keeps them)
+ASSIST_CHART_LIMITS = {"title": 60, "unit": 12, "label": 24, "bars": (2, 8)}   # (as chart.clean_chart keeps them)
 
 
 def callout_word(word: str) -> str:
@@ -1680,7 +1681,6 @@ def tool_set_on_screen_text(host, slug, project, scene, text, anchor):
                                                 "value": {"type": "number", "description": "0 or more"}}}}},
              kind="edit", says=lambda a: f"Setting scene {a['scene']}'s chart")
 def tool_set_chart(host, slug, project, scene, title, unit, bars):
-    from . import writer
     title, unit, lim = assist_words(title), assist_words(unit), ASSIST_CHART_LIMITS
     items = []
     for k, bar in enumerate(bars or [], 1):
@@ -1706,7 +1706,7 @@ def tool_set_chart(host, slug, project, scene, title, unit, bars):
                 raise AssistantError(f"Scene {i + 1} has no chart to remove")
             s["scenes"][i].pop("chart")
             return f"scene {i + 1}'s chart “{old}” removed"
-        s["scenes"][i]["chart"] = writer.clean_chart({"title": title, "unit": unit, "items": items})
+        s["scenes"][i]["chart"] = chart.clean_chart({"title": title, "unit": unit, "items": items})
         return (f"scene {i + 1}'s chart set to “{title}” ({len(items)} bars)"
                 + (f" in place of “{old}”" if old else ""))
     out = script_change(host, slug, project, edit)

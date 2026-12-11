@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import hashlib
 import itertools
-import math
 import os
 import re
 import shutil
@@ -17,7 +16,7 @@ from typing import List, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import config, common, claude, channels
+from . import config, common, claude, channels, chart
 
 
 class Visual(BaseModel):
@@ -578,7 +577,7 @@ def ensure_chapters(project: Path, script: dict, timeline: list[dict]) -> None:
 
 
 # ----------------------------------------------------------------------------
-# On-screen extras: a scene's key fact as a short callout, and bar charts for scenes that compare amounts
+# On-screen extras: a scene's key fact as a short callout, and charts for scenes that compare amounts
 # ----------------------------------------------------------------------------
 class CalloutPlan(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -589,7 +588,7 @@ class CalloutPlan(BaseModel):
 
 class ChartRow(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    label: str = Field(description="What this bar is, at most 24 characters")
+    label: str = Field(description="What this value is, at most 24 characters")
     value: float
 
 
@@ -598,7 +597,11 @@ class ChartPlan(BaseModel):
     scene: int = Field(description="Scene number, counting from 0")
     title: str = Field(description="Chart title, at most 50 characters")
     unit: str = Field(description="Unit of the values, e.g. 'km' or '°C', or empty")
-    items: List[ChartRow] = Field(description="2 to 6 bars, values taken from the narration")
+    type: Literal["bar", "column", "line", "pie", "donut"] = Field(
+        description="bar: amounts compared (the usual choice). column: a few amounts with short labels. line: one "
+                    "quantity at points in order, such as years. pie or donut: the parts of one whole, three to six "
+                    "of them that add up to it")
+    items: List[ChartRow] = Field(description="2 to 6 values taken from the narration, in the order shown")
 
 
 class ExtrasPlan(BaseModel):
@@ -614,24 +617,6 @@ def clean_callout(c) -> dict | None:
     return {"text": text, "anchor": " ".join(str(c.get("anchor") or "").split())[:40]} if text else None
 
 
-def clean_chart(c) -> dict | None:
-    if not isinstance(c, dict):
-        return None
-    items = []
-    for it in c.get("items") or []:
-        try:
-            value = float(it.get("value"))
-        except (TypeError, ValueError, AttributeError):
-            continue
-        label = " ".join(str(it.get("label") or "").split())[:24]
-        if label and math.isfinite(value) and value >= 0:
-            items.append({"label": label, "value": value})
-    if len(items) < 2:
-        return None
-    return {"title": " ".join(str(c.get("title") or "").split())[:60], "unit": str(c.get("unit") or "").strip()[:12],
-            "items": items[:8]}
-
-
 def suggest_extras(script: dict) -> dict:
     """Claude picks each scene's on-screen fact (where it has one) and proposes charts where amounts are compared.
     Fills only scenes that do not have them yet; returns {"callouts": n, "charts": n}."""
@@ -640,7 +625,7 @@ def suggest_extras(script: dict) -> dict:
 {numbered}
 
 1. Callouts: for the scenes whose narration has a striking number, date, name or fact worth seeing on screen, give that fact as short on-screen text (at most 28 characters, e.g. "4 cm a year", "1969", "−173 °C") and the word of the narration at which it should appear. At most one per scene, and only where it helps: usually fewer than half the scenes.
-2. Charts: only for scenes that compare two to six quantities stated in the narration, propose a simple bar chart with those exact values. Never invent numbers. Most videos have none or one."""
+2. Charts: only for scenes that compare two to six quantities stated in the narration, propose a simple chart with those exact values. Choose its type by what the numbers are: "bar" to compare amounts (the usual choice), "column" for a few amounts with short labels, "line" only for one quantity at points in order (years, steps), "pie" or "donut" only for the parts of one whole (three to six parts that add up to it), never to compare amounts that are close. Never invent numbers. Most videos have none or one."""
     plan = claude.claude_json(config.ANTHROPIC_MODEL, "You design clear, accurate on-screen graphics for documentaries.", prompt,
                               ExtrasPlan, max_tokens=4000, task="extras")
     n = len(script["scenes"])
@@ -653,9 +638,9 @@ def suggest_extras(script: dict) -> dict:
                 added["callouts"] += 1
     for c in plan.charts:
         if 0 <= c.scene < n and not script["scenes"][c.scene].get("chart"):
-            chart = clean_chart(c.model_dump())
-            if chart:
-                script["scenes"][c.scene]["chart"] = chart
+            made = chart.clean_chart(c.model_dump())
+            if made:
+                script["scenes"][c.scene]["chart"] = made
                 added["charts"] += 1
     return added
 

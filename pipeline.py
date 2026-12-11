@@ -31,7 +31,7 @@ import types
 from datetime import datetime
 from pathlib import Path
 
-from videogen import config, common, costs, claude, channels, writer, voice, visuals, render, youtube, auto, editor, compose, library, instagram, smoke, assistant, drawing
+from videogen import config, common, costs, claude, channels, writer, voice, visuals, render, youtube, auto, editor, compose, library, instagram, smoke, assistant, drawing, chart
 
 
 # ----------------------------------------------------------------------------
@@ -376,7 +376,7 @@ def main() -> None:
 # tests use them: reading one gives its module's current value, and setting one (a test's fake, say) sets
 # it on the module that defines it, so every caller sees the change.
 # ----------------------------------------------------------------------------
-MODULES = (config, common, costs, claude, channels, writer, voice, visuals, render, youtube, auto, editor, compose, library, instagram, smoke, assistant, drawing)
+MODULES = (config, common, costs, claude, channels, writer, voice, visuals, render, youtube, auto, editor, compose, library, instagram, smoke, assistant, drawing, chart)
 
 
 class _Pipeline(types.ModuleType):

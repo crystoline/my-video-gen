@@ -1533,7 +1533,8 @@ def animate_problem(visual: dict | None) -> str | None:
     if visual.get("kind") != "image":
         return "Only a picture can be animated; this visual is already a clip"
     if visual.get("source") == "chart":
-        return "A chart cannot be animated: the AI would redraw its numbers and words"
+        return ("A chart cannot be animated with AI: it would redraw its numbers and words. A chart builds up by "
+                "itself when “Builds up” is ticked in it")
     if NO_DERIVATIVES.search(visual.get("license") or ""):
         return f"Its licence ({visual['license']}) does not allow changed versions, so it cannot be animated"
     return None

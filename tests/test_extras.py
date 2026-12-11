@@ -14,19 +14,21 @@ def test_suggested_extras_fill_only_empty_scenes_and_are_cleaned(monkeypatch):
                          {"narration": "Nothing to show here."}]}
 
     def fake(model, system, prompt, schema, max_tokens=16000, task=""):
-        assert "Never invent numbers" in prompt
+        assert "Never invent numbers" in prompt and "only for the parts of one whole" in prompt
         return schema(callouts=[{"scene": 0, "text": "4 cm a year", "anchor": "centimetres"},
                                 {"scene": 1, "text": "Theirs", "anchor": "km"},
                                 {"scene": 7, "text": "Out of range", "anchor": ""}],
-                      charts=[{"scene": 1, "title": "Distance from the Sun", "unit": "million km",
+                      charts=[{"scene": 1, "title": "Distance from the Sun", "unit": "million km", "type": "column",
                                "items": [{"label": "Mercury", "value": 58}, {"label": "Earth", "value": 150}]},
-                              {"scene": 2, "title": "One bar", "unit": "", "items": [{"label": "A", "value": 1}]}])
+                              {"scene": 2, "title": "One bar", "unit": "", "type": "bar", "items": [{"label": "A", "value": 1}]}])
 
     monkeypatch.setattr(pl, "claude_json", fake)
     assert pl.suggest_extras(script) == {"callouts": 1, "charts": 1}
     assert script["scenes"][0]["callout"] == {"text": "4 cm a year", "anchor": "centimetres"}
     assert script["scenes"][1]["callout"]["text"] == "Mine"                     # yours is kept
     assert script["scenes"][1]["chart"]["items"][1] == {"label": "Earth", "value": 150.0}
+    assert script["scenes"][1]["chart"]["type"] == "column"                      # the kind Claude chose is kept
+    assert set(pl.ExtrasPlan.model_json_schema()["$defs"]["ChartPlan"]["required"]) == {"scene", "title", "unit", "type", "items"}
     assert "chart" not in script["scenes"][2]                                    # one bar is not a chart
     assert pl.clean_chart({"title": "x", "items": [{"label": "a", "value": -1}, {"label": "b", "value": "nan"}]}) is None
     assert pl.clean_callout({"text": "  " }) is None
@@ -93,7 +95,7 @@ def test_charts_and_callouts_through_the_web_ui(client, fakes):
     slug, P = new_project(client)
     script = project(client, slug)["script"]
     script["scenes"][1]["callout"] = {"text": "58 million km", "anchor": "number"}
-    script["scenes"][2]["chart"] = {"title": "Distances", "unit": "km",
+    script["scenes"][2]["chart"] = {"title": "Distances", "unit": "km", "animate": False,   # (a still one: a picture)
                                     "items": [{"label": "A", "value": 1}, {"label": "B", "value": 2}]}
     script["scenes"][3]["chart"] = {"title": "Bad", "items": [{"label": "A", "value": 1}]}
     r = client.put(f"/api/projects/{slug}/script", headers=H, json={"script": script})
@@ -113,7 +115,7 @@ from pathlib import Path  # noqa: E402
 def test_a_chart_can_be_shown_as_an_extra_shot(client, fakes):
     slug, P = new_project(client)
     script = project(client, slug)["script"]
-    script["scenes"][2]["chart"] = {"title": "Distances", "unit": "km",
+    script["scenes"][2]["chart"] = {"title": "Distances", "unit": "km", "animate": False,
                                     "items": [{"label": "A", "value": 1}, {"label": "B", "value": 2}]}
     assert client.put(f"/api/projects/{slug}/script", headers=H, json={"script": script}).status_code == 200
     r = client.post(f"/api/projects/{slug}/jobs", headers=H, json={"action": "use_chart", "scene": 2, "shot": 2})

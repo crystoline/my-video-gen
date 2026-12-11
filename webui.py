@@ -16,6 +16,7 @@ import os
 import queue
 import re
 import shutil
+import tempfile
 import threading
 import time
 import traceback
@@ -2458,6 +2459,56 @@ def api_upload_visual(slug, scene):
     return jsonify(project_state(slug, detail=True))
 
 
+CHART_PREVIEW = (960, 540)   # a chart's preview in its dialog, in pixels (upright for a 9:16 edit)
+
+
+@app.post("/api/projects/<slug>/chart/preview")
+def api_chart_preview(slug):
+    """A chart as the video will show it, small and free: its picture, or (clip: true) its build as a short clip."""
+    p = project_dir(slug)
+    data = body()
+    chart = pl.clean_chart(data.get("chart"))
+    if not chart:
+        raise ValueError("A chart needs at least two values with a label and a number")
+    size = CHART_PREVIEW[::-1] if data.get("canvas") == "9:16" else CHART_PREVIEW
+    if data.get("clip"):
+        with tempfile.TemporaryDirectory() as tmp:
+            clip = pl.chart_clip(chart, Path(tmp) / "chart.mp4", size, fps=24, project=p, hold=pl.chart_seconds(chart) + 2.5)
+            return send_file(io.BytesIO(clip.read_bytes()), mimetype="video/mp4", max_age=0)
+    png = io.BytesIO()
+    pl.chart_painter(chart, size, p)(1.0).save(png, "PNG")
+    png.seek(0)
+    return send_file(png, mimetype="image/png", max_age=0)
+
+
+@app.post("/api/projects/<slug>/chart/background")
+def api_chart_background(slug):
+    """Keep a picture for a chart's background in the video's charts folder: an uploaded file, or the visual a scene
+    shows now ({"scene": its number from 0, "shot": 1 for the main visual}; of a clip, its first moment). Returns
+    the name the chart's "background" takes, and where the page finds the picture."""
+    p = project_dir(slug)
+    f = request.files.get("file")
+    if f and f.filename:
+        suffix = Path(f.filename).suffix.lower()
+        if suffix not in IMAGE_EXTS:
+            raise ValueError("Use a JPG, PNG or WebP picture")
+        with tempfile.TemporaryDirectory() as tmp:
+            f.save(Path(tmp) / f"picture{suffix}")
+            name = pl.keep_chart_picture(p, Path(tmp) / f"picture{suffix}")
+    else:
+        data = body()
+        scene, shot = data.get("scene"), data.get("shot") or 1
+        if isinstance(scene, bool) or not isinstance(scene, int) or isinstance(shot, bool) or not isinstance(shot, int):
+            raise ValueError("Choose a picture, or the scene whose visual goes behind the chart")
+        slot = pl.scene_slot(pl.load_manifest(p), scene, shot) if scene >= 0 else None
+        if not slot or not Path(slot.get("path") or "").is_file():
+            raise ValueError(f"Scene {scene + 1} has no visual there yet")
+        if slot.get("source") == "chart":
+            raise ValueError("That visual is a chart itself: choose a picture for its background")
+        name = pl.keep_chart_picture(p, Path(slot["path"]))
+    return jsonify({"background": name, "url": file_url(slug, p / pl.CHART_DIR / name)})
+
+
 @app.delete("/api/projects/<slug>/mine/<item_id>")
 def api_remove_upload(slug, item_id):
     """Take one of your files out of this video's My own (scenes that show it keep their copy)."""
@@ -3642,6 +3693,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "FAL_STT_MODEL": "text", "FAL_STT_COST_PER_MIN": "float",
     "DRAWING_MODEL": "text", "DRAWING_STYLE": "text", "DRAWING_SECONDS": "float",
     "DRAW_COLOURS": "text", "DRAW_STEADY": "bool", "DRAW_STARTER_POSES": "bool",
+    "CHART_ANIMATE": "bool", "CHART_SECONDS": "float", "CHART_THEME": "choice",
     "EDITOR_CHUNK_SECONDS": "float", "EDITOR_DUCK_DB": "float", "CHARACTER_SIZE": "float", "KIDS_VOICE": "voice", "KIDS_VOICE_SPEED": "float", "CHARACTER_VOICES": "voices",
     "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text", "AI_CHARACTER_PROMPT": "text",
     "LIBRARY_DIR": "folder", "INSTAGRAM_API": "choice", "INSTAGRAM_UPLOAD": "choice", "INSTAGRAM_API_VERSION": "text",
@@ -3700,6 +3752,7 @@ def current_settings() -> dict:
             "CHARACTER_SIZE": pl.CHARACTER_SIZE, "KIDS_VOICE": pl.KIDS_VOICE, "KIDS_VOICE_SPEED": pl.KIDS_VOICE_SPEED,
             "DRAWING_MODEL": pl.DRAWING_MODEL, "DRAWING_STYLE": pl.DRAWING_STYLE, "DRAWING_SECONDS": pl.DRAWING_SECONDS,
             "DRAW_COLOURS": pl.DRAW_COLOURS, "DRAW_STEADY": pl.DRAW_STEADY, "DRAW_STARTER_POSES": pl.DRAW_STARTER_POSES,
+            "CHART_ANIMATE": pl.CHART_ANIMATE, "CHART_SECONDS": pl.CHART_SECONDS, "CHART_THEME": pl.CHART_THEME,
             "CHARACTER_VOICES": pl.CHARACTER_VOICES,
             "AI_STYLE_CARTOON": pl.AI_STYLE_CARTOON,
             "AI_STYLE_ANIME": pl.AI_STYLE_ANIME, "AI_STYLE_REALISTIC": pl.AI_STYLE_REALISTIC,
@@ -3914,6 +3967,8 @@ def api_save_settings():
                 raise ValueError(f"Unknown transition: {updates[key]}")
             if key == "VOICE_TIMINGS" and updates[key] not in ("exact", "even"):
                 raise ValueError("VOICE_TIMINGS is exact or even")
+            if key == "CHART_THEME" and updates[key] not in pl.CHART_THEMES:
+                raise ValueError("CHART_THEME is dark or light")
             if key == "KOKORO_ENGINE" and updates[key] not in ("fal", "local"):
                 raise ValueError("KOKORO_ENGINE is fal (through fal.ai) or local (on this computer)")
         elif kind == "text":

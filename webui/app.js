@@ -704,7 +704,19 @@ function watchProjectJob(job) {
     if (S.view === "project" && S.slug === j.project) {
       const rewrites = j.action === "create" || j.action === "rewrite" || j.action === "factcheck";
       if (rewrites && S.dirty) toast("The script changed on the server; your unsaved edits were replaced.", true);
+      const counts = S.dirty && S.project && S.project.script ? S.project.script.scenes.map(s => s.shots || null) : null;
       await loadProject(!rewrites);
+      // A job that placed an extra shot (a chart, a drawing, a generated picture) set its scene to show it: unsaved
+      // edits take that count, or the next save would put the scene back to fewer visuals
+      if (counts && S.dirty && S.draft && S.project.script) {
+        let raised = false;
+        for (const s of S.draft.scenes) {
+          const saved = s._orig != null ? S.project.script.scenes[s._orig] : null;
+          const now = saved ? saved.shots || null : null;
+          if (saved && now !== counts[s._orig] && (s.shots || null) !== now) { s.shots = now; raised = true; }
+        }
+        if (raised) renderProject();
+      }
       if (j.action === "draw_scene" && S.dirty && S.draft) {   // Claude's drawing joins the unsaved edits
         for (const s of S.draft.scenes) {
           const saved = s._orig != null && S.project.script ? S.project.script.scenes[s._orig] : null;
@@ -1218,7 +1230,7 @@ function visualSearchFields(s, onEdit) {
 function aiActive() { return S.status && S.status.keys.fal && S.status.settings.AI_VISUALS !== "off"; }
 
 // Any picture a scene shows (generated, stock, archive or your own) can be animated into a 5-second clip that takes
-// its place; not a clip, a chart, or a picture whose licence forbids changed versions
+// its place; not a clip, a chart (it builds up by itself), or a picture whose licence forbids changed versions
 const NO_DERIVATIVES = /\bND\b|no[ -]?deriv/i;
 const canAnimate = v => v && v.url && v.kind === "image" && v.source !== "chart" && !NO_DERIVATIVES.test(v.license || "");
 async function animateScene(i, shot) {
@@ -1443,7 +1455,7 @@ function visualCard({ s, i, slots, auto, filled }) {
       },
     },
     h("span", { class: "visual-thumb-media" }, visual ? (visual.kind === "video"
-      ? h("video", { src: visual.url, muted: true, playsinline: true, preload: "metadata", "aria-hidden": "true" })
+      ? h("video", { src: chartRest(visual), muted: true, playsinline: true, preload: "metadata", "aria-hidden": "true" })
       : h("img", { src: visual.url, alt: "", loading: "lazy" })) : "+"),
     h("span", {}, k === 0 ? "Main" : `Shot ${k + 1}`)))) : null;
 
@@ -1484,9 +1496,13 @@ function visualCard({ s, i, slots, auto, filled }) {
       file);
     if (updatePreview) {
       preview.classList.toggle("empty", !v);
-      preview.replaceChildren(v ? (v.kind === "video"
-        ? media("video", { src: v.url, controls: true, muted: true, loop: true, playsinline: true, preload: "metadata", "aria-label": "Selected clip" })
-        : media("img", { src: v.url, alt: v.query || "Selected visual", loading: "lazy" }))
+      const clip = v && v.kind === "video"
+        ? media("video", { src: chartRest(v), controls: true, muted: true, loop: true, playsinline: true, preload: "metadata", "aria-label": "Selected clip" }) : null;
+      if (clip && v.source === "chart" && !clip.dataset.whole) {   // (kept across renders: the first Play only)
+        clip.dataset.whole = "1";
+        clip.addEventListener("play", () => { clip.currentTime = v.start || 0; }, { once: true });
+      }
+      preview.replaceChildren(v ? (clip || media("img", { src: v.url, alt: v.query || "Selected visual", loading: "lazy" }))
         : h("div", {},
           h("strong", {}, shot === 1 ? "Add a visual" : `Add shot ${shot}`),
           blocked ? h("p", { class: "muted small" }, "Choose the main visual first.") : actions));
@@ -1525,11 +1541,7 @@ function visualCard({ s, i, slots, auto, filled }) {
       h("summary", {}, "Scene settings"),
       h("div", { class: "editor-fields" }, visualSearchFields(s, key => { if (key === "source") renderShot(false); })),
       sceneEditRow(s, auto, i),
-      h("div", { class: "row chart-actions" },
-        s.chart ? chip(s.chart.title || "Bar chart", main?.source === "chart" ? "ok" : "accent") : null,
-        h("button", { class: "small", onclick: () => openChartEditor(s) }, s.chart ? "Edit chart" : "Make a chart"),
-        s.chart ? h("button", { class: "small", disabled: busy, onclick: () => startJob("use_chart", { scene: i }) },
-          main?.source === "chart" ? "Redraw chart" : "Use chart as visual") : null),
+      chartRow(s, i, slots, busy),
       drawingRow(s, i, main, busy)));
 }
 
@@ -1643,34 +1655,178 @@ function sceneEditRow(s, auto, i) {
         ? h("option", { value: s.music, selected: true }, `${s.music} (no longer in the library)`) : null)));
 }
 
-// A small editor for a scene's bar chart (title, unit, bars). Saved with the script.
-function openChartEditor(s) {
-  const c = JSON.parse(JSON.stringify(s.chart || { title: "", unit: "", items: [{ label: "", value: 0 }, { label: "", value: 0 }] }));
-  const overlay = h("div", { class: "modal-back", onclick: e => { if (e.target === overlay) overlay.remove(); } });
+// A chart (TASK-107): bars, columns, a line, a pie or a ring that the app draws from numbers (free), dark or light, on
+// its own or as a card over a colour or a picture, still or building up. One dialog makes and changes it, with a
+// preview drawn by the app: a scene's chart is saved with the script; the Editor's becomes a picture or a clip.
+const CHART_KINDS = [["bar", "Bars"], ["column", "Columns"], ["line", "Line"], ["pie", "Pie"], ["donut", "Ring"]];
+const CHART_HINTS = { bar: "Amounts compared, each with its label beside it.", column: "A few amounts side by side, with short labels.",
+  line: "One quantity at points in order, such as years.", pie: "The parts of one whole.",
+  donut: "The parts of one whole, with the total in the middle." };
+const chartKindName = c => (CHART_KINDS.find(([k]) => k === ((c || {}).type || "bar")) || CHART_KINDS[0])[1];
+const chartMoves = c => typeof (c || {}).animate === "boolean" ? c.animate : ((S.status || {}).settings || {}).CHART_ANIMATE !== false;
+const chartChip = c => `${c.title || "Chart"} · ${chartKindName(c)}${chartMoves(c) ? " · builds up" : ""}`;
+
+function openChartDialog({ chart, slug, scene = null, canvas = "16:9", title = "Chart", note = "", done, remove = null, doneLabel = "Done" }) {
+  const st = (S.status || {}).settings || {};
+  const c = JSON.parse(JSON.stringify(chart || { title: "", unit: "", items: [{ label: "", value: 0 }, { label: "", value: 0 }] }));
+  const base = `/api/projects/${encodeURIComponent(slug)}/chart`;
+  let timer = null, shown = null, asked = 0;
+  const overlay = h("div", { class: "modal-back", onclick: e => { if (e.target === overlay) close(); } });
+  const close = () => { clearTimeout(timer); asked++; if (shown) URL.revokeObjectURL(shown); overlay.remove(); };
+  const view = h("div", { class: "chart-preview", "aria-live": "polite" });
+  const idle = () => view.replaceChildren(h("p", { class: "muted small" }, "The preview appears once two values have a label and a number."));
+  // The chart as it is kept: only what was chosen here; the rest follows Settings
+  const cleaned = () => {
+    const items = c.items.filter(it => String(it.label || "").trim() && it.value !== "" && isFinite(it.value) && Number(it.value) >= 0)
+      .map(it => ({ label: String(it.label).trim(), value: Number(it.value) }));
+    if (items.length < 2) return null;
+    const kept = { title: String(c.title || "").trim(), unit: String(c.unit || "").trim(), items };
+    if (c.type && c.type !== "bar") kept.type = c.type;
+    if (c.theme) kept.theme = c.theme;
+    if (typeof c.animate === "boolean") kept.animate = c.animate;
+    if (c.seconds) kept.seconds = Number(c.seconds);
+    if (c.background) kept.background = c.background;
+    return kept;
+  };
+  async function show(clip) {
+    const kept = cleaned();
+    if (!kept) { idle(); return; }
+    const mine = ++asked;
+    try {
+      const r = await fetch(`${base}/preview`, { method: "POST", headers: { "X-Requested-By": "myvideogen", "Content-Type": "application/json" },
+        body: JSON.stringify({ chart: kept, clip: !!clip, canvas }) });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `${r.status} ${r.statusText}`);
+      const url = URL.createObjectURL(await r.blob());
+      if (mine !== asked || !overlay.isConnected) { URL.revokeObjectURL(url); return; }
+      if (shown) URL.revokeObjectURL(shown);
+      shown = url;
+      view.replaceChildren(clip
+        ? h("video", { src: url, autoplay: true, muted: true, playsinline: true, controls: true, "aria-label": "The chart building up" })
+        : h("img", { src: url, alt: `The chart ${kept.title || ""} as the video shows it` }));
+    } catch (e) { if (mine === asked) view.replaceChildren(h("p", { class: "callout warn small" }, e.message)); }
+  }
+  const later = () => { clearTimeout(timer); timer = setTimeout(() => show(false), 350); };
+
   const rows = h("div", { class: "stack" });
   const drawRows = () => rows.replaceChildren(...c.items.map((it, k) => h("div", { class: "row" },
-    h("input", { class: "grow", value: it.label, maxlength: 24, placeholder: "Label", oninput: e => { it.label = e.target.value; } }),
-    h("input", { type: "number", value: it.value, step: "any", style: "width:9rem", oninput: e => { it.value = Number(e.target.value); } }),
-    h("button", { class: "small danger", disabled: c.items.length <= 2, onclick: () => { c.items.splice(k, 1); drawRows(); } }, "✕"))));
-  drawRows();
-  overlay.append(h("div", { class: "modal panel", style: "max-width:640px" },
-    h("h2", {}, "Bar chart"),
-    h("p", { class: "muted small" }, "Use only numbers stated in the narration. The chart becomes the scene's picture when you click “Use chart as visual”."),
-    h("div", { class: "field-grid" },
-      h("label", {}, h("span", {}, "Title"), h("input", { value: c.title, maxlength: 60, style: "width:100%", oninput: e => { c.title = e.target.value; } })),
-      h("label", {}, h("span", {}, "Unit (optional)"), h("input", { value: c.unit, maxlength: 12, style: "width:100%", oninput: e => { c.unit = e.target.value; } }))),
-    rows,
+    h("input", { class: "grow", value: it.label, maxlength: 24, placeholder: "Label", "aria-label": `Label ${k + 1}`, oninput: e => { it.label = e.target.value; later(); } }),
+    h("input", { type: "number", value: it.value, step: "any", min: 0, style: "width:9rem", "aria-label": `Value ${k + 1}`,
+      oninput: e => { it.value = e.target.value === "" ? "" : Number(e.target.value); later(); } }),
+    h("button", { class: "small danger", disabled: c.items.length <= 2, title: "Remove this value", "aria-label": `Remove value ${k + 1}`,
+      onclick: () => { c.items.splice(k, 1); drawRows(); later(); } }, "✕"))));
+
+  // What is behind the chart: nothing (it fills the frame), or a colour or a picture with the chart on a card
+  let behind = !c.background ? "none" : c.background.startsWith("#") ? "colour" : "picture";
+  const back = h("div", { class: "row chart-back" });
+  const placed = r => { c.background = r.background; drawBack(); later(); };
+  const file = h("input", { type: "file", accept: "image/jpeg,image/png,image/webp", hidden: true, onchange: async e => {
+    const f = e.target.files[0];
+    e.target.value = "";
+    if (!f) return;
+    const form = new FormData();
+    form.append("file", f);
+    try { toast("Uploading the picture…"); placed(await api("POST", `${base}/background`, form, true)); toast("The picture is behind the chart."); }
+    catch (err) { toast(err.message, true); }
+  } });
+  const fromScene = async () => {
+    try { placed(await api("POST", `${base}/background`, { scene, shot: 1 })); }
+    catch (err) { toast(err.message, true); }
+  };
+  const drawBack = () => back.replaceChildren(...[
+    h("label", {}, h("span", {}, "Background"),
+      h("select", { id: "chart-back", onchange: e => { behind = e.target.value; c.background = behind === "colour" ? "#0b3d91" : ""; drawBack(); later(); } },
+        [["none", "None: the chart fills the frame"], ["colour", "A colour, the chart on a card"], ["picture", "A picture, the chart on a card"]]
+          .map(([v, t]) => h("option", { value: v, selected: behind === v }, t)))),
+    behind === "colour" ? h("input", { type: "color", id: "chart-colour", value: c.background || "#0b3d91", "aria-label": "Background colour",
+      oninput: e => { c.background = e.target.value; later(); } }) : null,
+    behind === "picture" ? (c.background && !c.background.startsWith("#")
+      ? h("img", { class: "chart-back-thumb", src: `/files/${encodeURIComponent(slug)}/charts/${c.background}`, alt: "The picture behind the chart" })
+      : h("span", { class: "muted small" }, "No picture yet.")) : null,
+    behind === "picture" && scene !== null ? h("button", { class: "small", id: "chart-back-scene", onclick: fromScene,
+      title: "What the scene shows now goes behind the chart (softened and dimmed); of a clip, its first moment" }, "Use this scene’s picture") : null,
+    behind === "picture" ? h("button", { class: "small", onclick: () => file.click() }, "Choose a picture…") : null,
+    behind === "picture" ? file : null,
+  ].filter(Boolean));
+
+  const hint = h("p", { class: "muted small", id: "chart-hint" }, CHART_HINTS[c.type || "bar"]);
+  const seconds = h("input", { type: "number", id: "chart-seconds", min: 0.5, max: 6, step: 0.5, value: c.seconds || st.CHART_SECONDS || 2,
+    style: "width:5rem", "aria-label": "Seconds the chart takes to build up", disabled: !chartMoves(c), oninput: e => { c.seconds = Number(e.target.value); } });
+  const play = h("button", { class: "small", id: "chart-play", disabled: !chartMoves(c), onclick: () => show(true) }, "Play the build");
+  drawRows(); drawBack(); idle();
+  overlay.append(h("div", { class: "modal panel chart-dialog", role: "dialog", "aria-label": title },
+    h("h2", {}, title),
+    note ? h("p", { class: "muted small" }, note) : null,
+    h("div", { class: "chart-columns" },
+      h("div", { class: "stack" },
+        h("div", { class: "field-grid" },
+          h("label", {}, h("span", {}, "Title"), h("input", { id: "chart-title", value: c.title || "", maxlength: 60, style: "width:100%", oninput: e => { c.title = e.target.value; later(); } })),
+          h("label", {}, h("span", {}, "Unit (optional)"), h("input", { id: "chart-unit", value: c.unit || "", maxlength: 12, style: "width:100%", oninput: e => { c.unit = e.target.value; later(); } })),
+          h("label", {}, h("span", {}, "Kind"),
+            h("select", { id: "chart-kind", onchange: e => { c.type = e.target.value; hint.textContent = CHART_HINTS[c.type]; later(); } },
+              CHART_KINDS.map(([v, t]) => h("option", { value: v, selected: (c.type || "bar") === v }, t)))),
+          h("label", {}, h("span", {}, "Look"),
+            h("select", { id: "chart-look", onchange: e => { if (e.target.value) c.theme = e.target.value; else delete c.theme; later(); } },
+              [["", `As in Settings (${st.CHART_THEME === "light" ? "light" : "dark"})`], ["dark", "Dark"], ["light", "Light"]]
+                .map(([v, t]) => h("option", { value: v, selected: (c.theme || "") === v }, t))))),
+        hint, rows,
+        h("div", { class: "row" },
+          h("button", { class: "small", id: "chart-add", disabled: c.items.length >= 8, onclick: e => {
+            c.items.push({ label: "", value: 0 }); drawRows(); e.currentTarget.disabled = c.items.length >= 8; } }, "+ Value")),
+        back,
+        h("div", { class: "row" },
+          h("label", { class: "row" }, h("input", { type: "checkbox", id: "chart-animate", checked: chartMoves(c),
+            onchange: e => { c.animate = e.target.checked; seconds.disabled = play.disabled = !c.animate; } }),
+            h("span", { style: "margin:0" }, "Builds up when it appears, in")),
+          seconds, h("span", {}, "seconds")),
+        h("p", { class: "muted small", style: "margin:0" }, "Off: a still picture with the usual slow zoom.")),
+      h("div", { class: "stack" }, view, h("div", { class: "row" }, play,
+        h("span", { class: "muted small" }, "Drawn by the app, free. Captions go below the chart.")))),
     h("div", { class: "row" },
-      h("button", { class: "small", disabled: c.items.length >= 8, onclick: () => { c.items.push({ label: "", value: 0 }); drawRows(); } }, "+ Bar"),
       h("span", { class: "grow" }),
-      s.chart ? h("button", { class: "danger", onclick: () => { delete s.chart; markDirty(); overlay.remove(); renderProject(); } }, "Remove chart") : null,
-      h("button", { onclick: () => overlay.remove() }, "Cancel"),
-      h("button", { class: "primary", onclick: () => {
-        const items = c.items.filter(it => it.label.trim() && isFinite(it.value) && it.value >= 0);
-        if (items.length < 2) { toast("A chart needs at least two bars with a label and a number", true); return; }
-        s.chart = Object.assign(c, { items }); markDirty(); overlay.remove(); renderProject();
-      } }, "Done"))));
+      remove ? h("button", { class: "danger", onclick: () => { remove(); close(); } }, "Remove chart") : null,
+      h("button", { onclick: close }, "Cancel"),
+      h("button", { class: "primary", id: "chart-done", onclick: () => {
+        const kept = cleaned();
+        if (!kept) { toast("A chart needs at least two values with a label and a number", true); return; }
+        done(kept); close();
+      } }, doneLabel))));
   document.body.append(overlay);
+  show(false);
+}
+
+// A scene's chart: kept with the script, and shown by the scene once it is used as its visual or as an extra shot
+function openChartEditor(s) {
+  openChartDialog({ chart: s.chart, slug: S.slug, scene: Number.isInteger(s._orig) ? s._orig : null,
+    note: "Use only numbers stated in the narration. The chart is kept with the script; the scene shows it once you use it as its visual or add it as an extra shot.",
+    done: chart => { s.chart = chart; markDirty(); renderProject(); },
+    remove: s.chart ? () => { delete s.chart; markDirty(); renderProject(); } : null });
+}
+
+// A chart's clip starts before anything of the chart is drawn. Until it is played, a card shows the chart whole (a
+// moment late in the clip, where it holds); the first Play goes back to the start, to show it building up.
+function chartRest(v) {
+  return v.kind === "video" && v.source === "chart" ? `${v.url}#t=${Math.max(1, Math.min(30, (v.length || 60) - 1))}` : v.url;
+}
+
+// A scene's chart on its card: where the scene shows it now, and the buttons that place it. As the main visual it
+// takes that visual's place; as an extra shot it is shown beside what the scene has.
+function chartRow(s, i, slots, busy) {
+  const c = s.chart;
+  const at = slots.findIndex(x => x.visual && x.visual.source === "chart");
+  const free = slots.findIndex((x, k) => k > 0 && !x.visual);
+  const next = free > 0 ? free + 1 : slots.length + 1;
+  const full = next > ((S.status || {}).max_shots || 6);
+  return h("div", { class: "row chart-actions" },
+    c ? chip(chartChip(c), at >= 0 ? "ok" : "accent") : null,
+    h("button", { class: "small", onclick: () => openChartEditor(s) }, c ? "Edit chart" : "Make a chart"),
+    c && at >= 0 ? h("button", { class: "small", disabled: busy, title: "Draw the chart again where the scene shows it",
+      onclick: () => startJob("use_chart", at > 0 ? { scene: i, shot: at + 1 } : { scene: i }) }, at > 0 ? `Redraw chart (shot ${at + 1})` : "Redraw chart") : null,
+    c && at < 0 ? h("button", { class: "small", disabled: busy, title: "The chart takes the main visual’s place; the scene’s extra shots stay",
+      onclick: () => startJob("use_chart", { scene: i }) }, "Use chart as visual") : null,
+    c && at < 0 ? h("button", { class: "small", disabled: busy || !slots[0].visual || full,
+      title: !slots[0].visual ? "Choose the scene’s main visual first" : full ? "This scene has as many visuals as a scene can show"
+        : `The scene keeps its visuals and shows the chart as well, as shot ${next}`,
+      onclick: () => startJob("use_chart", { scene: i, shot: next }) }, "Add chart as extra shot") : null);
 }
 
 // ---------------------------------------------------------------- visual picker
@@ -2700,6 +2856,7 @@ function renderSettings(voiced) {
     providersPanel(vals),
     aiPanel(vals),
     drawingsPanel(vals),
+    chartsPanel(vals),
     editorPanel(vals),
     instagramPanel(vals, save),
     assistantPanel(vals),
@@ -2847,6 +3004,26 @@ function aiPanel(vals) {
       "With video clips on, each AI image in the picker can be animated into a clip, which usually looks more real than a clip made from words alone. ",
       "Tuned for FLUX.2 (fal-ai/flux-2-pro, 1920×1080), Seedream 4.5 (2560×1440), Nano Banana Pro (16:9, 2K) and Kling clips without sound; other models get FLUX's standard 16:9 size. ",
       "Every generation asks first and shows its price; check fal.ai's pricing page if you change models. Videos with AI visuals are always marked as containing synthetic media when uploaded."));
+}
+
+// Charts (TASK-107): what a chart starts with (whether it builds up and for how long, its look); each chart can
+// say otherwise for itself
+function chartsPanel(vals) {
+  return h("div", { class: "panel stack", id: "set-charts" }, h("h2", {}, "Charts"),
+    h("p", { class: "muted small" }, "A chart is drawn by the app from the numbers you give it, free: bars, columns, a line, a pie or a ring, ",
+      "on its own or as a card over a colour or a picture. “Make a chart” on a scene of the Visuals tab opens it. ",
+      "Each chart can choose its own look and whether it builds up; this is what a chart starts with."),
+    h("div", { class: "field-grid" },
+      h("label", { class: "row", style: "grid-column:1/-1" }, h("input", { type: "checkbox", id: "chart-animate-default", checked: vals.CHART_ANIMATE !== false,
+        onchange: e => { vals.CHART_ANIMATE = e.target.checked; } }),
+        h("span", { style: "margin:0;flex:1;min-width:0" }, "Charts build up when they appear: bars and columns grow, a line is drawn, a pie fills, and the numbers count up ",
+          "(off = a still picture with the usual slow zoom)")),
+      h("label", {}, h("span", {}, "The build takes this long, in seconds (0.5-6)"),
+        h("input", { id: "chart-seconds-default", type: "number", min: 0.5, max: 6, step: 0.5, value: vals.CHART_SECONDS, style: "width:7rem",
+          oninput: e => { vals.CHART_SECONDS = Number(e.target.value); } })),
+      h("label", {}, h("span", {}, "Look"),
+        h("select", { id: "chart-theme-default", onchange: e => { vals.CHART_THEME = e.target.value; } },
+          [["dark", "Dark"], ["light", "Light"]].map(([v, t]) => h("option", { value: v, selected: vals.CHART_THEME === v }, t))))));
 }
 
 // Drawings (TASK-100, TASK-101): what Claude draws for scenes (the model, the look they share, how long a move

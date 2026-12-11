@@ -230,6 +230,13 @@ label > span { display: block; font-size: .85rem; color: var(--muted); margin-bo
 .visual-card-settings { border-top: 1px solid var(--line); padding-top: .65rem; }
 .chart-actions { margin-top: .7rem; }
 .chart-actions .chip { white-space: normal; overflow-wrap: anywhere; }
+.chart-dialog { max-width: 1100px; }
+.chart-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem 1.25rem; align-items: start; }
+.chart-preview { min-height: 8rem; }
+.chart-preview img, .chart-preview video { display: block; width: 100%; max-height: 60vh; object-fit: contain; border-radius: 8px; background: #000; }
+.chart-back { align-items: end; }
+.chart-back-thumb { width: 96px; height: 54px; object-fit: cover; border-radius: 6px; }
+@media (max-width: 860px) { .chart-columns { grid-template-columns: minmax(0, 1fr); } }
 
 @media (max-width: 740px) {
   .script-layout { grid-template-columns: minmax(0, 1fr); gap: .65rem; }

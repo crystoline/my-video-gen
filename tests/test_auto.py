@@ -138,6 +138,7 @@ def test_preparing_a_whole_video_from_a_topic(client, fakes, fal, monkeypatch, t
     # Every scene has a visual: the chart, the AI image (prompt written), Claude's picks for the rest
     m = pl.load_json(P / "assets.json")
     assert m[1]["source"] == "chart" and m[0]["source"] == "ai" and m[3].get("source") != "ai"
+    assert m[1]["kind"] == "video" and m[1]["seconds"] >= 59   # the chart builds up (Settings), then holds: a clip
     assert fakes.prompt_calls == [[0]] and set(picks) == {"auto"} and len(picks) == 3   # scenes 2 (2 shots) and 3
     assert len(m[2]["shots"]) == 1 and p["visuals_ready"] == 4
     # Only scene 0's still was animated (scene 1's chart cannot be; the budget is 1 anyway)

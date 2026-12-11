@@ -13,7 +13,7 @@ from typing import Callable, List, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import config, common, claude, channels, writer, voice, visuals, render
+from . import config, common, claude, channels, writer, voice, visuals, render, chart
 
 
 # ----------------------------------------------------------------------------
@@ -287,7 +287,7 @@ def prepare(project: Path, script: dict | None, stage: Callable[[str, int, int],
     stage("Visuals", 6, steps)
     for p in plans:
         if p["source"] == "chart" and script["scenes"][p["scene"]].get("chart"):
-            render.use_chart(project, p["scene"], script["scenes"][p["scene"]]["chart"])
+            chart.use_chart(project, p["scene"], script["scenes"][p["scene"]]["chart"])
     timeline = voice.current_timeline(project, script)
     with claude_picking():
         visuals.gather_visuals(project, script, timeline)

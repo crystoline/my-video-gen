@@ -134,7 +134,7 @@ function server() {
     }
     if ((m = /^\/api\/assistant\/threads\/(t\w+)\/suggestions$/.exec(u.pathname)) && method === "POST") {
       const view = s.views[m[1]];
-      for (const x of view.suggestions || []) if (x.label === body.label) { x.state = body.state; delete x.note; }
+      for (const mk of body.marks || [body]) for (const x of view.suggestions || []) if (x.label === mk.label) { x.state = mk.state; delete x.note; }
       return { thread: JSON.parse(JSON.stringify(view)) };
     }
     if (method === "GET" && u.pathname === "/api/youtube/channel") return { status: "ok", title: "Stars Channel" };
@@ -917,7 +917,7 @@ test("the fixes of a thread show as a list: each asked, ticked several at once, 
     "as-chip as-fix as-fix-declined", "as-chip as-fix", "as-chip as-fix"]);
   const buttons = row => row.querySelectorAll("button").map(b => b.textContent);
   assert.deepEqual(buttons(rows[0]), ["Reopen"]);
-  assert.deepEqual(buttons(rows[1]), ["Ask again", "Skip"]);
+  assert.deepEqual(buttons(rows[1]), ["Ask again", "Done", "Skip"]);
   assert.deepEqual(buttons(rows[3]), ["Ask", "Done", "Skip"]);
   assert.equal(rows[0].querySelector("input"), null, "a done fix is not ticked again");
   // Ask sends the chip's words, as the chip does
@@ -933,7 +933,7 @@ test("the fixes of a thread show as a list: each asked, ticked several at once, 
   ticks[1].checked = true; ticks[1].fire("change");
   t.dock.querySelectorAll(".as-todo-item")[4].querySelector("input").checked = true;
   t.dock.querySelectorAll(".as-todo-item")[4].querySelector("input").fire("change");
-  const ask = t.dock.querySelector(".as-todo-actions").querySelector("button");
+  const ask = t.dock.querySelector(".as-todo-actions").querySelector(".as-todo-ask");
   assert.equal(ask.textContent, "Ask for the 2 ticked");
   assert.equal(ask.disabled, false);
   ask.click();
@@ -943,7 +943,7 @@ test("the fixes of a thread show as a list: each asked, ticked several at once, 
   s.finish([{ type: "turn", status: "done", usd: 0.02, priced: true, model: "claude-opus-5-5" }]);
   await tick(30);
   // Skip and Reopen are the creator's marks, kept by the server
-  t.dock.querySelectorAll(".as-todo-item")[2].querySelectorAll("button")[1].click();
+  t.dock.querySelectorAll(".as-todo-item")[2].querySelectorAll("button")[2].click();
   await tick(10);
   assert.deepEqual(s.calls.at(-1), ["POST", `/api/assistant/threads/${tid}/suggestions?project=why`,
     { label: "Narrate scene 2 again", state: "skipped" }]);
@@ -951,6 +951,95 @@ test("the fixes of a thread show as a list: each asked, ticked several at once, 
   t.dock.querySelectorAll(".as-todo-item")[0].querySelector("button").click();
   await tick(10);
   assert.deepEqual(s.calls.at(-1)[2], { label: "Put Tilt on screen in scene 2", state: "open" });
+  t.dockApi.unmount();
+});
+
+test("many suggestions are ticked and marked at once, and the Assistant is asked what is done", async () => {
+  const s = server();
+  const t = mount(s, { slug: "why", where: "the Video tab of “Why?”", route: "#/p/why/video" }, { open: true });
+  await t.dockApi.follow("why");
+  t.dockApi.send("Review this video");
+  await tick(10);
+  const tid = s.pending.tid;
+  const suggestions = [
+    { key: "put tilt on screen in scene 2", label: "Put Tilt on screen in scene 2", state: "done", by: "assistant" },
+    { key: "use the chart for scene 3", label: "Use the chart for scene 3", state: "failed", note: "Scene 3 has no chart yet" },
+    { key: "narrate scene 2 again", label: "Narrate scene 2 again", state: "declined", note: "nothing was started" },
+    { key: "add a second shot to scene 4", label: "Add a second shot to scene 4", state: "open" },
+    { key: "find a new visual for scene 1", label: "Find a new visual for scene 1", state: "skipped" },
+    { key: "trim scene 5", label: "Trim scene 5", state: "asked" },
+  ];
+  s.views[tid].suggestions = suggestions;
+  s.finish([{ type: "assistant", text: suggestions.map(x => `- [${x.label}](#fix)`).join("\n") },
+    { type: "turn", status: "stopped", usd: 0.19, priced: true, model: "claude-opus-5-5" }]);
+  await tick(30);
+  const rows = () => t.dock.querySelectorAll(".as-todo-item");
+  const buttons = row => row.querySelectorAll("button").map(b => b.textContent);
+  const actions = t.dock.querySelector(".as-todo-actions");
+  const all = actions.querySelector("input");
+  const [check, done, skip, ask] = ["check", "mark-done", "mark-skip", "ask"].map(c => actions.querySelector(`.as-todo-${c}`));
+  assert.deepEqual(actions.querySelectorAll("button").map(b => b.textContent), ["Check what is done", "Mark done", "Skip", "Ask for the ticked"]);
+  assert.ok(done.disabled && skip.disabled && ask.disabled, "nothing is ticked yet");
+  assert.equal(all.checked, false);
+  assert.equal(check.disabled, false);
+  assert.equal(rows()[0].querySelector(".as-todo-state").textContent, "Done (marked by the Assistant)", "what Claude ticked off says so");
+  // Every row that is not done can be marked done by hand, also one that failed or was answered Not now
+  assert.deepEqual(buttons(rows()[1]), ["Ask again", "Done", "Skip"]);
+  assert.deepEqual(buttons(rows()[2]), ["Ask again", "Done", "Skip"]);
+  // A row whose turn stopped short can be dealt with once nothing runs
+  assert.deepEqual(buttons(rows()[5]), ["Ask again", "Done", "Skip"]);
+  assert.equal(rows()[5].querySelector(".as-todo-state").textContent, "Asked: its turn stopped before the end");
+  assert.ok(rows()[5].querySelector("input"), "and ticked");
+  // One tick: All shows that only some are ticked
+  const first = rows()[3].querySelector("input");
+  first.checked = true; first.fire("change");
+  assert.equal(all.checked, false);
+  assert.equal(all.indeterminate, true);
+  assert.equal(done.disabled, false);
+  // All ticks what is not done and not set aside
+  all.checked = true; all.fire("change");
+  assert.deepEqual(rows().map(r => { const i = r.querySelector("input"); return i ? i.checked : null; }), [null, true, true, true, false, true]);
+  assert.equal(all.checked, true);
+  assert.equal(all.indeterminate, false);
+  assert.equal(ask.textContent, "Ask for the 4 ticked");
+  // Mark done: one request with every ticked one
+  done.click();
+  await tick(10);
+  assert.deepEqual(s.calls.at(-1), ["POST", `/api/assistant/threads/${tid}/suggestions?project=why`, { marks: [
+    { label: "Use the chart for scene 3", state: "done" }, { label: "Narrate scene 2 again", state: "done" },
+    { label: "Add a second shot to scene 4", state: "done" }, { label: "Trim scene 5", state: "done" }] }]);
+  assert.deepEqual(rows().map(r => r.className.split(" ").at(-1)),
+    ["as-todo-done", "as-todo-done", "as-todo-done", "as-todo-done", "as-todo-skipped", "as-todo-done"]);
+  assert.equal(t.dock.querySelector(".as-todo").querySelector("summary").textContent, "Suggestions: 5 of 6 done · 1 skipped");
+  assert.ok(actions.querySelector(".as-todo-all").hidden && check.hidden, "nothing is left to do: All and Check what is done go");
+  assert.ok(done.disabled && skip.disabled && ask.disabled, "the ticks are gone with the marks");
+  // Two put back. All adds what is left to do to a tick made by hand, and unticked it clears every tick
+  rows()[1].querySelector("button").click();
+  await tick(10);
+  rows()[2].querySelector("button").click();
+  await tick(10);
+  assert.equal(actions.querySelector(".as-todo-all").hidden, false);
+  rows()[4].querySelector("input").checked = true; rows()[4].querySelector("input").fire("change");
+  assert.ok(!all.checked && !all.indeterminate, "what is set aside is not All's");
+  all.checked = true; all.fire("change");
+  assert.equal(ask.textContent, "Ask for the 3 ticked");
+  all.checked = false; all.fire("change");
+  assert.ok(ask.disabled && rows().every(r => !r.querySelector("input") || !r.querySelector("input").checked));
+  // The two set aside together
+  all.checked = true; all.fire("change");
+  skip.click();
+  await tick(10);
+  assert.deepEqual(s.calls.at(-1)[2], { marks: [{ label: "Use the chart for scene 3", state: "skipped" },
+    { label: "Narrate scene 2 again", state: "skipped" }] });
+  // Check what is done asks the Assistant in words
+  rows()[0].querySelector("button").click();   // (Reopen: something is left again)
+  await tick(10);
+  assert.equal(check.hidden, false);
+  check.click();
+  await tick(10);
+  const posts = s.calls.filter(c => c[1].includes("/messages"));
+  assert.equal(posts.at(-1)[2].text, "Check the list of suggestions against the video as it is now, and mark the ones that are already done.");
+  assert.ok(check.disabled && all.disabled, "nothing more while the turn runs");
   t.dockApi.unmount();
 });
 

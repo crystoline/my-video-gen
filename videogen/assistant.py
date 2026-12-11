@@ -77,7 +77,11 @@ broken visual, a clip that repeats, narration that no longer matches) before pol
 found, without chips, and offer them when the creator asks what else. The dock keeps \
 your chips as the creator's list of suggestions, each ticked off as it is done: call suggestions when they ask what \
 is left, mark one skipped (with why) when it cannot be done, and never offer again a chip that failed for a reason \
-that still holds.
+that still holds. The app ticks off a chip asked for by its label; the rest is yours to tick. When the app's note \
+after a message lists what is not done on that list and what you do in the turn settles one of them (asked for in \
+other words, several at once, inside a plan, or already so in the project when you read it), mark it done with \
+suggestions before your answer, and only on a tool result's word. Offer a fix that is already on the list under \
+the label it has there.
 - Jobs: run_action starts one of the app's jobs, as its button does. Paid work (Claude writing, ElevenLabs \
 narration, fal.ai pictures and clips) and publishing show the creator a card with the estimate and wait for their \
 Confirm: call run_action when they ask for the work, and the card is the question (do not also ask in words). Never \
@@ -633,7 +637,7 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
                           "AI_CHARACTER_PROMPT", "CHARACTER_SIZE")),
     ("instagram", "Instagram Reels (Editor)", ("INSTAGRAM_API", "INSTAGRAM_UPLOAD", "INSTAGRAM_API_VERSION")),
     ("assistant", "Assistant", ("ASSISTANT", "ASSISTANT_MODEL", "ASSISTANT_EFFORT", "ASSISTANT_MAX_STEPS", "ASSISTANT_MAX_CHIPS", "ASSISTANT_FILE_CHARS",
-                                "ASSISTANT_FRAMES", "ASSISTANT_LOOK", "ASSISTANT_CHIPS", "ASSISTANT_SUGGESTIONS", "ASSISTANT_FALLBACK", "ASSISTANT_STREAM", "ASSISTANT_CACHE_HOUR",
+                                "ASSISTANT_FRAMES", "ASSISTANT_LOOK", "ASSISTANT_CHIPS", "ASSISTANT_SUGGESTIONS", "ASSISTANT_SUGGESTIONS_AUTO", "ASSISTANT_FALLBACK", "ASSISTANT_STREAM", "ASSISTANT_CACHE_HOUR",
                                 "ASSISTANT_DIR")),
     ("captions", "Caption languages", ("CAPTION_LANGUAGES",)),
     ("setup", "Setup (keys, sign-ins, FFmpeg; the models below are set in .env)", ("ELEVENLABS_MODEL", "ELEVENLABS_STT_MODEL")),
@@ -4713,7 +4717,8 @@ def run_turn(host, slug: str | None, tid: str, text: str = "", context=None, tur
             if text:
                 content.append({"type": "text", "text": text})
             messages.append({"role": "user", "content": content})
-            messages.append({"role": "system", "content": context_text(context, slug)})
+            listed = suggestions_note(dict(t, cards=cards, pending=None, marks=t.get("marks") if marks is None else marks))
+            messages.append({"role": "system", "content": context_text(context, slug) + listed})
             if attachments:
                 thread_update(slug, tid, attachments=kept)
         thread_update(slug, tid, messages=messages, turns=turns)
@@ -4873,14 +4878,19 @@ def tool_picker(use: dict, result: str, bad: bool, picks: dict) -> dict | None:
 # ----------------------------------------------------------------------------
 # Suggestions (FR-A47): every fix chip of the thread's answers, in the order offered, with what became of it: open
 # until the creator asks for it (a click on the chip, the list's Ask, or one line of a message asking for several),
-# then done (something changed: an edit, a job that finished or was confirmed), answered (the reply changed nothing),
-# failed (a tool or its job failed and nothing changed, or the turn failed), declined (its card was answered Not now)
-# or, until that turn ends, asked. A mark by the creator (the list's Skip, Done, Reopen) or by Claude
-# (the suggestions tool) stands until the item is asked for again.
+# then done (something changed: an edit that was not undone, a job that finished or was confirmed, a result placed, a
+# candidate the creator picked), answered (the reply changed nothing), failed (a tool or its job failed and nothing
+# changed, or the turn failed), declined (its card was answered Not now) or, until that turn ends, asked. A turn cut
+# short (Stop, the limit of tool calls, a restart) goes on with the next message unless that asks for another item.
+# A mark by the creator (the list's Skip, Done, Reopen, one or several at once) or by Claude (the suggestions tool)
+# stands until the item is asked for again. What is not done is named to Claude with each message (FR-A63).
 # ----------------------------------------------------------------------------
 FIX_CHIP = re.compile(r"\[([^\]]+)\]\(#fix\)")
 SUGGESTION_MARKS = ("done", "skipped", "open")
 SUGGESTION_NOTE = 200
+SUGGESTION_OPEN = ("open", "answered", "failed", "declined")   # not done and not set aside: what a message's note names
+SUGGESTION_TOLD = 25   # how many of them one note names
+SUGGESTION_CUT = ("card", "waiting", "max_steps", "max_tokens", "stopped", "interrupted")   # a turn that may go on
 
 
 def suggestion_key(label) -> str:
@@ -4896,11 +4906,32 @@ def asked_keys(text: str) -> list[str]:
     return [whole] + [k for k in lines if k and k != whole]
 
 
+def suggestion_outcome(outcome: dict, status: str | None = None, note: str | None = None) -> tuple[str, str | None]:
+    """What became of the suggestions a turn was asked for, and why: from what its tools did and how it ended."""
+    if outcome["declined"]:
+        return "declined", "nothing was started"
+    if status in ("failed", "refusal"):
+        return "failed", note or "the answer failed"
+    if outcome["acted"]:
+        return "done", None
+    if outcome["error"]:
+        return "failed", outcome["error"]
+    return "answered", "its change was undone" if outcome["undone"] else "nothing was changed"
+
+
 def suggestion_list(t: dict, items: list[dict]) -> list[dict]:
     """The thread's suggestions from its view's items (see above), with the marks in `t["marks"]` on top."""
     entries: dict[str, dict] = {}
     asked: list[dict] = []
     outcome: dict = {}
+
+    def close(state: str, note: str | None) -> None:
+        for e in asked:
+            e["state"] = state
+            e.pop("note", None)
+            if note:
+                e["note"] = note[:SUGGESTION_NOTE]
+
     for it in items:
         kind = it.get("type")
         if kind == "assistant":
@@ -4909,41 +4940,34 @@ def suggestion_list(t: dict, items: list[dict]) -> list[dict]:
                 if key and key not in entries:
                     entries[key] = {"key": key, "label": " ".join(label.split()), "state": "open"}
         elif kind == "user":
-            asked = [entries[k] for k in asked_keys(it.get("text")) if k in entries]
-            for e in asked:
+            now = [entries[k] for k in asked_keys(it.get("text")) if k in entries]
+            if asked and now:   # (a turn cut short, and something else is asked: what it did by then stands)
+                close(*suggestion_outcome(outcome))
+            if now or not asked:   # (words that name none of them go on with a turn cut short: "Continue.")
+                asked, outcome = now, {"error": None, "acted": False, "declined": False, "undone": False}
+            for e in now:
                 e["state"] = "asked"
                 e.pop("note", None)
-            outcome = {"error": None, "acted": False, "declined": False}
         elif kind == "tool" and asked:
-            card, job = it.get("card") or {}, it.get("job") or {}
+            card, job, change = it.get("card") or {}, it.get("job") or {}, it.get("change") or {}
             if it.get("error") and not card:
                 outcome["error"] = outcome["error"] or str(it["error"])
             if job.get("status") == "failed":
                 outcome["error"] = outcome["error"] or (f"{job.get('label') or 'its job'} failed"
                                                         + (f": {job['error']}" if job.get("error") else ""))
-            if (it.get("change") or job.get("status") == "done"
+            if change.get("undone"):
+                outcome["undone"] = True
+            if ((change and not change.get("undone")) or it.get("refresh") or (it.get("picker") or {}).get("picked")
+                    or job.get("status") == "done"
                     or (card.get("status") == "confirmed" and job.get("status") != "failed")):
                 outcome["acted"] = True
             if card.get("status") == "declined":
                 outcome["declined"] = True
         elif kind == "turn" and asked:
             status = it.get("status")
-            if outcome["declined"]:
-                state, note = "declined", "nothing was started"
-            elif status in ("card", "waiting", "max_steps", "max_tokens", "stopped", "interrupted"):
-                continue   # (it goes on after the card, or with Continue: still asked)
-            elif status in ("failed", "refusal"):
-                state, note = "failed", it.get("note") or "the answer failed"
-            elif outcome["acted"]:
-                state, note = "done", None
-            elif outcome["error"]:
-                state, note = "failed", outcome["error"]
-            else:
-                state, note = "answered", "nothing was changed"
-            for e in asked:
-                e["state"] = state
-                if note:
-                    e["note"] = note[:SUGGESTION_NOTE]
+            if status in SUGGESTION_CUT and not outcome["declined"]:
+                continue   # (it goes on after the card, or with the next message: still asked)
+            close(*suggestion_outcome(outcome, status, it.get("note")))
             asked = []
     for key, mark in (t.get("marks") or {}).items():
         if key in entries and mark.get("state") in SUGGESTION_MARKS:
@@ -4955,20 +4979,55 @@ def suggestion_list(t: dict, items: list[dict]) -> list[dict]:
     return list(entries.values())
 
 
+def mark_suggestions(slug: str | None, tid: str, marks, by: str = "creator", lenient: bool = False) -> list[dict]:
+    """Mark several of the thread's suggestions done, skipped (with why) or open again, in one step: all of them, or
+    none when one names nothing of the thread. With `lenient` (Claude's marks) a mark that names nothing of the
+    thread is left out and the others are kept: one label retyped a little differently does not undo the rest."""
+    if not isinstance(marks, list) or not marks:
+        raise AssistantError("Name the suggestions to mark")
+    t = thread_load(slug, tid)
+    known = {e["key"]: e for e in suggestion_list(t, thread_view(t)["items"])}
+    kept, done = dict(t.get("marks") or {}), []
+    for m in marks:
+        m = m if isinstance(m, dict) else {}
+        label, state, note = m.get("label"), str(m.get("state") or ""), str(m.get("note") or "")
+        if state not in SUGGESTION_MARKS:
+            raise AssistantError(f"A suggestion is marked {', '.join(SUGGESTION_MARKS[:-1])} or {SUGGESTION_MARKS[-1]}, "
+                                 f"not “{state}”")
+        key = suggestion_key(label)
+        if key not in known:
+            if lenient:
+                continue
+            raise AssistantError(f"There is no suggestion “{' '.join(str(label or '').split())}” in this thread")
+        kept[key] = {"state": state, "by": by, **({"note": assist_words(note)[:SUGGESTION_NOTE]} if note.strip() else {})}
+        done.append(dict(known[key], **kept[key]))
+    if done:
+        thread_update(slug, tid, marks=kept)
+    return done
+
+
 def mark_suggestion(slug: str | None, tid: str, label: str, state: str, note: str = "", by: str = "creator") -> dict:
     """Mark one of the thread's suggestions done, skipped (with why) or open again."""
-    if state not in SUGGESTION_MARKS:
-        raise AssistantError(f"A suggestion is marked {', '.join(SUGGESTION_MARKS[:-1])} or {SUGGESTION_MARKS[-1]}, "
-                             f"not “{state}”")
-    t = thread_load(slug, tid)
-    key = suggestion_key(label)
-    known = {e["key"]: e for e in suggestion_list(t, thread_view(t)["items"])}
-    if key not in known:
-        raise AssistantError(f"There is no suggestion “{' '.join(str(label or '').split())}” in this thread")
-    marks = dict(t.get("marks") or {})
-    marks[key] = {"state": state, "by": by, **({"note": assist_words(note)[:SUGGESTION_NOTE]} if note.strip() else {})}
-    thread_update(slug, tid, marks=marks)
-    return dict(known[key], **{k: v for k, v in marks[key].items()})
+    return mark_suggestions(slug, tid, [{"label": label, "state": state, "note": note}], by)[0]
+
+
+def suggestions_note(t: dict) -> str:
+    """What a message's system note says about the list (FR-A63): the suggestions that are not done, so that Claude
+    ticks off the ones this turn's work settles however they were asked for. The ones the message asks for by their
+    label are the app's to follow, and are left out (they are "asked" in `t`, which holds the message already).
+    Empty when nothing is left, or when the list or ASSISTANT_SUGGESTIONS_AUTO is switched off."""
+    if not (config.ASSISTANT_SUGGESTIONS and config.ASSISTANT_SUGGESTIONS_AUTO):
+        return ""
+    rows = [e for e in suggestion_list(t, thread_view(t)["items"]) if e["state"] in SUGGESTION_OPEN]
+    if not rows:
+        return ""
+    words = {"answered": "asked, nothing changed", "failed": "failed", "declined": "not now"}
+    lines = [f"- {e['label']}" + (f" ({words[e['state']]})" if e["state"] in words else "") for e in rows[:SUGGESTION_TOLD]]
+    more = len(rows) - len(lines)
+    return (f"\nNot done on the creator's list of suggestions ({len(rows)}):\n" + "\n".join(lines)
+            + (f"\n- and {more} more: call suggestions to read them" if more else "")
+            + "\nWhen what you do in this turn settles one of them, however it was asked for, mark it done with "
+            "suggestions before you answer.")
 
 
 def unmark_asked(t: dict, text: str) -> dict | None:
@@ -4981,8 +5040,10 @@ def unmark_asked(t: dict, text: str) -> dict | None:
 @assist_tool("suggestions", "The fix chips you offered in this thread, as the creator's list of suggestions, in "
              "order, each with its state: open (not asked for yet), asked, done, answered (your reply changed "
              "nothing), failed (with why), declined (Not now) or skipped. Read it when the creator asks what is left, before suggesting more, and after a fix fails. "
-             "`marks` sets states: done (it is done, by you or by hand), skipped (it cannot be done, or is no longer "
-             "needed: say why in the note) or open (worth asking for again); [] only reads.",
+             "`marks` sets states: done (your work in this turn settled it however it was asked for, the project "
+             "already shows it, or the creator did it by hand), skipped (it cannot be done, or is no longer "
+             "needed: say why in the note) or open (worth asking for again); [] only reads. Copy each label as the "
+             "list or the app's note gives it: a label that is not on the list is left out and named in the result.",
              {"marks": {"type": "array", "description": "The states to set; [] to read only",
                         "items": {"type": "object", "additionalProperties": False, "required": ["label", "state", "note"],
                                   "properties": {"label": {"type": "string", "description": "The chip's label"},
@@ -4995,8 +5056,9 @@ def tool_suggestions(host, slug, marks):
         raise AssistantError("The list of suggestions belongs to a thread")
     if not config.ASSISTANT_SUGGESTIONS:
         return "The list of suggestions is switched off in Settings → Assistant: the creator sees only the chips."
-    for m in marks or []:
-        mark_suggestion(turn["slug"], turn["tid"], m.get("label"), m.get("state"), m.get("note") or "", by="assistant")
+    marked = mark_suggestions(turn["slug"], turn["tid"], marks, by="assistant", lenient=True) if marks else []
+    missed = [" ".join(str(m.get("label") or "").split()) for m in marks or []
+              if suggestion_key(m.get("label")) not in {e["key"] for e in marked}]
     t = thread_load(turn["slug"], turn["tid"])
     rows = suggestion_list(t, thread_view(t)["items"])
     if not rows:
@@ -5004,7 +5066,8 @@ def tool_suggestions(host, slug, marks):
     counts = {}
     for r in rows:
         counts[r["state"]] = counts.get(r["state"], 0) + 1
-    return {"counts": counts, "suggestions": [{k: r[k] for k in ("label", "state", "note", "by") if k in r} for r in rows]}
+    return {"counts": counts, "suggestions": [{k: r[k] for k in ("label", "state", "note", "by") if k in r} for r in rows],
+            **({"not_marked": missed, "why": "not on the list: copy a label as it is listed here"} if missed else {})}
 
 
 def thread_view(t: dict, running: str | None = None) -> dict:

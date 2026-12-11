@@ -84,8 +84,13 @@ body.assistant-open { padding-right: var(--dock-layout-w); }
 .as-todo-declined .as-todo-state, .as-todo-answered .as-todo-state { color: var(--warn); }
 .as-todo-buttons { display: flex; gap: .2rem; flex: none; }
 .as-todo-btn { font-size: .72rem; padding: .05rem .42rem; }
-.as-todo-actions { padding: .25rem .6rem .45rem; display: flex; justify-content: flex-end; }
+.as-todo-actions { padding: .3rem .6rem .45rem; display: flex; flex-direction: column; gap: .3rem; border-top: 1px solid var(--line); }
 .as-todo-actions button { font-size: .78rem; }
+/* (two rows: All and Check what is done, which are about the whole list; then what acts on the ticked) */
+.as-todo-pick { display: flex; align-items: center; justify-content: space-between; gap: .3rem; }
+.as-todo-ticked { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .3rem; }
+.as-todo-all { display: inline-flex; flex-direction: row; align-items: center; gap: .3rem; margin: 0; color: var(--muted); font-size: .78rem; cursor: pointer; }
+.as-todo-pick[hidden], .as-todo-all[hidden], .as-todo-check[hidden] { display: none; }
 .as-fix-done::before { content: "✓ "; }
 .as-fix-failed::before { content: "✗ "; }
 .as-fix-asked::before { content: "… "; }

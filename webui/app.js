@@ -3207,6 +3207,7 @@ function assistantPanel(vals) {
     check("ASSISTANT_LOOK", "The Assistant may look at a scene's visuals (small copies; a clip as three frames), at frames of an edit and the characters it drew, and at search results (sent as their links) before it judges or picks one"),
     check("ASSISTANT_CHIPS", "Quick-action chips above the input, by page (“Review this video”, “What is at the playhead?”)"),
     check("ASSISTANT_SUGGESTIONS", "Keep the fixes an answer suggests as a list above the input, each ticked off when it is done or marked when it failed"),
+    check("ASSISTANT_SUGGESTIONS_AUTO", "Tell the Assistant with each message what is not done on that list, so it ticks off what its work settles however you asked for it (a few more words sent with a message)"),
     check("ASSISTANT_FALLBACK", "When the model declines a request, the model Anthropic routes it to answers instead (server-side fallback; the answer says which model answered)"),
     check("ASSISTANT_CACHE_HOUR", "Keep a thread in Claude's cache for an hour, not five minutes: coming back to it within the hour reads it for about a cent instead of writing it all again (about $0.15 to $0.25 for a long thread); each new part costs a little more to keep"),
     check("ASSISTANT_STREAM", "Show the answer word by word as Claude writes it (Stop then ends it where it is); off, the whole answer appears when the turn ends"));

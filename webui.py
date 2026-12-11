@@ -3631,11 +3631,12 @@ def api_assistant_undo(tid):
 
 @app.post("/api/assistant/threads/<tid>/suggestions")
 def api_assistant_suggestion(tid):
-    """The list of suggestions' Skip, Done and Reopen: the creator's mark on one of them (FR-A47)."""
+    """The list of suggestions' Skip, Done and Reopen: the creator's mark on one of them, or on the ticked ones at
+    once as `marks` (each `{label, state, note}`; all are kept, or none when one is not on the list) (FR-A47)."""
     slug = assistant_scope()
     data = body()
-    assistant_call(pl.mark_suggestion, slug, tid, str(data.get("label") or ""), str(data.get("state") or ""),
-                   str(data.get("note") or ""))
+    marks = data["marks"] if "marks" in data else [{k: data.get(k) for k in ("label", "state", "note")}]
+    assistant_call(pl.mark_suggestions, slug, tid, marks)
     return jsonify(thread=assistant_view(slug, tid))
 
 
@@ -3766,7 +3767,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text", "AI_CHARACTER_PROMPT": "text",
     "LIBRARY_DIR": "folder", "INSTAGRAM_API": "choice", "INSTAGRAM_UPLOAD": "choice", "INSTAGRAM_API_VERSION": "text",
     "ASSISTANT": "choice", "ASSISTANT_MODEL": "text", "ASSISTANT_EFFORT": "choice", "ASSISTANT_MAX_STEPS": "float", "ASSISTANT_MAX_CHIPS": "float", "ASSISTANT_FILE_CHARS": "float",
-    "ASSISTANT_FRAMES": "bool", "ASSISTANT_LOOK": "bool", "ASSISTANT_CACHE_HOUR": "bool", "ASSISTANT_CHIPS": "bool", "ASSISTANT_SUGGESTIONS": "bool", "ASSISTANT_FALLBACK": "bool",
+    "ASSISTANT_FRAMES": "bool", "ASSISTANT_LOOK": "bool", "ASSISTANT_CACHE_HOUR": "bool", "ASSISTANT_CHIPS": "bool", "ASSISTANT_SUGGESTIONS": "bool", "ASSISTANT_SUGGESTIONS_AUTO": "bool", "ASSISTANT_FALLBACK": "bool",
     "ASSISTANT_STREAM": "bool",
     "ASSISTANT_DIR": "folder",
 }
@@ -3833,6 +3834,7 @@ def current_settings() -> dict:
             "ASSISTANT_FILE_CHARS": pl.ASSISTANT_FILE_CHARS,
             "ASSISTANT_FRAMES": pl.ASSISTANT_FRAMES,
             "ASSISTANT_CHIPS": pl.ASSISTANT_CHIPS, "ASSISTANT_SUGGESTIONS": pl.ASSISTANT_SUGGESTIONS,
+            "ASSISTANT_SUGGESTIONS_AUTO": pl.ASSISTANT_SUGGESTIONS_AUTO,
             "ASSISTANT_LOOK": pl.ASSISTANT_LOOK, "ASSISTANT_CACHE_HOUR": pl.ASSISTANT_CACHE_HOUR,
             "ASSISTANT_FALLBACK": pl.ASSISTANT_FALLBACK,
             "ASSISTANT_STREAM": pl.ASSISTANT_STREAM, "ASSISTANT_DIR": rel_to_app(Path(pl.ASSISTANT_DIR))}

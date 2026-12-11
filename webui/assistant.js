@@ -190,9 +190,19 @@ export function mountAssistant(ctx) {
   const attachRow = h("div", { class: "as-attachments", hidden: true, "aria-label": "Pictures and files to send" });
   const todoSummary = h("summary", {});
   const todoList = h("ul", { class: "as-todo-list", "aria-label": "Suggested fixes" });
-  const todoAsk = h("button", { type: "button", class: "small", onclick: () => askTicked() }, "Ask for the ticked");
+  const todoAll = h("input", { type: "checkbox", "aria-label": "Tick every suggestion that is not done", onchange: e => tickAll(e.target.checked) });
+  const todoAllLabel = h("label", { class: "as-todo-all", title: "Tick every suggestion that is not done or set aside" }, todoAll, "All");
+  const todoCheck = h("button", { type: "button", class: "small as-todo-check",
+    title: "Ask the Assistant to look at the video as it is now and tick off what is already done (a message like any other)",
+    onclick: () => send(CHECK_DONE) }, "Check what is done");
+  const todoDone = h("button", { type: "button", class: "small as-todo-mark-done", title: "Tick the ticked ones off: they are done",
+    onclick: () => markTicked("done") }, "Mark done");
+  const todoSkip = h("button", { type: "button", class: "small as-todo-mark-skip", title: "Set the ticked ones aside",
+    onclick: () => markTicked("skipped") }, "Skip");
+  const todoAsk = h("button", { type: "button", class: "small as-todo-ask", onclick: () => askTicked() }, "Ask for the ticked");
+  const todoPick = h("div", { class: "as-todo-pick" }, todoAllLabel, todoCheck);   // (shown while something is left to do)
   const todo = h("details", { class: "as-todo", hidden: true, ontoggle: () => { st.todoOpen = !!todo.open; } },
-    todoSummary, todoList, h("div", { class: "as-todo-actions" }, todoAsk));
+    todoSummary, todoList, h("div", { class: "as-todo-actions" }, todoPick, h("div", { class: "as-todo-ticked" }, todoDone, todoSkip, todoAsk)));
   const resize = h("div", { class: "as-resize", title: "Drag to resize", "aria-hidden": "true" });
   ctx.dock.replaceChildren(resize, head, contextChip, notesPanel, transcript, working,
     h("div", { class: "as-composer" }, todo, chipRow, attachRow, form));
@@ -309,14 +319,19 @@ export function mountAssistant(ctx) {
 
   // ----- the list of suggestions (FR-A47): every fix chip of the thread, with what became of it
   const ASKABLE = new Set(["open", "answered", "failed", "declined", "skipped"]);
+  const TO_DO = new Set(["open", "answered", "failed", "declined", "asked"]);   // not done, not set aside: what All ticks
   const TODO_MARK = { asked: "…", done: "✓" };
+  const CHECK_DONE = "Check the list of suggestions against the video as it is now, and mark the ones that are already done.";
+  const todoBusy = () => st.sending || runningHere() || !!(st.view && st.view.waiting);
+  // What can be ticked, asked for and marked: all but what is done, and what is asked only once its turn stopped short.
+  const tickable = (s, busy) => ASKABLE.has(s.state) || (s.state === "asked" && !busy);
   function showTodo() {
     const list = (st.view && st.view.suggestions) || [];
     if (st.todoTid !== st.tid) { st.ticked.clear(); st.todoTid = st.tid; }
-    for (const key of [...st.ticked]) if (!ASKABLE.has(st.fixes.get(key)?.state)) st.ticked.delete(key);
+    const busy = todoBusy();
+    for (const key of [...st.ticked]) { const s = st.fixes.get(key); if (!s || !tickable(s, busy)) st.ticked.delete(key); }
     todo.hidden = !list.length;
     if (!list.length) { todoList.replaceChildren(); return; }
-    const busy = st.sending || runningHere() || !!(st.view && st.view.waiting);
     const count = state => list.filter(s => s.state === state).length;
     const parts = [`${count("done")} of ${list.length} done`];
     for (const state of ["open", "asked", "answered", "failed", "declined", "skipped"]) {
@@ -325,25 +340,33 @@ export function mountAssistant(ctx) {
     todoSummary.textContent = `Suggestions: ${parts.join(" · ")}`;
     todo.open = st.todoOpen;
     todoList.replaceChildren(...list.map(s => todoRow(s, busy)));
-    todoAsk.disabled = busy || !st.ticked.size;
+    const left = list.filter(s => TO_DO.has(s.state));
+    const reach = left.filter(s => tickable(s, busy));
+    const ticked = reach.filter(s => st.ticked.has(s.key)).length;
+    todoPick.hidden = todoAllLabel.hidden = todoCheck.hidden = !left.length;
+    todoAll.checked = !!reach.length && ticked === reach.length;
+    todoAll.indeterminate = ticked > 0 && ticked < reach.length;
+    todoAll.disabled = busy || !reach.length;
+    todoCheck.disabled = busy;
+    todoDone.disabled = todoSkip.disabled = todoAsk.disabled = busy || !st.ticked.size;
     todoAsk.textContent = st.ticked.size > 1 ? `Ask for the ${st.ticked.size} ticked` : "Ask for the ticked";
   }
   function todoRow(s, busy) {
     const button = (label, title, fn) => h("button", { type: "button", class: "as-todo-btn", title, disabled: busy ? true : null, onclick: fn }, label);
-    const actions = s.state === "open" ? [button("Ask", "Ask the Assistant for this", () => send(s.label)),
-      button("Done", "Tick it off: it is done", () => mark(s, "done")), button("Skip", "Set it aside", () => mark(s, "skipped"))]
-      : s.state === "answered" ? [button("Ask again", "Ask the Assistant for this again", () => send(s.label)),
-        button("Done", "Tick it off: it is done", () => mark(s, "done")), button("Skip", "Set it aside", () => mark(s, "skipped"))]
-      : s.state === "failed" || s.state === "declined" ? [button("Ask again", "Ask the Assistant for this again", () => send(s.label)),
-        button("Skip", "Set it aside", () => mark(s, "skipped"))]
-      : s.state === "done" || s.state === "skipped" ? [button("Reopen", "Put it back on the list", () => mark(s, "open"))] : [];
-    const tick = ASKABLE.has(s.state)
+    const stopped = s.state === "asked" && !busy;   // (its turn stopped short, and nothing runs: it can be dealt with)
+    const actions = s.state === "done" || s.state === "skipped" ? [button("Reopen", "Put it back on the list", () => mark(s, "open"))]
+      : s.state === "asked" && !stopped ? []
+      : [s.state === "open" ? button("Ask", "Ask the Assistant for this", () => send(s.label))
+        : button("Ask again", "Ask the Assistant for this again", () => send(s.label)),
+      button("Done", "Tick it off: it is done", () => mark(s, "done")), button("Skip", "Set it aside", () => mark(s, "skipped"))];
+    const tick = tickable(s, busy)
       ? h("input", { type: "checkbox", checked: st.ticked.has(s.key), disabled: busy ? true : null, "aria-label": `Tick “${s.label}”`,
         onchange: e => { if (e.target.checked) st.ticked.add(s.key); else st.ticked.delete(s.key); showTodo(); } })
       : h("span", { class: "as-todo-mark", "aria-hidden": "true" }, TODO_MARK[s.state] || "");
     return h("li", { class: `as-todo-item as-todo-${s.state}` }, tick,
       h("div", { class: "as-todo-text" }, h("span", { class: "as-todo-label" }, s.label),
-        s.state === "open" || (s.state === "done" && !s.note) ? null : h("span", { class: "as-todo-state" }, fixTitle(s))),
+        s.state === "open" || (s.state === "done" && !s.note && s.by !== "assistant") ? null   // (what the Assistant ticked off says so)
+          : h("span", { class: "as-todo-state" }, stopped ? "Asked: its turn stopped before the end" : fixTitle(s))),
       actions.length ? h("div", { class: "as-todo-buttons" }, actions) : null);
   }
   function askTicked() {
@@ -352,10 +375,28 @@ export function mountAssistant(ctx) {
     st.ticked.clear();
     send(labels.length === 1 ? labels[0] : `Please do these, one after another:\n${labels.map(l => `- ${l}`).join("\n")}`);
   }
+  // All: ticked, it adds every suggestion that is not done and not set aside; unticked, it clears every tick.
+  function tickAll(on) {
+    const busy = todoBusy();
+    if (!on) st.ticked.clear();
+    else for (const s of (st.view && st.view.suggestions) || []) if (TO_DO.has(s.state) && tickable(s, busy)) st.ticked.add(s.key);
+    showTodo();
+  }
   async function mark(s, state) {
     if (!st.tid) return;
     try {
       const r = await api("POST", `/api/assistant/threads/${st.tid}/suggestions${q(st.scope)}`, { label: s.label, state });
+      st.view = r.thread;
+      render();
+    } catch (e) { ctx.toast(e.message, true); }
+  }
+  // The ticked ones marked done or skipped in one step: kept together by the server, or not at all.
+  async function markTicked(state) {
+    const marks = ((st.view && st.view.suggestions) || []).filter(s => st.ticked.has(s.key)).map(s => ({ label: s.label, state }));
+    if (!st.tid || !marks.length) return;
+    try {
+      const r = await api("POST", `/api/assistant/threads/${st.tid}/suggestions${q(st.scope)}`, { marks });
+      st.ticked.clear();
       st.view = r.thread;
       render();
     } catch (e) { ctx.toast(e.message, true); }

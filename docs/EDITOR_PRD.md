@@ -177,7 +177,7 @@ FR-E1 to FR-E64 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 c
 
 ### Publishing
 
-- **FR-E38** Publish a completed export to YouTube through the existing sign-in: title and description from the script when there is one (editable), tags and category from the script and channel, the channel's language, visibility (private default; Public and Scheduled need the ticked confirmation and Scheduled a date and time), captions from the export, the export's thumbnail frame, and the synthetic-media disclosure locked on when any clip is AI-generated. Credits come from the export's media. A 9:16 export is described as a YouTube Short.
+- **FR-E38** Publish a completed export to YouTube through the existing sign-in: title and description from the script when there is one (editable; a description Claude wrote for this export takes the script's place, FR-E66), tags and category from the script and channel, the channel's language, visibility (private default; Public and Scheduled need the ticked confirmation and Scheduled a date and time), captions from the export, the export's thumbnail frame, and the synthetic-media disclosure locked on when any clip is AI-generated. Credits come from the export's media. A 9:16 export is described as a YouTube Short.
 - **FR-E39** The export folder records the publish: request, status (`uploading`, `uploaded`, `unknown`, `failed`), video id and URL. After a failure where the file may have reached YouTube, the status is `unknown` and another attempt is refused until the creator confirms in YouTube Studio or pastes the video URL.
 - **FR-E40** (Addition.) Instagram Reels and TikTok: the vertical export's **Download MP4** and **Copy post text** (title, the description's first paragraph, credits, the AI disclosure, hashtags). Direct Reels posting is FR-E51 (milestone 3); TikTok stays download-only.
 
@@ -229,6 +229,18 @@ FR-E1 to FR-E64 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 c
   - **Routes:** `POST /api/projects/<slug>/editor/chart` (`chart`, `length`, `replace`; refused while a job runs, and when the video has no edit yet), `GET /api/projects/<slug>/editor/chart/<asset id>`, and `POST /api/projects/<slug>/chart/background` with `{"asset": id}` for a picture or a clip of the edit. The Editor's payload lists the charts made here (`charts`).
 
   *Added on 2026-12-11: the creator asked "Can we also add chart in the editor mode". Found on the way: a chart's clip drawn again kept its old preview (the bin said "Line" while the frame showed the columns), and in an upright edit a bar chart used a third of the width, a line's first number ran into the axis, and a pie left the lower part of the frame empty. All were fixed in this task.*
+
+### A description for an export (TASK-110)
+
+- **FR-E66** **Write with Claude** on the Publish screen writes a finished export's YouTube description from the export itself.
+  - **What it is written from:** what the export says, in order: its captions, or the texts its Editor-made narrations were read from, whichever holds more; the script's narration when it has neither. And the words it shows: its titles. Only clips inside the export's range count (`editor.export_said`).
+  - **What is written** is the description of PRD FR-20: Claude's parts put together by the app with the creator's closing line and hashtags, in the channel's language and for its audience.
+  - **Kept with the export** (`description.txt` in its folder); the script's description is not changed. From then on the Publish screen starts with it, followed by the export's credits and the AI note, the hashtags last and whole within 4,900 characters; the export's `defaults.written` says so and the button reads **Write again with Claude**.
+  - **Paid, and asked first:** job `editor_describe` with `export`; its estimate is "Claude: write the description (about $0.01)". The page shows the estimate in a confirmation, which also says that the text in the box is replaced when there is one. While it is written the button reads **Writing…** and the upload button is off. Done, the box takes the new text and a note says to read it before uploading. A failure is shown on the form ("The description could not be written: …") and the box keeps its text.
+  - **Refused, nothing started:** an unknown export; one that is not finished ("Only a finished export can get a description"); one with no narration, captions or titles and no script to fall back on; no Claude key.
+  - **The box** is as tall as its text, counting lines as they wrap in the form's column (6 to 24 rows), so the hashtags on the last line are in sight.
+
+  *Added on 2026-12-11: the creator asked "Gemerating youtube kind of description should also be available". An animation made in the Editor has no script, so its Publish screen opened with the credits only.*
 
 ## Non-functional requirements
 

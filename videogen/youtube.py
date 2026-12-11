@@ -73,16 +73,31 @@ def clean_text(s: str) -> str:
     return s.replace("<", "").replace(">", "")  # YouTube rejects angle brackets
 
 
+HASHTAG_LINE = re.compile(r"(?:#\w+\s*)+")
+
+
+def split_hashtags(text: str) -> tuple[str, str]:
+    """A description and its closing line of hashtags ('' when it has none). The app puts its own lines (chapters,
+    credits, the AI note) between the two, so that the hashtags stay last, where YouTube's descriptions carry them."""
+    text = (text or "").strip()
+    body, _, last = text.rpartition("\n")
+    if HASHTAG_LINE.fullmatch(last.strip()):
+        return body.rstrip(), " ".join(last.split())
+    return text, ""
+
+
 def build_description(script: dict, assets: list[dict], timeline: list[dict] | None = None) -> str:
     credits = list(dict.fromkeys(v["credit"] for a in assets if a for v in [a, *(a.get("shots") or [])]
                                  if v and v.get("credit")))
-    desc = clean_text(script.get("description", "")).strip()
+    desc, hashtags = split_hashtags(clean_text(script.get("description", "")))
     chapters = writer.chapter_lines(script, timeline) if timeline else []
     if chapters:
         desc += "\n\nChapters:\n" + "\n".join(clean_text(line) for line in chapters)
     if credits:
         desc += "\n\nVisual credits:\n" + "\n".join(f"- {clean_text(c)}" for c in credits)
     desc += "\n\nNarration uses an AI-generated voice. Script researched and reviewed by the channel."
+    if hashtags:   # (they stay whole: what is before them gives way)
+        return desc[:4900 - len(hashtags) - 2].rstrip() + "\n\n" + hashtags
     return desc[:4900]
 
 

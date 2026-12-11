@@ -2238,20 +2238,77 @@ def publish_blocked(publish: dict | None) -> str | None:
     return None
 
 
+EXPORT_DESCRIPTION = "description.txt"   # the description Claude wrote for an export (TASK-110), in its folder
+
+
+def export_said(project: Path, record: dict) -> tuple[list[str], list[str]]:
+    """What an export says and what it shows in words, each in order: its captions or the texts its narrations
+    were made from (whichever holds more), else the script's narration; and its titles."""
+    snapshot = export_dir(project, record["id"]) / "snapshot.json"
+    doc = common.load_json(snapshot) if snapshot.exists() else None
+    if not doc:
+        return [], []
+    clips = sorted(clips_between(doc, record["first"], record["last"]), key=lambda c: (c["start"], c["id"]))
+    captions = [c["text"] for c in clips if c["track"] == "cap" and str(c.get("text") or "").strip()]
+    made = []
+    for c in clips:
+        asset = doc["assets"].get(c.get("asset")) or {}
+        text = str(((asset.get("prov") or {}).get("ai") or {}).get("text") or "") if c["track"] == "nar" else ""
+        if text.strip() and text not in made:
+            made.append(text)
+    said = captions if len(" ".join(captions)) >= len(" ".join(made)) else made
+    if not said:
+        said = [str(s.get("narration") or "") for s in _script(project).get("scenes") or []]
+    titles = list(dict.fromkeys(c["text"] for c in clips if c["track"] == "title" and str(c.get("text") or "").strip()))
+    return [s for s in said if s.strip()], titles
+
+
+def export_description(project: Path, export_id: str) -> str:
+    """The description written for an export ('' when none was)."""
+    try:
+        return (export_dir(project, export_id) / EXPORT_DESCRIPTION).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def describe_export(project: Path, export_id: str) -> str:
+    """Claude writes a finished export's YouTube description from what it says and shows (TASK-110). It is kept
+    with the export, and the Publish screen starts with it (publish_defaults)."""
+    from . import channels, writer
+    project = Path(project)
+    record = load_export(project, export_id)
+    if not record or record.get("status") != "done":
+        raise ValueError("Only a finished export can get a description")
+    said, titles = export_said(project, record)
+    if not said and not titles:
+        raise ValueError("This export has no narration, captions or titles to write a description from")
+    script, meta = _script(project), common.load_meta(project)
+    title = str(script.get("title") or meta.get("topic") or project.name).strip()
+    text = writer.write_description(title, said, channels.project_channel(project), titles)
+    (export_dir(project, export_id) / EXPORT_DESCRIPTION).write_text(text, encoding="utf-8")
+    return text
+
+
 def publish_defaults(project: Path, record: dict) -> dict:
-    """What the Publish screen starts with: the title (the script's, else the topic), the description (the script's
-    first paragraph with the export's credits and disclosures), the tags, the format and whether the disclosure
-    is locked on (the export uses AI media)."""
+    """What the Publish screen starts with: the title (the script's, else the topic), the description (the one
+    Claude wrote for this export when it was asked to, else the script's first paragraph; then the export's
+    credits and disclosures, and the hashtags last), the tags, the format and whether the disclosure is locked on
+    (the export uses AI media)."""
     from . import channels, youtube
     script = _script(project)
     meta = common.load_meta(project)
     snapshot = export_dir(project, record["id"]) / "snapshot.json"
     doc = common.load_json(snapshot) if snapshot.exists() else None
-    sections = _post_sections(doc, record["first"], record["last"], script) if doc else []
+    written = export_description(project, record["id"])
+    sections = _post_sections(doc, record["first"], record["last"], {} if written else script) if doc else []
+    body, hashtags = youtube.split_hashtags(written)
+    description = _join_sections(([[body]] if body else []) + sections)
+    if hashtags:   # (they stay last, and whole)
+        description = description[:4900 - len(hashtags) - 2].rstrip() + "\n\n" + hashtags
     short = record.get("layout") == "9:16"
     title = youtube.clean_text(str(script.get("title") or meta.get("topic") or project.name)).strip()
     tags = youtube.trim_tags(list(script.get("tags") or []) + (["Shorts"] if short else []))
-    return {"title": title[:100], "description": _join_sections(sections)[:4900], "tags": tags,
+    return {"title": title[:100], "description": description[:4900], "written": bool(written), "tags": tags,
             "format": "YouTube Short" if short else "YouTube video", "synthetic_locked": bool(record.get("uses_ai")),
             "kids": channels.made_for_kids(project)}   # (YouTube's "made for kids" starts ticked under 13)
 

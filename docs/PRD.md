@@ -108,7 +108,7 @@ FR-1 through FR-32 describe existing pipeline capabilities.
 
 - **FR-18** Render 1920×1080 at 30 fps (H.264, CRF 20), with slow zooms on stills and transitions of `CROSSFADE` seconds (default 0.5 s): a cut or one of 15 FFmpeg effects, chosen per scene or taken from `TRANSITION` (default cross-fade). Scenes render in parallel (`RENDER_JOBS`); a change re-renders only that scene and its transitions.
 - **FR-19** Write word-accurate captions, at most 8 words or 42 characters per cue.
-- **FR-20** Suggest chapters (`AUTO_CHAPTERS`) and add them to the description only when they meet YouTube's rules: at least 3, the first at 0:00, each at least 10 seconds.
+- **FR-20** Suggest chapters (`AUTO_CHAPTERS`) and add them to the description only when they meet YouTube's rules: at least 3, the first at 0:00, each at least 10 seconds. **Write with Claude** (the Script tab's **Video details**) writes the description as YouTube shows one, from the narration: an opening whose first sentence is at most 100 characters, one or two paragraphs on what the video covers, 3 to 6 points under a heading, the creator's closing line (`DESCRIPTION_CLOSING`, at most 200 characters) and a last line of hashtags (`DESCRIPTION_HASHTAGS`, 0 to 15, default 3). Claude writes the parts, saying only what the video says, in the channel's language; the app puts them together, so the closing line and the number of hashtags are the creator's. It is paid (about $0.01), asks first, and names that a description already there is replaced. At upload a last line of hashtags stays last, after the chapters, the credits and the AI note, within 4,900 characters. The Editor writes one for an export (EDITOR_PRD FR-E66); the Assistant starts both (ASSISTANT_PRD FR-A62). (TASK-110.)
 - **FR-21** Make a thumbnail from a chosen frame and the thumbnail text.
 - **FR-22** Make a vertical Short from a run of scenes (default the opening scenes up to about 58 s, at most 180 s), with large captions and the title on top, at no extra cost.
 
@@ -126,7 +126,7 @@ FR-1 through FR-32 describe existing pipeline capabilities.
 - **FR-29** Show views, watch time, average view duration and likes per video, plus its Short's views.
 - **FR-30** Show the share of viewers still watching at each scene's start and end, and the three scenes that lose the most.
 - **FR-31** Suggest new topics from the channel's subject, past performance and the current queue.
-- **FR-32** Save settings from the web interface to `.env` so the command line uses them too, and show ElevenLabs characters left this month. The page sends back every setting it shows; one that is only shown there (the ElevenLabs voice and speech-to-text models, set in `.env`) is left as it is, and a change to it is refused by name. (Fixed in TASK-102.)
+- **FR-32** Save settings from the web interface to `.env` so the command line uses them too, and show ElevenLabs characters left this month. The page sends back every setting it shows; one that is only shown there (the ElevenLabs voice and speech-to-text models, set in `.env`) is left as it is, and a change to it is refused by name. (Fixed in TASK-102.) A value `.env` would read wrongly (a `#` after a space starts a comment there; a quote or a `#` at its start) is written in double quotes, so it comes back whole. (Fixed in TASK-110.)
 - **FR-33** Check the services live from the command line (`--smoke`): the plan of one smallest call to each service with its price first, the calls only with `--yes`, each recorded, a failure never stopping the others; the tests never make them.
 
 ## Non-functional requirements
@@ -157,7 +157,7 @@ The web interface adds a job queue, the visual picker and the editors; everythin
 
 | Module | What it holds |
 | --- | --- |
-| `videogen/writer.py` | Script writing, visual plans for your own script, fact-check and review notes, chapters, on-screen text and charts, translations and dubbed versions |
+| `videogen/writer.py` | Script writing, visual plans for your own script, fact-check and review notes, chapters, the YouTube description, on-screen text and charts, translations and dubbed versions |
 | `videogen/voice.py` | ElevenLabs narration per scene, the narration timeline, remaining characters |
 | `videogen/visuals.py` | Stock and archive providers, Claude's picks, AI visuals, `assets.json` with provider, licence and choice |
 | `videogen/render.py` | FFmpeg render and joins, music and mix, captions, callouts, thumbnail, Short, `render.json` |
@@ -169,7 +169,7 @@ Modules reach each other's names as `module.name`, never by importing the name, 
 
 | Service | Used for | Key needed | Cost |
 | --- | --- | --- | --- |
-| Anthropic Claude | Script, fact-check with web search, visual ranking, chapters, callouts, translations, topic ideas | Yes | Model and search usage. Model selection and search limits are configurable. |
+| Anthropic Claude | Script, fact-check with web search, visual ranking, chapters, descriptions, callouts, translations, topic ideas | Yes | Model and search usage. Model selection and search limits are configurable. |
 | ElevenLabs | Narration with word timings (`eleven_multilingual_v2`), remaining characters | Yes | Main cost: about 5,000–6,000 characters per 6-minute video |
 | Pexels, Pixabay | Stock video and photos | Yes (free) | Free |
 | Unsplash, Smithsonian Open Access | Photos and museum images | Yes (free) | Free |

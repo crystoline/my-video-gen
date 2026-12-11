@@ -717,6 +717,10 @@ function watchProjectJob(job) {
         }
         if (raised) renderProject();
       }
+      if (j.action === "description" && j.status === "done" && S.dirty && S.draft && S.project.script) {
+        S.draft.description = S.project.script.description || "";   // Claude's description joins the unsaved edits
+        renderProject();
+      }
       if (j.action === "draw_scene" && S.dirty && S.draft) {   // Claude's drawing joins the unsaved edits
         for (const s of S.draft.scenes) {
           const saved = s._orig != null && S.project.script ? S.project.script.scenes[s._orig] : null;
@@ -1057,9 +1061,15 @@ function factcheckPanel(p) {
       p.factcheck_notes ? h("details", {}, h("summary", { class: "small" }, "Full fact-checker notes"), h("pre", {}, p.factcheck_notes)) : null));
 }
 
+// How tall a description's box is: its lines as they wrap at about `cols` characters, and one more, 6 to 24 rows
+// (TASK-110: one Claude wrote has a dozen lines and ends with its hashtags, which should be in sight)
+const descriptionRows = (text, cols = 90) => Math.min(24, Math.max(6,
+  String(text || "").split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(line.length / cols)), 0) + 1));
 function metaPanel(d) {
   const counter = h("span", { class: "muted small" }, `${(d.title || "").length}/100`);
-  return h("details", { class: "panel script-disclosure" }, h("summary", {}, "Video details"),
+  const has = !!(d.description || "").trim();
+  return h("details", { class: "panel script-disclosure", open: S.metaOpen === true, ontoggle: e => { S.metaOpen = e.currentTarget.open; } },
+    h("summary", {}, "Video details"),
     h("div", { class: "field-grid metadata-fields" },
     h("label", { class: "full-field" }, h("span", {}, "Title ", counter),
       h("input", { value: d.title || "", maxlength: 100, style: "width:100%", oninput: e => {
@@ -1072,7 +1082,16 @@ function metaPanel(d) {
         d.tags = e.target.value.split(",").map(t => t.trim()).filter(Boolean); markDirty();
       } })),
     h("label", { class: "full-field" }, h("span", {}, "Description"),
-      h("textarea", { rows: 5, oninput: e => { d.description = e.target.value; markDirty(); } }, d.description || ""))));
+      h("textarea", { id: "meta-description", rows: descriptionRows(d.description), oninput: e => { d.description = e.target.value; markDirty(); } }, d.description || "")),
+    // TASK-110: Claude writes it as YouTube shows one, from the narration (paid: the estimate asks first)
+    h("div", { class: "full-field row" },
+      h("button", { type: "button", class: "small", id: "write-description",
+        title: "A first line that says what the video is about, what it covers, the points it explains, your closing line and hashtags",
+        onclick: () => startJob("description", null, (d.description || "").trim() ? "Replace this description with one Claude writes from the narration?" : null) },
+        has ? "Write again with Claude" : "Write with Claude"),
+      h("span", { class: "muted small", style: "flex:1;min-width:0" },
+        "As YouTube shows one: a first line that says what the video is about, what it covers, its points, your closing line and hashtags (Settings → Description). ",
+        "Chapters, credits and the AI note are added when the video is uploaded."))));
 }
 
 // A silent scene has no narration, only its length: a pause over its visual and the music
@@ -2876,6 +2895,7 @@ function renderSettings(voiced) {
     aiPanel(vals),
     drawingsPanel(vals),
     chartsPanel(vals),
+    descriptionPanel(vals),
     editorPanel(vals),
     instagramPanel(vals, save),
     assistantPanel(vals),
@@ -3043,6 +3063,22 @@ function chartsPanel(vals) {
       h("label", {}, h("span", {}, "Look"),
         h("select", { id: "chart-theme-default", onchange: e => { vals.CHART_THEME = e.target.value; } },
           [["dark", "Dark"], ["light", "Light"]].map(([v, t]) => h("option", { value: v, selected: vals.CHART_THEME === v }, t))))));
+}
+
+// Description (TASK-110): what a description Claude writes ends with: the creator's own closing line, and how
+// many hashtags
+function descriptionPanel(vals) {
+  return h("div", { class: "panel stack", id: "set-description" }, h("h2", {}, "Description"),
+    h("p", { class: "muted small" }, "“Write with Claude” by a video's description (Script tab → Video details, and the Editor's Publish screen) writes one as YouTube shows it: ",
+      "a first line that says what the video is about, what it covers, the points it explains, your closing line and a few hashtags. ",
+      "It asks first and shows its price. Chapters, credits and the AI note are added by the app when the video is uploaded."),
+    h("div", { class: "field-grid" },
+      h("label", { style: "grid-column:1/-1" }, h("span", {}, "Your closing line, added to each such description as you write it here: a request to subscribe, a link (one line, up to 200 characters; empty = none)"),
+        h("input", { id: "description-closing", value: vals.DESCRIPTION_CLOSING || "", maxlength: 200, style: "width:100%",
+          oninput: e => { vals.DESCRIPTION_CLOSING = e.target.value; } })),
+      h("label", {}, h("span", {}, "Hashtags at the end (0-15; YouTube shows up to three of them by the title)"),
+        h("input", { id: "description-hashtags", type: "number", min: 0, max: 15, step: 1, value: vals.DESCRIPTION_HASHTAGS, style: "width:7rem",
+          oninput: e => { vals.DESCRIPTION_HASHTAGS = Number(e.target.value); } }))));
 }
 
 // Drawings (TASK-100, TASK-101): what Claude draws for scenes (the model, the look they share, how long a move

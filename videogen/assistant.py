@@ -174,6 +174,10 @@ lay them out again, and never voice again a line that is already made. clear emp
 in one step. A chart in the Editor is editor_chart (free: a picture, or a clip in which it builds up, in the \
 edit's own size), which editor_apply add then places (the bg track for a full frame); one made before is drawn \
 again in place by its id.
+- A description as YouTube shows one (a first line that says what the video is about, what it covers, its points, \
+the creator's closing line, hashtags) is run_action description, written from the narration; for an export of the \
+Editor it is run_action editor_describe. Both are paid, so each shows its card. set_video_details is for wording \
+the creator gives you, or a small change to the description that is there.
 - Keep answers short and concrete: a few sentences or a short list. Markdown: paragraphs, lists, **bold**, `code`, \
 and links to the app's pages written as [label](#/p/<slug>/<tab>).
 - The app's pages: #/ (the Videos page), #/queue (the topic queue), #/settings (a section: #/settings/<section>), \
@@ -623,6 +627,7 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
     ("drawings", "Drawings", ("DRAWING_MODEL", "DRAWING_STYLE", "DRAWING_SECONDS", "DRAW_COLOURS", "DRAW_STEADY",
                               "DRAW_STARTER_POSES")),
     ("charts", "Charts", ("CHART_ANIMATE", "CHART_SECONDS", "CHART_THEME")),
+    ("description", "Description", ("DESCRIPTION_CLOSING", "DESCRIPTION_HASHTAGS")),
     ("editor", "Editor", ("LIBRARY_DIR", "EDITOR_PROXY_HEIGHT", "EDITOR_REVISIONS", "EDITOR_CHUNK_SECONDS",
                           "EDITOR_DUCK_DB", "AI_STYLE_CARTOON", "AI_STYLE_ANIME", "AI_STYLE_REALISTIC",
                           "AI_CHARACTER_PROMPT", "CHARACTER_SIZE")),
@@ -2065,6 +2070,10 @@ ASSIST_ACTIONS = {
     "thumbnail": ("Update the thumbnail", "free"),
     "preview": ("Preview the sound", "options.seconds (5 to 300)"),
     "chapters": ("Suggest chapters", "Claude"),
+    "description": ("Write the description", "Claude; the description as YouTube shows one, written from the "
+                    "narration: a first line that says what the video is about, what it covers, its points, the "
+                    "creator's closing line and hashtags (Settings → Description). It takes the place of the "
+                    "description the video has"),
     "short": ("Make the Short", "free"),
     "translate": ("Translate the captions", "Claude"),
     "dub": ("Make a dubbed version", "Claude; options.language (a code from Settings)"),
@@ -2082,6 +2091,9 @@ ASSIST_ACTIONS = {
     "editor_narrate": ("Narrate a text in the Editor", "the narrator's voice, or with options.speaker (a character's "
                        "asset id) that character's own; options.text, options.name, options.speaker"),
     "editor_align": ("Time the captions to a narration", "ElevenLabs; options.source (an audio asset), options.captions"),
+    "editor_describe": ("Write the description of an export", "Claude; options.export (a finished export's id): the "
+                        "description as YouTube shows one, written from what the export says and shows, and kept "
+                        "with it for its Publish screen"),
     "editor_publish": ("Publish an export to YouTube", "publishing; options.export (its id), options.privacy, "
                        "options.publish_at, options.title, options.description, options.synthetic"),
     "editor_instagram": ("Post an export to Instagram", "publishing; options.export, options.caption, "

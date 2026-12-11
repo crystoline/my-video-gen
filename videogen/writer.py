@@ -577,6 +577,96 @@ def ensure_chapters(project: Path, script: dict, timeline: list[dict]) -> None:
 
 
 # ----------------------------------------------------------------------------
+# A description as YouTube shows one (TASK-110). Its first lines say what the video is about, since YouTube shows
+# only those until the description is opened; then what it covers, the points it explains, the creator's own
+# closing line and a few hashtags. Chapters, credits and the AI note are added by the app at upload.
+# ----------------------------------------------------------------------------
+class VideoDescription(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    hook: str = Field(description="One or two sentences that say what the viewer finds out; the first is at most "
+                                  "100 characters")
+    summary: str = Field(description="One short paragraph, or two separated by an empty line, on what the video covers")
+    heading: str = Field(description="A heading for the points in the video's language, such as 'In this video:'")
+    points: List[str] = Field(description="3 to 6 short lines, each one thing the video explains, in its order")
+    hashtags: List[str] = Field(description="Up to 15 hashtags without the # sign, the most specific first; one word "
+                                            "each, or several written together as in SolarSystem")
+
+
+DESCRIPTION_SAID = 12000   # how much of what a video says Claude is shown for its description, in characters
+
+
+def hashtag(text) -> str:
+    """One hashtag as YouTube takes it: letters, digits and underscores, with at least one letter ('' otherwise)."""
+    word = re.sub(r"[^\w]", "", str(text or ""))[:40]
+    return f"#{word}" if re.search(r"[^\W\d_]", word) else ""
+
+
+def compose_description(plan: dict, closing: str | None = None, hashtags: int | None = None) -> str:
+    """The description from the parts Claude wrote: the hook, the summary, the points under their heading, then the
+    creator's closing line and a last line of hashtags (both as Settings say unless given)."""
+    def line(text) -> str:
+        return " ".join(str(text or "").split())
+    closing = config.DESCRIPTION_CLOSING if closing is None else closing
+    count = config.DESCRIPTION_HASHTAGS if hashtags is None else hashtags
+    parts = [line(plan.get("hook"))]
+    parts += [line(p) for p in str(plan.get("summary") or "").split("\n\n")][:3]
+    points = [line(p).lstrip("-•* ") for p in plan.get("points") or []]
+    points = [p for p in points if p][:6]
+    if points:
+        parts.append("\n".join([line(plan.get("heading")) or "In this video:", *(f"• {p}" for p in points)]))
+    parts.append(line(closing))
+    tags, seen = [], set()
+    for tag in (hashtag(t) for t in plan.get("hashtags") or []):
+        if tag and tag.casefold() not in seen:
+            seen.add(tag.casefold())
+            tags.append(tag)
+    parts.append(" ".join(tags[:max(0, count)]))
+    return "\n\n".join(p for p in parts if p)
+
+
+def write_description(title: str, said: list[str], channel: dict | None = None, shown: list[str] | None = None) -> str:
+    """A YouTube description for a video that says `said` (its narration or captions, in order) and shows `shown`
+    (the words on screen), written by Claude in the video's language and put together by compose_description.
+    Raises when there is nothing to write from."""
+    channel = channel or channels.get_channel()
+    said = [t for t in (" ".join(str(x or "").split()) for x in said or []) if t]
+    shown = [t for t in (" ".join(str(x or "").split()) for x in shown or []) if t]
+    if not said and not shown:
+        raise ValueError("There is nothing to write a description from yet: no narration, captions or titles")
+    language = channels.LANGUAGES.get(channel.get("language") or "en", "English")
+    text = "\n".join(said)
+    if len(text) > DESCRIPTION_SAID:
+        text = text[:DESCRIPTION_SAID].rsplit(" ", 1)[0] + " […]"
+    on_screen = f"\nWords shown on screen: {' · '.join(shown)[:1500]}\n" if shown else ""
+    prompt = f"""Video title: {title}
+
+What the video says, in order:
+{text or '(nothing is said)'}
+{on_screen}
+Write this video's YouTube description in {language}:
+- hook: one or two sentences that say what the viewer will find out. The first sentence is at most 100 characters and carries the words someone would search for, because YouTube shows only the start of a description until it is opened. Do not repeat the title word for word.
+- summary: one or two short paragraphs on what the video covers, in plain words.
+- heading and points: 3 to 6 short lines, each one thing the video explains, in the video's order, under a heading such as "In this video:".
+- hashtags: up to 15, the most specific first.
+
+Only say what the video itself says: no facts, numbers or promises that are not in it. No clickbait, no emoji, no links, no timestamps, no request to like or subscribe, and nothing about credits, music or AI: the app adds the chapters, the credits and those notes itself."""
+    system = (f"You write accurate, inviting YouTube descriptions for a channel about {channel.get('about') or 'its videos'}."
+              + brief_note(channel, "Write for that audience, in that tone.") + age_note(channel))
+    plan = claude.claude_json(config.ANTHROPIC_MODEL, system, prompt, VideoDescription, max_tokens=3000,
+                              task="description")
+    out = compose_description(plan.model_dump())
+    if not out:
+        raise RuntimeError("Claude returned an empty description")
+    return out
+
+
+def describe_video(script: dict, channel: dict | None = None) -> str:
+    """A YouTube description for a script, from its narration (silent scenes say nothing)."""
+    return write_description(script.get("title") or script.get("topic") or "",
+                             [s.get("narration") or "" for s in script.get("scenes") or []], channel)
+
+
+# ----------------------------------------------------------------------------
 # On-screen extras: a scene's key fact as a short callout, and charts for scenes that compare amounts
 # ----------------------------------------------------------------------------
 class CalloutPlan(BaseModel):

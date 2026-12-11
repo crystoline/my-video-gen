@@ -78,6 +78,7 @@ def configure() -> None:
     global AI_STYLE_CARTOON, AI_STYLE_ANIME, AI_STYLE_REALISTIC, CHARACTER_SIZE, AI_CHARACTER_PROMPT
     global DRAWING_MODEL, DRAWING_STYLE, DRAWING_SECONDS, DRAW_COLOURS, DRAW_STEADY, DRAW_STARTER_POSES
     global CHART_ANIMATE, CHART_SECONDS, CHART_THEME
+    global DESCRIPTION_CLOSING, DESCRIPTION_HASHTAGS
     global ASSISTANT, ASSISTANT_MODEL, ASSISTANT_EFFORT, ASSISTANT_MAX_STEPS, ASSISTANT_FRAMES, ASSISTANT_FALLBACK, ASSISTANT_DIR
     global ASSISTANT_CHIPS, ASSISTANT_SUGGESTIONS, ASSISTANT_STREAM, KEEP_UPLOADS, ASSISTANT_LOOK, ASSISTANT_MAX_CHIPS
     global ASSISTANT_CACHE_HOUR, ASSISTANT_FILE_CHARS
@@ -202,6 +203,14 @@ def configure() -> None:
     except ValueError:
         CHART_SECONDS = 2.0
     CHART_THEME = "light" if (os.getenv("CHART_THEME") or "").strip().lower() == "light" else "dark"
+    # A description Claude writes as YouTube shows one (videogen/writer.py): the creator's own closing line (a
+    # request to subscribe, a link), added to each one as it is written here, and how many hashtags it ends with
+    # (0-15; YouTube shows up to three of them by the title)
+    DESCRIPTION_CLOSING = " ".join((os.getenv("DESCRIPTION_CLOSING") or "").split())[:200]
+    try:
+        DESCRIPTION_HASHTAGS = min(15, max(0, int(float(os.getenv("DESCRIPTION_HASHTAGS") or 3))))
+    except ValueError:
+        DESCRIPTION_HASHTAGS = 3
     # The shared library of characters and rendered clips saved from the Editor (index.json, the files, thumbs/);
     # relative to the MyVideoGen folder unless absolute
     LIBRARY_DIR = _path("LIBRARY_DIR", "library")

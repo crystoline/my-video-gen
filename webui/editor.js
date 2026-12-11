@@ -164,6 +164,11 @@ function roundedBox(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
+// How tall the Publish screen's description box is: its lines as they wrap in that narrow column (about 56
+// characters), and one more, 6 to 24 rows, so the hashtags on its last line are in sight (TASK-110)
+const descriptionRows = text => Math.min(24, Math.max(6,
+  String(text || "").split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(line.length / 56)), 0) + 1));
+
 class Editor {
   constructor(root, ctx) {
     this.root = root;
@@ -775,14 +780,21 @@ class Editor {
     const seg = h("div", { class: "seg ed-seg-fill" }, [["private", "Private"], ["unlisted", "Unlisted"], ["public", "Public"], ["scheduled", "Scheduled"]].map(([v, label]) =>
       h("button", { type: "button", class: pub.vis === v ? "active" : "", "aria-pressed": String(pub.vis === v), onclick: () => { pub.vis = v; pub.confirmed = false; this.render(); } }, label)));
     const setup = this.setupProblems("publish");
-    const disabled = !ok || setup.length > 0 || (needsConfirm && !pub.confirmed) || (pub.vis === "scheduled" && !pub.when) || !pub.title.trim();
+    const disabled = !!pub.describing || !ok || setup.length > 0 || (needsConfirm && !pub.confirmed) || (pub.vis === "scheduled" && !pub.when) || !pub.title.trim();
     return [
       this.setupNote("publish"),
       h("div", {}, h("div", { class: "muted small" }, "Channel"),
         h("div", { class: "ed-channel" }, ok ? [h("strong", {}, ch.title), h("span", { class: "muted" }, "Connected")]
           : h("span", { class: "ed-state bad" }, ch ? ch.message : "Checking the YouTube sign-in…"))),
       h("label", {}, h("div", { class: "muted small" }, "Title"), h("input", { value: pub.title, maxlength: 100, oninput: ev => { pub.title = ev.target.value; } })),
-      h("label", {}, h("div", { class: "muted small" }, "Description"), h("textarea", { rows: 6, oninput: ev => { pub.description = ev.target.value; } }, pub.description)),
+      h("label", {}, h("div", { class: "muted small" }, "Description"), h("textarea", { class: "ed-pub-description", rows: descriptionRows(pub.description), oninput: ev => { pub.description = ev.target.value; } }, pub.description)),
+      // TASK-110: Claude writes it as YouTube shows one, from what this export says and shows (paid: it asks first)
+      h("div", { class: "row" },
+        h("button", { type: "button", class: "ed-describe", disabled: !!pub.describing,
+          title: "A first line that says what the video is about, what it covers, the points it explains, your closing line and hashtags",
+          onclick: () => this.describeExport() }, pub.describing ? "Writing…" : pub.defaults && pub.defaults.written ? "Write again with Claude" : "Write with Claude"),
+        h("span", { class: "muted small", style: "flex:1;min-width:0" },
+          "From what this export says and shows, as YouTube shows a description: a first line, what it covers, its points, your closing line and hashtags (Settings → Description). The credits and disclosures stay.")),
       h("div", {}, h("div", { class: "muted small" }, "Visibility"), seg),
       pub.vis === "scheduled" ? h("label", {}, h("div", { class: "muted small" }, "Goes public at (your local time)"),
         h("input", { type: "datetime-local", value: pub.when, onchange: ev => { pub.when = ev.target.value; this.render(); } })) : null,
@@ -832,6 +844,38 @@ class Editor {
       }
     } catch (err) { pub.phase = "form"; pub.error = err.message; }
     finally { this.busy = null; if (this.pub === pub) this.render(); else this.update(["bar"]); }
+  }
+
+  // Claude writes the export's description as YouTube shows one (TASK-110): the estimate asks first, then the job
+  // runs, and the form takes the text when it is done
+  async describeExport() {
+    const pub = this.pub;
+    if (!pub || pub.phase !== "form" || pub.describing) return;
+    const slug = encodeURIComponent(this.slug), body = { action: "editor_describe", export: pub.export.id };
+    pub.error = null;
+    try {
+      const est = await this.ctx.api("POST", `/api/projects/${slug}/estimate`, body);
+      const replace = pub.description.trim() ? "Replace this description with one Claude writes from what the export says and shows?" : "";
+      const uses = est.items && est.items.length ? `This uses:\n${est.text}${replace ? "" : "\n\nContinue?"}` : "";
+      const asked = [replace, uses].filter(Boolean).join("\n\n");
+      if (this.pub !== pub || (asked && !confirm(asked))) return;
+      pub.describing = true; this.render();
+      const job = await this.ctx.api("POST", `/api/projects/${slug}/jobs`, body);
+      for (;;) {
+        await new Promise(r => setTimeout(r, 1000));
+        if (this.pub !== pub) return;
+        const j = await this.ctx.api("GET", `/api/jobs/${job.id}?since=0`);
+        if (j.status === "failed") { pub.error = `The description could not be written: ${j.error || "see the Log tab"}`; break; }
+        if (j.status === "done") {
+          const e = await this.ctx.api("GET", `${this.base}/exports/${encodeURIComponent(pub.export.id)}`);
+          if (this.pub !== pub) return;
+          if (e.defaults) { pub.defaults = e.defaults; pub.description = e.defaults.description; }
+          this.ctx.toast("Claude wrote the description: read it before you upload");
+          break;
+        }
+      }
+    } catch (err) { pub.error = err.message; }
+    finally { pub.describing = false; if (this.pub === pub) this.render(); }
   }
 
   async resolvePublish(link) {

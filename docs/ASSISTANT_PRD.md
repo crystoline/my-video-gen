@@ -282,6 +282,16 @@ FR-A1 to FR-A41 are new.
 
   *Added on 2026-12-11: the creator asked for charts in the Editor and for the Assistant to work with the new charts.*
 
+### A YouTube description (TASK-110)
+
+- **FR-A62** The Assistant starts the two description jobs, each from a card.
+  - **`run_action description`** writes the video's description as YouTube shows one, from the narration (PRD FR-20); it takes the place of the description the video has. **`run_action editor_describe`** with `options.export` (a finished export's id) writes that export's (EDITOR_PRD FR-E66).
+  - **Both are paid**, so each is a card with the estimate ("Claude: write the description (about $0.01)") and what the video has spent; **Confirm** starts the job, **Not now** changes nothing.
+  - **Settings:** `settings_values` lists the section **Description** (`DESCRIPTION_CLOSING`, `DESCRIPTION_HASHTAGS`). As with every setting, the Assistant says where it is and links the section; it does not change it.
+  - **System prompt:** "A description as YouTube shows one (a first line that says what the video is about, what it covers, its points, the creator's closing line, hashtags) is run_action description, written from the narration; for an export of the Editor it is run_action editor_describe. Both are paid, so each shows its card. set_video_details is for wording the creator gives you, or a small change to the description that is there."
+
+  *Added on 2026-12-11: the creator asked "Gemerating youtube kind of description should also be available". Tried with a fake Claude only.*
+
 ## Non-functional requirements
 
 - **Safety of spend.** No tool makes a paid call directly. Paid work is started only through `start_job` after a confirmed card. The chat's own Claude calls are the only spend a turn makes on its own, and they are recorded.

@@ -193,14 +193,14 @@ STAGES = {
     "use_drawing": ("Visuals", "visuals"), "draw_scene": ("Visuals", "visuals"),
     "animate_visual": ("Visuals", "visuals"),
     "render": ("Render", "video"), "thumbnail": ("Thumbnail", "video"), "preview": ("Sound preview", "video"),
-    "chapters": ("Chapters", "video"), "translate": ("Translations", "video"), "dub": ("Dubbed version", "video"),
+    "chapters": ("Chapters", "video"), "description": ("Description", "script"), "editor_describe": ("Description", "editor"), "translate": ("Translations", "video"), "dub": ("Dubbed version", "video"),
     "upload": ("Upload", "video"), "short": ("Short", "short"), "upload_short": ("Short upload", "short"),
     "build": ("Build", "video"), "editor_export": ("Export", "editor"), "editor_generate": ("Generate", "editor"),
     "editor_publish": ("Publish", "editor"), "editor_remove_bg": ("Background removal", "editor"),
     "editor_instagram": ("Instagram", "editor"), "editor_cut_sheet": ("Background removal", "editor"),
 }
 EDITOR_ACTIONS = {"editor_export", "editor_generate", "editor_publish", "editor_remove_bg", "editor_instagram",
-                  "editor_cut_sheet", "editor_narrate", "editor_align"}   # jobs of the Editor: they need its document, not a script
+                  "editor_cut_sheet", "editor_narrate", "editor_align", "editor_describe"}   # jobs of the Editor: they need its document, not a script
 SCENE_VISUAL_ACTIONS = {"find_visual", "pick_visual", "generate_visual", "use_chart", "write_prompt", "animate_visual",
                         "use_drawing", "draw_scene"}
 # A job that succeeds also settles earlier failures of these actions (a render fetches missing visuals and needs
@@ -1189,6 +1189,16 @@ def job_chapters(slug: str) -> None:
     pl.log(f"Chapters: {', '.join(c['title'] for c in script['chapters'])}")
 
 
+def job_description(slug: str) -> None:
+    """Claude writes the video's description as YouTube shows one, from its narration (TASK-110): it takes the
+    place of the description the script had."""
+    p = pl.PROJECTS_DIR / slug
+    script = need_script(p)
+    script["description"] = pl.describe_video(script, pl.project_channel(p))
+    pl.save_json(p / "script.json", script)
+    pl.log(f"Description written ({len(script['description']):,} characters): {script['description'].splitlines()[0][:120]}")
+
+
 def job_short(slug: str) -> None:
     p = pl.PROJECTS_DIR / slug
     script = need_script(p)
@@ -1543,6 +1553,7 @@ ACTIONS = {
     "thumbnail": ("Update the thumbnail", job_thumbnail),
     "short": ("Make the Short", job_short),
     "chapters": ("Suggest chapters", job_chapters),
+    "description": ("Write the description", job_description),
     "translate": ("Translate the captions", job_translate),
     "extras": ("Suggest on-screen text and charts", job_extras),
     "direction": ("Suggest transitions, picture motion and pauses", job_direction),
@@ -1554,7 +1565,7 @@ NEEDS = {
     "render": ("ffmpeg",), "short": ("ffmpeg",), "preview": ("ffmpeg",), "thumbnail": ("ffmpeg",),
     "create": ("claude",), "factcheck": ("claude",), "rewrite": ("claude",), "extras": ("claude",),
     "direction": ("claude",), "prepare": ("claude",),
-    "chapters": ("claude",), "translate": ("claude",), "dub": ("claude",), "write_prompt": ("claude",),
+    "chapters": ("claude",), "description": ("claude",), "editor_describe": ("claude",), "translate": ("claude",), "dub": ("claude",), "write_prompt": ("claude",),
     "draw_scene": ("claude", "ffmpeg"), "use_drawing": ("ffmpeg",),
     "upload": ("youtube",), "upload_short": ("youtube",), "editor_export": ("ffmpeg",), "editor_generate": ("fal",),
     "editor_publish": ("youtube",), "editor_remove_bg": ("fal",), "editor_instagram": ("instagram",),
@@ -1633,7 +1644,7 @@ def setup_problems(p: Path, action: str, speaks: dict | None = None) -> list[str
 # the average of the latest recorded ones is used (costs.json, see videogen/costs.py)
 CLAUDE_COST = {"write": 0.03, "plan": 0.01, "research": 0.03, "search": 0.01, "factcheck": 0.01, "pick": 0.01,
                "chapters": 0.01, "extras": 0.01, "translate": 0.01, "prompts": 0.01, "direction": 0.01, "music": 0.01,
-               "motion": 0.01, "draw": 0.15}
+               "motion": 0.01, "draw": 0.15, "description": 0.01}
 # A drawing is mostly answer (its shapes, and the thinking that places them), so its guess follows the model's price
 DRAW_TOKENS = {"input_tokens": 1500, "output_tokens": 7000}
 
@@ -1821,6 +1832,8 @@ def estimate_costs(p: Path, script: dict, action: str, data: dict) -> list[dict]
         items += prepare_costs(p, script, recorded)
     elif action == "direction":
         items.append(_cost("Claude", "suggest transitions, picture motion and pauses", claude_cost("direction", recorded)))
+    elif action == "description":
+        items.append(_cost("Claude", "write the description", claude_cost("description", recorded)))
     elif action in ("extras", "chapters"):
         items.append(_cost("Claude", "suggest on-screen text and charts" if action == "extras" else "suggest chapters",
                            claude_cost(action, recorded)))
@@ -2060,6 +2073,7 @@ def api_estimate(slug):
                  else editor_cut_sheet_costs(data) if action == "editor_cut_sheet"
                  else editor_narrate_costs(p, data, speaks) if action == "editor_narrate"
                  else editor_align_costs(p, data) if action == "editor_align"
+                 else [_cost("Claude", "write the description", claude_cost("description", pl.all_costs()))] if action == "editor_describe"
                  else [])
         out = dict(estimate_summary(items), spent=spend(pl.load_costs(p))["usd"])
         if speaks:   # the voice it is read in: the narrator's, or the character's (its own, or the one it gets)
@@ -2887,6 +2901,8 @@ def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
         return start_editor_align(p, slug, doc, data, retry)
     if action == "editor_instagram":
         return start_editor_instagram(p, slug, data, retry)
+    if action == "editor_describe":
+        return start_editor_describe(p, slug, data, retry)
     layout = str(data.get("layout") or doc["canvas"])
     if layout not in pl.CANVASES:
         raise ValueError("Choose the 9:16 or the 16:9 layout")
@@ -3110,6 +3126,26 @@ def job_editor_publish(slug: str, export: str, meta: dict) -> None:
     pub = pl.publish(pl.PROJECTS_DIR / slug, export, meta)
     how = "private until the scheduled time" if pub.get("publish_at") else pub["privacy"]
     pl.log(f"{pub.get('format') or 'Video'} on YouTube ({how}): {pub['url']}")
+
+
+def start_editor_describe(p: Path, slug: str, data: dict, retry: dict) -> Job:
+    """Queue Claude's description of a finished export (TASK-110), written from what the export says and shows and
+    kept with it for its Publish screen. The estimate was shown first; the job records the spend."""
+    export_id = str(data.get("export") or "")
+    record = pl.load_export(p, export_id) if export_id else None
+    if not record:
+        raise ValueError("Unknown export")
+    if record.get("status") != "done":
+        raise ValueError("Only a finished export can get a description")
+    if not any(pl.export_said(p, record)):
+        raise ValueError("This export has no narration, captions or titles to write a description from")
+    return enqueue(slug, "editor_describe", f"Write the description of {record['name']}", job_editor_describe,
+                   retry=retry, slug=slug, export=export_id)
+
+
+def job_editor_describe(slug: str, export: str) -> None:
+    text = pl.describe_export(pl.PROJECTS_DIR / slug, export)
+    pl.log(f"Description written for the export ({len(text):,} characters): {text.splitlines()[0][:120]}")
 
 
 def start_editor_instagram(p: Path, slug: str, data: dict, retry: dict) -> Job:
@@ -3725,6 +3761,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "DRAWING_MODEL": "text", "DRAWING_STYLE": "text", "DRAWING_SECONDS": "float",
     "DRAW_COLOURS": "text", "DRAW_STEADY": "bool", "DRAW_STARTER_POSES": "bool",
     "CHART_ANIMATE": "bool", "CHART_SECONDS": "float", "CHART_THEME": "choice",
+    "DESCRIPTION_CLOSING": "text", "DESCRIPTION_HASHTAGS": "float",
     "EDITOR_CHUNK_SECONDS": "float", "EDITOR_DUCK_DB": "float", "CHARACTER_SIZE": "float", "KIDS_VOICE": "voice", "KIDS_VOICE_SPEED": "float", "CHARACTER_VOICES": "voices",
     "AI_STYLE_CARTOON": "text", "AI_STYLE_ANIME": "text", "AI_STYLE_REALISTIC": "text", "AI_CHARACTER_PROMPT": "text",
     "LIBRARY_DIR": "folder", "INSTAGRAM_API": "choice", "INSTAGRAM_UPLOAD": "choice", "INSTAGRAM_API_VERSION": "text",
@@ -3784,6 +3821,7 @@ def current_settings() -> dict:
             "DRAWING_MODEL": pl.DRAWING_MODEL, "DRAWING_STYLE": pl.DRAWING_STYLE, "DRAWING_SECONDS": pl.DRAWING_SECONDS,
             "DRAW_COLOURS": pl.DRAW_COLOURS, "DRAW_STEADY": pl.DRAW_STEADY, "DRAW_STARTER_POSES": pl.DRAW_STARTER_POSES,
             "CHART_ANIMATE": pl.CHART_ANIMATE, "CHART_SECONDS": pl.CHART_SECONDS, "CHART_THEME": pl.CHART_THEME,
+            "DESCRIPTION_CLOSING": pl.DESCRIPTION_CLOSING, "DESCRIPTION_HASHTAGS": pl.DESCRIPTION_HASHTAGS,
             "CHARACTER_VOICES": pl.CHARACTER_VOICES,
             "AI_STYLE_CARTOON": pl.AI_STYLE_CARTOON,
             "AI_STYLE_ANIME": pl.AI_STYLE_ANIME, "AI_STYLE_REALISTIC": pl.AI_STYLE_REALISTIC,
@@ -3800,9 +3838,18 @@ def current_settings() -> dict:
             "ASSISTANT_STREAM": pl.ASSISTANT_STREAM, "ASSISTANT_DIR": rel_to_app(Path(pl.ASSISTANT_DIR))}
 
 
+def env_value(value: str) -> str:
+    """A value as .env keeps it. One that would be read back differently goes in double quotes: text with a " #" in
+    it (the rest would be taken for a comment: a closing line with a hashtag, TASK-110), or one that starts with a
+    quote or a #."""
+    if re.search(r"\s#", value) or value[:1] in ("\"", "'", "#"):
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return value
+
+
 def write_env(updates: dict[str, str]) -> None:
     lines = ENV_PATH.read_text(encoding="utf-8").splitlines() if ENV_PATH.exists() else []
-    remaining = dict(updates)
+    remaining = {key: env_value(value) for key, value in updates.items()}
     for k, line in enumerate(lines):
         m = re.match(r"^([A-Z0-9_]+)=", line)
         if m and m.group(1) in remaining:

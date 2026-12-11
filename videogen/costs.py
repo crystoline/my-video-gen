@@ -28,6 +28,7 @@ TASK_LABELS = {
     "translate": "Translations", "topics": "Topic ideas", "narrate": "Narration", "prompts": "AI image prompts",
     "direction": "Transitions and picture motion", "music": "Music pauses", "smoke": "Live check of the services",
     "image": "AI images", "video": "AI video clips", "assistant": "Assistant", "draw": "Drawings for scenes",
+    "description": "Video description",
 }
 LOCAL_SERVICE = "This computer"   # work done here at no cost (Kokoro's voices read locally, TASK-099): kept for its count
 SERVICES = ("Claude", "ElevenLabs", "fal.ai", LOCAL_SERVICE)

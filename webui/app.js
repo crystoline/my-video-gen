@@ -1666,7 +1666,11 @@ const chartKindName = c => (CHART_KINDS.find(([k]) => k === ((c || {}).type || "
 const chartMoves = c => typeof (c || {}).animate === "boolean" ? c.animate : ((S.status || {}).settings || {}).CHART_ANIMATE !== false;
 const chartChip = c => `${c.title || "Chart"} · ${chartKindName(c)}${chartMoves(c) ? " · builds up" : ""}`;
 
-function openChartDialog({ chart, slug, scene = null, canvas = "16:9", title = "Chart", note = "", done, remove = null, doneLabel = "Done" }) {
+// For the Editor: `length` (seconds: how long the clip of a chart that builds up is), `fixed` (true or false: a chart
+// made for the edit stays the clip or the picture it is), `pictures` (the edit's own, to go behind the chart) and
+// `stillNote` (what a chart that does not build up is there).
+function openChartDialog({ chart, slug, scene = null, canvas = "16:9", title = "Chart", note = "", done, remove = null, doneLabel = "Done",
+  length = null, fixed = null, pictures = null, stillNote = "Off: a still picture with the usual slow zoom." }) {
   const st = (S.status || {}).settings || {};
   const c = JSON.parse(JSON.stringify(chart || { title: "", unit: "", items: [{ label: "", value: 0 }, { label: "", value: 0 }] }));
   const base = `/api/projects/${encodeURIComponent(slug)}/chart`;
@@ -1684,6 +1688,7 @@ function openChartDialog({ chart, slug, scene = null, canvas = "16:9", title = "
     if (c.type && c.type !== "bar") kept.type = c.type;
     if (c.theme) kept.theme = c.theme;
     if (typeof c.animate === "boolean") kept.animate = c.animate;
+    if (fixed !== null) kept.animate = fixed;
     if (c.seconds) kept.seconds = Number(c.seconds);
     if (c.background) kept.background = c.background;
     return kept;
@@ -1742,6 +1747,12 @@ function openChartDialog({ chart, slug, scene = null, canvas = "16:9", title = "
     behind === "picture" ? (c.background && !c.background.startsWith("#")
       ? h("img", { class: "chart-back-thumb", src: `/files/${encodeURIComponent(slug)}/charts/${c.background}`, alt: "The picture behind the chart" })
       : h("span", { class: "muted small" }, "No picture yet.")) : null,
+    behind === "picture" && pictures && pictures.length ? h("select", { id: "chart-back-asset", "aria-label": "A picture of the edit",
+      onchange: async e => {
+        if (!e.target.value) return;
+        try { placed(await api("POST", `${base}/background`, { asset: e.target.value })); }
+        catch (err) { toast(err.message, true); }
+      } }, h("option", { value: "" }, "A picture of the edit…"), pictures.map(x => h("option", { value: x.id }, x.name))) : null,
     behind === "picture" && scene !== null ? h("button", { class: "small", id: "chart-back-scene", onclick: fromScene,
       title: "What the scene shows now goes behind the chart (softened and dimmed); of a clip, its first moment" }, "Use this scene’s picture") : null,
     behind === "picture" ? h("button", { class: "small", onclick: () => file.click() }, "Choose a picture…") : null,
@@ -1749,9 +1760,13 @@ function openChartDialog({ chart, slug, scene = null, canvas = "16:9", title = "
   ].filter(Boolean));
 
   const hint = h("p", { class: "muted small", id: "chart-hint" }, CHART_HINTS[c.type || "bar"]);
+  const moves = fixed !== null ? fixed : chartMoves(c);
   const seconds = h("input", { type: "number", id: "chart-seconds", min: 0.5, max: 6, step: 0.5, value: c.seconds || st.CHART_SECONDS || 2,
-    style: "width:5rem", "aria-label": "Seconds the chart takes to build up", disabled: !chartMoves(c), oninput: e => { c.seconds = Number(e.target.value); } });
-  const play = h("button", { class: "small", id: "chart-play", disabled: !chartMoves(c), onclick: () => show(true) }, "Play the build");
+    style: "width:5rem", "aria-label": "Seconds the chart takes to build up", disabled: !moves, oninput: e => { c.seconds = Number(e.target.value); } });
+  const play = h("button", { class: "small", id: "chart-play", disabled: !moves, onclick: () => show(true) }, "Play the build");
+  let clipSeconds = Number(length) || 8;
+  const clipLength = length !== null ? h("input", { type: "number", id: "chart-length", min: 2, max: 60, step: 1, value: clipSeconds, style: "width:5rem",
+    "aria-label": "Seconds the chart’s clip is long", disabled: !moves, oninput: e => { clipSeconds = Number(e.target.value); } }) : null;
   drawRows(); drawBack(); idle();
   overlay.append(h("div", { class: "modal panel chart-dialog", role: "dialog", "aria-label": title },
     h("h2", {}, title),
@@ -1774,11 +1789,14 @@ function openChartDialog({ chart, slug, scene = null, canvas = "16:9", title = "
             c.items.push({ label: "", value: 0 }); drawRows(); e.currentTarget.disabled = c.items.length >= 8; } }, "+ Value")),
         back,
         h("div", { class: "row" },
-          h("label", { class: "row" }, h("input", { type: "checkbox", id: "chart-animate", checked: chartMoves(c),
-            onchange: e => { c.animate = e.target.checked; seconds.disabled = play.disabled = !c.animate; } }),
+          h("label", { class: "row" }, h("input", { type: "checkbox", id: "chart-animate", checked: moves, disabled: fixed !== null,
+            title: fixed !== null ? "A chart made for the edit stays the clip or the picture it is, as its clips on the timeline are. Make a new chart for the other." : null,
+            onchange: e => { c.animate = e.target.checked; seconds.disabled = play.disabled = !c.animate; if (clipLength) clipLength.disabled = !c.animate; } }),
             h("span", { style: "margin:0" }, "Builds up when it appears, in")),
           seconds, h("span", {}, "seconds")),
-        h("p", { class: "muted small", style: "margin:0" }, "Off: a still picture with the usual slow zoom.")),
+        clipLength ? h("div", { class: "row" }, h("span", {}, "Its clip is"), clipLength,
+          h("span", {}, "seconds long: the build, then the whole chart")) : null,
+        stillNote ? h("p", { class: "muted small", style: "margin:0" }, stillNote) : null),
       h("div", { class: "stack" }, view, h("div", { class: "row" }, play,
         h("span", { class: "muted small" }, "Drawn by the app, free. Captions go below the chart.")))),
     h("div", { class: "row" },
@@ -1788,7 +1806,7 @@ function openChartDialog({ chart, slug, scene = null, canvas = "16:9", title = "
       h("button", { class: "primary", id: "chart-done", onclick: () => {
         const kept = cleaned();
         if (!kept) { toast("A chart needs at least two values with a label and a number", true); return; }
-        done(kept); close();
+        done(kept, clipSeconds); close();
       } }, doneLabel))));
   document.body.append(overlay);
   show(false);
@@ -2630,6 +2648,7 @@ function editorTab(p) {
   (editorModule ||= import("/static/editor.js")).then(m => {
     if (S.view !== "project" || S.slug !== slug || S.tab !== "editor" || S.editor) return;
     S.editor = m.mountEditor(root, { slug, project: p, api, h, toast, status: S.status, voicePicker: openVoicePicker, voiceLabel,
+      chartDialog: openChartDialog,
       openAssistant: S.status.assistant?.on ? async opener => {
         await syncAssistant();
         assistant?.toggle(true, opener);

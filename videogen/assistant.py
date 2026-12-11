@@ -171,7 +171,9 @@ refuse while the page has unsaved edits; then ask the creator to save first. Cha
 are changed where they are, with editor_apply: poses (new poses, at the moments they are wanted), talk (who a mouth \
 follows) and recast (a drawn character in place of a picture, keeping its clips and the lines already voiced): never \
 lay them out again, and never voice again a line that is already made. clear empties tracks over a stretch of time \
-in one step.
+in one step. A chart in the Editor is editor_chart (free: a picture, or a clip in which it builds up, in the \
+edit's own size), which editor_apply add then places (the bg track for a full frame); one made before is drawn \
+again in place by its id.
 - Keep answers short and concrete: a few sentences or a short list. Markdown: paragraphs, lists, **bold**, `code`, \
 and links to the app's pages written as [label](#/p/<slug>/<tab>).
 - The app's pages: #/ (the Videos page), #/queue (the topic queue), #/settings (a section: #/settings/<section>), \
@@ -678,7 +680,7 @@ def assist_seconds(frames) -> float:
 
 @assist_tool("editor_summary", "A video's or animation's edit in the Editor: canvas, length, revision, each track's "
              "clips in time order (id, name, start and end in seconds, asset, effects), the characters with their "
-             "poses, and the exports with their publishing.",
+             "poses, the charts made for it, and the exports with their publishing.",
              {"project": PROJECT_PROP}, says=lambda a: f"Reading the edit of {a.get('project') or 'this video'}")
 def tool_editor_summary(host, slug, project):
     name = tool_project(host, slug, project)
@@ -734,10 +736,16 @@ def tool_editor_summary(host, slug, project):
         exports.append({"id": r.get("id"), "name": r.get("name"), "layout": r.get("layout"), "seconds": r.get("seconds"),
                         "status": r.get("status"), "started": r.get("started"), "error": r.get("error"),
                         "published": pub.get("status"), "youtube": pub.get("url") or pub.get("video_id")})
+    charts = []   # (the charts made for this edit: editor_chart draws one again in place)
+    for aid in ed.get("charts") or []:
+        kept = chart.read_chart(config.PROJECTS_DIR / name, aid)
+        if kept and aid in assets:
+            charts.append({"id": aid, "name": assets[aid].get("name") or aid, "chart": chart.chart_words(kept["chart"]),
+                           **({"seconds": kept["length"]} if assets[aid].get("kind") == "video" else {"picture": True})})
     return {"canvas": doc.get("canvas"), "size": ed.get("size"), "seconds": assist_seconds(ed.get("frames")),
             "rev": doc.get("rev"), "saved": doc.get("saved"), "style": doc.get("style"),
             "music_dips_db": doc.get("duck"), "muted": [t for t, m in (doc.get("muted") or {}).items() if m],
-            "tracks": tracks, "assets": kinds, "characters": characters,
+            "tracks": tracks, "assets": kinds, "characters": characters, "charts": charts,
             "narrator_voice": (voices.get("narrator") or {}).get("label"), "exports": exports}
 
 
@@ -1676,6 +1684,42 @@ def assist_chart_shot(asset: dict | None) -> int:
     return next((k for k, s in enumerate(slots, 1) if s.get("source") == "chart"), 0)
 
 
+def assist_chart_values(title, unit, bars, kind, look, build, seconds) -> tuple:
+    """A chart as a tool was given it (set_chart, editor_chart), checked: its title, unit, values, kind, look
+    and build. No values at all is let through (set_chart then removes the scene's chart); the rest is
+    checked for a chart that has values."""
+    title, unit, lim = assist_words(title), assist_words(unit), ASSIST_CHART_LIMITS
+    kind, look, build = (str(x or "").strip() for x in (kind, look, build))
+    items = []
+    for k, bar in enumerate(bars or [], 1):
+        label, value = assist_words((bar or {}).get("label")), (bar or {}).get("value")
+        if not label or len(label) > lim["label"]:
+            raise AssistantError(f"Bar {k} needs a label of 1 to {lim['label']} characters" + (f", not “{label}”" if label else ""))
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise AssistantError(f"Bar {k} (“{label}”) needs a number of 0 or more")
+        items.append({"label": label, "value": value})
+    if items:
+        if not lim["bars"][0] <= len(items) <= lim["bars"][1]:
+            raise AssistantError(f"A chart has {lim['bars'][0]} to {lim['bars'][1]} bars, not {len(items)}")
+        if not title or len(title) > lim["title"]:
+            raise AssistantError(f"A chart needs a title of 1 to {lim['title']} characters")
+        if len(unit) > lim["unit"]:
+            raise AssistantError(f"The unit is at most {lim['unit']} characters, not “{unit}”")
+        if kind and kind not in chart.CHART_KINDS:
+            raise AssistantError(f"A chart's kind is one of {', '.join(chart.CHART_KINDS)}, not “{kind}”")
+        if kind in ("pie", "donut") and not sum(it["value"] for it in items) > 0:
+            raise AssistantError("A pie or a ring needs parts that add up to more than 0")
+        if look and look not in chart.CHART_THEMES:
+            raise AssistantError(f"A chart's look is dark or light, not “{look}”")
+        if build not in ("", "on", "off"):
+            raise AssistantError(f"build is on, off or empty, not “{build}”")
+        low, high = chart.CHART_BUILD
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or (
+                seconds and not low <= seconds <= high):
+            raise AssistantError(f"A chart builds up in {low:g} to {high:g} seconds (0 for the length in Settings)")
+    return title, unit, items, kind, look, build
+
+
 @assist_tool("set_chart", "A scene's chart, which the app draws from numbers, exactly and free: a title, the unit and "
              "2 to 8 values, each a label and a number stated in the narration or the fact-check, never invented. Its "
              "kind follows what the numbers are: bar to compare amounts (the usual choice), column for a few amounts "
@@ -1710,39 +1754,12 @@ def assist_chart_shot(asset: dict | None) -> int:
                                             "has, give its name as scene_details shows it (bg_….jpg)"}},
              kind="edit", says=lambda a: f"Setting scene {a['scene']}'s chart")
 def tool_set_chart(host, slug, project, scene, title, unit, bars, kind="", look="", build="", seconds=0, background=""):
-    title, unit, lim = assist_words(title), assist_words(unit), ASSIST_CHART_LIMITS
-    kind, look, build, background = (str(x or "").strip() for x in (kind, look, build, background))
-    items = []
-    for k, bar in enumerate(bars or [], 1):
-        label, value = assist_words((bar or {}).get("label")), (bar or {}).get("value")
-        if not label or len(label) > lim["label"]:
-            raise AssistantError(f"Bar {k} needs a label of 1 to {lim['label']} characters" + (f", not “{label}”" if label else ""))
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
-            raise AssistantError(f"Bar {k} (“{label}”) needs a number of 0 or more")
-        items.append({"label": label, "value": value})
-    if items:
-        if not lim["bars"][0] <= len(items) <= lim["bars"][1]:
-            raise AssistantError(f"A chart has {lim['bars'][0]} to {lim['bars'][1]} bars, not {len(items)}")
-        if not title or len(title) > lim["title"]:
-            raise AssistantError(f"A chart needs a title of 1 to {lim['title']} characters")
-        if len(unit) > lim["unit"]:
-            raise AssistantError(f"The unit is at most {lim['unit']} characters, not “{unit}”")
-        if kind and kind not in chart.CHART_KINDS:
-            raise AssistantError(f"A chart's kind is one of {', '.join(chart.CHART_KINDS)}, not “{kind}”")
-        if kind in ("pie", "donut") and not sum(it["value"] for it in items) > 0:
-            raise AssistantError("A pie or a ring needs parts that add up to more than 0")
-        if look and look not in chart.CHART_THEMES:
-            raise AssistantError(f"A chart's look is dark or light, not “{look}”")
-        if build not in ("", "on", "off"):
-            raise AssistantError(f"build is on, off or empty, not “{build}”")
-        low, high = chart.CHART_BUILD
-        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or (
-                seconds and not low <= seconds <= high):
-            raise AssistantError(f"A chart builds up in {low:g} to {high:g} seconds (0 for the length in Settings)")
-        if background and background != "scene" and not chart.CHART_COLOUR.fullmatch(background) and (
-                not chart.CHART_PICTURE.fullmatch(background)):
-            raise AssistantError("A chart's background is empty, a colour as #rrggbb, “scene” for the picture the "
-                                 "scene shows now, or the name of a picture kept for this video's charts (bg_….jpg)")
+    title, unit, items, kind, look, build = assist_chart_values(title, unit, bars, kind, look, build, seconds)
+    background = str(background or "").strip()
+    if items and background and background != "scene" and not chart.CHART_COLOUR.fullmatch(background) and (
+            not chart.CHART_PICTURE.fullmatch(background)):
+        raise AssistantError("A chart's background is empty, a colour as #rrggbb, “scene” for the picture the "
+                             "scene shows now, or the name of a picture kept for this video's charts (bg_….jpg)")
     name, at = tool_project(host, slug, project), []
 
     def edit(s, origin):
@@ -3934,6 +3951,93 @@ def recast(doc: dict, old, new) -> str:
         voice = f" (its {len(lines)} line(s) keep the voice they were read in)"
     return (f"{called} recast as {to}: {moved} clip{'' if moved == 1 else 's'}, {len(lines)} "
             f"line{'' if len(lines) == 1 else 's'} now said by it{voice}")
+
+
+@assist_tool("editor_chart", "A chart for the edit in the Editor, which the app draws from numbers, exactly and free, "
+             "in the edit's own size: a picture, or (build on) a clip in which it builds up and then stays whole. It "
+             "joins the edit's media and its result gives the asset: place it with editor_apply {op: add, track: bg "
+             "(or char, over a background), start, length?, asset} (a picture for as long as you give it; a clip for "
+             "its own length unless you give a shorter one). With asset (a chart made here before: editor_summary "
+             "lists them under charts) that chart is drawn again in place: its clips on the timeline show the new "
+             "one, and it stays the picture or the clip it was made as. Undoable.",
+             {"project": PROJECT_PROP,
+              "asset": {"type": "string", "description": "Empty for a new chart; the id of a chart of this edit to "
+                                                         "draw it again in place"},
+              "title": {"type": "string", "description": "At most 60 characters"},
+              "unit": {"type": "string", "description": "The values' unit, at most 12 characters; empty when none"},
+              "bars": {"type": "array", "description": "2 to 8 values in the order shown (each a bar, a column, a "
+                                                        "point of the line or a part of the pie)",
+                       "items": {"type": "object", "additionalProperties": False, "required": ["label", "value"],
+                                 "properties": {"label": {"type": "string", "description": "At most 24 characters"},
+                                                "value": {"type": "number", "description": "0 or more"}}}},
+              "kind": {"type": "string", "enum": ["", *chart.CHART_KINDS], "description": "Empty for bars"},
+              "look": {"type": "string", "enum": ["", *chart.CHART_THEMES],
+                       "description": "Empty for the look set in Settings"},
+              "build": {"type": "string", "enum": ["", "on", "off"],
+                        "description": "on: a clip in which it builds up; off: a still picture; empty: as Settings "
+                                       "say"},
+              "seconds": {"type": "number", "description": "How long the build takes, 0.5 to 6; 0 for the length set "
+                                                           "in Settings"},
+              "length": {"type": "number", "description": "For a chart that builds up, how long its clip is: 2 to 60 "
+                                                          "seconds (the build, then the whole chart); 0 for 8, or "
+                                                          "for the length it had"},
+              "background": {"type": "string",
+                             "description": "What is behind the chart. Empty: nothing, it fills the frame. A colour "
+                                            "as #rrggbb, or the id of a picture or a clip of this edit (softened "
+                                            "and dimmed): the chart is then on a card. To keep a picture a chart "
+                                            "already has, give its name (bg_….jpg)"}},
+             kind="edit", says=lambda a: "Drawing a chart for the edit")
+def tool_editor_chart(host, slug, project, title, unit, bars, asset="", kind="", look="", build="", seconds=0, length=0,
+                      background=""):
+    name = tool_project(host, slug, project)
+    edit_guard(name, editor=True)
+    title, unit, items, kind, look, build = assist_chart_values(title, unit, bars, kind, look, build, seconds)
+    if not items:
+        raise AssistantError("A chart for the edit needs 2 to 8 values (to take one out of the edit, remove its clips "
+                             "with editor_apply)")
+    asset, background = str(asset or "").strip(), str(background or "").strip()
+    low, high = chart.CHART_CLIP
+    if isinstance(length, bool) or not isinstance(length, (int, float)) or not math.isfinite(length) or (
+            length and not low <= length <= high):
+        raise AssistantError(f"A chart's clip is {low:g} to {high:g} seconds long (0 for {chart.CHART_CLIP_SECONDS:g})")
+    ed = host.call("GET", f"/api/projects/{name}/editor")
+    doc = ed.get("doc")
+    if not doc:
+        raise AssistantError(f"{name} has no edit yet: import_to_editor or the Editor tab starts one")
+    if asset and asset not in (ed.get("charts") or []):
+        raise AssistantError(f"{asset!r} is not a chart made for this edit (editor_summary lists them under charts)")
+    behind, folder = background, config.PROJECTS_DIR / name
+    if chart.CHART_PICTURE.fullmatch(background):
+        if not chart.chart_picture_path(folder, background):
+            raise AssistantError(f"This video keeps no picture {background} for its charts: give a picture of the "
+                                 "edit, a colour, or leave the background empty")
+    elif background and not chart.CHART_COLOUR.fullmatch(background):
+        if background not in doc["assets"]:
+            raise AssistantError("A chart's background is empty, a colour as #rrggbb, the id of a picture or a clip of "
+                                 "this edit, or the name of a picture kept for this video's charts (bg_….jpg)")
+        behind = host.call("POST", f"/api/projects/{name}/chart/background", {"asset": background})["background"]
+    before = json.loads(json.dumps(doc))
+    out = host.call("POST", f"/api/projects/{name}/editor/chart", {"replace": asset or None, "length": length or None, "chart": {
+        "title": title, "unit": unit, "items": items, "type": kind, "theme": look,
+        "animate": {"on": True, "off": False}.get(build), "seconds": seconds or None, "background": behind}})
+    made = out["doc"]["assets"][out["asset"]]
+    kept = chart.read_chart(folder, out["asset"]) or {}
+    clip = made["kind"] == "video"
+    what = (f"the edit: chart “{made['name']}” {'drawn again' if asset else 'made'} ({chart.chart_words(kept['chart'])}; "
+            + (f"a clip of {kept['length']:g} s" if clip else "a picture") + ")")
+    cid = record_change(name, "editor", what, before=before, after_rev=out["doc"]["rev"])
+    res = {"change": cid, "done": what, "editor_changed": name, "asset": out["asset"], "kind": made["kind"]}
+    if clip:
+        res["seconds"] = kept["length"]
+    if asset and build and (build == "on") != clip:   # (its clips on the timeline are of the kind it was made as)
+        res["note"] = (f"It stays a {'clip' if clip else 'picture'}, as it was made: for a chart that "
+                       f"{'is still' if clip else 'builds up'}, make a new one (asset empty) and place it instead")
+    if asset:
+        res["next"] = "Its clips on the timeline show the new chart; look_at_edit shows a frame of it."
+    else:
+        res["next"] = ("Place it with editor_apply {op: add, track: bg, start, " + ("" if clip else "length, ")
+                       + f"asset: {out['asset']}}}; look_at_edit then shows a frame of it.")
+    return res
 
 
 @assist_tool("editor_apply", "Change the edit in the Editor with a list of operations, saved as one change (the "

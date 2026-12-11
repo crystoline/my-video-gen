@@ -1020,6 +1020,15 @@ def make_proxy(project: Path, aid: str) -> Path:
     return out
 
 
+def forget_proxy(project: Path, aid: str) -> None:
+    """A clip's proxy shows its file as it was. After the file changes (a chart drawn again in place) the proxy
+    goes, once one still being made is done, so that the next is made from the new file."""
+    for t in list(_derived):
+        if t.name == f"editor-video-{aid}":
+            t.join(timeout=120)
+    proxy_path(project, aid).unlink(missing_ok=True)
+
+
 def waveform_path(project: Path, aid: str) -> Path:
     return project / EDITOR_DIR / "waveforms" / f"{aid}.json"
 

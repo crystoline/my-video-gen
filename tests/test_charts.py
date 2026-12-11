@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 import pipeline as pl
 from helpers import H, needs_ffmpeg, new_project, png_bytes, project, run_job
@@ -31,6 +31,13 @@ def count(img: Image.Image, colour: str, step: int = 4) -> int:
 def marks(img: Image.Image, step: int = 4) -> int:
     """The pixels in the dark look's first three series colours: what a chart draws of its values."""
     return sum(count(img, c, step) for c in DARK["series"][:3])
+
+
+def marked_box(img: Image.Image, step: int = 4) -> tuple:
+    """The box around what a chart draws of its values (the dark look's first three series colours)."""
+    want, px = {rgb(c) for c in DARK["series"][:3]}, img.load()
+    at = [(x, y) for x in range(0, img.width, step) for y in range(0, img.height, step) if px[x, y] in want]
+    return min(x for x, _ in at), min(y for _, y in at), max(x for x, _ in at), max(y for _, y in at)
 
 
 def painted(chart: dict, size=(1920, 1080), project=None, t: float = 1.0) -> Image.Image:
@@ -115,8 +122,23 @@ def test_the_light_look_an_upright_frame_and_nothing_to_share():
     assert count(light, LIGHT["series"][0]) > 100 and count(light, DARK["series"][0]) == 0
     tall = painted({**BASE, "type": "pie"}, (1080, 1920))
     assert tall.size == (1080, 1920) and min(count(tall, c) for c in DARK["series"][:3]) > 100
-    upper = tall.crop((0, 0, 1080, 960))                              # the circle is above its legend there
-    assert marks(upper) > 0.8 * marks(tall)
+    left, top, right, bottom = marked_box(tall)                       # the circle is above its legend there,
+    assert right - left > 0.6 * 1080                                  # wide, and with it in the middle of the frame
+    assert 0.45 * 1920 < (top + bottom) / 2 < 0.6 * 1920
+    # Bars get an upright frame's width, each label over its bar
+    left, top, right, bottom = marked_box(painted(BASE, (1080, 1920)))
+    assert right - left > 0.55 * 1080 and left < 140
+    # A line's first number stays clear of the axis's numbers, in an upright frame and in a wide one
+    days = {"title": "Days in a year", "unit": "days", "type": "line",
+            "items": [{"label": "Mercury", "value": 88}, {"label": "Venus", "value": 225}, {"label": "Earth", "value": 365}]}
+    for size in ((1080, 1920), (1920, 1080)):
+        img = painted(days, size)
+        px, low = img.load(), int(size[1] * 0.3)
+        axis = min(x for x in range(size[0]) for y in range(low, size[1], 2) if px[x, y] == rgb(DARK["axis"]))
+        assert not any(px[x, y] == rgb(DARK["ink"]) for x in range(axis) for y in range(low, size[1])), size
+    # The labels along one axis are in one size: the one the longest needs
+    fits = pl._chart_fit_row(ImageDraw.Draw(Image.new("RGB", (8, 8))), ["Mercury", "Mars", "Io"], 40, 70, 12)
+    assert [t for _, t in fits] == ["Mercury", "Mars", "Io"] and len({f.size for f, _ in fits}) == 1 and fits[0][0].size < 40
     small = painted({**BASE, "type": "line"}, (540, 960))             # (an upright preview)
     assert small.size == (540, 960) and count(small, DARK["series"][0], 2) > 20
     zero = painted({"title": "None yet", "type": "pie", "items": [{"label": "a", "value": 0}, {"label": "b", "value": 0}]})

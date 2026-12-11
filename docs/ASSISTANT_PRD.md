@@ -271,6 +271,17 @@ FR-A1 to FR-A41 are new.
 
   *Added on 2026-12-09: in "Why do stars twinkle - FavScienceKids", the creator asked for Leo, Luna, Pixel and Twinkle "in 2D" and got AI pictures, as FR-A56's prompt asked. After the whole video was voiced they said: "I thought these characters would be created using vectors, and we could get their mouths to move". Drawing them again and voicing the lines again cost about $0.86 more, with the Assistant's answers. The Assistant also said three times that it could not see what it had made, and asked the creator to check the characters, the backgrounds and the layout.*
 
+### A chart in the Editor (TASK-109)
+
+- **FR-A61** `editor_chart(project, asset, title, unit, bars, kind, look, build, seconds, length, background)` makes a chart for the edit as the bin's **Chart** does (EDITOR_PRD FR-E65). It is free and shows as a change card with **Undo**; it asks nothing.
+  - **A new chart** (`asset` empty): 2 to 8 values, with `kind`, `look`, `build` and `seconds` as `set_chart` takes them (each left empty follows Settings → Charts), and `length` (2 to 60 s, 0 for 8) for the clip of a chart that builds up. `background` is empty (the chart fills the frame), a colour as `#rrggbb`, the id of a picture or a clip of the edit (kept softened and dimmed), or the name of a picture already kept for this video's charts. The result gives the asset, its kind (a picture or a clip), the clip's seconds, and what to do next: `editor_apply {op: add, track: bg, start, asset}` places it, and `look_at_edit` then shows a frame of it.
+  - **A chart made before** (`asset` its id): drawn again in place, so its clips on the timeline show the new chart. It stays the picture or the clip it was made as; a `build` that says otherwise is answered with a note to make a new chart instead.
+  - **`editor_summary`** lists the charts made for the edit under `charts`: the id, the name, what the chart is in the Visuals tab's words ("4 columns, building up in 1.5 s"), and its clip's seconds or that it is a picture.
+  - **Refused, nothing changed:** fewer than 2 values or more than 8 (to take a chart out of the edit, its clips are removed with `editor_apply`); no title; an unknown kind or look; a pie or a ring whose parts add up to 0; a build that is not on or off; seconds outside 0.5 to 6; a length outside 2 to 60; an `asset` that is not a chart of this edit; a background that is none of the four; a kept picture this video does not have; a chart given as a background; a video without an edit; unsaved edits on the open page.
+  - **System prompt:** "A chart in the Editor is editor_chart (free: a picture, or a clip in which it builds up, in the edit's own size), which editor_apply add then places (the bg track for a full frame); one made before is drawn again in place by its id."
+
+  *Added on 2026-12-11: the creator asked for charts in the Editor and for the Assistant to work with the new charts.*
+
 ## Non-functional requirements
 
 - **Safety of spend.** No tool makes a paid call directly. Paid work is started only through `start_job` after a confirmed card. The chat's own Claude calls are the only spend a turn makes on its own, and they are recorded.

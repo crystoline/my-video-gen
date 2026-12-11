@@ -2495,6 +2495,14 @@ def api_chart_background(slug):
         with tempfile.TemporaryDirectory() as tmp:
             f.save(Path(tmp) / f"picture{suffix}")
             name = pl.keep_chart_picture(p, Path(tmp) / f"picture{suffix}")
+    elif isinstance(body().get("asset"), str):   # a picture or a clip of the video's edit (the Editor's charts)
+        aid = body()["asset"]
+        asset = ((pl.load_document(p) or {}).get("assets") or {}).get(aid)
+        if not asset or asset.get("kind") not in ("image", "video") or not asset.get("file") or not (p / asset["file"]).is_file():
+            raise ValueError("Choose a picture or a clip of this edit")
+        if aid in pl.chart_ids(p, pl.load_document(p)):
+            raise ValueError("That item is a chart itself: choose a picture for its background")
+        name = pl.keep_chart_picture(p, p / asset["file"])
     else:
         data = body()
         scene, shot = data.get("scene"), data.get("shot") or 1
@@ -2537,6 +2545,7 @@ def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
                                   if a["kind"] == "audio" or a.get("audio") else None)}
     return {"doc": doc, "urls": urls, "mouths": pl.mouth_tracks(p, doc), "voices": pl.editor_voices(p, doc),
             "drawn": pl.drawn_ids(p, doc),   # what was drawn in the app: the drawing tool can open it again
+            "charts": pl.chart_ids(p, doc),   # the charts made for the edit: the chart's dialog can open them again
             "frames": pl.timeline_length(doc) if doc else 0,
             "size": list(pl.canvas_size(doc)) if doc else None, "tracks": pl.TRACKS, "state": pl.editor_state(p),
             "preview": pl.import_preview(p), "styles": pl.style_texts(doc),
@@ -2735,6 +2744,28 @@ def api_editor_drawn(slug):
         aid, doc = pl.draw_character(p, data.get("drawing"), by="you", replace=replace)
     else:
         aid, doc = pl.draw_item(p, data.get("drawing"), replace=replace)
+    return jsonify(dict(editor_payload(slug, p, doc), asset=aid))
+
+
+@app.get("/api/projects/<slug>/editor/chart/<aid>")
+def api_editor_chart_one(slug, aid):
+    """The chart behind a picture or a clip of the edit that was made as a chart, for the chart's dialog to open."""
+    p = project_dir(slug)
+    kept = pl.read_chart(p, aid) if aid in pl.chart_ids(p, pl.load_document(p)) else None
+    if not kept:
+        raise ValueError("That item was not made as a chart here, so it cannot be changed as one")
+    return jsonify(kept)
+
+
+@app.post("/api/projects/<slug>/editor/chart")
+def api_editor_chart(slug):
+    """A chart into the edit (TASK-109): a picture, or a clip of its build when it builds up (`length` seconds
+    long), in the edit's own size. `replace` names a chart made here before, to draw it again in place. Free: the
+    app draws it."""
+    p = project_dir(slug)
+    require_idle(slug)
+    data = body()
+    aid, doc = pl.chart_item(p, data.get("chart"), length=data.get("length"), replace=str(data.get("replace") or "") or None)
     return jsonify(dict(editor_payload(slug, p, doc), asset=aid))
 
 

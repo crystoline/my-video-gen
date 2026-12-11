@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import math
 import re
+import shutil
 import subprocess
 import tempfile
 import uuid
@@ -28,6 +30,10 @@ CHART_HOLD = 60.0               # a scene's clip stays on the whole chart this l
 CHART_SAMPLES = 2               # marks are drawn this many times larger, then shrunk: smooth edges
 CHART_DIR = "charts"            # in a video's folder: the pictures kept for charts' backgrounds
 CHART_SIDE = 1920               # the longer side, in pixels, of a picture kept for a background
+CHART_KEPT = "charts"           # in a video's editor folder: the charts made for its edit, to open them again
+CHART_CLIP = (2.0, 60.0)        # seconds a chart's clip made for the Editor may be long
+CHART_CLIP_SECONDS = 8.0        # and how long it is unless another length is chosen
+YOUR_CHART = "MyVideoGen chart"
 CHART_COLOUR = re.compile(r"#[0-9a-fA-F]{6}")
 CHART_PICTURE = re.compile(r"bg_[0-9a-f]{12}\.jpg")
 # The two looks. Each series order passes the palette checks for colour-blind readers on its surface; text is
@@ -170,6 +176,15 @@ def _chart_fit_lines(d, text: str, px: float, room: float, low: float):
     longest = best[1] if len(best[1]) >= len(best[2]) else best[2]
     font = _chart_fit(d, longest, px, room, low)[0]
     return font, "\n".join(_chart_fit(d, part, font.size, room, font.size)[1] for part in best[1:])
+
+
+def _chart_fit_row(d, texts: list, px: float, room: float, low: float) -> list:
+    """The labels along one axis, each fitted as _chart_fit_lines does, then all in the size the longest needs: one
+    row of labels is in one size. Returns a (font, text) for each."""
+    fits = [_chart_fit_lines(d, t, px, room, low) for t in texts]
+    size = min(getattr(f, "size", int(px)) for f, _ in fits)
+    return [fit if getattr(fit[0], "size", size) <= size else _chart_fit_lines(d, t, size, room, low)
+            for t, fit in zip(texts, fits)]
 
 
 def _chart_ink(colour: tuple, a: float) -> tuple:
@@ -317,15 +332,25 @@ def chart_painter(chart: dict, size: tuple[int, int] = (1920, 1080), project: Pa
         return compact_number(_chart_count(v, e)) + suffix
 
     def bars():
-        labels = [_chart_fit(d, it["label"], 40 * s, (x1 - x0) * 0.38, 26 * s) for it in items]
-        bx = x0 + int(max(d.textlength(t, font=f) for f, t in labels)) + int(40 * s)
-        full = max(40 * s, x1 - int(260 * s) - bx)
+        stacked = w < h   # an upright frame: each label lies over its bar, and the bars get the frame's width
+        font = chart_font(40 * s)
         slot = (y1 - top) / n
-        thick, radius = int(min(72 * s, slot * 0.55)), max(4, int(12 * s))
-        d.line([(bx, top - int(10 * s)), (bx, y1)], fill=look["axis"], width=hair)
+        if stacked:
+            labels = [_chart_fit(d, it["label"], 40 * s, x1 - x0, 26 * s) for it in items]
+            bx, lift = x0, int(32 * s)   # (the bar sits lower by half of what its label takes)
+            full = max(40 * s, x1 - bx - max(d.textlength(value_text(v), font=font) for v in values) - int(48 * s))
+        else:
+            labels = [_chart_fit(d, it["label"], 40 * s, (x1 - x0) * 0.38, 26 * s) for it in items]
+            bx, lift = x0 + int(max(d.textlength(t, font=f) for f, t in labels)) + int(40 * s), 0
+            full = max(40 * s, x1 - int(260 * s) - bx)
+            d.line([(bx, top - int(10 * s)), (bx, y1)], fill=look["axis"], width=hair)
+        thick, radius = int(min(72 * s, (slot - 2 * lift) * 0.55)), max(4, int(12 * s))
         for k, (f, t) in enumerate(labels):
-            d.text((bx - int(24 * s), top + slot * k + slot / 2), t, font=f, fill=look["ink2"], anchor="rm")
-        box, font = (bx, int(top), int(x1), int(y1)), chart_font(40 * s)
+            if stacked:
+                d.text((bx, top + slot * k + slot / 2 + lift - thick / 2 - int(18 * s)), t, font=f, fill=look["ink2"], anchor="ls")
+            else:
+                d.text((bx - int(24 * s), top + slot * k + slot / 2), t, font=f, fill=look["ink2"], anchor="rm")
+        box = (bx, int(top), int(x1), int(y1))
 
         def paint(frame, t):
             layer, ld = _chart_layer(box)
@@ -334,7 +359,7 @@ def chart_painter(chart: dict, size: tuple[int, int] = (1920, 1080), project: Pa
                 e = _chart_turn(t, k, n)
                 if e <= 0:
                     continue
-                cy = slot * k + slot / 2
+                cy = slot * k + slot / 2 + lift
                 length = max(radius * 2, full * v / peak) * e
                 ya, yb = int((cy - thick / 2) * S), int((cy + thick / 2) * S)
                 r = min(int(min(radius, length / 2) * S), (yb - ya) // 2)
@@ -351,8 +376,7 @@ def chart_painter(chart: dict, size: tuple[int, int] = (1920, 1080), project: Pa
         thick, radius = int(min(72 * s, slot * 0.55)), max(4, int(12 * s))
         full = max(40 * s, base_y - top - head)
         d.line([(x0, base_y), (x1, base_y)], fill=look["axis"], width=hair)
-        for k, it in enumerate(items):
-            f, t = _chart_fit_lines(d, it["label"], 36 * s, slot - 16 * s, 20 * s)
+        for k, (f, t) in enumerate(_chart_fit_row(d, [it["label"] for it in items], 36 * s, slot - 16 * s, 20 * s)):
             d.multiline_text((x0 + slot * (k + 0.5), base_y + int(16 * s)), t, font=f, fill=look["ink2"], anchor="ma",
                              align="center", spacing=int(4 * s))
         box = (int(x0), int(top), int(x1), int(base_y))
@@ -389,19 +413,20 @@ def chart_painter(chart: dict, size: tuple[int, int] = (1920, 1080), project: Pa
             y = py1 - (py1 - py0) * (v - lo) / (hi - lo)
             d.line([(px0, y), (x1, y)], fill=look["axis"] if v == lo else look["grid"], width=hair)
             d.text((px0 - int(16 * s), y), compact_number(v), font=tick_font, fill=look["ink2"], anchor="rm")
-        pad = int(50 * s)
-        xs = [px0 + pad + (px1 - px0 - 2 * pad) * k / (n - 1) for k in range(n)]
+        font = chart_font(38 * s)
+        ends = [d.textlength(value_text(values[k]), font=font) / 2 for k in (0, n - 1)]   # (each number is centred on its point)
+        pad = max(int(50 * s), int(ends[0]) + int(14 * s))
+        last = max(int(50 * s), int(ends[1]) - int(70 * s) + int(14 * s))
+        xs = [px0 + pad + (px1 - px0 - pad - last) * k / (n - 1) for k in range(n)]
         ys = [py1 - (py1 - py0) * (v - lo) / (hi - lo) for v in values]
         room = (xs[1] - xs[0]) - 12 * s
-        for k, it in enumerate(items):
-            f, t = _chart_fit_lines(d, it["label"], 34 * s, room, 20 * s)
+        for k, (f, t) in enumerate(_chart_fit_row(d, [it["label"] for it in items], 34 * s, room, 20 * s)):
             d.multiline_text((xs[k], py1 + int(16 * s)), t, font=f, fill=look["ink2"], anchor="ma", align="center",
                              spacing=int(4 * s))
         # Values are written at the ends and the extremes only; the axis carries the rest
         named = sorted({0, n - 1, max(range(n), key=lambda k: values[k]), min(range(n), key=lambda k: values[k])})
         r, ring, wide = max(4, int(12 * s)), max(2, int(6 * s)), max(2, int(6 * s))
         box = (int(px0), int(top), int(x1), int(py1) + r + ring)
-        font = chart_font(38 * s)
         colour = look["series"][0]
 
         def paint(frame, t):
@@ -444,9 +469,11 @@ def chart_painter(chart: dict, size: tuple[int, int] = (1920, 1080), project: Pa
         wide_room, tall_room = x1 - x0, y1 - top
         stacked = wide_room < 1.2 * tall_room   # an upright frame: the circle above its legend
         if stacked:
-            R = int(min(wide_room * 0.36, tall_room * 0.26))
-            cx, cy = (x0 + x1) // 2, top + R
-            lx, ltop, lbottom = x0, top + 2 * R + int(50 * s), y1
+            legend, space = min(int(92 * s) * n, int(tall_room * 0.45)), int(60 * s)
+            R = int(min(wide_room * 0.42, (tall_room - legend - space) / 2))
+            cx, cy = (x0 + x1) // 2, top + (tall_room - (2 * R + space + legend)) // 2 + R   # what is left over, above and below
+            lx, ltop = x0, cy + R + space
+            lbottom = ltop + legend
         else:
             R = int(min(tall_room / 2, wide_room * 0.26))
             cx, cy = x0 + R + int(10 * s), top + tall_room // 2
@@ -573,7 +600,7 @@ def use_chart(project: Path, i: int, chart: dict, shot: int = 1) -> dict:
     stem = f"chart_{i:02d}_{uuid.uuid4().hex[:6]}"
     moves = chart_moves(chart)
     asset = {"kind": "video" if moves else "image", "url": "", "id": f"chart:{stem}", "credit": "", "query": chart["title"],
-             "source": "chart", "provider": "MyVideoGen chart", "license": "Made from your numbers", "chosen": "chart"}
+             "source": "chart", "provider": YOUR_CHART, "license": "Made from your numbers", "chosen": "chart"}
     with tempfile.TemporaryDirectory() as tmp:   # (the scene keeps its own copy, in assets/)
         if moves:
             made = chart_clip(chart, Path(tmp) / f"{stem}.mp4", project=project)
@@ -587,3 +614,107 @@ def use_chart(project: Path, i: int, chart: dict, shot: int = 1) -> dict:
     common.log(f"Scene {i + 1} now shows the chart “{chart['title']}” ({chart_words(chart)})"
                + (f" as shot {shot}" if shot > 1 else ""))
     return asset
+
+
+# ----------------------------------------------------------------------------
+# A chart in the Editor (TASK-109): a picture, or a clip of its build, in the edit's own size. It is kept beside
+# the edit, so the chart's dialog opens it again and draws it again in place.
+# ----------------------------------------------------------------------------
+def chart_kept_path(project: Path, aid: str) -> Path:
+    from . import editor
+    return Path(project) / editor.EDITOR_DIR / CHART_KEPT / f"{aid}.json"
+
+
+def read_chart(project: Path, aid: str) -> dict | None:
+    """What was kept of a chart made for the edit: {"chart": the chart, "length": its clip's seconds or None}."""
+    try:
+        kept = json.loads(chart_kept_path(project, aid).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    chart = clean_chart(kept.get("chart")) if isinstance(kept, dict) else None
+    return {"chart": chart, "length": kept.get("length")} if chart else None
+
+
+def chart_ids(project: Path, doc: dict | None) -> list[str]:
+    """The edit's pictures and clips that are charts made here: the ones the chart's dialog can open again."""
+    from . import editor
+    folder = Path(project) / editor.EDITOR_DIR / CHART_KEPT
+    if not doc or not folder.is_dir():
+        return []
+    have = {p.stem for p in folder.glob("*.json")}
+    return sorted(aid for aid, a in doc["assets"].items() if aid in have and a["kind"] in ("image", "video"))
+
+
+def chart_length(seconds, chart: dict) -> float:
+    """How long a chart's clip in the Editor is: as asked within CHART_CLIP, and never shorter than its build."""
+    try:
+        seconds = float(seconds)
+    except (TypeError, ValueError):
+        seconds = 0.0
+    if not math.isfinite(seconds) or seconds <= 0:
+        seconds = CHART_CLIP_SECONDS
+    return round(min(CHART_CLIP[1], max(CHART_CLIP[0], seconds, CHART_REST + chart_seconds(chart) + 0.5)), 1)
+
+
+def chart_item(project: Path, spec, length=None, replace: str | None = None, background: bool = True) -> tuple[str, dict]:
+    """A chart into the project's edit, in the edit's own size: a picture when it is still, a clip when it builds up
+    (its build, then the whole chart until the clip is `length` seconds long). `replace`: the id of a chart made
+    here before, to draw it again in place (its clips show the new one; a picture stays a picture and a clip a
+    clip, since the clips on the timeline are of that kind). The chart is kept beside the edit (chart_kept_path).
+    One new revision. Returns the asset id and the saved document."""
+    from . import editor
+    project = Path(project)
+    chart = clean_chart(spec)
+    if not chart:
+        raise ValueError("A chart needs at least two values with a label and a number")
+    doc = editor.load_document(project)
+    if doc is None:
+        raise ValueError("This video has no edit yet; open the editor first")
+    old = before = None
+    if replace:
+        old, before = doc["assets"].get(replace), read_chart(project, replace)
+        if not old or old["kind"] not in ("image", "video") or not before:
+            raise ValueError("That item was not made as a chart here, so it cannot be changed as one")
+    moves = old["kind"] == "video" if old else chart_moves(chart)
+    chart["animate"] = moves   # (kept as it was made, whatever Settings say later)
+    seconds = chart_length(length if length else (before or {}).get("length"), chart) if moves else None
+    size = editor.canvas_size(doc)
+    dest_dir = project / editor.EDITOR_DIR / "media"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        if moves:
+            made = chart_clip(chart, Path(tmp) / "chart.mp4", size, project=project, hold=seconds)
+        else:
+            made = render_chart(chart, Path(tmp) / "chart.png", size, project)
+        with editor.editor_lock(project):
+            doc = editor.load_document(project)
+            if doc is None or (replace and replace not in doc["assets"]):
+                raise ValueError("The edit changed while the chart was drawn; try again")
+            aid = replace or editor.new_id()
+            dest = dest_dir / (f"{aid}_{uuid.uuid4().hex[:6]}{made.suffix}" if replace else f"{aid}{made.suffix}")
+            shutil.copyfile(made, dest)   # (an earlier revision keeps its own file)
+            try:
+                asset = editor.describe_asset(dest, "video" if moves else "image", chart["title"] or "Chart")
+                asset["file"] = dest.relative_to(project).as_posix()
+                asset["meta"] = (f"Chart · {CHART_NAMES[chart_kind(chart)]} · "
+                                 + (f"builds up · {editor.clock_text(asset['frames'])}" if moves else f"{asset['width']}×{asset['height']}"))
+                asset["prov"] = {"provider": YOUR_CHART, "chosen": "upload", "text": "Your chart · made from your numbers"}
+                if old:
+                    asset["added"] = old.get("added") or asset["added"]
+                    for c in doc["clips"]:
+                        if c.get("asset") == aid:
+                            c.pop("saved", None)   # (the library holds the earlier chart: it can be saved again)
+                doc["assets"][aid] = asset
+                doc = editor.save_document(project, doc, None)
+            except Exception:
+                dest.unlink(missing_ok=True)
+                raise
+            path = chart_kept_path(project, aid)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"chart": chart, "length": seconds}, ensure_ascii=False), encoding="utf-8")
+    if old and moves:
+        editor.forget_proxy(project, aid)   # (the preview's small copy is of the chart as it was)
+    editor.start_derived(project, aid, asset["kind"], background)
+    common.log(f"{'Drew the chart again' if old else 'Made the chart'} “{asset['name']}” for the edit ({chart_words(chart)}"
+               + (f", {seconds:g} s long" if moves else "") + ")")
+    return aid, doc

@@ -26,6 +26,8 @@ const PATH_TOLERANCE = 1.5;  // percent of the canvas: a freehand stroke keeps t
 const PATH_MAX_POINTS = 24;  // the most keyframes a drawn path writes
 const DEFAULT_LEN = { image: 90, title: 75 };
 const FLIP_RATE = 8;   // pictures a second a new flip-book plays at (editor.FLIP_RATE)
+const CHART_SECONDS = 8;     // how long a new chart's clip is until another length is chosen (TASK-109)
+const CHART_PICTURES = 40;   // how many of the edit's pictures the chart's dialog offers for a background
 const TRACE_PICTURES = 40;   // the most pictures of an edit the drawing tool offers to trace over
 
 // A flip-book's picture at `offset` frames into its clip (null for a plain picture), as editor.flip_picture: the
@@ -214,6 +216,7 @@ class Editor {
     this.urls = p.urls || {};
     this.mouths = p.mouths || {};   // a mouth track per narration with word timings
     this.drawn = new Set(p.drawn || []);   // what was drawn in the app: the drawing tool opens it again (TASK-101)
+    this.charts = new Set(p.charts || []);   // the charts made for the edit: the chart's dialog opens them again (TASK-109)
     this.dirty = false; this.conflict = null; this.saveError = null;
     if (!keepHistory) { this.past = []; this.future = []; }
     if (this.doc && this.sel && !this.clip(this.sel)) this.sel = null;
@@ -1756,7 +1759,9 @@ class Editor {
         h("div", { class: "ed-item-text" }, h("div", { class: "ed-item-name" }, it.name), h("div", { class: "muted small" }, it.meta)),
         it.aid && this.drawn.has(it.aid) ? h("button", { class: "ed-add ed-redraw", title: "Open in the drawing tool", "aria-label": `Edit the drawing ${it.name}`,
           onclick: () => this.openDraw(it.aid) }, "\u270e") : null,   // TASK-101
-        it.kind === "image" && !it.flip && !(it.aid && this.drawn.has(it.aid)) ? h("button", { class: "ed-add ed-cut", title: "Cut out characters: a picture with several on it becomes a picture for each",
+        it.aid && this.charts.has(it.aid) ? h("button", { class: "ed-add ed-rechart", title: "Change the chart: its numbers, its kind, its look", "aria-label": `Edit the chart ${it.name}`,
+          onclick: () => this.openChart(it.aid) }, "\u270e") : null,   // TASK-109
+        it.kind === "image" && !it.flip && !(it.aid && (this.drawn.has(it.aid) || this.charts.has(it.aid))) ? h("button", { class: "ed-add ed-cut", title: "Cut out characters: a picture with several on it becomes a picture for each",
           "aria-label": `Cut out characters from ${it.name}`, onclick: () => this.openSheet(it.aid) }, "\u2702") : null,   // TASK-052
         it.kind === "audio" && it.track !== "mus" ? h("button", { class: "ed-add ed-music", title: "Add as music at playhead", "aria-label": "Add as music",
           onclick: () => this.addItem({ ...it, track: "mus" }) }, "\u266a") : null,   // any sound can be music (TASK-047)
@@ -1770,6 +1775,8 @@ class Editor {
         h("button", { class: "ed-ai", onclick: () => this.openGenerate() }, "Generate with AI"),
         h("button", { class: "ed-ai", onclick: () => this.openNarrate() }, "Narrate with AI"),
         h("button", { class: "ed-draw", title: "Draw a picture or a character yourself", onclick: () => this.openDraw() }, "Draw"),
+        this.ctx.chartDialog ? h("button", { class: "ed-chart", title: "A chart drawn from your numbers: a picture, or a clip in which it builds up",
+          onclick: () => this.openChart() }, "Chart") : null,
         h("button", { onclick: () => this.openRig() }, "Assemble character"),
         h("button", { onclick: () => this.openFlip() }, "Make a flip-book"),
         h("button", { onclick: () => file.click() }, "Import media"), file),
@@ -2057,6 +2064,36 @@ class Editor {
         toast(aid ? `${name} is drawn again` : kind === "character" ? `${drawing.name} is on the timeline`
           + (poses.length ? `, with poses to start from (${poses.join(", ")})` : "") + "; its parts and poses are in the Inspector"
           : "Your drawing is in Project media and on the timeline");
+      } });
+  }
+
+  // ---------------------------------------------------------------- charts: drawn by the app from numbers (TASK-109)
+  // A new chart joins Project media and the timeline: a picture, or a clip when it builds up. One made before opens
+  // again with its numbers and is drawn again in place.
+  async openChart(aid = null) {
+    const toast = this.ctx.toast;
+    if (this.dirty && !(await this.save("leave"))) { toast("The edit could not be saved first", true); return; }
+    let kept = null;
+    try { if (aid) kept = await this.ctx.api("GET", `${this.base}/chart/${encodeURIComponent(aid)}`); }
+    catch (e) { toast(e.message, true); return; }
+    const name = aid ? (this.doc.assets[aid] || {}).name || "The chart" : "";
+    const moves = kept ? !!kept.chart.animate : null;
+    const pictures = this.singlePictures().filter(([id]) => !this.charts.has(id)).slice(0, CHART_PICTURES).map(([id, a]) => ({ id, name: a.name || id }));
+    this.ctx.chartDialog({ chart: kept ? kept.chart : null, slug: this.slug, canvas: this.doc.canvas, title: aid ? `Edit ${name}` : "Chart",
+      note: aid ? "The chart is drawn again in place: its clips on the timeline show the new one."
+        : "The chart joins Project media and the timeline in the edit’s own size: a picture, or a clip when it builds up.",
+      length: moves === false ? null : (kept && kept.length) || CHART_SECONDS, fixed: moves, pictures,
+      stillNote: moves === null ? "Off: a still picture, for as long as its clip on the timeline." : moves ? "" : "This chart is a still picture.",
+      doneLabel: aid ? "Save changes" : "Add to the edit",
+      done: async (chart, length) => {
+        try {
+          toast("Drawing the chart…");
+          const p = await this.ctx.api("POST", `${this.base}/chart`, { chart, length, replace: aid });
+          this.setPayload(p, true);
+          this.update();
+          if (!aid) { const it = this.binItems().find(x => x.aid === p.asset); if (it) this.addItem(it); }
+          toast(aid ? `${name} is drawn again` : "The chart is in Project media and on the timeline");
+        } catch (e) { toast(e.message, true); }
       } });
   }
 
@@ -2890,6 +2927,8 @@ class Editor {
     out.push(section(null,
       c.asset && this.drawn.has(c.asset) ? h("button", { class: "ed-draw-edit", title: "Open it in the drawing tool; saving draws it again in place",
         onclick: () => this.openDraw(c.asset) }, "Edit drawing…") : null,
+      c.asset && this.charts.has(c.asset) && this.ctx.chartDialog ? h("button", { class: "ed-chart-edit", title: "Change its numbers, its kind or its look; it is drawn again in place",
+        onclick: () => this.openChart(c.asset) }, "Edit chart…") : null,
       c.track === "char" ? (this.isSaved(c)
         ? h("button", { disabled: true, title: "This character is in the library (the bin's Library tab)" }, "Saved in library")
         : flip ? h("button", { disabled: true, title: "A flip-book is not saved to the library yet; save one of its pictures" }, "Save to library")

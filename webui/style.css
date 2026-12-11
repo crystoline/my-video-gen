@@ -434,6 +434,9 @@ table.kv td:first-child { color: var(--muted); width: 40%; }
 .draw-status.bad { color: var(--bad); font-weight: 600; }
 .draw-trace { pointer-events: none; }
 .draw-ring { fill: rgba(255, 255, 255, .25); stroke: var(--accent); stroke-width: 1.5px; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; pointer-events: none; }
+/* The ring when it removes whole what it touches (Shift, or its box): red, and a solid line where the plain ring is
+   dashed, so it is told without its colour; the light halo keeps it in sight on a red shape. */
+.draw-ring.whole { fill: rgba(220, 38, 38, .22); stroke: #dc2626; stroke-width: 2px; stroke-dasharray: none; filter: drop-shadow(0 0 1px #fff) drop-shadow(0 0 1px #fff); }
 .draw-list { display: flex; flex-direction: column; gap: 2px; max-height: 13.5rem; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; padding: 3px; }
 .draw-row { display: flex; align-items: center; gap: 2px; border-radius: 6px; }
 .draw-row.on { background: color-mix(in srgb, var(--accent) 16%, transparent); }

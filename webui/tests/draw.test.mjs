@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { spline, arrowHeads, paletteFrom, COLOURS, rgba, hex, solid, withOpacity, opacityOf, centreOf, rawBox, boxOf, hits, turn,
   simplify, strokePoints, atStart, atEnd, withEnd, shapeAt, moved, scaled, fitted, resized, turned, flipped, endMoved, restyled,
-  toModel, fromModel, FIGURE, MAX_POINTS, MOVES, TOOLS, erased, labelOf } from "../draw.js";
+  toModel, fromModel, FIGURE, MAX_POINTS, MOVES, TOOLS, erased, labelOf, touches, settled, rubbedOut, MAX_CUTS } from "../draw.js";
 
 const vectors = JSON.parse(fs.readFileSync(new URL("../../tests/vectors/draw.json", import.meta.url), "utf8"));
 
@@ -251,7 +251,7 @@ test("every tool has a key of its own", () => {
   assert.ok(boxOf([box(), circle()]).every(Number.isFinite));
 });
 
-test("the eraser cuts a line where it passes, and leaves every other shape whole", () => {
+test("the eraser cuts a line where it passes, and leaves a text and a shape that moves whole", () => {
   const line = stroke();   // from (0, 0) to (100, 0), 10 wide
   assert.equal(erased(line, [50, 40], 10)[0], line, "out of reach: the shape itself comes back");
   const cut = erased(line, [50, 0], 10);   // the eraser's 10 and half the line's width: 35 to 65 goes
@@ -285,12 +285,12 @@ test("the eraser cuts a line where it passes, and leaves every other shape whole
     assert.ok(s.points.every(q => Math.hypot(q[0] - 100, q[1]) > 9.98), "nothing is left under the eraser");
   }
   close([Math.hypot(sides[0].points.at(-1)[0] - 100, sides[0].points.at(-1)[1]), Math.hypot(sides[1].points[0][0] - 100, sides[1].points[0][1])], [10, 10], "cut at the edge", 0.02);
-  // A filled shape, a text and a line that moves come back as they are
-  const disc = circle(), moving = withEnd(stroke(), stroke({ points: [[0, 50], [100, 50]] })), word = { type: "text", text: "Sun", x: 100, y: 100, size: 40, fill: "#000000" };
-  assert.equal(erased(disc, [100, 100], 10)[0], disc);
-  assert.equal(erased(disc, [140, 100], 10)[0], disc, "also at its edge");
+  // A text and a shape that moves come back as they are (until TASK-111 so did a filled shape: now it is rubbed too)
+  const moving = withEnd(stroke(), stroke({ points: [[0, 50], [100, 50]] })), word = { type: "text", text: "Sun", x: 100, y: 100, size: 40, fill: "#000000" };
+  const sliding = withEnd(circle(), circle({ cx: 300 }));
   assert.equal(erased(moving, [50, 0], 10)[0], moving);
   assert.equal(erased(word, [100, 100], 10)[0], word);
+  assert.equal(erased(sliding, [100, 100], 10)[0], sliding, "a filled shape that moves, too");
 });
 
 // How far the points of a line, and the middles between them, are from a run of points
@@ -359,7 +359,8 @@ test("an outline with no fill is rubbed out like a line", () => {
   assert.deepEqual(erased(frame, [200, 150], 10, [200, 40]).map(s => s.points.length), [6], "rubbed down into the middle: the top is open, the bottom whole");
   assert.equal(erased(frame, [200, 260], 10, [200, 40]).length, 2, "rubbed right through: two halves");
   assert.equal(erased(frame, [200, 150], 10)[0], frame, "inside it, touching nothing");
-  assert.equal(erased(box({ stroke: "#000000", width: 4 }), [200, 100], 10).length, 1, "a filled one is left whole");
+  const filled = erased(box({ stroke: "#000000", width: 4 }), [200, 100], 10);
+  assert.deepEqual([filled.length, filled[0].type, filled[0].cuts.length], [1, "rect", 1], "a filled one stays a rectangle, and keeps the rub");
   // Rounded corners, and a frame that is turned, are cut as they are shown
   const soft = erased(box({ fill: null, stroke: "#000000", width: 4, r: 30 }), [200, 100], 10)[0];
   assert.ok(soft.points.length > 12 && soft.points.every(q => q[0] >= 99.99 && q[0] <= 300.01 && q[1] >= 99.99 && q[1] <= 200.01));
@@ -379,6 +380,124 @@ test("an outline with no fill is rubbed out like a line", () => {
   const rim = erased(blob, [0, 0], 10), shown = spline(blob.points, true);
   assert.equal(rim.length, 1);
   assert.ok(!("smooth" in rim[0]) && rim[0].type === "line" && strays(rim[0], [...shown, shown[0]]) <= 0.11);
+});
+
+test("the eraser rubs part of a filled shape out, and the shape keeps the rub", () => {
+  const sheet = box();   // x 100 to 300, y 100 to 200, filled
+  assert.equal(erased(sheet, [200, 60], 10)[0], sheet, "out of reach: the shape itself comes back");
+  assert.equal(erased(sheet, [400, 150], 10, [330, 150])[0], sheet);
+  // A dab: one cut of one point, as wide as the eraser, with the shape's own box
+  const [dab] = erased(sheet, [200, 150], 10);
+  assert.deepEqual(dab.cuts, [{ points: [[200, 150]], width: 20, box: [100, 100, 300, 200] }]);
+  assert.deepEqual({ ...dab, cuts: null }, { ...sheet, cuts: null }, "nothing else about it changes");
+  assert.equal(sheet.cuts, undefined, "the shape that was given is left alone");
+  assert.ok(!hits(dab, 200, 150) && !hits(dab, 205, 150) && hits(dab, 215, 150) && hits(dab, 120, 120), "a place that is rubbed out is no longer on the shape");
+  // A rub in several moves is one cut: each move goes on from the last
+  let rub = [sheet];
+  [[120, 150], [160, 150], [200, 150], [200, 190]].forEach((p, k, all) => { rub = rub.flatMap(s => erased(s, p, 10, all[k - 1] || p)); });
+  assert.deepEqual(rub[0].cuts, [{ points: [[120, 150], [160, 150], [200, 150], [200, 190]], width: 20, box: [100, 100, 300, 200] }]);
+  assert.deepEqual(settled(rub[0]).cuts[0].points, [[120, 150], [200, 150], [200, 190]], "settled: a place the way goes straight through is not kept");
+  assert.equal(erased(rub[0], [200, 190], 10)[0], rub[0], "the eraser held still adds nothing");
+  // Another rub is another cut; deep inside what is already gone the eraser touches nothing
+  assert.equal(erased(rub[0], [260, 120], 10)[0].cuts.length, 2);
+  assert.equal(erased(rub[0], [160, 150], 4)[0], rub[0]);
+  // A turned shape: the way is kept in the shape's own frame, so it turns with it
+  const [tip] = erased(box({ rotate: 90 }), [200, 60], 10);   // shown from x 150 to 250, y 50 to 250: near its top end
+  close(tip.cuts[0].points, [[110, 150]], "in its own frame, near its left end", 0.011);
+  assert.ok(!hits(tip, 200, 60, 0) && hits(tip, 200, 240, 0));
+  assert.ok(!hits(turned(tip, [200, 150], 180), 200, 240, 0) && hits(turned(tip, [200, 150], 180), 200, 60, 0), "turned half round, the hole is at the other end");
+  // Moved, resized, flipped: a cut lies in its box as the shape lies in its own
+  const far = moved(dab, 500, 40);
+  assert.deepEqual(far.cuts, dab.cuts, "a move changes nothing about the cut itself");
+  assert.ok(!hits(far, 700, 190, 0) && hits(far, 730, 190, 0) && hits(far, 630, 190, 0));
+  const wide = fitted(dab, [100, 100, 300, 200], [100, 100, 500, 200]);   // twice as wide: so is the hole, and no taller
+  assert.ok(!hits(wide, 300, 150, 0) && !hits(wide, 318, 150, 0) && hits(wide, 322, 150, 0) && !hits(wide, 300, 159, 0) && hits(wide, 300, 161, 0));
+  const mirrored = flipped(erased(sheet, [120, 150], 10)[0], 200);   // a hole near the left end is near the right one
+  assert.deepEqual(mirrored.cuts[0].points, [[280, 150]]);
+  assert.ok(!hits(mirrored, 280, 150, 0) && hits(mirrored, 120, 150, 0));
+  // What is kept: the cuts as they are, and nothing of the tool's own
+  const m = toModel("picture", null);
+  m.parts[0].shapes.push({ ...settled(rub[0]), _lock: true });
+  const saved = fromModel("picture", m).shapes[0];
+  assert.deepEqual(saved.cuts, [{ points: [[120, 150], [200, 150], [200, 190]], width: 20, box: [100, 100, 300, 200] }]);
+  assert.ok(!("_lock" in saved));
+  assert.deepEqual(toModel("picture", { shapes: [saved] }).parts[0].shapes[0].cuts, saved.cuts, "and the tool opens them again");
+  // A shape whose fill was taken away after a rub is still rubbed, not cut into lines (its cuts would be lost)
+  const bare = restyled({ ...dab, stroke: "#000000", width: 4 }, "fill", null);
+  assert.equal(bare.fill, null);
+  const more = erased(bare, [200, 100], 10);
+  assert.deepEqual([more.length, more[0].type, more[0].cuts.length], [1, "rect", 2]);
+  // Up to MAX_CUTS rubs: past them the shape comes back as it is
+  let many = sheet;
+  for (let k = 0; k < MAX_CUTS + 5; k++) many = erased(many, [105 + 4 * k, 105 + (k % 2) * 90], 2)[0];
+  assert.equal(many.cuts.length, MAX_CUTS);
+  // A long rub is kept in pieces of no more points than a shape's list holds
+  let long = sheet;
+  const zig = Array.from({ length: 900 }, (_, k) => [110 + (k % 2) * 180, 100 + k / 9]);
+  zig.forEach((p, k) => { long = erased(long, p, 3, zig[k - 1] || p)[0]; });
+  assert.equal(long.cuts.length, 1, "one way while it is rubbed");
+  const pieces = settled(long).cuts;
+  assert.ok(pieces.length === 5 && pieces.every(c => c.points.length <= MAX_POINTS && c.width === 6), `${pieces.map(c => c.points.length)}`);
+  assert.deepEqual(pieces.slice(1).map((c, k) => c.points[0]), pieces.slice(0, -1).map(c => c.points.at(-1)), "each piece goes on where the last ended");
+});
+
+test("a shape with nothing left of it is told from one with something left", () => {
+  const dot = circle({ rx: 20, ry: 20 });   // at (100, 100)
+  assert.equal(rubbedOut(dot), false);
+  assert.equal(rubbedOut(erased(dot, [100, 100], 30)[0]), true);
+  assert.equal(rubbedOut(erased(dot, [100, 100], 19)[0]), false, "a rim is left");
+  // Rubbed across in rows: all of it, or all but its right end
+  const rows = to => { let s = [box()]; for (let y = 105; y <= 195; y += 15) s = s.flatMap(x => erased(x, [to, y], 10, [90, y])); return settled(s[0]); };
+  assert.equal(rows(310).cuts.length, 7);
+  assert.equal(rubbedOut(rows(310)), true);
+  assert.equal(rubbedOut(rows(270)), false);
+  // Rows too far apart leave strips between them, however thin: a piece carved thin is not taken for nothing
+  let strips = [box()];
+  for (let y = 105; y <= 195; y += 22) strips = strips.flatMap(x => erased(x, [310, y], 10, [90, y]));
+  assert.equal(rubbedOut(strips[0]), false);
+  assert.equal(rubbedOut([[150, 60], [250, 60]].reduce((s, [x, r]) => erased(s, [x, 300], r, [x, 0])[0], box())), true, "two wide passes down take all of it");
+  assert.equal(rubbedOut([[149.5, 50], [250.5, 50]].reduce((s, [x, r]) => erased(s, [x, 300], r, [x, 0])[0], box())), false, "a strip one unit wide stands between them");
+  assert.equal(rubbedOut(erased(box({ fill: "#00ff00", stroke: "#000000", width: 6 }), [200, 150], 113)[0]), false, "the corners of the outline show");
+  assert.equal(rubbedOut(erased(box({ fill: "#00ff00", stroke: "#000000", width: 6 }), [200, 150], 116)[0]), true);
+  // With an outline, its outer half has to be gone too
+  const edged = circle({ rx: 20, ry: 20, stroke: "#000000", width: 8 });
+  assert.equal(rubbedOut(erased(edged, [100, 100], 22)[0]), false, "the outline's outer half shows past the eraser");
+  assert.equal(rubbedOut(erased(edged, [100, 100], 26)[0]), true);
+  // Turned, and resized one way only
+  assert.equal(rubbedOut(erased(box({ rotate: 40 }), [200, 150], 130)[0]), true);
+  assert.equal(rubbedOut(fitted(erased(dot, [100, 100], 30)[0], [80, 80, 120, 120], [80, 80, 400, 120])), true, "stretched, it is still all gone");
+});
+
+test("a rub that takes away nothing new is not kept", () => {
+  const two = [[195, 150], [205, 150]].reduce((s, p) => erased(s, p, 10)[0], box());
+  assert.equal(two.cuts.length, 2);
+  const three = erased(two, [200, 150], 6)[0];   // between the two: every place of it is gone already, by one or the other
+  assert.equal(three.cuts.length, 3, "while it is rubbed it is a cut like any other");
+  assert.deepEqual(settled(three, 2).cuts, two.cuts);
+  assert.equal(settled(three, 2).cuts[0], two.cuts[0], "the cuts that stay are the ones it had");
+  assert.equal(settled(erased(two, [200, 162], 6)[0], 2).cuts.length, 3, "one that takes a little more stays");
+  // An old rub that a wider one swallows goes, too
+  const wide = erased(erased(box(), [200, 150], 5)[0], [200, 150], 20)[0];
+  assert.equal(wide.cuts.length, 2);
+  assert.deepEqual(settled(wide, 1).cuts, [{ points: [[200, 150]], width: 40, box: [100, 100, 300, 200] }]);
+  // The eraser came within reach of the shape's box, off its corner, and took nothing: the shape is as it was
+  const near = erased(box(), [309, 209], 10)[0];
+  assert.equal(near.cuts.length, 1);
+  assert.deepEqual(settled(near), box());
+  assert.equal(rubbedOut(settled(near)), false);
+});
+
+test("the eraser's touch is told for any shape: with Shift it removes what it touches", () => {
+  assert.ok(touches(stroke(), [50, 12], 10) && !touches(stroke(), [50, 30], 10), "a line 10 wide, an eraser of 10: 15 from its middle");
+  assert.ok(touches(box(), [305, 150], 10) && !touches(box(), [330, 150], 10, [400, 150]));
+  assert.ok(touches(box(), [200, 300], 10, [200, 0]), "a quick pass right across, in one move");
+  assert.ok(touches(box({ fill: null, stroke: "#000000", width: 4 }), [100, 150], 10) && !touches(box({ fill: null, stroke: "#000000", width: 4 }), [200, 150], 10), "an outline: its edge, not its inside");
+  const word = { type: "text", text: "Sun", x: 100, y: 100, size: 40, fill: "#000000" };
+  assert.ok(touches(word, [100, 100], 5) && !touches(word, [100, 200], 5));
+  assert.ok(touches(withEnd(stroke(), stroke({ points: [[0, 50], [100, 50]] })), [50, 0], 10), "a shape that moves, where it is drawn");
+  const [dab] = erased(box(), [200, 150], 10);
+  assert.ok(!touches(dab, [200, 150], 3), "deep inside a hole there is nothing to touch");
+  assert.ok(touches(dab, [200, 150], 12) && touches(dab, [208, 150], 3), "an eraser wider than the hole, or at its edge");
 });
 
 test("the list of shapes names each one", () => {

@@ -20,7 +20,7 @@ import uuid
 import zlib
 from pathlib import Path
 
-from PIL import Image, ImageColor, ImageDraw
+from PIL import Image, ImageChops, ImageColor, ImageDraw
 
 from . import channels, common, config, editor, voice
 
@@ -31,6 +31,8 @@ DRAW_TEXT_MAX = 120          # characters of one text (a single line)
 DRAW_MAX_PARTS = 24          # parts in one drawing (a rig takes up to editor.MAX_PARTS)
 DRAW_MAX_SHAPES = 400        # shapes in the whole drawing, the mouth's included
 DRAW_MAX_POINTS = 200        # points of one polygon or line
+DRAW_MAX_CUTS = 64           # ways of the eraser one filled shape keeps (the drawing tool stops at 40, then tidies them)
+DRAW_CUT_SHAPES = ("ellipse", "circle", "rect", "polygon")   # the shapes the eraser rubs a part out of
 DRAW_BOX = (50.0, 4000.0)    # the drawing's own width and height, in its units
 DRAW_SUPERSAMPLE = 4         # drawn this many times larger, then shrunk: smooth edges
 DRAW_MODEL = "Claude"        # what the provenance names as the artist
@@ -58,6 +60,40 @@ def _point(what: str, p, W: float, H: float) -> tuple[float, float]:
     if not isinstance(p, (list, tuple)) or len(p) != 2:
         raise ValueError(f"{what} is a point [x, y]")
     return _number(f"{what}'s x", p[0], -W, 2 * W), _number(f"{what}'s y", p[1], -H, 2 * H)
+
+
+def _cuts(what: str, value, kind: str, W: float, H: float) -> list[dict]:
+    """What the drawing tool's eraser rubbed out of a filled shape (TASK-111), checked: each cut is the eraser's way
+    over the shape (points, and width: how wide the eraser was) and the shape's own box at that time (box: x0, y0,
+    x1, y1), in the drawing's units and in the shape's own frame, before it is turned. Painted, the ways are left
+    out. A cut lies in its box as the shape lies in its own, so a shape that is moved or resized takes its cuts
+    along."""
+    if kind not in DRAW_CUT_SHAPES:
+        raise ValueError(f"{what}: only a rect, an ellipse, a circle or a polygon has cuts")
+    if not isinstance(value, list) or len(value) > DRAW_MAX_CUTS:
+        raise ValueError(f"{what}: cuts is a list of up to {DRAW_MAX_CUTS} ways the eraser went")
+    big, cuts = max(W, H), []
+
+    def far(label: str, v) -> float:   # (the eraser also goes past a shape, and past the picture's edge)
+        return _number(label, v, -2 * big, 3 * big)
+
+    for i, c in enumerate(value, start=1):
+        name = f"{what}'s cut {i}"
+        if not isinstance(c, dict) or set(c) - {"points", "width", "box"}:
+            raise ValueError(f"{name} is an object with points, width and box")
+        pts, box = c.get("points"), c.get("box")
+        if not isinstance(pts, list) or not 1 <= len(pts) <= DRAW_MAX_POINTS or not all(
+                isinstance(q, (list, tuple)) and len(q) == 2 for q in pts):
+            raise ValueError(f"{name}: points is a list of 1 to {DRAW_MAX_POINTS} [x, y] pairs")
+        if not isinstance(box, (list, tuple)) or len(box) != 4:
+            raise ValueError(f"{name}: box is [x0, y0, x1, y1], the shape's own box when it was rubbed")
+        x0, y0, x1, y1 = (far(f"{name}'s box", v) for v in box)
+        if x1 - x0 < 0.05 or y1 - y0 < 0.05:
+            raise ValueError(f"{name}: box is [x0, y0, x1, y1] with x1 past x0 and y1 past y0")
+        cuts.append({"points": [(far(f"{name}'s point {n}", q[0]), far(f"{name}'s point {n}", q[1]))
+                                for n, q in enumerate(pts, start=1)],
+                     "width": _number(f"{name}'s width", c.get("width"), 0.1, big), "box": (x0, y0, x1, y1)})
+    return cuts
 
 
 def clean_shape(what: str, s, W: float, H: float) -> dict:
@@ -114,6 +150,8 @@ def clean_shape(what: str, s, W: float, H: float) -> dict:
         out["width"] = max(W, H) / 100
     if not out["fill"] and not (out["stroke"] and out["width"]):
         raise ValueError(f"{what} has neither a fill nor an outline (a stroke with a width)")
+    if s.get("cuts"):
+        out["cuts"] = _cuts(what, s["cuts"], kind, W, H)
     return out
 
 
@@ -252,6 +290,52 @@ def shape_outline(s: dict) -> tuple[list, bool]:
     return pts, closed
 
 
+def raw_box(s: dict) -> tuple[float, float, float, float]:
+    """A checked shape's own box before it is turned: an ellipse's, a rect's, the box of a polygon's points (the
+    drawing tool's rawBox). A cut is laid from its own box onto this one."""
+    if s["type"] in ("ellipse", "circle"):
+        return s["cx"] - s["rx"], s["cy"] - s["ry"], s["cx"] + s["rx"], s["cy"] + s["ry"]
+    if s["type"] == "rect":
+        return s["x"], s["y"], s["x"] + s["w"], s["y"] + s["h"]
+    xs, ys = [p[0] for p in s["points"]], [p[1] for p in s["points"]]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def cut_ways(s: dict) -> list[list[tuple[float, float]]]:
+    """What is rubbed out of a checked shape, as outlines in the drawing's units, where the shape is shown: for
+    each step of the eraser's way the stretch its round tip covered (a dab is a disc), laid from the cut's box
+    onto the shape's own and turned with the shape."""
+    b = raw_box(s)
+    cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+    a = math.radians(s["rotate"])
+    ca, sa = math.cos(a), math.sin(a)
+    ways = []
+    for c in s["cuts"]:
+        x0, y0, x1, y1 = c["box"]
+        fx, fy, half = (b[2] - b[0]) / (x1 - x0), (b[3] - b[1]) / (y1 - y0), c["width"] / 2
+
+        def place(x: float, y: float, fx=fx, fy=fy, x0=x0, y0=y0) -> tuple[float, float]:
+            px, py = b[0] + (x - x0) * fx, b[1] + (y - y0) * fy
+            return cx + ca * (px - cx) - sa * (py - cy), cy + sa * (px - cx) + ca * (py - cy)
+
+        pts = c["points"]
+        for i, q in enumerate(pts):
+            p = pts[i - 1] if i else q
+            if (p[0], p[1]) == (q[0], q[1]):
+                if len(pts) > 1:
+                    continue   # (a way's first place, or one it stayed at: the steps on either side cover it)
+                ring = [(q[0] + half * math.cos(math.pi * n / 16), q[1] + half * math.sin(math.pi * n / 16))
+                        for n in range(32)]
+            else:   # round the far end, back along the other side, round the near end
+                way = math.atan2(q[1] - p[1], q[0] - p[0])
+                ring = [(q[0] + half * math.cos(way - math.pi / 2 + math.pi * n / 16),
+                         q[1] + half * math.sin(way - math.pi / 2 + math.pi * n / 16)) for n in range(17)]
+                ring += [(p[0] + half * math.cos(way + math.pi / 2 + math.pi * n / 16),
+                          p[1] + half * math.sin(way + math.pi / 2 + math.pi * n / 16)) for n in range(17)]
+            ways.append([place(x, y) for x, y in ring])
+    return ways
+
+
 def shapes_box(shape_lists: list[list[dict]]) -> tuple[float, float, float, float]:
     """The box (x0, y0, x1, y1, in the drawing's units) around shapes and half their outlines."""
     x0 = y0 = math.inf
@@ -326,6 +410,25 @@ def _paint_text(canvas: Image.Image, s: dict, at: tuple[float, float], scale: fl
     canvas.alpha_composite(layer, dest=(max(0, x), max(0, y)), source=(sx, sy))
 
 
+def _paint_cut(canvas: Image.Image, s: dict, box: tuple[int, int, int, int], k: float, S: int) -> None:
+    """A shape with part of it rubbed out: painted whole on a layer of its own size, the eraser's ways cleared
+    from that layer, and what is left blended into the canvas."""
+    plain = {key: v for key, v in s.items() if key != "cuts"}
+    u = shapes_box([[plain]])
+    x0, y0 = max(box[0], math.floor(u[0] * k) - 1), max(box[1], math.floor(u[1] * k) - 1)
+    x1, y1 = min(box[2], math.ceil(u[2] * k) + 1), min(box[3], math.ceil(u[3] * k) + 1)
+    if x1 <= x0 or y1 <= y0:
+        return   # (all of it is off the canvas)
+    layer = Image.new("RGBA", ((x1 - x0) * S, (y1 - y0) * S), (0, 0, 0, 0))
+    paint_shapes(layer, [plain], (x0, y0, x1, y1), k, S)
+    left = Image.new("L", layer.size, 255)
+    pen = ImageDraw.Draw(left)
+    for way in cut_ways(s):
+        pen.polygon([((x * k - x0) * S, (y * k - y0) * S) for x, y in way], fill=0)
+    layer.putalpha(ImageChops.multiply(layer.getchannel("A"), left))
+    canvas.alpha_composite(layer, dest=((x0 - box[0]) * S, (y0 - box[1]) * S))
+
+
 def paint_shapes(canvas: Image.Image, shapes: list[dict], box: tuple[int, int, int, int], k: float, S: int) -> None:
     """Paint shapes onto a canvas of the pixel box (X0, Y0, X1, Y1), S times larger, at k pixels per unit. A
     see-through colour is blended (on a layer the size of its shape), not punched. A line's arrowheads take its
@@ -351,6 +454,9 @@ def paint_shapes(canvas: Image.Image, shapes: list[dict], box: tuple[int, int, i
         canvas.alpha_composite(layer, dest=(x0, y0))
 
     for s in shapes:
+        if s.get("cuts"):   # (TASK-111: what the eraser rubbed out of it is left unpainted)
+            _paint_cut(canvas, s, box, k, S)
+            continue
         if s["type"] == "text":
             _paint_text(canvas, s, at((s["x"], s["y"])), k * S)
             continue
@@ -708,6 +814,9 @@ def tidy_shape(s: dict) -> dict:
     out.update(fill=_hex(s["fill"]), stroke=_hex(s["stroke"]), width=s["width"])
     if s["rotate"]:
         out["rotate"] = s["rotate"]
+    if s.get("cuts"):   # what the eraser rubbed out of it
+        out["cuts"] = [{"points": [[_tidy(x), _tidy(y)] for x, y in c["points"]], "width": _tidy(c["width"]),
+                        "box": [_tidy(v) for v in c["box"]]} for c in s["cuts"]]
     return {k: _tidy(v) for k, v in out.items()}
 
 

@@ -22,7 +22,7 @@ The product requirements (goals, requirements, architecture, metrics and roadmap
 You need Python 3.10+ and FFmpeg. FFmpeg 4.3 or newer gives you cross-fades; older versions still work, with hard cuts.
 
 - **Windows:** `winget install ffmpeg`
-- **macOS:** `brew install ffmpeg`
+- **macOS:** see **On a Mac** below
 - **Ubuntu:** `sudo apt install ffmpeg`
 
 Then create a virtual environment and install the Python packages:
@@ -34,6 +34,34 @@ cp .env.example .env
 ```
 
 If your system Python is older than 3.10 (Ubuntu 20.04 ships 3.8), get a newer one without touching the system Python via [uv](https://docs.astral.sh/uv/): run `curl -LsSf https://astral.sh/uv/install.sh | sh`, then `uv python install 3.12`, and create the venv with `python3.12 -m venv .venv` instead.
+
+**On a Mac.** The `python3` that comes with Apple's developer tools is 3.9, too old for the packages, so use uv's Python. From the MyVideoGen folder:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+~/.local/bin/uv python install 3.12
+"$(~/.local/bin/uv python find --system 3.12)" -m venv .venv
+.venv/bin/pip config --site set global.prefer-binary true
+.venv/bin/pip install -r requirements.txt
+cp .env.example .env
+```
+
+The `prefer-binary` line matters on an Intel Mac: the newest versions of some packages (`cryptography`, for one) no longer come ready-made for Intel, and the install stops while trying to build them. With it, pip takes the newest version that is ready-made. It does no harm on Apple silicon.
+
+FFmpeg depends on the Mac's processor (Apple menu → About This Mac):
+
+- **Apple silicon (M1 or later):** `brew install ffmpeg`. Homebrew builds it without libass, so a Short gets no burned-in captions and scenes get no on-screen callouts; everything else works. `brew install ffmpeg-full` includes libass, but Homebrew does not put that one on your PATH by itself: `brew info ffmpeg-full` says how.
+- **Intel:** Homebrew has no ready-made packages for Intel Macs any more and would build FFmpeg from source, which takes a long time and can fail. Take ready-made programs instead (built with libass):
+  ```bash
+  curl -L -o /tmp/ffmpeg.zip https://evermeet.cx/ffmpeg/ffmpeg-9.1.zip
+  curl -L -o /tmp/ffprobe.zip https://evermeet.cx/ffmpeg/ffprobe-9.1.zip
+  sudo mkdir -p /usr/local/bin
+  sudo unzip -o /tmp/ffmpeg.zip -d /usr/local/bin
+  sudo unzip -o /tmp/ffprobe.zip -d /usr/local/bin
+  ```
+  9.1 was the current version in December 2026; [evermeet.cx/ffmpeg](https://evermeet.cx/ffmpeg/) lists newer ones. Download with `curl` as shown: macOS blocks a program downloaded with a browser until you allow it in System Settings → Privacy & Security.
+
+Check it with `ffmpeg -version`.
 
 `.env`, `client_secret.json`, `youtube_token.json`, `channels.json`, `music/` and `projects/` are listed in `.gitignore`, so they stay out of version control.
 

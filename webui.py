@@ -492,6 +492,7 @@ def project_state(slug: str, detail: bool = False) -> dict:
     timeline = pl.load_json(tl_path) if tl_path.exists() else []
     scene_tl = timeline_for(p, script) if script else []
     scene_info = []
+    pace = pl.narration_pace(p, script, todo) if script else []   # (TASK-114) a scene read much faster than the others
     for i, scene in enumerate(scenes):
         f = pl.audio_files(p, i)
         audio_state = "silent" if pl.silent_seconds(scene) is not None else \
@@ -502,7 +503,8 @@ def project_state(slug: str, detail: bool = False) -> dict:
         scene_info.append({
             "audio": {"state": audio_state, "url": file_url(slug, f["mp3"]) if f["mp3"].exists() else None,
                       "seconds": timeline[i]["speech"] if i < len(timeline) and audio_state == "current" else None,
-                      "text": f["txt"].read_text(encoding="utf-8") if f["txt"].exists() else None},
+                      "text": f["txt"].read_text(encoding="utf-8") if f["txt"].exists() else None,
+                      "pace": pace[i] if i < len(pace) else None},
             "asset": None if not asset else dict(
                 provenance(asset), query=asset.get("query"), url=file_url(slug, Path(asset["path"])), **clip_info(asset),
                 shots=[None if not s else dict(provenance(s), url=file_url(slug, Path(s["path"])), **clip_info(s))
@@ -3754,7 +3756,7 @@ def api_requeue():
 SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings are editable here, never keys
     "MUSIC_PATH": "path", "MUSIC_VOLUME": "float", "MUSIC_DUCKING": "bool", "VOICE_TONE": "choice",
     "VOICE_STABILITY": "float", "VOICE_SIMILARITY": "float", "VOICE_STYLE": "float",
-    "VOICE_SPEAKER_BOOST": "bool", "VOICE_SPEED": "float", "VOICE_PAUSE": "float", "CLAUDE_VOICE_PAUSES": "bool",
+    "VOICE_SPEAKER_BOOST": "bool", "VOICE_SPEED": "float", "VOICE_PAUSE": "float", "CLAUDE_VOICE_PAUSES": "bool", "VOICE_PACE_LIMIT": "float",
     "CROSSFADE": "float", "TRANSITION": "choice",
     "SCENE_PAUSE": "float", "END_PAUSE": "float",
     "SHOT_SECONDS": "float",
@@ -3808,6 +3810,7 @@ def current_settings() -> dict:
             "VOICE_SIMILARITY": pl.VOICE_SIMILARITY, "VOICE_STYLE": pl.VOICE_STYLE,
             "VOICE_SPEAKER_BOOST": pl.VOICE_SPEAKER_BOOST, "VOICE_SPEED": pl.VOICE_SPEED,
             "VOICE_PAUSE": pl.VOICE_PAUSE, "CLAUDE_VOICE_PAUSES": pl.CLAUDE_VOICE_PAUSES,
+            "VOICE_PACE_LIMIT": pl.VOICE_PACE_LIMIT,
             "CROSSFADE": pl.CROSSFADE, "TRANSITION": pl.TRANSITION, "SCENE_PAUSE": pl.SCENE_PAUSE, "END_PAUSE": pl.END_PAUSE,
             "SHOT_SECONDS": pl.SHOT_SECONDS, "AUTO_CHAPTERS": pl.AUTO_CHAPTERS,
             "CAPTION_LANGUAGES": pl.CAPTION_LANGUAGES, "CALLOUTS": pl.CALLOUTS,

@@ -137,7 +137,7 @@ FR-A1 to FR-A41 are new.
 
 ### The fix catalogue
 
-- **FR-A31** Deterministic checks, each with its fixes: a scene whose clips together are shorter than its narration (fix: more shots, a still for the rest, fewer words); a silent scene with no visual; a scene with no visual or a fallback visual; an unresolved fact-check issue; narration far over or under the target length; a render or thumbnail outdated with the recorded reasons; a Short longer than a minute; a visual whose provenance is "not recorded"; AI visuals used without the disclosure set; translations missing for the configured caption languages; a project with a failed or interrupted job; a stage not set up (voice, FFmpeg, sign-in).
+- **FR-A31** Deterministic checks, each with its fixes: a scene whose clips together are shorter than its narration (fix: more shots, a still for the rest, fewer words); a silent scene with no visual; a scene with no visual or a fallback visual; an unresolved fact-check issue; narration far over or under the target length; a render or thumbnail outdated with the recorded reasons; a Short longer than a minute; a visual whose provenance is "not recorded"; AI visuals used without the disclosure set; translations missing for the configured caption languages; a project with a failed or interrupted job; a stage not set up (voice, FFmpeg, sign-in). Since TASK-114 also a scene whose narration was read much faster than the video's other scenes (`narration_rushed`; fixes: narrate it again for another take, or put a `[pause]` after a short sentence of its line).
 
 ### Plans
 

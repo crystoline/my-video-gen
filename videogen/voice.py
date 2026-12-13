@@ -963,10 +963,77 @@ def make_voiceover(project: Path, script: dict) -> list[dict]:
     common.save_json(tl_path, timeline)
     if todo:   # (the kept parts that no scene's narration uses any more)
         prune_parts(keep, [s["narration"] for s in scenes if silent_seconds(s) is None], voice)
+        pace = narration_pace(project, script, [])   # (TASK-114) a new reading that is much faster than the others
+        for i in todo:
+            if pace[i] and pace[i]["fast"]:
+                common.log(f"Scene {i + 1} was read at {pace[i]['wpm']:.0f} words a minute, this video's scenes "
+                           f"usually at about {pace[i]['usual']:.0f}: it may sound rushed. Regenerate voice on the "
+                           "Script tab gives another take; a [pause] after a short sentence slows it down")
     if voice and voice["id"] and voice["from"] != "video":   # the video keeps the voice it was narrated in
         common.save_meta(project, dict(common.load_meta(project), voice={"id": voice["id"], "name": voice["name"]}))
     common.log(f"Narration length: {sum(t['duration'] for t in timeline) / 60:.1f} min")
     return timeline
+
+
+# ---------------------------------------------------------------------------- a narration read too fast (TASK-114)
+# A voice now and then reads one scene in a single breath. Each reading is measured from its timings, in words a
+# minute from its first word to its last (a pause inside the line counts: it is part of how the scene sounds), and
+# compared with the video's usual pace, so a faster voice, a speed setting or another language changes nothing.
+PACE_MIN_WORDS = 8     # a shorter line is not judged, and is no part of the usual pace (its measure says little)
+PACE_MIN_SCENES = 4    # the measured scenes a video needs before one of them can stand out
+_pace_kept: dict = {}  # a timings file's measure, kept while the file is the same
+
+
+def speech_pace(align: dict) -> tuple[int, float] | None:
+    """(words, seconds from the first word's start to the last word's end) of a reading, from its timings; None
+    when they hold no words or no time."""
+    chars, starts, ends = align["characters"], align["start"], align["end"]
+    said = [k for k, ch in enumerate(chars) if not str(ch).isspace()]
+    if not said:
+        return None
+    seconds = float(ends[said[-1]]) - float(starts[said[0]])
+    return (len("".join(chars).split()), seconds) if seconds > 0 else None
+
+
+def scene_pace(project: Path, i: int) -> tuple[int, float] | None:
+    """Scene i's reading as speech_pace measures it, from its saved timings; None when there are none to read."""
+    path = audio_files(project, i)["json"]
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    same = (stat.st_mtime_ns, stat.st_size)
+    kept = _pace_kept.get(str(path))
+    if kept and kept[0] == same:
+        return kept[1]
+    try:
+        measured = speech_pace(common.load_json(path))
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        measured = None
+    _pace_kept[str(path)] = (same, measured)
+    return measured
+
+
+def narration_pace(project: Path, script: dict, todo: list[int] | None = None) -> list[dict | None]:
+    """How fast each scene's narration was read: per scene {"wpm": its words a minute, "usual": the video's usual
+    pace (the median of its measured scenes), "fast": whether it is more than VOICE_PACE_LIMIT percent over that},
+    or None for a scene that is silent, not narrated, narrated before its line changed (`todo`: voiceover_todo's
+    answer when the caller has it), without timings, or shorter than PACE_MIN_WORDS words. No scene is fast in a
+    video with fewer than PACE_MIN_SCENES measured scenes, or with the limit at 0."""
+    scenes = script["scenes"]
+    todo = voiceover_todo(project, script) if todo is None else todo
+    wpm: list[float | None] = []
+    for i, scene in enumerate(scenes):
+        measured = None if silent_seconds(scene) is not None or i in todo else scene_pace(project, i)
+        wpm.append(measured[0] * 60 / measured[1] if measured and measured[0] >= PACE_MIN_WORDS else None)
+    known = sorted(w for w in wpm if w is not None)
+    if not known:
+        return [None] * len(scenes)
+    half = len(known) // 2
+    usual = known[half] if len(known) % 2 else (known[half - 1] + known[half]) / 2
+    limit = config.VOICE_PACE_LIMIT if len(known) >= PACE_MIN_SCENES else 0
+    return [None if w is None else {"wpm": round(w, 1), "usual": round(usual, 1),
+                                    "fast": bool(limit > 0 and w > usual * (1 + limit / 100))} for w in wpm]
 
 
 MAX_PAUSE = 3.0   # the longest pause a scene may set for itself (as SCENE_PAUSE)

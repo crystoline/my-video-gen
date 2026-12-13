@@ -619,7 +619,7 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
     ("channels", "Channels", ()),
     ("sound", "Sound", ("MUSIC_PATH", "MUSIC_VOLUME", "MUSIC_DUCKING", "VOICE_TONE")),
     ("music", "Music library", ()),
-    ("voice", "Voice generation", ("VOICE_STABILITY", "VOICE_SIMILARITY", "VOICE_STYLE", "VOICE_SPEED", "VOICE_PAUSE",
+    ("voice", "Voice generation", ("VOICE_STABILITY", "VOICE_SIMILARITY", "VOICE_STYLE", "VOICE_SPEED", "VOICE_PAUSE", "VOICE_PACE_LIMIT",
                                    "VOICE_SPEAKER_BOOST", "ELEVENLABS_COST_PER_1K", "ELEVENLABS_STT_COST_PER_HOUR",
                                    "MINIMAX_MODEL", "MINIMAX_COST_PER_1K", "KOKORO_COST_PER_1K", "KOKORO_ENGINE",
                                    "KOKORO_LOCAL_DIR", "VOICE_TIMINGS",
@@ -980,6 +980,12 @@ def health_findings(p: dict) -> list[dict]:
     seconds = (p.get("short") or {}).get("scene_seconds") or []
     for i, scene in enumerate(scenes):
         n, info = i + 1, infos[i] if i < len(infos) else {}
+        pace = (info.get("audio") or {}).get("pace") or {}
+        if pace.get("fast"):   # (TASK-114) one reading much faster than the video's others
+            add("narration_rushed", f"Scene {n} was read at {pace['wpm']:.0f} words a minute, this video's scenes "
+                f"usually at about {pace['usual']:.0f}, so it may sound rushed.", n,
+                ("run_action", {"action": "revoice", "scene": n}, f"Narrate scene {n} again (another take)"),
+                ("set_narration", {"scene": n}, f"Put a [pause] after a short sentence of scene {n}"))
         asset = info.get("asset")
         if not asset or not asset.get("url"):
             silent = (info.get("audio") or {}).get("state") == "silent"
@@ -1037,7 +1043,8 @@ def health_findings(p: dict) -> list[dict]:
 
 @assist_tool("health_check", "The app's own checks of a video, computed from its files: clips shorter than their "
              "scene, scenes without a visual, fallback visuals, visuals whose source was not recorded, unresolved "
-             "fact-check issues, narration far from the target length, an outdated render or thumbnail, a Short over "
+             "fact-check issues, narration far from the target length, a narration read much faster than the video's "
+             "others, an outdated render or thumbnail, a Short over "
              "a minute, AI visuals uploaded without the disclosure, missing caption translations, a failed job, steps "
              "not set up. Each finding names the tools that would fix it. Report the findings as given (do not "
              "recompute them) and add your judgement.",

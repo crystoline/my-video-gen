@@ -59,6 +59,9 @@ def settings_problems() -> list[str]:
     if not common.SPEECH_PAUSE_MIN <= config.VOICE_PAUSE <= common.SPEECH_PAUSE_MAX:
         problems.append(f"VOICE_PAUSE is {config.VOICE_PAUSE:g}; use {common.SPEECH_PAUSE_MIN:g} to "
                         f"{common.SPEECH_PAUSE_MAX:g} seconds (how long a [pause] in a narration lasts)")
+    if config.VOICE_PACE_LIMIT and not 10 <= config.VOICE_PACE_LIMIT <= 100:
+        problems.append(f"VOICE_PACE_LIMIT is {config.VOICE_PACE_LIMIT:g}; use 10 to 100 (percent faster than the "
+                        "video's usual pace that names a scene as read too fast), or 0 to switch the check off")
     if not 0.7 <= config.KIDS_VOICE_SPEED <= 1.2:
         problems.append(f"KIDS_VOICE_SPEED is {config.KIDS_VOICE_SPEED:g}; use 0.7 to 1.2 (1 reads at the usual pace)")
     for name, values in (("KIDS_VOICE", [config.KIDS_VOICE]), ("CHARACTER_VOICES", config.CHARACTER_VOICES)):

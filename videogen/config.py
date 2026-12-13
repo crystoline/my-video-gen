@@ -65,7 +65,7 @@ def configure() -> None:
     global ANTHROPIC_MODEL, FACTCHECK_MODEL, FACTCHECK_SEARCHES, ELEVENLABS_API_KEY, ELEVENLABS_VOICE_ID
     global ELEVENLABS_MODEL, ELEVENLABS_COST_PER_1K, ELEVENLABS_STT_MODEL, ELEVENLABS_STT_COST_PER_HOUR
     global VOICE_STABILITY, VOICE_SIMILARITY, VOICE_STYLE, VOICE_SPEAKER_BOOST, VOICE_SPEED, VOICE_PAUSE
-    global CLAUDE_VOICE_PAUSES
+    global CLAUDE_VOICE_PAUSES, VOICE_PACE_LIMIT
     global MINIMAX_MODEL, MINIMAX_COST_PER_1K, KOKORO_COST_PER_1K, VOICE_TIMINGS, FAL_STT_MODEL, FAL_STT_COST_PER_MIN
     global KOKORO_ENGINE, KOKORO_LOCAL_DIR
     global KIDS_VOICE, KIDS_VOICE_SPEED, CHARACTER_VOICES
@@ -118,6 +118,9 @@ def configure() -> None:
     # A pause inside a narration: how long "[pause]" lasts when it gives no length, in seconds (0.1-3; "[pause 0.8]"
     # sets its own). The voice reads the words between the marks and the app puts the quiet between them
     VOICE_PAUSE = float(os.getenv("VOICE_PAUSE") or 0.5)
+    # A scene read too fast: how many percent faster than the video's usual pace (the median of its scenes, in words
+    # a minute) a scene's reading must be to be named as one that may sound rushed (10-100; 0 = the check is off)
+    VOICE_PACE_LIMIT = float(os.getenv("VOICE_PACE_LIMIT") or 25)
     # A video for children (ages 4-7 and 8-12) is narrated in a soft voice of its own (a voice as kept: an
     # ElevenLabs ID, or "minimax:..." / "kokoro:..."; empty = the channel's voice), unless the video has its own
     # voice or its channel is a children's channel with a voice chosen; and every children's narration reads at a

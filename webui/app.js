@@ -1132,7 +1132,15 @@ function sceneEditor(s, i) {
   const d = S.draft;
   const n = d.scenes.length;
   const { state, info } = audioState(s);
-  const badge = h("span", { class: "scene-voice-status" }, audioChip(state));
+  // A reading much faster than the video's others (TASK-114): said beside the voice's state, with what helps, until
+  // the line is edited (its old reading then says nothing about it)
+  const pace = state === "voiced" && info.audio.pace && info.audio.pace.fast ? info.audio.pace : null;
+  const paceText = pace ? `Read at ${Math.round(pace.wpm)} words a minute; this video's scenes are usually read at about ${Math.round(pace.usual)}. It may sound rushed.` : "";
+  const paceChip = pace ? h("span", { title: `${paceText} “Regenerate voice” gives another take; a pause after a short sentence slows it down (both in Scene actions).` },
+    chip("Read fast", "warn")) : null;
+  const paceNote = pace ? h("p", { class: "muted small scene-pace" }, paceText,
+    " Scene actions has what helps: Regenerate voice for another take, or Add a pause at cursor after a short sentence.") : null;
+  const badge = h("span", { class: "scene-voice-status" }, [audioChip(state), paceChip].filter(Boolean));
   const stats = h("span", { class: "muted small" }, sceneStats(s.narration));
   const edit = index => { markDirty(); renderScenes(index); };
   const move = delta => {
@@ -1144,7 +1152,9 @@ function sceneEditor(s, i) {
     s.narration = e.target.value;
     markDirty();
     stats.textContent = sceneStats(s.narration);
-    badge.replaceChildren(audioChip(audioState(s).state));
+    const now = audioState(s).state;
+    badge.replaceChildren(...[audioChip(now), now === "voiced" ? paceChip : null].filter(Boolean));
+    if (paceNote) paceNote.hidden = now !== "voiced";
     if (playerLabel) playerLabel.textContent = audioState(s).state === "voiced" ? "Recorded narration" : "Previous recording";
     updateSceneOutline(i, s);
     updateTotals();
@@ -1231,6 +1241,7 @@ function sceneEditor(s, i) {
     state !== "silent" ? h("div", { class: "row scene-recording" }, stats, pauseAfter,
       player ? h("div", { class: "row scene-audio" }, playerLabel,
         media("audio", { src: player, controls: true, preload: "none", "aria-label": `Scene ${i + 1} narration` })) : null) : null,
+    paceNote,
     sceneScriptDetails(s));
 }
 
@@ -2867,6 +2878,8 @@ function renderSettings(voiced) {
         h("label", {}, h("span", {}, "Speed (0.7-1.2)"), num("VOICE_SPEED", 0.7, 1.2, 0.05)),
         h("label", {}, h("span", {}, "A pause inside a line: how long [pause] in a narration lasts, in seconds (0.1-3; [pause 0.8] sets its own). The same in every voice"),
           num("VOICE_PAUSE", 0.1, 3, 0.05)),
+        h("label", {}, h("span", {}, "A scene read much faster than the video's others is named on the Script tab as one that may sound rushed: how many percent faster counts (10-100; 0 = do not check)"),
+          num("VOICE_PACE_LIMIT", 0, 100, 5)),
         h("label", {}, h("span", {}, "What 1,000 characters cost on your plan, USD (e.g. 0.22 for 100,000 at $22; 0 = count characters only)"),
           num("ELEVENLABS_COST_PER_1K", 0, 5, 0.01)),
         h("label", {}, h("span", {}, "What an hour of speech-to-text costs on your plan, USD (the Editor's word timings for an imported sound; 0 = count minutes only)"),

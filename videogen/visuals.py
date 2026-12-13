@@ -569,6 +569,7 @@ def rank_visuals(narration: str, query: str, candidates: list[dict], limit: int 
     shown = [(k, c, data) for (k, c), data in zip(pairs, datas) if data]
     if not shown:
         return [], "None of the preview images could be loaded"
+    narration = common.without_pauses(narration)   # (what is said: its pause marks are not)
     content = [{"type": "text", "text": f"Narration at this moment:\n{narration}\n\nSearch words: {query}\n\n"
                                         f"{len(shown)} candidate images follow, numbered from 1. A video is shown "
                                         "as one still frame."}]
@@ -1029,7 +1030,7 @@ def ai_prompt(scene: dict, style: str | None = None) -> str:
     else its visual search words (or the start of its narration), then the video's image style (or AI_STYLE)."""
     visual = scene.get("visual") or {}
     what = ((visual.get("prompt") or "").strip() or (visual.get("query") or "").strip()
-            or scene.get("narration", "")[:200].strip())
+            or common.without_pauses(scene.get("narration"))[:200].strip())
     return " ".join(f"{what.rstrip('.')}. {(style or '').strip() or AI_STYLE} {AI_CLEAN}".split())
 
 
@@ -1071,7 +1072,7 @@ def rank_ai_takes(project: Path, scene: dict, items: list[dict]) -> tuple[list[i
     shown = [(k, data) for k, data in ((k, local_preview(project / "ai" / it["file"])) for k, it in enumerate(items)) if data]
     if not shown:
         return [], "None of the takes could be loaded"
-    content = [{"type": "text", "text": f"Narration at this moment:\n{scene.get('narration', '')}\n\n"
+    content = [{"type": "text", "text": f"Narration at this moment:\n{common.without_pauses(scene.get('narration'))}\n\n"
                                         f"Image prompt: {items[0].get('prompt', '')}\n\n"
                                         f"{len(shown)} takes follow, numbered from 1."}]
     for n, (k, data) in enumerate(shown, start=1):
@@ -1381,7 +1382,7 @@ def plan_motion(scene: dict, path: Path, motion: str) -> MotionPlan | None:
     if not data:
         return None
     asked = " ".join((motion or ANIMATE_MOTION).split())
-    content = [{"type": "text", "text": f"Narration over the clip:\n{scene.get('narration', '')}\n\n"
+    content = [{"type": "text", "text": f"Narration over the clip:\n{common.without_pauses(scene.get('narration'))}\n\n"
                                         f"The move asked for: {asked}\n\nThe picture:"},
                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}},
                {"type": "text", "text": "Can this picture show that move? Write the move for it, or say what is wrong "

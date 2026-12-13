@@ -61,9 +61,20 @@ class FactCheck(BaseModel):
 SILENT_LINE = "(silent scene: no narration, a pause over its visual and the music)"
 
 
-def spoken(scene: dict) -> str:
-    """A scene's narration as Claude is shown it; a silent scene is described as one."""
-    return (scene.get("narration") or "").strip() or SILENT_LINE
+PAUSE_NOTE = ("\n\nA mark such as [pause] or [pause 0.8] inside a narration is a stop for the voice, not a word: "
+              "keep each one where it is in the narration you give back.")
+
+
+def spoken(scene: dict, marks: bool = False) -> str:
+    """A scene's narration as Claude is shown it; a silent scene is described as one. Its pause marks (TASK-113) are
+    left out, unless `marks`: for a call that gives the narration back to be read (the fact-checker's correction)."""
+    text = (scene.get("narration") or "").strip()
+    return (text if marks else common.without_pauses(text)) or SILENT_LINE
+
+
+def pause_note(script: dict) -> str:
+    """PAUSE_NOTE for a script whose narration holds a pause mark, else nothing."""
+    return PAUSE_NOTE if any(common.has_pauses(s.get("narration")) for s in script.get("scenes") or []) else ""
 
 
 def writer_system(channel: dict | None = None) -> str:
@@ -320,7 +331,7 @@ def script_from_text(title: str, text: str, suggest: bool = True, channel: dict 
               "scenes": scenes}
     if suggest:
         common.log("Claude is choosing visuals and writing the description and tags (your narration stays as written)")
-        plan = plan_visuals(script["title"], [s["narration"] for s in scenes], channel=channel)
+        plan = plan_visuals(script["title"], [common.without_pauses(s["narration"]) for s in scenes], channel=channel)
         for scene, visual in zip(scenes, plan.get("visuals") or []):
             if not scene["visual"]["query"] and visual.get("query"):
                 scene["visual"] = {"source": visual["source"], "query": visual["query"][:100]}
@@ -328,14 +339,14 @@ def script_from_text(title: str, text: str, suggest: bool = True, channel: dict 
                       thumbnail_text=plan.get("thumbnail_text", ""))
     for scene in scenes:
         if not scene["visual"]["query"]:
-            scene["visual"]["query"] = keyword_query(scene["narration"], script["title"])
+            scene["visual"]["query"] = keyword_query(common.without_pauses(scene["narration"]), script["title"])
     return script
 
 
 def fact_check(script: dict, project: Path, channel: dict | None = None) -> dict:
     """Two passes: research with web search (free text), then convert the notes to structured data."""
     channel = channel or channels.project_channel(project)
-    numbered = "\n".join(f"{i}. {spoken(s)}" for i, s in enumerate(script["scenes"]))
+    numbered = "\n".join(f"{i}. {spoken(s, marks=True)}" for i, s in enumerate(script["scenes"]))
     notes_prompt = f"""Fact-check this video narration. Scenes are numbered from 0.
 
 {numbered}
@@ -343,7 +354,7 @@ def fact_check(script: dict, project: Path, channel: dict | None = None) -> dict
 Write your findings as notes with two sections:
 1. Issues: for each factual error, outdated figure or misleading simplification give the scene number, what is wrong, the full corrected narration for that scene, and the URL of the source you used.
 2. Claims to verify: specific numbers or claims a human should double-check against a primary source, each with the source you consulted, if any.
-If the narration is sound, say "No issues found" and still list the claims worth verifying."""
+If the narration is sound, say "No issues found" and still list the claims worth verifying.{pause_note(script)}"""
     notes, searches = claude.claude_research(config.FACTCHECK_MODEL, factcheck_system(channel), notes_prompt, config.FACTCHECK_SEARCHES)
     (project / "factcheck_notes.md").write_text(notes, encoding="utf-8")
     common.log(f"Fact-checker ran {searches} web search(es)")
@@ -369,8 +380,9 @@ def apply_fixes(script: dict, check: dict) -> int:
 
 
 def narration_stats(script: dict) -> tuple[int, int]:
-    """(words, characters) of the narration. ElevenLabs bills per character."""
-    text = " ".join(s["narration"].strip() for s in script["scenes"])
+    """(words, characters) of the narration as it is said (its pause marks are neither). ElevenLabs bills per
+    character."""
+    text = " ".join(common.without_pauses(s["narration"]).strip() for s in script["scenes"])
     return len(text.split()), len(text)
 
 
@@ -395,7 +407,7 @@ def write_review(project: Path, script: dict, check: dict) -> Path:
     lines += ["## Script", ""]
     for i, s in enumerate(script["scenes"]):
         v = s.get("visual", {})
-        lines.append(f"{i}. [{v.get('source')}: {v.get('query')}] {spoken(s)}")
+        lines.append(f"{i}. [{v.get('source')}: {v.get('query')}] {spoken(s, marks=True)}")
     path = project / "review.md"
     path.write_text("\n".join(lines), encoding="utf-8")
     return path
@@ -414,8 +426,10 @@ class Translation(BaseModel):
 
 
 def script_hash(script: dict) -> str:
+    """What a translation is made from: the title, description, thumbnail text, tags and the narration as it is said
+    (a pause mark added or changed leaves a translation as it is: TASK-113)."""
     parts = [script.get("title", ""), script.get("description", ""), script.get("thumbnail_text", ""),
-             *script.get("tags", []), *(s["narration"] for s in script["scenes"])]
+             *script.get("tags", []), *(common.without_pauses(s["narration"]) for s in script["scenes"])]
     return hashlib.sha1("\n".join(parts).encode()).hexdigest()
 
 
@@ -432,7 +446,7 @@ def translate_script(project: Path, script: dict, language: str) -> dict:
             return saved["translation"]
     name = channels.LANGUAGES[language]
     n = len(script["scenes"])
-    numbered = "\n".join(f"{i}. {spoken(s)}" for i, s in enumerate(script["scenes"]))
+    numbered = "\n".join(f"{i}. {spoken(s)}" for i, s in enumerate(script["scenes"]))   # (as said: captions show it)
     prompt = f"""Translate this YouTube video into {name}.
 
 Title: {script.get('title', '')}
@@ -663,7 +677,7 @@ Only say what the video itself says: no facts, numbers or promises that are not 
 def describe_video(script: dict, channel: dict | None = None) -> str:
     """A YouTube description for a script, from its narration (silent scenes say nothing)."""
     return write_description(script.get("title") or script.get("topic") or "",
-                             [s.get("narration") or "" for s in script.get("scenes") or []], channel)
+                             [common.without_pauses(s.get("narration")) for s in script.get("scenes") or []], channel)
 
 
 # ----------------------------------------------------------------------------
@@ -839,6 +853,9 @@ class SceneDirection(BaseModel):
     beat: float = Field(description="Seconds of quiet after this scene's narration before the next scene starts, "
                                     "when a line should land without a whole silent scene (1 to 2.5), or 0 for the "
                                     "usual short pause")
+    breaths: List[str] = Field(default_factory=list, description=(
+        "Places inside this scene's narration where the voice should stop for a moment before it goes on: for each, "
+        "the 2 to 6 words that come right before the stop, copied exactly. An empty list for almost every scene"))
 
 
 class Direction(BaseModel):
@@ -856,13 +873,15 @@ def suggest_direction(script: dict, scenes: list[int] | None = None) -> dict:
     is missing, for these scenes (all by default): a scene keeps its own transition and motion, the first scene has
     no transition, and a script that already has silent scenes gets no more. Changes `script` in place (silent
     scenes are inserted). Claude also gives a few lines that should land a longer quiet after them (the scene's own
-    "pause", 1 to MAX_BEAT seconds), on scenes without a pause of their own, not followed by a silent scene.
-    Returns {"transitions": n, "motions": n, "pauses": n, "beats": n, "origin": None or, when scenes were
-    inserted, where each scene came from (see insert_pauses)}."""
+    "pause", 1 to MAX_BEAT seconds), on scenes without a pause of their own, not followed by a silent scene. And
+    (TASK-113, CLAUDE_VOICE_PAUSES) a few places inside a line where the voice should stop for a moment: a pause
+    mark is put into the narration there (add_breath), in scenes whose narration has none.
+    Returns {"transitions": n, "motions": n, "pauses": n, "beats": n, "breaths": n, "origin": None or, when scenes
+    were inserted, where each scene came from (see insert_pauses)}."""
     n = len(script["scenes"])
     wanted = set(range(n)) if scenes is None else {i for i in scenes if 0 <= i < n}
     if not wanted:
-        return {"transitions": 0, "motions": 0, "pauses": 0, "beats": 0, "origin": None}
+        return {"transitions": 0, "motions": 0, "pauses": 0, "beats": 0, "breaths": 0, "origin": None}
     lines = []
     for i, s in enumerate(script["scenes"]):
         v = s.get("visual") or {}
@@ -873,6 +892,14 @@ def suggest_direction(script: dict, scenes: list[int] | None = None) -> dict:
     silent = [i for i, sc in enumerate(script["scenes"]) if not (sc.get("narration") or "").strip()]
     cap = max(1, (n - len(silent)) // 8)   # (the most pauses Claude may add)
     beat_cap = max(1, (n - len(silent)) // 5)   # (the most longer pauses after a line)
+    breath_cap = max(1, (n - len(silent)) // 4)   # (the most scenes that get a stop inside a line)
+    breath_rule = ("an empty list for every scene." if not config.CLAUDE_VOICE_PAUSES else
+                   "places inside this scene's narration where the voice should stop for about half a second before "
+                   "it goes on: after a question to the viewer, before a reveal, or between two short sentences that "
+                   "each need their own moment. For each, copy the 2 to 6 words that come right before the stop, "
+                   "exactly as they are written, with their punctuation. An empty list for almost every scene: at "
+                   f"most {breath_cap} scene(s) in the whole video get any, at most {MAX_BREATHS} in one scene, never "
+                   "after a scene's last words (the pause after the scene is there), and none for a silent scene.")
     pause_rule = ("The video already has its silent scenes: give pause_after 0 and an empty pause_visual for every scene."
                   if silent else
                   "whether a short silent pause should follow this scene, so a big reveal, a twist, an emotional line or "
@@ -892,10 +919,11 @@ For every scene give:
 Use "default" for most scenes. Choose another effect only where the story's tempo, drama or a twist calls for it: at most about one scene in five, never two eye-catching effects in a row, and the same effect for the same kind of moment. Scene 0 has nothing before it: give it "default". A silent scene is a pause to let the scene before it sink in: a slow way in suits it.
 2. motion: how its picture should move if it is animated into a 5-second clip: one camera move (a push-in, pull-back, pan, tilt, orbit, sideways glide, or a still camera) and what moves within the picture (water, smoke, clouds, light, leaves, people), in at most 25 words, e.g. "Slow push-in on the glowing lava as steam drifts upward". Calm moments get slow, gentle moves, dramatic ones bolder ones. Describe only what the visual is said to show.
 3. pause_after and pause_visual: {pause_rule}
-4. beat: seconds of quiet after this scene's narration before the next scene starts, when a line should land without a whole silent scene: 1 to 2.5 after a striking fact, a question to the viewer or a turn in the story. 0 for the usual short pause, which is right for almost every scene. At most {beat_cap} in the whole video, never after the last scene, never on a scene that gets a silent pause or is followed by one, and 0 for a silent scene."""
+4. beat: seconds of quiet after this scene's narration before the next scene starts, when a line should land without a whole silent scene: 1 to 2.5 after a striking fact, a question to the viewer or a turn in the story. 0 for the usual short pause, which is right for almost every scene. At most {beat_cap} in the whole video, never after the last scene, never on a scene that gets a silent pause or is followed by one, and 0 for a silent scene.
+5. breaths: {breath_rule}"""
     plan = claude.claude_json(config.ANTHROPIC_MODEL, DIRECTION_SYSTEM, prompt, Direction, max_tokens=8000,
                               task="direction")
-    added = {"transitions": 0, "motions": 0, "pauses": 0, "beats": 0, "origin": None}
+    added = {"transitions": 0, "motions": 0, "pauses": 0, "beats": 0, "breaths": 0, "origin": None}
     pauses = []
     for d in plan.scenes:
         if d.scene in wanted and not silent and 0 <= d.scene < n - 1 and d.pause_after >= 1 and len(pauses) < cap:
@@ -925,10 +953,54 @@ Use "default" for most scenes. Choose another effect only where the story's temp
             continue
         scene["pause"] = round(min(max(d.beat, 1.0), MAX_BEAT), 1)
         added["beats"] += 1
+    breathed = 0
+    for d in plan.scenes if config.CLAUDE_VOICE_PAUSES else []:   # (TASK-113) a stop inside a line, where Claude asks
+        if breathed >= breath_cap:
+            break
+        if d.scene not in wanted or not 0 <= d.scene < n or not d.breaths:
+            continue
+        scene = script["scenes"][d.scene]
+        text = (scene.get("narration") or "").strip()
+        if not text or common.has_pauses(text):   # a silent scene, or one with the creator's own pauses
+            continue
+        marked, count = text, 0
+        for words in d.breaths:
+            new = add_breath(marked, words) if count < MAX_BREATHS else None
+            if new:
+                marked, count = new, count + 1
+        if count:
+            scene["narration"] = marked
+            added["breaths"] += count
+            breathed += 1
     if pauses:
         added["origin"] = insert_pauses(script, pauses)
         added["pauses"] = len(pauses)
     return added
+
+
+MAX_BREATHS = 2   # the most stops Claude puts inside one scene's narration
+_BREATH_CLOSERS = re.compile(r"[.,;:!?…\"'”’)\]]*")
+
+
+def add_breath(narration: str, words: str) -> str | None:
+    """The narration with a pause mark ("[pause]") after `words`, as Claude copied them from it: only where they are
+    found once, as whole words, with more to say after them (their closing punctuation stays with them). None when
+    they cannot be placed, so nothing is ever put in a wrong spot."""
+    tokens = str(words or "").split()
+    if not tokens or len(tokens) > 12:
+        return None
+    pattern = r"\s+".join(re.escape(t) for t in tokens)
+    found = list(re.finditer(pattern, narration)) or list(re.finditer(pattern, narration, re.IGNORECASE))
+    if len(found) != 1:
+        return None
+    start, end = found[0].span()
+    if start and narration[start - 1].isalnum():   # (it starts inside a word)
+        return None
+    end = _BREATH_CLOSERS.match(narration, end).end()
+    rest = narration[end:]
+    if not rest.strip() or not rest[0].isspace():   # at the end, or inside a word
+        return None
+    return f"{narration[:end]} [pause]{rest}"
 
 
 def insert_pauses(script: dict, pauses: list[tuple[int, float, str]]) -> list[int | None]:
@@ -967,5 +1039,6 @@ def add_direction(script: dict) -> None:
                    "use “Suggest transitions and motion” on the Script tab to try again")
         return
     common.log(f"Claude suggested {added.get('transitions', 0)} transition(s) for dramatic moments, how "
-               f"{added.get('motions', 0)} picture(s) could move when animated, {added.get('pauses', 0)} silent scene(s) "
-               f"and {added.get('beats', 0)} longer pause(s) after a line")
+               f"{added.get('motions', 0)} picture(s) could move when animated, {added.get('pauses', 0)} silent scene(s), "
+               f"{added.get('beats', 0)} longer pause(s) after a line and {added.get('breaths', 0)} short stop(s) "
+               "inside a line")

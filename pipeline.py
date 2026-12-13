@@ -56,6 +56,9 @@ def settings_problems() -> list[str]:
             problems.append(f"{name} is {value:g}; use a value from 0 to 1")
     if not 0.7 <= config.VOICE_SPEED <= 1.2:
         problems.append(f"VOICE_SPEED is {config.VOICE_SPEED:g}; ElevenLabs accepts 0.7 to 1.2")
+    if not common.SPEECH_PAUSE_MIN <= config.VOICE_PAUSE <= common.SPEECH_PAUSE_MAX:
+        problems.append(f"VOICE_PAUSE is {config.VOICE_PAUSE:g}; use {common.SPEECH_PAUSE_MIN:g} to "
+                        f"{common.SPEECH_PAUSE_MAX:g} seconds (how long a [pause] in a narration lasts)")
     if not 0.7 <= config.KIDS_VOICE_SPEED <= 1.2:
         problems.append(f"KIDS_VOICE_SPEED is {config.KIDS_VOICE_SPEED:g}; use 0.7 to 1.2 (1 reads at the usual pace)")
     for name, values in (("KIDS_VOICE", [config.KIDS_VOICE]), ("CHARACTER_VOICES", config.CHARACTER_VOICES)):

@@ -1071,7 +1071,7 @@ def scene_drawing(project: Path, script: dict, i: int, hint: str = "") -> dict:
     visual = scene.get("visual") or {}
 
     def said(k: int) -> str:
-        return " ".join(str(scenes[k].get("narration") or "").split()) if 0 <= k < len(scenes) else ""
+        return " ".join(common.without_pauses(scenes[k].get("narration")).split()) if 0 <= k < len(scenes) else ""
     lines = [f"Video: {script.get('title') or meta.get('title') or ''}",
              f"For: {channels.AGES.get(channels.video_age(meta, channel), 'a general audience')}",
              f"The scene's narration: “{said(i)}”" if said(i) else "The scene has no narration: it is a silent pause."]

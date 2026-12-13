@@ -64,7 +64,8 @@ def configure() -> None:
     """Read settings from the environment (.env). Called at import, and again by the web UI after it saves settings."""
     global ANTHROPIC_MODEL, FACTCHECK_MODEL, FACTCHECK_SEARCHES, ELEVENLABS_API_KEY, ELEVENLABS_VOICE_ID
     global ELEVENLABS_MODEL, ELEVENLABS_COST_PER_1K, ELEVENLABS_STT_MODEL, ELEVENLABS_STT_COST_PER_HOUR
-    global VOICE_STABILITY, VOICE_SIMILARITY, VOICE_STYLE, VOICE_SPEAKER_BOOST, VOICE_SPEED
+    global VOICE_STABILITY, VOICE_SIMILARITY, VOICE_STYLE, VOICE_SPEAKER_BOOST, VOICE_SPEED, VOICE_PAUSE
+    global CLAUDE_VOICE_PAUSES
     global MINIMAX_MODEL, MINIMAX_COST_PER_1K, KOKORO_COST_PER_1K, VOICE_TIMINGS, FAL_STT_MODEL, FAL_STT_COST_PER_MIN
     global KOKORO_ENGINE, KOKORO_LOCAL_DIR
     global KIDS_VOICE, KIDS_VOICE_SPEED, CHARACTER_VOICES
@@ -114,6 +115,9 @@ def configure() -> None:
     VOICE_STYLE = float(os.getenv("VOICE_STYLE", "0"))
     VOICE_SPEAKER_BOOST = _flag("VOICE_SPEAKER_BOOST", True)
     VOICE_SPEED = float(os.getenv("VOICE_SPEED", "1.0"))
+    # A pause inside a narration: how long "[pause]" lasts when it gives no length, in seconds (0.1-3; "[pause 0.8]"
+    # sets its own). The voice reads the words between the marks and the app puts the quiet between them
+    VOICE_PAUSE = float(os.getenv("VOICE_PAUSE") or 0.5)
     # A video for children (ages 4-7 and 8-12) is narrated in a soft voice of its own (a voice as kept: an
     # ElevenLabs ID, or "minimax:..." / "kokoro:..."; empty = the channel's voice), unless the video has its own
     # voice or its channel is a children's channel with a voice chosen; and every children's narration reads at a
@@ -161,6 +165,9 @@ def configure() -> None:
     # When Claude writes a script, it also suggests transitions for its dramatic moments and how each picture could
     # move when animated (one more call, about a cent)
     CLAUDE_DIRECTION = _flag("CLAUDE_DIRECTION", True)
+    # With those suggestions, Claude also marks a few places inside a line where the voice should stop for a moment
+    # (a "[pause]" in the narration: after a question, before a reveal)
+    CLAUDE_VOICE_PAUSES = _flag("CLAUDE_VOICE_PAUSES", True)
     # "Prepare the whole video": the most AI images and animated clips Claude may spend on per video, and whether
     # the fact-checker's corrections go into the narration by themselves
     AUTO_AI_IMAGES = int(float(os.getenv("AUTO_AI_IMAGES") or 4))

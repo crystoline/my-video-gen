@@ -935,7 +935,7 @@ def scene_words(project: Path, i: int, scene: dict, tl: dict, estimate: bool = F
             words = word_timings(common.load_json(align_path))
         except (ValueError, KeyError, TypeError):
             words = None
-    return words or estimated_timings(scene["narration"].strip(), tl["speech"])
+    return words or estimated_timings(common.without_pauses(scene["narration"]).strip(), tl["speech"])
 
 
 def build_cues(project: Path, script: dict, timeline: list[dict], scenes: list[int] | None = None,

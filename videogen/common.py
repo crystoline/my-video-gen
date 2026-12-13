@@ -141,3 +141,66 @@ def load_meta(project: Path) -> dict:
 def save_meta(project: Path, meta: dict) -> None:
     Path(project).mkdir(parents=True, exist_ok=True)
     save_json(Path(project) / "project.json", meta)
+
+
+# ----------------------------------------------------------------------------
+# A pause inside a narration (TASK-113): "[pause]" where the voice should stop for a moment, "[pause 0.8]" for a
+# length in seconds. The mark is part of the narration as it is written and kept; it is never read aloud, shown in
+# captions or counted as a word. The voice reads the words between the marks and the app puts the quiet between
+# them (voice.speak), so a pause is as long as asked in every voice.
+# ----------------------------------------------------------------------------
+SPEECH_PAUSE = re.compile(r"\[\s*pause(?![a-z])([^\]]*)\]", re.IGNORECASE)   # ("[pause2]" too; not "[paused]")
+SPEECH_PAUSE_MIN, SPEECH_PAUSE_MAX = 0.1, 3.0   # the seconds one pause may last (a longer quiet is a silent scene)
+_PAUSE_LENGTH = re.compile(r"(\d+(?:[.,]\d+)?)\s*(ms|milliseconds?|s|secs?|seconds?)?\b", re.IGNORECASE)
+_PAUSE_CLOSERS = re.compile(r"[.,;:!?…]+")
+
+
+def pause_seconds(inside: str = "") -> float:
+    """How long a pause mark lasts, from what it says after "pause": "0.8", "0,8 s", "800 ms" (SPEECH_PAUSE_MIN to
+    SPEECH_PAUSE_MAX seconds); VOICE_PAUSE when it gives no number."""
+    m = _PAUSE_LENGTH.search(inside or "")
+    if m:
+        seconds = float(m.group(1).replace(",", "."))
+        if (m.group(2) or "").lower().startswith("m"):
+            seconds /= 1000
+    else:
+        seconds = config.VOICE_PAUSE
+    return round(min(max(seconds, SPEECH_PAUSE_MIN), SPEECH_PAUSE_MAX), 2)
+
+
+def has_pauses(text) -> bool:
+    """Whether a narration holds a pause mark."""
+    return bool(SPEECH_PAUSE.search(str(text or "")))
+
+
+def pause_parts(text) -> list[tuple[str, float]]:
+    """A narration cut at its pause marks: [(words, seconds of quiet after them)]. One part with 0 for a text
+    without marks; a text that starts with a mark has a first part without words; marks with no words between them
+    are one pause (at most SPEECH_PAUSE_MAX); punctuation that a mark cut off its sentence stays with the sentence
+    ("go [pause]. It falls" is "go." and "It falls")."""
+    text = str(text or "")
+    cut, at = [], 0
+    for m in SPEECH_PAUSE.finditer(text):
+        cut.append([text[at:m.start()].strip(), pause_seconds(m.group(1))])
+        at = m.end()
+    cut.append([text[at:].strip(), 0.0])
+    for k in range(1, len(cut)):
+        m = _PAUSE_CLOSERS.match(cut[k][0])
+        if m and cut[k - 1][0]:
+            cut[k - 1][0] += m.group(0)
+            cut[k][0] = cut[k][0][m.end():].strip()
+    parts: list[list] = []
+    for words, after in cut:
+        if parts and not words:
+            parts[-1][1] = round(min(parts[-1][1] + after, SPEECH_PAUSE_MAX), 2)
+        else:
+            parts.append([words, after])
+    return [(words, after) for words, after in parts]
+
+
+def without_pauses(text) -> str:
+    """A narration as it is said and shown: without its pause marks (a text without marks comes back as it is)."""
+    text = str(text or "")
+    if not SPEECH_PAUSE.search(text):
+        return text
+    return " ".join(words for words, _ in pause_parts(text) if words)

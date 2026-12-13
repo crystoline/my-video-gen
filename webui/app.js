@@ -102,10 +102,15 @@ function ago(ts) {
   return new Date(ts * 1000).toLocaleDateString();
 }
 
-function words(text) { return (text || "").trim().split(/\s+/).filter(Boolean).length; }
+// A pause inside a narration (TASK-113): "[pause]" or "[pause 0.8]" where the voice should stop for a moment. It is
+// not a word: never read aloud, never shown in captions, and not counted here.
+const PAUSE_MARK = /\[\s*pause(?![a-z])[^\]]*\]/gi;
+function pauseMarks(text) { return ((text || "").match(PAUSE_MARK) || []).length; }
+function saidText(text) { return (text || "").replace(PAUSE_MARK, " ").replace(/\s+/g, " ").trim(); }
+function words(text) { return saidText(text).split(/\s+/).filter(Boolean).length; }
 function sceneStats(text) {
-  const w = words(text), c = (text || "").trim().length;
-  return `${w} words · ${c} characters · ~${Math.round(w * 60 / WPM)} s`;
+  const w = words(text), c = saidText(text).length, p = pauseMarks(text);
+  return `${w} words · ${c} characters · ~${Math.round(w * 60 / WPM)} s` + (p ? ` · ${p} pause${p === 1 ? "" : "s"} inside` : "");
 }
 function active(job) { return job && (job.status === "queued" || job.status === "running"); }
 function chip(text, cls) { return h("span", { class: "chip" + (cls ? " " + cls : "") }, text); }
@@ -919,7 +924,7 @@ function scriptTools(p) {
   return editorActions("Script tools",
       h("button", { disabled: busy, onclick: () => startJob("factcheck", null, "Run the fact-check again on the saved script?") }, "Run fact-check"),
       h("button", { disabled: busy, onclick: () => startJob("extras", null, "Let Claude suggest on-screen text and charts? Scenes that already have them keep yours.") }, "Suggest text and charts"),
-      h("button", { disabled: busy, onclick: () => startJob("direction", null, "Let Claude suggest transitions, motion, silent scenes and a longer pause after a few lines? Scenes that already have a transition, motion or pause keep yours.") }, "Suggest scene direction"),
+      h("button", { disabled: busy, onclick: () => startJob("direction", null, "Let Claude suggest transitions, motion, silent scenes, a longer pause after a few lines and a short stop inside a few? Scenes that already have a transition, motion or pause keep yours. A narrated scene that gets a stop inside its line needs narrating again.") }, "Suggest scene direction"),
       h("button", { class: "danger", disabled: busy, onclick: () => {
         const minutes = prompt("Rewrite the whole script from scratch? Current narration clips and visuals move to the project's .trash folder.\n\nTarget length in minutes:", String(p.target_minutes || 6));
         if (minutes) startJob("rewrite", { minutes: Number(minutes) });
@@ -1019,7 +1024,7 @@ function totalsText() {
   const w = words(all);
   const quiet = sc.filter(isSilent);
   const pause = quiet.reduce((t, s) => t + Number(s.seconds || 0), 0);
-  return `${sc.length} scenes${quiet.length ? ` (${quiet.length} silent)` : ""} · ${w} words · ${all.trim().length} characters` +
+  return `${sc.length} scenes${quiet.length ? ` (${quiet.length} silent)` : ""} · ${w} words · ${saidText(all).length} characters` +
     ` · ~${(w / WPM + pause / 60).toFixed(1)} min`;
 }
 function updateTotals() { const el = document.getElementById("totals"); if (el) el.textContent = totalsText(); }
@@ -1158,6 +1163,20 @@ function sceneEditor(s, i) {
     markDirty();
     renderScenes(i + 1, true);
   };
+  // A pause inside the line (TASK-113): "[pause]" goes in where the cursor is, between two words
+  const addPause = () => {
+    const from = narration.selectionStart ?? s.narration.length, to = narration.selectionEnd ?? from;
+    const before = s.narration.slice(0, from).replace(/\s+$/, ""), after = s.narration.slice(to).replace(/^\s+/, "");
+    narration.focus();
+    if (!before || !after) {
+      toast("Place the cursor between two words, where the voice should stop for a moment. The quiet after the scene is “Pause after”.");
+      return;
+    }
+    narration.value = `${before} [pause] ${after}`;
+    const caret = before.length + " [pause]".length;
+    narration.setSelectionRange(caret, caret);
+    narration.dispatchEvent(new Event("input"));
+  };
   const hasMedia = scene => {
     const saved = S.project.scene_info[scene._orig];
     return !!(saved?.audio?.url || saved?.asset?.url);
@@ -1178,6 +1197,9 @@ function sceneEditor(s, i) {
       h("button", { disabled: i === 0, onclick: () => move(-1) }, "Move up"),
       h("button", { disabled: i === n - 1, onclick: () => move(1) }, "Move down"),
       state !== "silent" ? h("button", { onclick: split }, "Split at cursor") : null,
+      state !== "silent" ? h("button", { class: "scene-add-pause", onclick: addPause,
+        title: "Puts [pause] where the cursor is: the voice stops there for a moment (how long is in Settings, Voice generation). Write [pause 0.8] to give one its own length in seconds, 0.1 to 3. A pause is never read aloud or shown in captions." },
+        "Add a pause at cursor") : null,
       h("button", { disabled: i === n - 1, onclick: join }, "Join with next"),
       h("button", { onclick: () => addScriptScene(i) }, "Add scene below"),
       h("button", { onclick: () => addScriptScene(i, true) }, "Add silent pause below"),
@@ -2843,6 +2865,8 @@ function renderSettings(voiced) {
         h("label", {}, h("span", {}, "Similarity (0-1, lower can sound smoother)"), num("VOICE_SIMILARITY", 0, 1, 0.05)),
         h("label", {}, h("span", {}, "Style exaggeration (0-1, 0 is most neutral)"), num("VOICE_STYLE", 0, 1, 0.05)),
         h("label", {}, h("span", {}, "Speed (0.7-1.2)"), num("VOICE_SPEED", 0.7, 1.2, 0.05)),
+        h("label", {}, h("span", {}, "A pause inside a line: how long [pause] in a narration lasts, in seconds (0.1-3; [pause 0.8] sets its own). The same in every voice"),
+          num("VOICE_PAUSE", 0.1, 3, 0.05)),
         h("label", {}, h("span", {}, "What 1,000 characters cost on your plan, USD (e.g. 0.22 for 100,000 at $22; 0 = count characters only)"),
           num("ELEVENLABS_COST_PER_1K", 0, 5, 0.01)),
         h("label", {}, h("span", {}, "What an hour of speech-to-text costs on your plan, USD (the Editor's word timings for an imported sound; 0 = count minutes only)"),
@@ -2883,6 +2907,8 @@ function renderSettings(voiced) {
         h("span", { style: "margin:0" }, "Put the fact-checker's corrections into the narration (the Script tab shows each change, with Undo)")),
       h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.CLAUDE_DIRECTION, onchange: e => { vals.CLAUDE_DIRECTION = e.target.checked; } }),
         h("span", { style: "margin:0" }, "When Claude writes a script, it also picks transitions for the dramatic moments, writes how each picture could move when animated, adds a few short silent scenes after big moments, and gives a few striking lines a longer pause to land (about a cent)")),
+      h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.CLAUDE_VOICE_PAUSES, onchange: e => { vals.CLAUDE_VOICE_PAUSES = e.target.checked; } }),
+        h("span", { style: "margin:0" }, "With those suggestions, Claude also marks a few places inside a line where the voice should stop for a moment: a [pause] in the narration, after a question or before a reveal")),
       h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.CALLOUTS, onchange: e => { vals.CALLOUTS = e.target.checked; } }),
         h("span", { style: "margin:0" }, "Show each scene's on-screen text (set on the Script tab) in the video")),
       h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.AUTO_CHAPTERS, onchange: e => { vals.AUTO_CHAPTERS = e.target.checked; } }),

@@ -851,11 +851,11 @@ def editor_narrate(project: Path, text: str, name: str = "", job_id: str | None 
     spend is recorded. The timings move a speaking character's mouth and let captions follow, as the pipeline's
     narration does. Returns the asset id and the saved document."""
     text = " ".join(str(text or "").split())
-    if not text:
+    if not common.without_pauses(text).strip():   # (nothing, or only pause marks: TASK-113)
         raise ValueError("Type what the voice should say")
     if len(text) > NARRATION_MAX_CHARS:
         raise ValueError(f"Keep one narration under {NARRATION_MAX_CHARS:,} characters (this one has {len(text):,})")
-    name = narration_name(text, name)
+    name = narration_name(common.without_pauses(text), name)
     doc = load_document(project)
     if doc is None:
         raise ValueError("This video has no edit yet; open the editor first")
@@ -2254,11 +2254,12 @@ def export_said(project: Path, record: dict) -> tuple[list[str], list[str]]:
     for c in clips:
         asset = doc["assets"].get(c.get("asset")) or {}
         text = str(((asset.get("prov") or {}).get("ai") or {}).get("text") or "") if c["track"] == "nar" else ""
+        text = common.without_pauses(text)   # (what is said: a narration's pause marks are not)
         if text.strip() and text not in made:
             made.append(text)
     said = captions if len(" ".join(captions)) >= len(" ".join(made)) else made
     if not said:
-        said = [str(s.get("narration") or "") for s in _script(project).get("scenes") or []]
+        said = [common.without_pauses(s.get("narration")) for s in _script(project).get("scenes") or []]
     titles = list(dict.fromkeys(c["text"] for c in clips if c["track"] == "title" and str(c.get("text") or "").strip()))
     return [s for s in said if s.strip()], titles
 

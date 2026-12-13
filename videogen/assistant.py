@@ -170,7 +170,11 @@ scene's on-screen text (set_on_screen_text), its chart (set_chart with numbers f
 a line, a pie or a ring, still or building up, on a colour or over the scene's picture when that helps; then \
 run_action use_chart to show it, as the scene's visual or with options.shot beside its other visuals) and its \
 drawing (set_drawing, then run_action use_drawing). Each result gives \
-a change id for undo. Changed narration needs voicing again (paid): say so, and offer it. Edit tools \
+a change id for undo. Changed narration needs voicing again (paid): say so, and offer it. A narration can hold \
+[pause] where the voice should stop for a moment inside a line ([pause 0.8] for its length in seconds, 0.1 to 3): \
+the app makes the quiet itself, in every voice, and the mark is never read aloud, shown in captions or counted as a \
+word. Put one where the creator asks for a pause, or for a line that sounds rushed to breathe; when only a pause's \
+length changes, the scene's words are not read again. Edit tools \
 refuse while the page has unsaved edits; then ask the creator to save first. Characters already in the edit \
 are changed where they are, with editor_apply: poses (new poses, at the moments they are wanted), talk (who a mouth \
 follows) and recast (a drawn character in place of a picture, keeping its clips and the lines already voiced): never \
@@ -459,7 +463,7 @@ def tool_list_projects(host, slug):
 
 def scene_line(i: int, scene: dict, info: dict, start: float, seconds: float) -> list[str]:
     narration = (scene.get("narration") or "").strip()
-    words = len(narration.split())
+    words = len(common.without_pauses(narration).split())   # (a pause mark is shown as written, and is not a word)
     head = f"Scene {i + 1} ({assist_clock(start)}, {seconds:.1f} s, {words} words)"
     if not narration and scene.get("seconds") is not None:
         head += f", silent for {scene['seconds']} s"
@@ -615,14 +619,15 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
     ("channels", "Channels", ()),
     ("sound", "Sound", ("MUSIC_PATH", "MUSIC_VOLUME", "MUSIC_DUCKING", "VOICE_TONE")),
     ("music", "Music library", ()),
-    ("voice", "Voice generation", ("VOICE_STABILITY", "VOICE_SIMILARITY", "VOICE_STYLE", "VOICE_SPEED",
+    ("voice", "Voice generation", ("VOICE_STABILITY", "VOICE_SIMILARITY", "VOICE_STYLE", "VOICE_SPEED", "VOICE_PAUSE",
                                    "VOICE_SPEAKER_BOOST", "ELEVENLABS_COST_PER_1K", "ELEVENLABS_STT_COST_PER_HOUR",
                                    "MINIMAX_MODEL", "MINIMAX_COST_PER_1K", "KOKORO_COST_PER_1K", "KOKORO_ENGINE",
                                    "KOKORO_LOCAL_DIR", "VOICE_TIMINGS",
                                    "FAL_STT_MODEL", "FAL_STT_COST_PER_MIN", "KIDS_VOICE", "KIDS_VOICE_SPEED",
                                    "CHARACTER_VOICES")),
     ("video", "Video", ("TRANSITION", "CROSSFADE", "SCENE_PAUSE", "END_PAUSE", "AUTO_AI_IMAGES", "AUTO_AI_CLIPS",
-                        "AUTO_APPLY_FIXES", "CLAUDE_DIRECTION", "CALLOUTS", "AUTO_CHAPTERS", "SHOT_SECONDS")),
+                        "AUTO_APPLY_FIXES", "CLAUDE_DIRECTION", "CLAUDE_VOICE_PAUSES", "CALLOUTS", "AUTO_CHAPTERS",
+                        "SHOT_SECONDS")),
     ("sources", "Visual sources", ("VISUAL_PROVIDERS", "AUTO_PICK", "ALLOW_SHARE_ALIKE", "KEEP_UPLOADS")),
     ("ai", "AI-generated visuals (fal.ai)", ("AI_VISUALS", "AI_IMAGE_MODEL", "AI_IMAGE_COST", "AI_VIDEO_MODEL",
                                             "AI_VIDEO_COST", "AI_ANIMATE_MODEL", "AI_ANIMATE_COST", "AI_REMOVE_BG_MODEL",
@@ -1595,7 +1600,8 @@ SCENE_PROP = {"type": "integer", "description": "The scene's number, from 1"}
 
 
 @assist_tool("set_narration", "Replace one scene's narration (its narration clip then needs re-voicing, which the "
-             "creator starts). Undoable.",
+             "creator starts). [pause] or [pause 0.8] in it is a stop for the voice of that many seconds, not a word. "
+             "Undoable.",
              {"project": PROJECT_PROP, "scene": SCENE_PROP, "narration": {"type": "string", "description": "The new narration"}},
              kind="edit", says=lambda a: f"Changing scene {a['scene']}'s narration")
 def tool_set_narration(host, slug, project, scene, narration):
@@ -1603,6 +1609,9 @@ def tool_set_narration(host, slug, project, scene, narration):
         i = assist_scene(s["scenes"], scene)
         if not assist_words(narration):
             raise AssistantError("The narration cannot be empty (delete_scene removes a scene)")
+        if not common.without_pauses(assist_words(narration)).strip():   # (TASK-113)
+            raise AssistantError("The narration holds only pauses: give the words to say with them (add_scene with "
+                                 "seconds makes a silent pause)")
         s["scenes"][i]["narration"] = assist_words(narration)
         s["scenes"][i].pop("seconds", None)
         return f"scene {i + 1}'s narration changed"

@@ -1095,12 +1095,17 @@ class Editor {
     if (!v.name && v.label) return v.label;
     return this.ctx.voiceLabel ? this.ctx.voiceLabel(v) : (v.name || v.id);
   }
+  // The characters the voice reads: the words between the pause marks, as the estimate counts them (TASK-113: a
+  // [pause] in the text is a stop for the voice, never said and never billed)
+  narChars(m) {
+    return this.narText(m).split(/\[\s*pause(?![a-z])[^\]]*\]/gi).reduce((n, part) => n + part.replace(/\s+/g, " ").trim().length, 0);
+  }
   async estimateNar() {
     const m = this.modal;
     if (!m || m.kind !== "nar") return;
     const text = this.narText(m), speaker = m.speaker || "";
     m.estimate = null;
-    if (!text) { this.update(["modal"]); return; }
+    if (!this.narChars(m)) { this.update(["modal"]); return; }   // (nothing typed, or only pause marks)
     if (this.dirty) await this.save("leave");   // (the voice is the saved edit's: one chosen a moment ago counts)
     try {
       const est = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/estimate`, { action: "editor_narrate", text, ...(speaker ? { speaker } : {}) });
@@ -1111,7 +1116,7 @@ class Editor {
   narDialog(m, close) {
     const h = this.h, settings = (this.ctx.status && this.ctx.status.settings) || {};
     const fact = (a, b) => h("div", { class: "ed-fact" }, h("span", { class: "muted" }, a), h("span", {}, b));
-    const chars = this.narText(m).length, est = m.estimate;
+    const chars = this.narChars(m), est = m.estimate;
     const cost = est && !est.error ? (est.usd ? `$${est.usd.toFixed(2)}` : `${chars.toLocaleString()} characters`) : "…";
     const narrator = ((this.payload || {}).voices || {}).narrator, cast = this.speakers();
     const who = m.speaker ? this.doc.assets[m.speaker] : null, v = est && !est.error ? est.voice : null;
@@ -1136,6 +1141,7 @@ class Editor {
           h("div", { class: "ed-fact" }, h("span", { class: "muted" }, "Estimated cost"), h("strong", { class: "ed-cost" }, chars ? cost : "—"),
             h("span", { class: "muted small" }, est && !est.error && chars && !est.usd ? "No price set: ELEVENLABS_COST_PER_1K in Settings prices the characters"
               : est && !est.error && est.spent != null ? `Spent in this project: $${est.spent.toFixed(2)}` : ""))),
+        h("p", { class: "muted small" }, "Type [pause] where the voice should stop for a moment ([pause 0.8] for its length in seconds): it is never read aloud or shown in captions."),
         h("p", { class: "muted small" }, "The word timings come with the sound: a speaking character's mouth follows them (only its own lines, when its Speech follows Its own lines), and captions can be linked to the clip."),
         est && est.error ? h("p", { class: "ed-state bad" }, `The estimate could not load (${est.error}).`) : null,
         this.setupNote("narrate"),

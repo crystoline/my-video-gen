@@ -456,7 +456,9 @@ def project_state(slug: str, detail: bool = False) -> dict:
     else:
         step = "uploaded"
     words, chars = pl.narration_stats(script) if script else (0, 0)
-    todo_chars = sum(len(scenes[i]["narration"].strip()) for i in todo)
+    voice_now = pl.video_voice(p)
+    # (the parts of a narration with pauses that are kept from an earlier reading are not read again: TASK-113)
+    todo_chars = sum(pl.unread_chars(scenes[i]["narration"], pl.kept_parts(p), voice_now) for i in todo)
     thumb = p / "thumbnail.jpg"
     age = pl.video_age(meta, channel)
     state = {
@@ -472,7 +474,7 @@ def project_state(slug: str, detail: bool = False) -> dict:
         "step": step, "scenes": n, "words": words, "chars": chars,
         "minutes": round(words / pl.WORDS_PER_MINUTE, 1),
         "voice_todo": todo, "voice_todo_chars": todo_chars,
-        "voice": pl.video_voice(p), "channel_voice": pl.channel_voice(channel),
+        "voice": voice_now, "channel_voice": pl.channel_voice(channel),
         "visuals_ready": sum(have_asset), "video": video, "approved": approved,
         "thumbnail_url": file_url(slug, thumb),
         "youtube": youtube,
@@ -636,6 +638,8 @@ def clean_script(new: dict, old: dict, origin: list | None = None) -> dict:
             raise ValueError(f"Scene {k}: visual source must be one of {', '.join(SOURCES)}")
         seconds = s.get("seconds")   # a silent scene (no narration) says how long it lasts
         narration = text(s.get("narration"), f"Scene {k} narration", 2000, seconds is None)
+        if narration and not pl.without_pauses(narration).strip():   # (TASK-113: pause marks and nothing to say)
+            raise ValueError(f"Scene {k}: the narration holds only pauses. Add the words to say, or make it a silent pause")
         scene = {"narration": narration,
                  "visual": {"source": source,
                             "query": text(visual.get("query", ""), f"Scene {k} visual search", 100, True)}}
@@ -889,6 +893,9 @@ def job_revoice(slug: str, scene: int) -> None:
     p = pl.PROJECTS_DIR / slug
     for f in pl.audio_files(p, scene).values():
         f.unlink(missing_ok=True)
+    scenes = need_script(p)["scenes"]
+    if 0 <= scene < len(scenes):   # (TASK-113) a narration with pauses is read again in all its parts
+        pl.forget_parts(scenes[scene]["narration"], pl.kept_parts(p), pl.video_voice(p))
     job_voiceover(slug)
 
 
@@ -1052,8 +1059,9 @@ def job_direction(slug: str) -> None:
     check_path = p / "factcheck.json"
     pl.write_review(p, script, pl.load_json(check_path) if check_path.exists() else {})
     pl.log(f"Claude suggested {added['transitions']} transition(s), how {added['motions']} picture(s) could move "
-           f"when animated, {added.get('pauses', 0)} silent scene(s) and {added.get('beats', 0)} longer pause(s) after "
-           "a line; what scenes already had was left alone")
+           f"when animated, {added.get('pauses', 0)} silent scene(s), {added.get('beats', 0)} longer pause(s) after "
+           f"a line and {added.get('breaths', 0)} short stop(s) inside a line (a [pause] in the narration: a scene "
+           "that was narrated is narrated again); what scenes already had was left alone")
 
 
 def job_write_prompt(slug: str, scene: int) -> None:
@@ -1488,7 +1496,7 @@ def create_manual_project(data: dict):
         abort(409, " ".join(problems) + " Or turn off both Claude options to create the project without it.")
     p.mkdir(parents=True, exist_ok=True)
     (p / MANUAL_TEXT).write_text(text, encoding="utf-8")   # kept, so nothing is lost if preparing it fails
-    words = len(" ".join(s["narration"] for s in scenes).split())
+    words = len(" ".join(pl.without_pauses(s["narration"]) for s in scenes).split())
     pl.save_meta(p, {"topic": title, "minutes": round(words / pl.WORDS_PER_MINUTE, 1), "source": "manual",
                      "channel": channel, "age": age,
                      "manual": {"suggest": suggest, "factcheck": factcheck}, "created": datetime.now().isoformat(),
@@ -1780,11 +1788,12 @@ def estimate_costs(p: Path, script: dict, action: str, data: dict) -> list[dict]
     items = []
     if action in ("voiceover", "build"):
         todo = pl.voiceover_todo(p, script)
-        if todo:
-            chars = sum(len(scenes[i]["narration"].strip()) for i in todo)
-            items.append(narration_cost(p, chars, f"narrate {_count(len(todo), 'scene')}"))
+        if todo:   # (the parts of a narration with pauses that are kept from an earlier reading are not read again)
+            voice = pl.video_voice(p)
+            chars = sum(pl.unread_chars(scenes[i]["narration"], pl.kept_parts(p), voice) for i in todo)
+            items.append(narration_cost(p, chars, f"narrate {_count(len(todo), 'scene')}", voice))
     elif action == "revoice":
-        chars = len(scenes[scene]["narration"].strip())
+        chars = pl.unread_chars(scenes[scene]["narration"])
         items.append(narration_cost(p, chars, f"narrate scene {scene + 1} again"))
     if action in ("visuals", "render", "build"):
         manifest = pl.load_manifest(p)
@@ -2856,7 +2865,7 @@ def editor_narrate_costs(p: Path, data: dict, v: dict | None = None) -> list[dic
     """What a narration made in the Editor spends, in the voice it is read in (the narrator's, or a character's):
     ElevenLabs' characters (priced when ELEVENLABS_COST_PER_1K is set), or fal.ai's price for a MiniMax or Kokoro
     voice."""
-    chars = len(" ".join(str(data.get("text") or "").split()))
+    chars = pl.unread_chars(" ".join(str(data.get("text") or "").split()))   # (its pause marks are not read)
     if not chars:
         raise ValueError("Type what the voice should say")
     if chars > pl.NARRATION_MAX_CHARS:
@@ -3050,7 +3059,7 @@ def start_editor_narrate(p: Path, slug: str, doc: dict, data: dict, retry: dict)
     """Queue a narration made in the Editor: the video's voice reads the text typed in the dialog. The estimate
     was shown first; the job records the spend."""
     text = " ".join(str(data.get("text") or "").split())
-    if not text:
+    if not pl.without_pauses(text).strip():
         raise ValueError("Type what the voice should say")
     if len(text) > pl.NARRATION_MAX_CHARS:
         raise ValueError(f"Keep one narration under {pl.NARRATION_MAX_CHARS:,} characters (this one has {len(text):,})")
@@ -3059,7 +3068,7 @@ def start_editor_narrate(p: Path, slug: str, doc: dict, data: dict, retry: dict)
     v = narrate_voice(p, data, doc)
     by = pl.provider_label(v["provider"])
     who = f" as {v['character']}" if speaker and not v.get("narrator") else ""
-    return enqueue(slug, "editor_narrate", f"Narrate {len(text):,} characters{who} with {by}", job_editor_narrate,
+    return enqueue(slug, "editor_narrate", f"Narrate {pl.unread_chars(text):,} characters{who} with {by}", job_editor_narrate,
                    retry=retry, slug=slug, text=text, name=name, speaker=speaker)
 
 
@@ -3745,7 +3754,8 @@ def api_requeue():
 SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings are editable here, never keys
     "MUSIC_PATH": "path", "MUSIC_VOLUME": "float", "MUSIC_DUCKING": "bool", "VOICE_TONE": "choice",
     "VOICE_STABILITY": "float", "VOICE_SIMILARITY": "float", "VOICE_STYLE": "float",
-    "VOICE_SPEAKER_BOOST": "bool", "VOICE_SPEED": "float", "CROSSFADE": "float", "TRANSITION": "choice",
+    "VOICE_SPEAKER_BOOST": "bool", "VOICE_SPEED": "float", "VOICE_PAUSE": "float", "CLAUDE_VOICE_PAUSES": "bool",
+    "CROSSFADE": "float", "TRANSITION": "choice",
     "SCENE_PAUSE": "float", "END_PAUSE": "float",
     "SHOT_SECONDS": "float",
     "AUTO_CHAPTERS": "bool", "CAPTION_LANGUAGES": "languages", "CALLOUTS": "bool",
@@ -3797,6 +3807,7 @@ def current_settings() -> dict:
             "VOICE_TONE": pl.VOICE_TONE, "VOICE_STABILITY": pl.VOICE_STABILITY,
             "VOICE_SIMILARITY": pl.VOICE_SIMILARITY, "VOICE_STYLE": pl.VOICE_STYLE,
             "VOICE_SPEAKER_BOOST": pl.VOICE_SPEAKER_BOOST, "VOICE_SPEED": pl.VOICE_SPEED,
+            "VOICE_PAUSE": pl.VOICE_PAUSE, "CLAUDE_VOICE_PAUSES": pl.CLAUDE_VOICE_PAUSES,
             "CROSSFADE": pl.CROSSFADE, "TRANSITION": pl.TRANSITION, "SCENE_PAUSE": pl.SCENE_PAUSE, "END_PAUSE": pl.END_PAUSE,
             "SHOT_SECONDS": pl.SHOT_SECONDS, "AUTO_CHAPTERS": pl.AUTO_CHAPTERS,
             "CAPTION_LANGUAGES": pl.CAPTION_LANGUAGES, "CALLOUTS": pl.CALLOUTS,

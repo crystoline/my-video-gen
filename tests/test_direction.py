@@ -30,7 +30,8 @@ def test_claude_fills_only_what_a_scene_does_not_have(monkeypatch):
         scene("Lava flows.", transition="hblur", visual={"source": "nasa", "query": "lava", "motion": "Mine."}),
         {"narration": "", "seconds": 3, "visual": {"source": "ai", "query": "steam", "prompt": "Steam over black rock"}},
         scene("It cools.")]}
-    assert pl.suggest_direction(script) == {"transitions": 1, "motions": 4, "pauses": 0, "beats": 0, "origin": None}
+    assert pl.suggest_direction(script) == {"transitions": 1, "motions": 4, "pauses": 0, "beats": 0, "breaths": 0,
+                                            "origin": None}
     s = script["scenes"]
     assert "transition" not in s[0] and s[0]["visual"]["motion"] == "Slow push-in on the island."
     assert s[1]["transition"] == "zoomin" and s[1]["visual"]["motion"] == "Bold push-in on the eruption as ash billows."

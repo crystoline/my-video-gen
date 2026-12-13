@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import difflib
+import hashlib
 import importlib
 import importlib.util
 import re
@@ -13,6 +14,7 @@ import sys
 import threading
 import time
 import wave
+from array import array
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -148,10 +150,24 @@ def pick_character_voice(narrator: str, taken: list[str]) -> dict | None:
 
 
 def speak(text: str, mp3: Path, align_path: Path, prev_text: str = "", next_text: str = "", voice: dict | None = None,
-          what: str = "Narration", project: Path | None = None, language: str = "en") -> None:
+          what: str = "Narration", project: Path | None = None, language: str = "en",
+          keep: Path | None = None) -> None:
     """Narrate `text` into `mp3`, with its per-character timings in `align_path`, in `voice` (as video_voice gives
     it, or a character's; the default voice when none) at its speed, and record what it cost (to `project`, else
-    the one being charged)."""
+    the one being charged). A text with pause marks (TASK-113: "[pause]", "[pause 0.8]") is read in the parts
+    between them and joined with the quiet asked for (speak_parts); with `keep`, a folder, its parts are kept there
+    and used again while their words and the voice stay the same."""
+    prev_text, next_text = common.without_pauses(prev_text), common.without_pauses(next_text)
+    if common.has_pauses(text):
+        speak_parts(common.pause_parts(text), mp3, align_path, prev_text, next_text, voice, what, project, language, keep)
+    else:
+        speak_whole(text, mp3, align_path, prev_text, next_text, voice, what, project, language)
+
+
+def speak_whole(text: str, mp3: Path, align_path: Path, prev_text: str = "", next_text: str = "",
+                voice: dict | None = None, what: str = "Narration", project: Path | None = None,
+                language: str = "en") -> None:
+    """One reading of `text` (no pause marks in it) by the voice's provider, as speak describes."""
     voice = voice or {}
     speed = voice.get("speed") or config.VOICE_SPEED
     if speaks_here(voice.get("provider")):   # (TASK-099) Kokoro on this computer: free, and nothing is sent
@@ -166,6 +182,193 @@ def speak(text: str, mp3: Path, align_path: Path, prev_text: str = "", next_text
         tts(text, mp3, align_path, prev_text, next_text, speed=speed)
     costs.record_cost("ElevenLabs", "narrate", what, project=project, characters=len(text),
                       model=config.ELEVENLABS_MODEL)   # (only `text` is billed, not its neighbours)
+
+
+# ---------------------------------------------------------------------------- a pause inside a narration (TASK-113)
+# A narration with pause marks is read part by part, each part a reading of its own with the words around it as
+# its context, and the parts are joined here with the quiet asked for: a pause is as long as it says in every voice,
+# and no voice has to understand a mark. A scene's parts are kept (audio/parts/), so changing only a pause's length,
+# or adding one elsewhere, costs nothing and keeps the readings the creator has heard.
+PART_RATE = 44100          # the joined clip's sample rate (the narration files' own)
+PART_QUIET = 0.02          # a sample under this share of a part's loudest counts as quiet at its ends
+
+
+def voice_print(voice: dict | None) -> str:
+    """What a reading depends on besides its words: the voice, its speed, and the model and settings behind it. A
+    kept part of a narration is used again only while these are the same."""
+    voice = voice or {}
+    provider = voice.get("provider") or "elevenlabs"
+    speed = voice.get("speed") or config.VOICE_SPEED
+    if provider == "elevenlabs":
+        own = voice.get("from") in ("video", "kids", "channel", "character") and voice.get("voice_id")
+        return repr((provider, own or config.ELEVENLABS_VOICE_ID, speed, config.ELEVENLABS_MODEL, config.VOICE_STABILITY,
+                     config.VOICE_SIMILARITY, config.VOICE_STYLE, config.VOICE_SPEAKER_BOOST))
+    vid = voice.get("voice_id") or ""
+    try:
+        model = voice_model(provider, vid)
+    except ValueError:
+        model = ""
+    return repr((provider, vid, speed, model, config.VOICE_TIMINGS))
+
+
+def part_key(printed: str, words: str) -> str:
+    """The name a part of a narration is kept under: its words in this voice."""
+    return hashlib.sha1(f"{printed}\n{words}".encode("utf-8")).hexdigest()[:20]
+
+
+def kept_parts(project: Path) -> Path:
+    """Where a video keeps the parts of its narrations that have pauses."""
+    return project / "audio" / "parts"
+
+
+def unread_chars(text: str, keep: Path | None = None, voice: dict | None = None) -> int:
+    """The characters a narration of `text` sends to the voice now: all of them, or, for a text with pauses whose
+    parts are kept in `keep`, those of the parts not read yet in this voice."""
+    if not common.has_pauses(text):
+        return len(text.strip())
+    printed = voice_print(voice)
+    return sum(len(words) for words, _ in common.pause_parts(text)
+               if words and not (keep is not None and (keep / f"{part_key(printed, words)}.mp3").exists()))
+
+
+def forget_parts(text: str, keep: Path, voice: dict | None = None) -> None:
+    """Drop the kept parts of this narration, so its next reading is a new one throughout ("Regenerate voice")."""
+    printed = voice_print(voice)
+    for words, _ in common.pause_parts(text):
+        for ext in ("mp3", "json"):
+            (keep / f"{part_key(printed, words)}.{ext}").unlink(missing_ok=True)
+
+
+def prune_parts(keep: Path, texts: list[str], voice: dict | None = None) -> None:
+    """Drop the kept parts that no narration in `texts` uses in this voice."""
+    if not keep.is_dir():
+        return
+    printed = voice_print(voice)
+    used = {part_key(printed, words) for text in texts if common.has_pauses(text)
+            for words, _ in common.pause_parts(text) if words}
+    for f in keep.iterdir():
+        if f.is_file() and f.name.split(".")[0] not in used:
+            f.unlink(missing_ok=True)
+    if not any(keep.iterdir()):
+        keep.rmdir()
+
+
+def speak_parts(parts: list[tuple[str, float]], mp3: Path, align_path: Path | None, prev_text: str = "",
+                next_text: str = "", voice: dict | None = None, what: str = "Narration", project: Path | None = None,
+                language: str = "en", keep: Path | None = None) -> None:
+    """A narration with pauses (`parts`, as common.pause_parts gives them): each part's words are read by
+    speak_whole with what is said before and after as their context, and join_spoken puts them in `mp3` with the
+    quiet between them, their timings in `align_path` at their places in the joined clip. A part kept in `keep`
+    from an earlier reading in this voice is not read again."""
+    said = [k for k, (words, _) in enumerate(parts) if words]
+    if not said:
+        raise ValueError("There are no words to read: the text holds only pauses")
+    printed = voice_print(voice)
+    made, temp = [], []
+    try:
+        for n, k in enumerate(said):
+            words = parts[k][0]
+            if keep is not None:
+                keep.mkdir(parents=True, exist_ok=True)
+                stem = keep / part_key(printed, words)
+            else:
+                stem = mp3.with_name(f"{mp3.stem}.part{n}")
+            part_mp3, part_json = Path(f"{stem}.mp3"), Path(f"{stem}.json")
+            if keep is None:
+                temp += [part_mp3, part_json]
+            if keep is None or not part_mp3.exists():
+                new_mp3, new_json = Path(f"{stem}.new.mp3"), Path(f"{stem}.new.json")
+                temp += [new_mp3, new_json]
+                before = " ".join(t for t in (prev_text, *(parts[j][0] for j in said[:n])) if t)
+                after = " ".join(t for t in (*(parts[j][0] for j in said[n + 1:]), next_text) if t)
+                speak_whole(words, new_mp3, new_json, before, after, voice, f"{what} (part {n + 1} of {len(said)})",
+                            project, language)
+                part_json.unlink(missing_ok=True)
+                if new_json.exists():
+                    new_json.replace(part_json)
+                new_mp3.replace(part_mp3)
+            made.append((part_mp3, part_json, words, parts[k][1]))
+        join_spoken(made, mp3, align_path, lead=0.0 if parts[0][0] else parts[0][1])
+    finally:
+        for f in temp:
+            f.unlink(missing_ok=True)
+
+
+def quiet_ends(pcm) -> tuple[int, int]:
+    """The samples of quiet at the start and at the end of a reading (16-bit samples): those under PART_QUIET of
+    its loudest. Only counted, never cut."""
+    n = len(pcm)
+    if not n:
+        return 0, 0
+    limit = max(abs(min(pcm)), abs(max(pcm))) * PART_QUIET
+    head = 0
+    while head < n and abs(pcm[head]) <= limit:
+        head += 1
+    if head == n:   # (nothing but quiet)
+        return n, 0
+    tail = 0
+    while abs(pcm[n - 1 - tail]) <= limit:
+        tail += 1
+    return head, tail
+
+
+def join_spoken(made: list[tuple[Path, Path | None, str, float]], mp3: Path, align_path: Path | None,
+                lead: float = 0.0) -> None:
+    """One clip from the read parts of a narration ([(its MP3, its timings file, its words, seconds of quiet after
+    it)], after `lead` seconds of quiet): the quiet between two parts is what was asked, counting the quiet the
+    readings already carry at their ends, so a pause is as long in one voice as in another. The timings of each
+    part move to its place in the joined clip (a part without timings has its words spread over its length)."""
+    joined, frames, at = array("h"), [], 0
+    chars, starts, ends = [], [], []
+    owed, carried = lead, 0
+    work = mp3.with_name(f"{mp3.stem}.joining.wav")
+    try:
+        for part_mp3, part_json, words, after in made:
+            common.run(["ffmpeg", "-y", "-i", part_mp3, "-ar", PART_RATE, "-ac", "1", "-c:a", "pcm_s16le", work])
+            with wave.open(str(work), "rb") as f:
+                pcm = array("h")
+                pcm.frombytes(f.readframes(f.getnframes()))
+            if sys.byteorder == "big":
+                pcm.byteswap()
+            head, tail = quiet_ends(pcm)
+            gap = max(0, round(owed * PART_RATE) - carried - head)
+            frames.append(array("h", bytes(2 * gap)))
+            at += gap
+            offset = at / PART_RATE
+            frames.append(pcm)
+            at += len(pcm)
+            timed = None
+            if part_json is not None and part_json.exists():
+                try:
+                    timed = common.load_json(part_json)
+                    timed = timed if len(timed["characters"]) == len(timed["start"]) == len(timed["end"]) > 0 else None
+                except (ValueError, KeyError, TypeError):
+                    timed = None
+            timed = timed or even_alignment(words, len(pcm) / PART_RATE)
+            if chars:
+                chars.append(" ")
+                starts.append(ends[-1])
+                ends.append(max(ends[-1], offset + timed["start"][0]))
+            chars += timed["characters"]
+            starts += [offset + t for t in timed["start"]]
+            ends += [offset + t for t in timed["end"]]
+            owed, carried = after, tail
+        frames.append(array("h", bytes(2 * max(0, round(owed * PART_RATE) - carried))))   # (a pause after the last words)
+        for part in frames:
+            joined.extend(part)
+        if sys.byteorder == "big":
+            joined.byteswap()
+        with wave.open(str(work), "wb") as f:
+            f.setnchannels(1)
+            f.setsampwidth(2)
+            f.setframerate(PART_RATE)
+            f.writeframes(joined.tobytes())
+        common.run(["ffmpeg", "-y", "-i", work, "-ar", PART_RATE, "-ac", "1", "-b:a", "128k", mp3])
+    finally:
+        work.unlink(missing_ok=True)
+    if align_path is not None:
+        align_path.unlink(missing_ok=True)
+        common.save_json(align_path, {"characters": chars, "start": starts, "end": ends})
 
 
 # ---------------------------------------------------------------------------- voices through fal.ai (FR-7b)
@@ -726,9 +929,10 @@ def make_voiceover(project: Path, script: dict) -> list[dict]:
     # Regenerate a clip only if the narration was edited since the last run.
     todo = voiceover_todo(project, script)
     voice = None
+    keep = kept_parts(project)   # (TASK-113) the read parts of narrations that have pauses
     if todo:
-        chars = sum(len(scenes[i]["narration"].strip()) for i in todo)
         voice = video_voice(project)   # the video's own, its channel's or the default
+        chars = sum(unread_chars(scenes[i]["narration"], keep, voice) for i in todo)
         common.log(f"Voiceover: {len(todo)} scene(s) to synthesize, {chars} characters, voice "
                    f"{voice['name'] or voice['id'] or 'the default'} ({provider_label(voice['provider'])})")
     language = channels.video_language(project)
@@ -743,7 +947,7 @@ def make_voiceover(project: Path, script: dict) -> list[dict]:
             prev_text = scenes[i - 1]["narration"] if i > 0 else ""
             next_text = scenes[i + 1]["narration"] if i + 1 < len(scenes) else ""
             speak(text, f["mp3"], f["json"], prev_text, next_text, voice, what=f"Narration of scene {i + 1}",
-                  project=project, language=language)
+                  project=project, language=language, keep=keep)
             f["txt"].write_text(text, encoding="utf-8")
             f["voice"].write_text(voice["id"], encoding="utf-8")
             f["wav"].unlink(missing_ok=True)
@@ -757,6 +961,8 @@ def make_voiceover(project: Path, script: dict) -> list[dict]:
             common.run(["ffmpeg", "-y", *source, "-t", f"{entry['duration']:.4f}", "-ar", "44100", "-ac", "2", f["wav"]])
         timeline.append(entry)
     common.save_json(tl_path, timeline)
+    if todo:   # (the kept parts that no scene's narration uses any more)
+        prune_parts(keep, [s["narration"] for s in scenes if silent_seconds(s) is None], voice)
     if voice and voice["id"] and voice["from"] != "video":   # the video keeps the voice it was narrated in
         common.save_meta(project, dict(common.load_meta(project), voice={"id": voice["id"], "name": voice["name"]}))
     common.log(f"Narration length: {sum(t['duration'] for t in timeline) / 60:.1f} min")
@@ -831,8 +1037,14 @@ def current_timeline(project: Path, script: dict) -> list[dict]:
 def estimated_timeline(script: dict) -> list[dict]:
     """Scene lengths guessed from word counts, for picking visuals before the voiceover exists."""
     n = len(script["scenes"])
-    return [scene_entry(scene, len(scene["narration"].split()) * 60 / config.WORDS_PER_MINUTE, i, n)
-            for i, scene in enumerate(script["scenes"])]
+    return [scene_entry(scene, estimated_speech(scene["narration"]), i, n) for i, scene in enumerate(script["scenes"])]
+
+
+def estimated_speech(text: str) -> float:
+    """About how long a narration takes to say: its words at WORDS_PER_MINUTE, and its pauses."""
+    parts = common.pause_parts(text)
+    return (sum(len(words.split()) for words, _ in parts) * 60 / config.WORDS_PER_MINUTE
+            + sum(after for _, after in parts))
 
 
 def elevenlabs_usage() -> dict:

@@ -4,7 +4,7 @@
 const $app = document.getElementById("app");
 const S = {
   view: null, status: null,
-  slug: null, project: null, draft: null, dirty: false, tab: "script",
+  slug: null, project: null, draft: null, dirty: false, tab: "script", settingsPage: null,
   job: null, jobLines: [], logJobId: null, activitySig: "",
 };
 const SOURCES = { nasa: "NASA images", stock_video: "Stock video", stock_photo: "Stock photo",
@@ -168,12 +168,16 @@ async function pollActivity() {
 // ---------------------------------------------------------------- routing
 let currentHash = location.hash;
 window.addEventListener("hashchange", route);
-window.addEventListener("beforeunload", e => { if (S.dirty) { e.preventDefault(); e.returnValue = ""; } });
+window.addEventListener("beforeunload", e => {
+  if (S.dirty || S.settingsPage?.hasChanges()) { e.preventDefault(); e.returnValue = ""; }
+});
 
 async function route() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   const leavingProject = S.view === "project" && !(parts[0] === "p" && parts[1] === S.slug);
-  if (leavingProject && S.dirty && !confirm("You have unsaved script changes. Leave without saving them?")) {
+  const leavingSettings = S.view === "settings" && parts[0] !== "settings";
+  const unsaved = leavingProject && S.dirty ? "script changes" : leavingSettings && S.settingsPage?.hasChanges() ? "settings" : "";
+  if (unsaved && !confirm(`You have unsaved ${unsaved}. Leave without saving?`)) {
     history.replaceState(null, "", currentHash);
     return;
   }
@@ -181,6 +185,7 @@ async function route() {
   currentHash = location.hash;
   if (changedPage) window.scrollTo(0, 0);
   if (leavingProject) { S.dirty = false; hideSaveBar(); }
+  if (leavingSettings) S.settingsPage = null;
   if (!(parts[0] === "p" && parts[1])) unmountEditor();
   const page = parts[0] === "queue" || parts[0] === "settings" ? parts[0] : "projects";
   document.querySelectorAll("[data-nav]").forEach(a => {
@@ -190,12 +195,13 @@ async function route() {
     else a.removeAttribute("aria-current");
   });
   try {
-    if (!S.status) S.status = await api("GET", "/api/status");
+    if (!S.status && page !== "settings") S.status = await api("GET", "/api/status");
     if (parts[0] === "p" && parts[1]) await showProject(parts[1], parts[2] || "script");
     else if (parts[0] === "queue") { stopFollowers(); S.view = "queue"; await showQueue(); }
     else if (parts[0] === "settings") {
-      stopFollowers(); S.view = "settings"; await showSettings();
-      if (parts[1]) document.getElementById(parts[1] === "setup" ? "setup" : `set-${parts[1]}`)?.scrollIntoView();
+      if (S.view !== "settings") stopFollowers();
+      S.view = "settings";
+      await showSettings(parts[1]);
     }
     else { stopFollowers(); S.view = "projects"; await showProjects(); }
   } catch (e) {
@@ -2324,11 +2330,11 @@ function kidsVoiceFields(v, vals, num) {
   const drawChips = () => chips.replaceChildren(...[   // (null would show as text: replaceChildren keeps it)
     ...vals.CHARACTER_VOICES.map((id, i) => h("span", { class: "chip voice-chip" }, label(id),
       h("button", { type: "button", class: "chip-x", title: `Take ${label(id)} off the list`, "aria-label": `Remove ${label(id)}`,
-        onclick: () => { vals.CHARACTER_VOICES.splice(i, 1); drawChips(); } }, "×"))),
+        onclick: () => { vals.CHARACTER_VOICES = vals.CHARACTER_VOICES.filter((_, index) => index !== i); drawChips(); } }, "×"))),
     vals.CHARACTER_VOICES.length ? null : h("span", { class: "muted small" }, "None: a character without a voice of its own speaks in the narrator's."),
     vals.CHARACTER_VOICES.length >= 30 ? null : h("button", { type: "button", class: "small", onclick: () => openVoicePicker({
       heading: "Add a character voice", current: null,
-      onPick: ({ id, name }) => { if (!id) return; names[id] = name; if (!vals.CHARACTER_VOICES.includes(id)) vals.CHARACTER_VOICES.push(id); drawChips(); } }) }, "Add a voice…")].filter(Boolean));
+      onPick: ({ id, name }) => { if (!id) return; names[id] = name; if (!vals.CHARACTER_VOICES.includes(id)) vals.CHARACTER_VOICES = [...vals.CHARACTER_VOICES, id]; drawChips(); } }) }, "Add a voice…")].filter(Boolean));
   drawKids();
   drawChips();
   return [
@@ -2810,88 +2816,301 @@ function ideasPanel(topics, save, getChannel) {
 }
 
 // ---------------------------------------------------------------- settings
-async function showSettings() {
-  S.status = await api("GET", "/api/status");
-  S.music = await api("GET", "/api/music");
-  S.channels = await api("GET", "/api/channels");
-  const projects = await api("GET", "/api/projects");
-  renderSettings(projects.filter(p => p.voice_todo.length < p.scenes));
+const SETTINGS_GROUPS = [
+  ["Channels", [["channels", "Channels"]]],
+  ["Audio", [["sound", "Sound mix"], ["voice", "Voice generation"], ["music", "Music library"]]],
+  ["Video & visuals", [["video", "Video"], ["sources", "Visual sources"], ["ai", "AI visuals"],
+    ["drawings", "Drawings"], ["charts", "Charts"]]],
+  ["Editor", [["editor", "Editor"]]],
+  ["Assistant", [["assistant", "Assistant"]]],
+  ["Publishing", [["description", "Description"], ["captions", "Caption languages"], ["instagram", "Instagram Reels"]]],
+  ["Setup", [["setup", "Setup", "API keys Anthropic Claude ElevenLabs fal.ai YouTube Instagram FFmpeg connections"]]],
+];
+
+const settingsHref = key => `#/settings/${key}`;
+const sameSetting = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+async function showSettings(section) {
+  if (S.settingsPage) { S.settingsPage.open(section); return; }
+  const requested = location.hash;
+  $app.replaceChildren(h("h1", {}, "Settings"), h("p", { class: "muted", role: "status" }, "Loading settings…"));
+  const [status, music, channels, projects] = await Promise.all([
+    api("GET", "/api/status"), api("GET", "/api/music"), api("GET", "/api/channels"), api("GET", "/api/projects"),
+  ]);
+  if (S.view !== "settings" || location.hash !== requested) return;
+  Object.assign(S, { status, music, channels });
+  S.settingsPage = renderSettings(projects.filter(p => p.voice_todo.length < p.scenes), section);
 }
 
-function renderSettings(voiced) {
-  const st = S.status, v = st.settings;
-  const vals = Object.assign({}, v);
-  const dbText = x => `${Math.round(x * 100)}% · ${Math.round(-20 * Math.log10(x))} dB below the voice`;
+function renderSettings(voiced, section) {
+  const saved = structuredClone(S.status.settings);
+  let sync = () => {};
+  const vals = new Proxy(structuredClone(saved), {
+    set(target, key, value) { target[key] = value; sync(); return true; },
+  });
+  const diff = () => Object.fromEntries(Object.entries(vals).filter(([key, value]) => !sameSetting(value, saved[key])));
+  let saving = null, error = "", justSaved = false;
+  const channelMark = h("span", { class: "settings-unsaved muted small", hidden: true }, "Unsaved");
+  const channelOption = h("option", { value: "channels" }, "Channels");
+  const channels = channelsPanel(dirty => {
+    channelMark.hidden = !dirty;
+    channelOption.textContent = dirty ? "Channels (unsaved)" : "Channels";
+  });
+  const status = h("span", { class: "settings-save-state", role: "status" });
+  const errorLine = h("p", { class: "settings-save-error", role: "alert", hidden: true });
+  const saveButton = h("button", { class: "primary", type: "button", onclick: () => save() }, "Save settings");
+  const bar = h("div", { class: "settings-save" }, h("div", {}, status, errorLine), saveButton);
+  const problems = h("div", { class: "settings-problems panel callout bad", hidden: true });
+  const refreshProblems = () => {
+    const list = S.status.problems || [];
+    problems.hidden = !list.length;
+    if (list.length) problems.replaceChildren(h("h2", {}, "Configuration issues"),
+      h("ul", {}, list.map(problem => h("li", {}, problem))));
+  };
+  // Keep a submitted snapshot so changes made while the request runs remain pending.
+  async function save() {
+    if (saving) return (await saving) && save();
+    const patch = structuredClone(diff());
+    if (!Object.keys(patch).length) return true;
+    error = "";
+    saving = (async () => {
+      try {
+        const updated = await api("PUT", "/api/settings", patch);
+        updated.channels = S.status.channels;
+        S.status = updated;
+        Object.assign(saved, patch);
+        justSaved = true;
+        refreshProblems();
+        syncAssistant();
+        return true;
+      } catch (e) { error = e.message; return false; }
+      finally { saving = null; sync(); }
+    })();
+    sync();
+    return saving;
+  }
+
+  const panels = new Map([channels.panel, ...settingsPanels(voiced, vals, save, channels.updateTracks)]
+    .map(panel => {
+      const key = panel.id.replace(/^set-/, "");
+      const title = panel.querySelector("h2");
+      title.id = `settings-title-${key}`;
+      title.tabIndex = -1;
+      panel.classList.add("settings-panel");
+      panel.setAttribute("aria-labelledby", title.id);
+      return [key, panel];
+    }));
+  const groups = SETTINGS_GROUPS;
+  let active = null, activeGroup = null;
+  let searchTarget = null;
+  const tabs = h("nav", { class: "settings-tabs" });
+  const menuLinks = groups.map(([name, entries], i) => h("a", {
+    href: settingsHref(entries[0][0]), class: "settings-menu-link",
+  }, name, i === 0 ? channelMark : null));
+  const mobile = h("select", { onchange: e => { location.hash = settingsHref(e.target.value); } },
+    groups.map(([name, entries]) => entries[0][0] === "channels" ? channelOption
+      : h("option", { value: entries[0][0] }, name)));
+  const menu = h("div", { class: "settings-side" },
+    h("nav", { class: "panel settings-menu", "aria-label": "Settings categories" }, menuLinks),
+    h("label", { class: "settings-mobile-menu" }, h("span", {}, "Category"), mobile));
+  const searchBox = settingsSearch(panels, groups, (key, control) => {
+    searchTarget = control || panels.get(key).querySelector("h2");
+    if (active === key) open(key);
+    else location.hash = settingsHref(key);
+  });
+  const bars = h("div", { class: "settings-save-stack" }, channels.bar, bar);
+  const content = h("div", { class: "settings-content" }, tabs, problems, ...panels.values(), bars);
+  const root = h("div", { class: "settings-workspace" },
+    h("header", { class: "settings-header" },
+      h("div", {}, h("h1", {}, "Settings"), h("p", { class: "muted" }, "Channel defaults, production tools, and service connections.")),
+      searchBox),
+    h("div", { class: "settings-layout" }, menu, content));
+
+  function open(key) {
+    active = panels.has(key) ? key : "channels";
+    const group = groups.find(([, entries]) => entries.some(([id]) => id === active));
+    const [name, entries] = group;
+    if (group !== activeGroup) {
+      activeGroup = group;
+      mobile.value = entries[0][0];
+      menuLinks.forEach((link, i) => markSettingsLink(link, groups[i] === group));
+      tabs.hidden = entries.length < 2;
+      tabs.setAttribute("aria-label", `${name} settings`);
+      tabs.replaceChildren(...entries.map(([id, label]) => h("a", { href: settingsHref(id), "data-section": id }, label)));
+    }
+    for (const link of tabs.children) markSettingsLink(link, link.dataset.section === active);
+    for (const [id, panel] of panels) panel.hidden = id !== active;
+    sync();
+    if (searchTarget) {
+      const target = searchTarget;
+      searchTarget = null;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: "center" });
+    }
+  }
+
+  sync = () => {
+    const count = Object.keys(diff()).length;
+    const copy = saving ? "Saving settings…" : count ? `${count} unsaved ${count === 1 ? "setting" : "settings"}`
+      : justSaved ? "Settings saved" : "All settings saved";
+    if (status.textContent !== copy) status.textContent = copy;
+    status.classList.toggle("pending", count > 0);
+    if (!count && !saving) error = "";
+    errorLine.textContent = error;
+    errorLine.hidden = !error;
+    channels.bar.hidden = active !== "channels";
+    bar.hidden = ["channels", "setup", "music"].includes(active) && !count && !error;
+    bars.hidden = bar.hidden && channels.bar.hidden;
+    saveButton.disabled = !!saving || !count;
+  };
+  $app.replaceChildren(root);
+  refreshProblems();
+  open(section);
+  return { open, hasChanges: () => Object.keys(diff()).length > 0 || channels.isDirty() };
+}
+
+function markSettingsLink(link, selected) {
+  if (selected) link.setAttribute("aria-current", "page");
+  else link.removeAttribute("aria-current");
+}
+
+function settingsSearch(panels, groups, open) {
+  const results = h("div", { class: "settings-search-results", hidden: true });
+  const input = h("input", { type: "search", placeholder: "Find a setting", "aria-label": "Find a setting",
+    oninput: () => draw(),
+    onkeydown: e => {
+      if (e.key === "Escape") { input.value = ""; draw(); }
+      if (e.key === "ArrowDown" && !results.hidden) { e.preventDefault(); results.querySelector("a")?.focus(); }
+      if (e.key === "Enter" && !results.hidden) { e.preventDefault(); results.querySelector("a")?.click(); }
+    },
+  });
+  const box = h("div", { class: "settings-search", onfocusin: () => { if (results.hidden && input.value) draw(); },
+    onfocusout: e => { if (!box.contains(e.relatedTarget)) results.hidden = true; },
+    onkeydown: e => { if (e.key === "Escape" && e.target !== input && !results.hidden) { input.value = ""; draw(); input.focus(); } },
+  }, input, results);
+  function draw() {
+    const words = input.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    results.hidden = !words.length;
+    if (!words.length) { results.replaceChildren(); return; }
+    const matches = [];
+    const hit = text => words.every(word => text.toLowerCase().includes(word));
+    for (const [group, entries] of groups) {
+      for (const [key, label, keywords = ""] of entries) {
+        const heading = `${group} ${label} ${keywords}`;
+        if (hit(heading)) { matches.push({ key, text: label, section: group }); continue; }
+        for (const field of panels.get(key).querySelectorAll("label")) {
+          const caption = field.querySelector(":scope > span");
+          if (!caption || !field.control || !hit(`${heading} ${caption.textContent}`)) continue;
+          const text = caption.querySelector("strong")?.textContent || caption.textContent;
+          matches.push({ key, text: text.trim(), section: label, control: field.control });
+        }
+      }
+    }
+    results.replaceChildren(...(matches.length ? matches.slice(0, 8).map(({ key, text, section, control }) =>
+      h("a", { href: settingsHref(key), onclick: e => {
+        if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+        e.preventDefault(); input.value = ""; draw(); open(key, control);
+      } }, h("strong", {}, text), h("span", { class: "small muted" }, section))) :
+      [h("p", { class: "small muted", role: "status" }, "No matching settings.")]));
+  }
+  return box;
+}
+
+function settingsField(label, control, help) {
+  return h("label", {}, h("span", {}, h("strong", {}, label), help && h("span", { class: "settings-help" }, help)), control);
+}
+
+function settingsPanels(voiced, vals, save, updateChannelTracks) {
+  const st = S.status, v = vals;
+  const dbText = x => x > 0 ? `${Math.round(x * 100)}% · ${Math.round(-20 * Math.log10(x))} dB below voice` : "Muted";
   const level = h("span", { class: "muted small" }, dbText(v.MUSIC_VOLUME));
   const num = (key, min, max, step) => h("input", { type: "number", min, max, step, value: v[key], style: "width:6rem",
     oninput: e => { vals[key] = Number(e.target.value); } });
   const previewProject = h("select", {}, voiced.map(p => h("option", { value: p.slug }, p.title)));
-  const previewPlayer = h("div", {});
+  const previewPlayer = h("div", { role: "status", class: "settings-preview-player" });
+  const previewButton = h("button", { type: "button", onclick: async () => {
+    const slug = previewProject.value;
+    previewButton.disabled = true;
+    if (!(await save())) { previewButton.disabled = false; return; }
+    try {
+      const job = await api("POST", `/api/projects/${encodeURIComponent(slug)}/jobs`, { action: "preview", seconds: 45 });
+      previewPlayer.textContent = "Mixing a 45-second preview…";
+      follow(job, null, async j => {
+        try {
+          if (j.status !== "done") { previewPlayer.textContent = "Preview failed."; return; }
+          const project = await api("GET", `/api/projects/${encodeURIComponent(slug)}`);
+          previewPlayer.replaceChildren(h("audio", { controls: true, autoplay: true, src: project.preview_url, "aria-label": "Sound mix preview" }));
+        } catch (e) { previewPlayer.textContent = e.message; }
+        finally { previewButton.disabled = false; }
+      });
+    } catch (e) { previewPlayer.textContent = e.message; previewButton.disabled = false; }
+  } }, "Save and preview");
   const kokoroLocal = kokoroLocalFields(v, vals);
-  const save = async () => {
-    try { S.status = await api("PUT", "/api/settings", vals); toast("Settings saved to .env"); syncAssistant(); return true; }
-    catch (e) { toast(e.message, true); return false; }
+  const getToneNote = () => (TONES[vals.VOICE_TONE] || "").split(": ")[1] || "";
+  const toneNote = h("small", { class: "settings-help settings-tone-note" }, getToneNote());
+  const musicChoice = h("select", { onchange: e => { vals.MUSIC_PATH = e.target.value; } });
+  const syncMusicChoices = () => {
+    const { music_files, music_library } = S.status;
+    const values = [["", "No music"], ...(music_files.length ?
+      [[music_library, `Rotate tracks from the library (${music_files.length})`]] : []),
+      ...music_files.map(path => [path, trackName(path)])];
+    if (vals.MUSIC_PATH && !values.some(([path]) => path === vals.MUSIC_PATH)) values.push([vals.MUSIC_PATH, vals.MUSIC_PATH]);
+    musicChoice.replaceChildren(...values.map(([value, label]) =>
+      h("option", { value, selected: value === vals.MUSIC_PATH }, label)));
   };
-  $app.replaceChildren(...[
-    h("h1", {}, "Settings"),
-    st.problems.length ? h("div", { class: "panel callout bad" }, h("strong", {}, "Problems: "), st.problems.join("; ")) : null,
-    channelsPanel(voiced),
-    h("div", { class: "panel stack", id: "set-sound" }, h("h2", {}, "Sound"),
+  syncMusicChoices();
+  return [
+    h("section", { class: "panel stack", id: "set-sound" }, h("h2", {}, "Sound mix"),
+      h("p", { class: "muted" }, "Set the default music level and voice tone for the final mix."),
       h("div", { class: "field-grid" },
-        h("label", {}, h("span", {}, "Background music for videos without their own choice"),
-          h("select", { onchange: e => { vals.MUSIC_PATH = e.target.value; } },
-            h("option", { value: "" }, "No music"),
-            st.music_files.length ? h("option", { value: st.music_library, selected: v.MUSIC_PATH === st.music_library ? true : null },
-              `A different track for each video (${st.music_files.length} in ${st.music_library}/)`) : null,
-            st.music_files.map(f => h("option", { value: f, selected: f === v.MUSIC_PATH ? true : null }, `Always ${trackName(f)}`)))),
+        h("label", {}, h("span", {}, "Default background music"), musicChoice),
         h("label", {}, h("span", {}, "Music level ", level),
           h("input", { type: "range", min: 0.01, max: 0.3, step: 0.01, value: v.MUSIC_VOLUME, style: "width:100%",
             oninput: e => { vals.MUSIC_VOLUME = Number(e.target.value); level.textContent = dbText(vals.MUSIC_VOLUME); } })),
         h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.MUSIC_DUCKING, onchange: e => { vals.MUSIC_DUCKING = e.target.checked; } }),
           h("span", { style: "margin:0" }, "Lower the music while the narrator speaks")),
         h("label", {}, h("span", {}, "Voice tone"),
-          h("select", { onchange: e => { vals.VOICE_TONE = e.target.value; } },
-            st.voice_tones.map(t => h("option", { value: t, selected: t === v.VOICE_TONE ? true : null }, TONES[t] || t))))),
-      h("p", { class: "muted small" }, "The music level is measured against the narration, so the same setting sounds the same with any track. 10% is a typical documentary bed; try 5% for very quiet. Sound settings apply at the final mix, so changing them only needs a re-render, never new narration."),
-      voiced.length ? h("div", { class: "row" }, h("span", { class: "muted small" }, "Try it on"), previewProject,
-        h("button", { onclick: async () => {
-          if (!(await save())) return;
-          try {
-            const slug = previewProject.value;
-            const job = await api("POST", `/api/projects/${encodeURIComponent(slug)}/jobs`, { action: "preview", seconds: 45 });
-            previewPlayer.replaceChildren(h("span", { class: "row muted small" }, h("span", { class: "spinner" }), "Mixing a 45 second preview…"));
-            follow(job, null, async j => {
-              if (j.status !== "done") { previewPlayer.replaceChildren(); return; }
-              const p = await api("GET", `/api/projects/${encodeURIComponent(slug)}`);
-              previewPlayer.replaceChildren(h("audio", { controls: true, autoplay: true, src: p.preview_url }));
-            });
-          } catch (e) { toast(e.message, true); }
-        } }, "Save and preview 45 s"), previewPlayer) : h("p", { class: "muted small" }, "Previews need a video with a voiceover.")),
-    musicLibraryPanel(voiced),
+          h("select", { onchange: e => {
+            vals.VOICE_TONE = e.target.value;
+            toneNote.textContent = getToneNote();
+          } }, st.voice_tones.map(t => h("option", { value: t, selected: t === v.VOICE_TONE }, (TONES[t] || t).split(": ")[0]))),
+          toneNote)),
+      h("div", { class: "settings-preview stack" },
+        h("h3", {}, "Preview the mix"),
+        voiced.length ? h("div", { class: "row settings-preview-controls" },
+          h("label", { class: "grow" }, h("span", {}, "Video to preview"), previewProject), previewButton)
+          : h("p", { class: "muted small" }, "Generate a voiceover for a video to preview the mix."),
+        voiced.length ? h("p", { class: "muted small" }, "Mixes 45 seconds from the selected video.") : null,
+        previewPlayer)),
+    musicLibraryPanel(library => {
+      S.status.music_files = library.tracks.map(track => track.path);
+      S.status.music_library = library.library;
+      syncMusicChoices();
+      updateChannelTracks(library.tracks.map(track => track.name));
+    }),
     h("div", { class: "panel stack", id: "set-voice" }, h("h2", {}, "Voice generation"),
-      h("p", { class: "muted small", style: "margin:0" }, "Choose the voice for each channel in Channels, or for one video on the Video tab (Voice): ElevenLabs' voices, or MiniMax and Kokoro through fal.ai. Kokoro can also be read on this computer, free (below). Speed applies to every voice."),
-      h("h3", { style: "margin:.25rem 0 0" }, "ElevenLabs"),
+      h("p", { class: "muted" }, "Set narration defaults here. Choose a narrator in Channels or on a video’s Video tab."),
+      h("h3", {}, "Pacing"),
       h("div", { class: "field-grid" },
-        h("label", {}, h("span", {}, "Stability (0-1, higher is calmer and steadier)"), num("VOICE_STABILITY", 0, 1, 0.05)),
-        h("label", {}, h("span", {}, "Similarity (0-1, lower can sound smoother)"), num("VOICE_SIMILARITY", 0, 1, 0.05)),
-        h("label", {}, h("span", {}, "Style exaggeration (0-1, 0 is most neutral)"), num("VOICE_STYLE", 0, 1, 0.05)),
-        h("label", {}, h("span", {}, "Speed (0.7-1.2)"), num("VOICE_SPEED", 0.7, 1.2, 0.05)),
-        h("label", {}, h("span", {}, "A pause inside a line: how long [pause] in a narration lasts, in seconds (0.1-3; [pause 0.8] sets its own). The same in every voice"),
-          num("VOICE_PAUSE", 0.1, 3, 0.05)),
-        h("label", {}, h("span", {}, "A scene read much faster than the video's others is named on the Script tab as one that may sound rushed: how many percent faster counts (10-100; 0 = do not check)"),
-          num("VOICE_PACE_LIMIT", 0, 100, 5)),
-        h("label", {}, h("span", {}, "What 1,000 characters cost on your plan, USD (e.g. 0.22 for 100,000 at $22; 0 = count characters only)"),
-          num("ELEVENLABS_COST_PER_1K", 0, 5, 0.01)),
-        h("label", {}, h("span", {}, "What an hour of speech-to-text costs on your plan, USD (the Editor's word timings for an imported sound; 0 = count minutes only)"),
-          num("ELEVENLABS_STT_COST_PER_HOUR", 0, 20, 0.01)),
+        settingsField("Narration speed", num("VOICE_SPEED", 0.7, 1.2, 0.05), "Applies to every voice. 1 is the narrator’s normal speed."),
+        settingsField("Pause inside a line (seconds)", num("VOICE_PAUSE", 0.1, 3, 0.05), "Length of [pause] in the script. Use [pause 0.8] to set a specific duration."),
+        settingsField("Flag rushed scenes (%)", num("VOICE_PACE_LIMIT", 0, 100, 5), "Flag scenes that are this much faster than the rest of the video. Set 0 to turn off.")),
+      h("h3", {}, "ElevenLabs"),
+      h("div", { class: "field-grid" },
+        settingsField("Stability", num("VOICE_STABILITY", 0, 1, 0.05), "Higher values make the voice steadier."),
+        settingsField("Similarity", num("VOICE_SIMILARITY", 0, 1, 0.05), "Lower values can sound smoother."),
+        settingsField("Style exaggeration", num("VOICE_STYLE", 0, 1, 0.05), "0 is the most neutral."),
+        settingsField("Price per 1,000 characters (USD)", num("ELEVENLABS_COST_PER_1K", 0, 5, 0.01), "Enter your plan’s rate for cost estimates."),
+        settingsField("Speech-to-text per hour (USD)", num("ELEVENLABS_STT_COST_PER_HOUR", 0, 20, 0.01), "Used for word timing on audio imported into the Editor."),
         h("label", { class: "row" }, h("input", { type: "checkbox", checked: v.VOICE_SPEAKER_BOOST, onchange: e => { vals.VOICE_SPEAKER_BOOST = e.target.checked; } }),
-          h("span", { style: "margin:0" }, "Speaker boost (off can sound less harsh)"))),
-      h("h3", { style: "margin:.5rem 0 0" }, "MiniMax and Kokoro (through fal.ai, with FAL_KEY; Kokoro also on this computer)"),
+          h("span", { style: "margin:0" }, h("strong", {}, "Speaker boost"), h("span", { class: "settings-help" }, "Turning it off can soften harsh voices.")))),
+      h("h3", {}, "MiniMax and Kokoro"),
       h("div", { class: "field-grid" },
-        h("label", {}, h("span", {}, "MiniMax model on fal.ai (speech-2.8-hd sounds best; speech-2.8-turbo is quicker and cheaper)"),
-          h("input", { value: v.MINIMAX_MODEL || "", maxlength: 200, style: "width:100%", oninput: e => { vals.MINIMAX_MODEL = e.target.value; } })),
-        h("label", {}, h("span", {}, "What 1,000 characters cost with MiniMax, USD (fal.ai's price: 0.10 for HD, 0.06 for Turbo)"), num("MINIMAX_COST_PER_1K", 0, 5, 0.01)),
-        h("label", {}, h("span", {}, "What 1,000 characters cost with Kokoro, USD (fal.ai's price)"), num("KOKORO_COST_PER_1K", 0, 5, 0.01)),
+        settingsField("MiniMax model on fal.ai",
+          h("input", { value: v.MINIMAX_MODEL || "", maxlength: 200, style: "width:100%", oninput: e => { vals.MINIMAX_MODEL = e.target.value; } }),
+          "speech-2.8-hd favours quality. speech-2.8-turbo is quicker and cheaper."),
+        settingsField("MiniMax per 1,000 characters (USD)", num("MINIMAX_COST_PER_1K", 0, 5, 0.01)),
+        settingsField("Kokoro per 1,000 characters (USD)", num("KOKORO_COST_PER_1K", 0, 5, 0.01), "Used when Kokoro runs through fal.ai."),
         ...kokoroLocal.fields,
         h("label", {}, h("span", {}, "Word timings for the captions and a speaking character's mouth (fal.ai's voices; Kokoro on this computer times each sentence itself)"),
           h("select", { onchange: e => { vals.VOICE_TIMINGS = e.target.value; } },
@@ -2946,75 +3165,120 @@ function renderSettings(voiced) {
           e.target.checked ? set.add(k) : set.delete(k);
           vals.CAPTION_LANGUAGES = [...set];
         } }), h("span", { style: "margin:0" }, name))))),
-    h("div", { class: "row" }, h("button", { class: "primary", onclick: async () => { if (await save()) renderSettings(voiced); } }, "Save settings")),
     statusPanel(st),
-  ].filter(Boolean));
+  ];
 }
 
 // Channels (channels.json): what each channel is about and how it sounds. Saved separately from .env.
-function channelsPanel(voiced) {
-  const data = S.channels;
-  const list = data.channels.map(c => Object.assign({}, c));
-  let def = data.default, open = S.openChannel || list[0].id;
+function channelsPanel(onChange) {
+  let data = S.channels;
+  let list = structuredClone(data.channels);
+  let def = data.default;
+  let open = list.some(c => c.id === S.openChannel) ? S.openChannel : def;
+  let saved = JSON.stringify({ default: def, channels: list });
+  let saving = false, error = "", lastSaved = false;
+  const isDirty = () => JSON.stringify({ default: def, channels: list }) !== saved;
   const box = h("div", { class: "stack" });
-  const field = (c, key, label, opts) => {
-    opts = opts || {};
-    const input = opts.rows ? h("textarea", { rows: opts.rows, maxlength: opts.max, oninput: e => { c[key] = e.target.value; } }, c[key] || "")
-      : h("input", { value: c[key] == null ? "" : c[key], maxlength: opts.max, type: opts.type || "text", style: "width:100%",
-        oninput: e => { c[key] = opts.type === "number" ? Number(e.target.value) : e.target.value; } });
-    return h("label", { style: opts.wide ? "grid-column:1/-1" : null }, h("span", {}, label), input);
+  const fields = h("fieldset", { class: "settings-fields" }, box);
+  const feedback = h("span", { class: "settings-save-state", role: "status" });
+  const errorLine = h("p", { class: "settings-save-error", role: "alert", hidden: true });
+  const saveButton = h("button", { class: "primary", type: "button", onclick: save }, "Save channels");
+  const bar = h("div", { class: "settings-save settings-channel-save", hidden: true },
+    h("div", {}, feedback, errorLine), saveButton);
+  function sync() {
+    const dirty = isDirty();
+    saveButton.disabled = saving || !dirty;
+    const copy = saving ? "Saving channels…" : dirty ? "Unsaved channel changes" : lastSaved ? "Channels saved" : "All channels saved";
+    if (feedback.textContent !== copy) feedback.textContent = copy;
+    feedback.classList.toggle("pending", dirty);
+    if (!dirty && !saving) error = "";
+    errorLine.textContent = error;
+    errorLine.hidden = !error;
+    onChange(dirty);
+  }
+  async function save() {
+    if (saving || !isDirty()) return;
+    saving = fields.disabled = true;
+    error = "";
+    sync();
+    const index = list.findIndex(c => c.id === open);
+    try {
+      data = S.channels = await api("PUT", "/api/channels", { default: def, channels: list });
+      list = structuredClone(data.channels);
+      def = data.default;
+      open = list.some(c => c.id === open) ? open : list[index]?.id || def;
+      S.openChannel = open;
+      S.status.channels = { default: def, list: list.map(({ id, name, minutes, age }) => ({ id, name, minutes, age })) };
+      saved = JSON.stringify({ default: def, channels: list });
+      lastSaved = true;
+      draw();
+    } catch (e) { error = e.message; }
+    finally { saving = fields.disabled = false; sync(); }
+  }
+  const field = (c, key, label, opts = {}) => {
+    const edit = e => { c[key] = opts.type === "number" ? Number(e.target.value) : e.target.value; sync(); };
+    const input = opts.rows ? h("textarea", { rows: opts.rows, maxlength: opts.max, oninput: edit }, c[key] || "")
+      : h("input", { value: c[key] ?? "", maxlength: opts.max, type: opts.type || "text", oninput: edit });
+    return h("label", { class: opts.wide ? "settings-wide" : null }, h("span", {}, label), input);
   };
   const select = (c, key, label, options) => h("label", {}, h("span", {}, label),
-    h("select", { onchange: e => { c[key] = e.target.value; } },
-      options.map(([v, text]) => h("option", { value: v, selected: String(c[key] || "") === String(v) ? true : null }, text))));
-  const draw = () => {
+    h("select", { onchange: e => { c[key] = e.target.value; sync(); } },
+      options.map(([v, text]) => h("option", { value: v, selected: String(c[key] || "") === String(v) }, text))));
+  function draw() {
+    const c = list.find(channel => channel.id === open) || list[0];
     box.replaceChildren(
-      h("div", { class: "row" }, list.map(c => h("button", { class: "small" + (c.id === open ? " primary" : ""), onclick: () => { open = c.id; S.openChannel = c.id; draw(); } },
-        c.name || "New channel", c.id === def ? " ★" : "")),
-        h("button", { class: "small", onclick: () => {
-          const c = Object.assign({}, list[0], { id: "", name: "New channel", about: "", voice: "", accuracy: "", visuals: "", voice_id: "", voice_name: "", music: "" });
-          c.id = `new-${Date.now()}`; list.push(c); open = c.id; draw();
-        } }, "+ Add channel")),
-      ...list.filter(c => c.id === open).map(c => h("div", { class: "stack" },
-        h("div", { class: "field-grid" },
-          field(c, "name", "Name", { max: 60 }),
-          select(c, "category", "YouTube category", Object.entries(data.categories)),
-          select(c, "language", "Narration language", Object.entries(data.languages)),
-          select(c, "age", "Audience (new videos start with it)", data.ages || []),
-          field(c, "minutes", "Default length (minutes)", { type: "number" }),
-          field(c, "about", "What the channel is about (the writer and fact-checker are told this)", { max: 300, wide: true }),
-          field(c, "voice", "Writing voice and style", { rows: 3, max: 1500, wide: true }),
-          field(c, "accuracy", "Accuracy rules and sources to prefer", { rows: 2, max: 800, wide: true }),
-          field(c, "visuals", "Tips for choosing visuals (optional), e.g. “prefer archive photos of the period”", { rows: 2, max: 800, wide: true }),
-          h("div", {}, h("span", { class: "field-label" }, "Voice for this channel's videos"),
-            h("div", { class: "row", style: "gap:.5rem" },
-              h("span", {}, c.voice_id ? voiceLabel({ id: c.voice_id, name: c.voice_name }) : "The default in .env (ELEVENLABS_VOICE_ID)"),
-              h("button", { type: "button", class: "small", onclick: () => openVoicePicker({
-                heading: `Voice for ${c.name || "this channel"}`,
-                current: c.voice_id ? { id: c.voice_id, name: c.voice_name, from: "channel" } : null,
-                fallback: c.voice_id ? "Use the default in .env" : null,
-                onPick: ({ id, name }) => { c.voice_id = id; c.voice_name = name; draw(); } }) }, "Choose…"))),
-          select(c, "music", "Music for this channel's videos", [["", "The default music"], ["none", "No music"], ...data.tracks.map(t => [t, t])])),
-        h("div", { class: "row" },
-          h("label", { class: "row" }, h("input", { type: "radio", name: "defch", checked: c.id === def, onchange: () => { def = c.id; draw(); } }),
-            h("span", { style: "margin:0" }, "Default channel (new videos and the topic queue)")),
-          list.length > 1 ? h("button", { class: "small danger", onclick: () => {
-            if (!confirm(`Delete the channel “${c.name}”? Its videos switch to the default channel.`)) return;
-            list.splice(list.indexOf(c), 1); if (def === c.id) def = list[0].id; open = list[0].id; draw();
-          } }, "Delete channel") : null))),
-      h("div", { class: "row" }, h("button", { class: "primary", onclick: async () => {
-        try {
-          S.channels = await api("PUT", "/api/channels", { default: def, channels: list });
-          S.status = await api("GET", "/api/status");
-          S.openChannel = S.channels.channels.some(c => c.id === open) ? open : S.channels.default;
-          toast("Channels saved"); renderSettings(voiced);
-        } catch (e) { toast(e.message, true); }
-      } }, "Save channels")));
-  };
+      h("div", { class: "settings-channel-tabs", role: "group", "aria-label": "Channel profiles" },
+        list.map(channel => h("button", { type: "button", "aria-pressed": String(channel.id === open),
+          onclick: () => { open = S.openChannel = channel.id; draw(); box.querySelector('[aria-pressed="true"]').focus(); } },
+          channel.name || "New channel", channel.id === def ? h("span", { class: "small muted" }, "Default") : null)),
+        h("button", { type: "button", onclick: () => {
+          const channel = { ...list[0], id: `new-${Date.now()}`, name: "New channel", about: "", voice: "",
+            accuracy: "", visuals: "", voice_id: "", voice_name: "", music: "" };
+          list.push(channel);
+          open = S.openChannel = channel.id;
+          draw();
+          box.querySelector('input[type="text"]').focus();
+        } }, "Add channel")),
+      h("div", { class: "field-grid settings-channel-fields" },
+        field(c, "name", "Channel name", { max: 60 }),
+        field(c, "minutes", "Default length (minutes)", { type: "number" }),
+        select(c, "category", "YouTube category", Object.entries(data.categories)),
+        select(c, "language", "Narration language", Object.entries(data.languages)),
+        select(c, "age", "Default audience", data.ages || []),
+        select(c, "music", "Background music", [["", "Use default music"], ["none", "No music"], ...data.tracks.map(t => [t, t])]),
+        h("div", { class: "settings-wide settings-channel-voice" }, h("span", { class: "field-label" }, "Narrator"),
+          h("div", { class: "row", style: "gap:.5rem" },
+            h("span", {}, c.voice_id ? voiceLabel({ id: c.voice_id, name: c.voice_name }) : "App default voice"),
+            h("button", { type: "button", class: "small", onclick: () => openVoicePicker({
+              heading: `Voice for ${c.name || "this channel"}`,
+              current: c.voice_id ? { id: c.voice_id, name: c.voice_name, from: "channel" } : null,
+              fallback: c.voice_id ? "Use the default in .env" : null,
+              onPick: ({ id, name }) => { c.voice_id = id; c.voice_name = name; draw(); },
+            }) }, "Choose voice"))),
+        field(c, "about", "What the channel covers", { max: 300, wide: true }),
+        field(c, "voice", "Writing voice and style", { rows: 3, max: 1500, wide: true }),
+        field(c, "accuracy", "Accuracy rules and preferred sources", { rows: 2, max: 800, wide: true }),
+        field(c, "visuals", "Visual guidance", { rows: 2, max: 800, wide: true })),
+      h("div", { class: "row between settings-channel-actions" },
+        h("label", { class: "row" }, h("input", { type: "radio", name: "defch", checked: c.id === def,
+          onchange: () => { def = c.id; draw(); } }), h("span", {}, "Default for new videos and the topic queue")),
+        list.length > 1 ? h("button", { class: "small danger", onclick: () => {
+          if (!confirm(`Delete the channel “${c.name}”? Its videos switch to the default channel.`)) return;
+          list.splice(list.indexOf(c), 1);
+          if (def === c.id) def = list[0].id;
+          open = S.openChannel = def;
+          draw();
+        } }, "Delete channel") : null));
+    sync();
+  }
   draw();
-  return h("div", { class: "panel stack", id: "set-channels" }, h("h2", {}, "Channels"),
-    h("p", { class: "muted small" }, "Each video belongs to a channel. The script writer, fact-checker and visual planner follow its description, and its videos use its voice, music, language and YouTube category. Add one per subject (history, nature, finance…) or per YouTube channel."),
-    box);
+  return {
+    panel: h("section", { class: "panel stack", id: "set-channels" }, h("h2", {}, "Channels"),
+      h("p", { class: "muted" }, "Set the audience, voice, and creative guidance each channel’s videos start with."),
+      fields),
+    bar, isDirty,
+    updateTracks: tracks => { data.tracks = tracks; draw(); },
+  };
 }
 
 // Visual providers: switch on/off and order (first = tried first). Keys stay in .env.
@@ -3022,19 +3286,33 @@ function providersPanel(vals) {
   const list = (S.status.providers || []).map(p => Object.assign({}, p));
   const box = h("div", {});
   const sync = () => { vals.VISUAL_PROVIDERS = list.filter(p => p.enabled).map(p => p.id); };
-  const draw = () => {
-    box.replaceChildren(...list.map((p, i) => h("div", { class: "queue-item" },
-      h("input", { type: "checkbox", checked: p.enabled, onchange: e => { p.enabled = e.target.checked; sync(); draw(); } }),
-      h("span", { class: "t" }, h("strong", {}, p.name), " ", h("span", { class: "muted small" }, `${p.about} · ${p.kinds.join(", ")}`),
-        h("div", { class: "small" }, !p.key ? chip("no key needed", "ok") : p.key_set ? chip(`${p.key} set`, "ok")
-          : chip(`add ${p.key} to .env`, p.enabled ? "warn" : ""))),
-      h("button", { class: "small", disabled: i === 0, title: "Try earlier", onclick: () => { [list[i - 1], list[i]] = [list[i], list[i - 1]]; sync(); draw(); } }, "↑"),
-      h("button", { class: "small", disabled: i === list.length - 1, title: "Try later", onclick: () => { [list[i + 1], list[i]] = [list[i], list[i + 1]]; sync(); draw(); } }, "↓"))));
-  };
+  function move(i, delta) {
+    const next = i + delta;
+    [list[i], list[next]] = [list[next], list[i]];
+    sync();
+    draw();
+    const row = box.children[next];
+    (row.querySelector(`button[data-move="${delta}"]:not(:disabled)`) || row.querySelector("input"))?.focus();
+  }
+  function draw() {
+    box.replaceChildren(...list.map((p, i) => h("div", { class: "settings-provider" },
+      h("label", {},
+        h("input", { type: "checkbox", checked: p.enabled, onchange: e => {
+          p.enabled = e.target.checked;
+          sync();
+          draw();
+          box.children[i].querySelector("input").focus();
+        } }),
+        h("span", {}, h("strong", {}, p.name), h("span", { class: "settings-help" }, `${p.about} · ${p.kinds.join(", ")}`),
+          h("span", { class: "settings-provider-note" }, !p.key ? chip("Keyless", "ok")
+            : p.key_set ? chip("API key set", "ok") : chip(`Add ${p.key} to .env`, p.enabled ? "warn" : "")))),
+      h("div", { class: "settings-provider-actions" },
+        h("button", { class: "small", "data-move": "-1", disabled: i === 0, "aria-label": `Try ${p.name} earlier`, onclick: () => move(i, -1) }, "↑"),
+        h("button", { class: "small", "data-move": "1", disabled: i === list.length - 1, "aria-label": `Try ${p.name} later`, onclick: () => move(i, 1) }, "↓")))));
+  }
   draw();
   return h("div", { class: "panel stack", id: "set-sources" }, h("h2", {}, "Visual sources"),
-    h("p", { class: "muted small" }, "Ticked sources are searched in this order when a scene's visual is fetched automatically; the picker shows results from all of them. ",
-      "Providers that need a key are skipped until the key is in .env (restart the web UI after adding one)."),
+    h("p", { class: "muted" }, "Choose which providers to search automatically. Use the arrows to set the order."),
     box,
     h("label", {}, h("span", {}, "Claude as picture editor (looks at up to 12 small previews per search; a small Claude cost each time)"),
       h("select", { onchange: e => { vals.AUTO_PICK = e.target.value; } },
@@ -3216,12 +3494,12 @@ function instagramPanel(vals, save) {
 // The Assistant (docs/ASSISTANT_PRD.md): on or off, its model and effort, the tool calls per turn, frames in reviews,
 // the fallback, and the folder of the general threads
 function assistantPanel(vals) {
-  const check = (key, label) => h("label", { class: "row" }, h("input", { type: "checkbox", checked: !!vals[key],
+  const check = (key, label) => h("label", { class: "row settings-option" }, h("input", { type: "checkbox", checked: !!vals[key],
     onchange: e => { vals[key] = e.target.checked; } }), h("span", { style: "margin:0" }, label));
   return h("div", { class: "panel stack", id: "set-assistant" }, h("h2", {}, "Assistant"),
     h("p", { class: "muted small" }, "A chat beside every page that answers about your videos from their files and works with the app's own functions, with the same checks as the buttons. ",
       "Each answer is a Claude call, recorded in the video's costs. Paid work and publishing always wait for your click, and it never changes these settings: asked to, it tells you where they are."),
-    h("label", { class: "row" }, h("input", { type: "checkbox", checked: vals.ASSISTANT === "on",
+    h("label", { class: "row settings-option" }, h("input", { type: "checkbox", checked: vals.ASSISTANT === "on",
       onchange: e => { vals.ASSISTANT = e.target.checked ? "on" : "off"; } }),
       h("span", { style: "margin:0" }, "Show the Assistant (the button at the top right opens it)")),
     h("div", { class: "field-grid" },
@@ -3252,28 +3530,37 @@ function assistantPanel(vals) {
     check("ASSISTANT_STREAM", "Show the answer word by word as Claude writes it (Stop then ends it where it is); off, the whole answer appears when the turn ends"));
 }
 
-function musicLibraryPanel(voiced) {
-  const lib = S.music || { tracks: [], library: "music" };
+function musicLibraryPanel(onUpload) {
+  const list = h("div", { class: "settings-tracks" });
   const file = h("input", { type: "file", accept: "audio/*", hidden: true, onchange: async e => {
-    const f = e.target.files[0];
-    if (!f) return;
+    const track = e.target.files[0];
+    file.value = "";
+    if (!track) return;
+    add.disabled = true;
+    add.textContent = "Adding track…";
     try {
-      const fd = new FormData();
-      fd.append("file", f);
-      toast("Adding the track…");
-      S.music = await api("POST", "/api/music", fd, true);
-      S.status = await api("GET", "/api/status");
-      renderSettings(voiced);
-      toast(`${f.name} added to ${S.music.library}/`);
+      const form = new FormData();
+      form.append("file", track);
+      S.music = await api("POST", "/api/music", form, true);
+      onUpload(S.music);
+      draw();
+      toast(`${track.name} added to the library`);
     } catch (err) { toast(err.message, true); }
+    finally { add.disabled = false; add.textContent = "Add a track"; }
   } });
-  return h("div", { class: "panel stack", id: "set-music" }, h("h2", {}, "Music library"),
-    h("p", { class: "muted small" }, `Tracks in ${lib.library}/. Each video can use its own track (Video tab), or take the default above. `,
-      "With “a different track for each video”, a new video gets the track used least so far and keeps it. Use only music you have the rights to, such as the YouTube Audio Library."),
-    lib.tracks.length ? h("div", {}, lib.tracks.map(t => h("div", { class: "queue-item" },
-      h("span", { class: "t" }, t.name, h("div", { class: "muted small" }, t.videos ? `chosen by ${t.videos} video(s)` : "not chosen by any video yet")),
-      h("audio", { controls: true, preload: "none", src: t.url, class: "mini" })))) : h("p", { class: "muted" }, "No tracks yet."),
-    h("div", { class: "row" }, h("button", { onclick: () => file.click() }, "Add a track…"), file));
+  const add = h("button", { type: "button", onclick: () => file.click() }, "Add a track");
+  function draw() {
+    list.replaceChildren(...(S.music.tracks.length ? S.music.tracks.map(t => h("div", { class: "settings-track" },
+      h("div", {}, h("strong", {}, t.name), h("div", { class: "muted small" },
+        t.videos ? `Used by ${t.videos} ${t.videos === 1 ? "video" : "videos"}` : "Available for new videos")),
+      h("audio", { controls: true, preload: "none", src: t.url, "aria-label": `Preview ${t.name}` }))) :
+      [h("p", { class: "muted settings-empty" }, "Add a track to preview it and use it in a video.")]));
+  }
+  draw();
+  return h("section", { class: "panel stack", id: "set-music" },
+    h("div", { class: "row between settings-panel-heading" }, h("h2", {}, "Music library"), add),
+    h("p", { class: "muted" }, "Preview tracks or add music you have the rights to use. Choose the default in Sound mix or pick a track on a video’s Video tab."),
+    list, file);
 }
 
 function usageCell() {
@@ -3289,20 +3576,35 @@ function usageCell() {
 }
 
 function statusPanel(st) {
-  const yes = ok => (ok ? chip("set", "ok") : chip("missing", "bad"));
-  return h("div", { class: "panel setup-panel", id: "setup" }, h("h2", {}, "Setup"),
-    h("table", { class: "kv" },
-      h("tr", {}, h("td", {}, "Claude API key"), h("td", {}, yes(st.keys.anthropic))),
-      h("tr", {}, h("td", {}, "ElevenLabs key and voice"), h("td", {}, yes(st.keys.elevenlabs && st.keys.voice_id))),
-      h("tr", {}, h("td", {}, "ElevenLabs characters"), h("td", {}, usageCell())),
-      h("tr", {}, h("td", {}, "Stock footage"), h("td", {}, st.stock_providers.length ? st.stock_providers.join(", ") : chip("none: NASA images only", "warn"))),
-      h("tr", {}, h("td", {}, "YouTube"), h("td", {}, st.keys.youtube_client ? (st.keys.youtube_login ? chip("signed in", "ok") : chip("not signed in: run pipeline.py --login", "warn")) : chip("client_secret.json missing", "bad"))),
-      h("tr", {}, h("td", {}, "Instagram"), h("td", {}, st.keys.instagram ? chip("token set", "ok") : chip("not set up (optional: Reels from the Editor)", "warn"))),
-      h("tr", {}, h("td", {}, "Models"), h("td", {}, `writer ${st.models.writer}, fact-check ${st.models.factcheck}, voice ${st.models.voice}`)),
-      h("tr", {}, h("td", {}, "FFmpeg"), h("td", {}, st.ffmpeg || chip("not found", "bad"), " ", st.xfade ? chip("cross-fades", "ok") : chip("hard cuts only", "warn"))),
-      h("tr", {}, h("td", {}, "Projects folder"), h("td", {}, st.projects_dir))),
-    h("p", { class: "muted small" }, "API keys and models are changed in the .env file; restart the web UI afterwards. To prove the keys work, run ",
-      h("code", {}, "python pipeline.py --smoke"), " in a terminal: it prices one smallest call to each service, and makes them with ", h("code", {}, "--yes"), "."));
+  const yes = ok => ok ? chip("Configured", "ok") : chip("Setup needed", "warn");
+  const balance = h("div", { class: "settings-balance", role: "status" });
+  const row = (name, state, note) => h("div", { class: "settings-check" }, h("dt", {}, name),
+    state ? h("dd", {}, state) : null, note ? h("dd", { class: "small muted settings-check-note" }, note) : null);
+  return h("section", { class: "panel stack setup-panel", id: "setup" }, h("h2", {}, "Setup"),
+    h("p", { class: "muted" }, "Check the connections and tools used to generate and publish videos."),
+    h("h3", {}, "Services"),
+    h("dl", { class: "settings-checks" },
+      row("Claude", yes(st.keys.anthropic), st.keys.anthropic ? "Scripting, fact-checking, and the Assistant" : "Set ANTHROPIC_API_KEY in .env."),
+      row("ElevenLabs", yes(st.keys.elevenlabs), st.keys.voice_id ? "Default voice set" : "Choose a voice for a channel or set ELEVENLABS_VOICE_ID in .env."),
+      row("fal.ai", yes(st.keys.fal), st.keys.fal ? "AI visuals and hosted voices" : "Set FAL_KEY in .env to use hosted voices and AI visuals."),
+      row("Stock footage", st.stock_providers.length ? chip("Configured", "ok") : chip("Optional", "accent"),
+        st.stock_providers.length ? st.stock_providers.join(", ") : "Archive and other keyless sources are available in Visual sources."),
+      row("YouTube", st.keys.youtube_login && st.keys.youtube_client ? chip("Sign-in saved", "ok") : chip("Setup needed", "warn"),
+        !st.keys.youtube_client ? "Add client_secret.json to the app folder." :
+          !st.keys.youtube_login ? h("code", {}, "python pipeline.py --login") : "Used when you publish a video or export."),
+      row("Instagram", st.keys.instagram ? chip("Token set", "ok") : chip("Optional", "accent"),
+        h("a", { href: settingsHref("instagram") }, "Instagram Reels settings"))),
+    h("div", { class: "row settings-usage" }, h("button", { type: "button", disabled: !st.keys.elevenlabs,
+      onclick: () => balance.replaceChildren(usageCell()) }, "Check ElevenLabs balance"), balance),
+    h("h3", {}, "Local tools and files"),
+    h("dl", { class: "settings-checks" },
+      row("FFmpeg", st.ffmpeg ? chip("Available", "ok") : chip("Setup needed", "warn"),
+        st.ffmpeg ? [st.ffmpeg, " · ", st.xfade ? "Cross-fades available" : "Hard cuts"] : "Install FFmpeg and restart the web UI."),
+      row("Projects folder", null, h("code", {}, st.projects_dir)),
+      row("Models", null, `Writer ${st.models.writer} · Fact-check ${st.models.factcheck} · Voice ${st.models.voice}`)),
+    h("p", { class: "muted small" }, "Change API keys and the models above in ", h("code", {}, ".env"),
+      " and restart the app. To check whether the keys work, ", h("code", {}, "python pipeline.py --smoke"),
+      " estimates a small request to each service. Add ", h("code", {}, "--yes"), " to send the requests."));
 }
 
 // ---------------------------------------------------------------- start

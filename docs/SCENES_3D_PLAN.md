@@ -1,0 +1,237 @@
+# 3D scenes implementation plan
+
+Last updated: 2026-12-16 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
+
+3D scenes let the Assistant make a shot in 3D: a set, ready-made characters with skeletons that walk, wave and speak, and a camera. The Assistant writes the shot as data, Blender renders it on this computer, and the clip lands on the Editor's Background track at its beat, under the lines, captions and music the Editor already handles. This plan works as the Editor's and the Assistant's did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md (and its requirements into [ASSISTANT_PRD.md](ASSISTANT_PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)) when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
+
+## What the creator gets
+
+| The creator | Gets |
+| --- | --- |
+| asks the Assistant for a cartoon in 3D | a storyboard whose beats are 3D shots, laid out in the Editor, each character saying its own lines |
+| wants to check before waiting | a small draft of a shot in about 20 seconds; the Assistant looks at it too, and fixes what is off the frame before the long render |
+| adds a character | a `.glb` file dropped into the Editor: its movement clips and expressions are read, and it gets a name, a voice and a place in the library |
+| changes a line or a move | that shot rendered again in place; shots that did not change are not rendered again |
+| starts a long render | its time said first, progress while it runs, a Stop, and the app's other jobs not held up |
+
+## What was measured
+
+On 2026-12-16, on the creator's MacBook Pro (2018, 6-core Intel i7, Radeon Pro 560X with 4 GB, macOS 15), with Blender 4.5.18 LTS and its fast renderer (EEVEE) on the graphics card: a park of trees and bushes with soft shadows, two characters and a moving camera. *Samples* are the passes Blender makes over each frame to smooth edges and shadows.
+
+| Render | Seconds a frame | A minute of video takes |
+| --- | --- | --- |
+| 1920×1080, 16 samples, two characters with skeletons (150 frames) | 0.86 | 26 min |
+| the same with twenty characters (12 frames) | 1.00 | 30 min |
+| 1080×1920 upright, 16 samples (10 frames) | 0.82 | 25 min |
+| 1280×720, 16 samples (10 frames) | 0.53 | 16 min |
+| 1920×1080, 4 samples (10 frames) | 0.37 | 11 min |
+| 1920×1080, 64 samples (10 frames) | 3.25 | 98 min |
+| 640×360, 4 samples: the draft (30 frames) | 0.10 | 3 min |
+
+Starting Blender and loading a scene adds about 6 s to each run, and the first frame takes 3 to 6 s (26 s once, right after Blender was installed). A look of three draft frames takes about 10 s in all. The picture's size and the samples set the time; the number of characters barely does. At 16 samples the frames looked clean.
+
+Not measured: a detailed, textured character; a render long enough to heat the computer (the processor's speed limit dipped to 88 % after a 2-minute run, and it had dropped to 23 % during FFmpeg renders on 2026-12-12).
+
+## Summary
+
+| Milestone | Tasks | Points | What it proves |
+| --- | --- | --- | --- |
+| 1. A 3D clip in the edit | TASK-115 to TASK-118 | 21 | Blender is found and checked without getting in any other job's way; a shot written as data renders to a clip in either layout; a `.glb` character is imported, named, voiced and kept in the library; a render says its time, shows progress, stops, goes on where it stopped, and is rendered again in place |
+| 2. The Assistant directs (the first release, with milestone 1) | TASK-119 to TASK-121 | 15 | The Assistant writes a shot, looks at its draft and corrects it; a storyboard with 3D beats and lines becomes one plan whose renders are placed at their beats; mouths follow their own lines, and a shot says when its lines changed after it was rendered |
+| 3. Later | TASK-122 to TASK-129 | about 40 | Smoother acting, more sets and a toon look, characters Claude builds in 3D, a character from a picture with AI, 3D characters over 2D backgrounds, a scene opened in Blender, 3D in the scene workflow, Windows with WSL |
+
+The first release is milestones 1 and 2, 36 points.
+
+**Order.** TASK-115 (Blender found) → TASK-116 (the data and the builder: the spike) → TASK-117 (3D characters) → TASK-118 (the render job) → TASK-119 (the Assistant's tools) → TASK-120 (storyboards) → TASK-121 (speech). TASK-117 needs only TASK-115; TASK-119 needs TASK-118; TASK-120 and TASK-121 need TASK-119.
+
+## Questions for the creator
+
+Decided on 2026-12-16: the creator took every answer as assumed ("all as assumed"), and asked for TASK-115 to TASK-129 in order.
+
+1. **Where 3D starts.** Assumed: in the Editor, through the Assistant's storyboards. A 3D shot as a scene's visual in the scene workflow (beside drawings and charts) is TASK-128, later.
+2. **A long render and its card.** Today a free action starts at once and only paid work waits for Confirm. Assumed: a render estimated at more than `SCENE3D_CARD_MINUTES` (2) waits on a card that says its time; drafts and shorter renders start at once.
+3. **Every frame, or every second one.** Rendering every second frame and showing each twice halves the time (about 13 min for a minute of video). Characters then move as in classic cartoons, but camera moves are less smooth. Assumed: every frame, with `SCENE3D_STEP` to change it.
+4. **The sample character.** RobotExpressive (464 KB; by Tomás Laulhé, changed by Don McCurdy; CC0, so no credit is owed) kept in the repository as the built-in sample and the tests' character. Assumed: yes.
+5. **Which computers.** The plan covers a Blender the app can start itself, on macOS, Linux or Windows. The app has also run in WSL with a Windows browser, where Blender is another matter (TASK-129). Assumed: 3D is made on the Mac.
+6. **The look.** Assumed: soft shading with soft shadows, as in the test. A toon look with outlines is TASK-123.
+
+## Design decisions
+
+**D1. Blender is an optional local program, like FFmpeg.** It is looked for at `BLENDER_PATH`, then as `blender` on the PATH, then in the usual places (`/Applications/Blender.app/Contents/MacOS/Blender`, `C:\Program Files\Blender Foundation\Blender *\blender.exe`, `/usr/bin`, `/snap/bin`). `scene3d.blender_status()` answers in the shape of `voice.kokoro_local_status()`: `{found, path, version, ready, problem, steps}`. It needs Blender 4.2 or later. The builder supports 4.5 and 5.x, because 4.5 LTS is the last Blender for Intel Macs (supported to about mid-2027) and the creator's Mac is one. A missing Blender is a setup problem of the jobs that need it (`NEEDS` in `webui.py`), never a line of `settings_problems()`: that list refuses every Settings save and stops the command line, as `KOKORO_ENGINE=local` did on the creator's Mac on 2026-12-12.
+
+**D2. Claude writes data; one fixed script builds.** `videogen/blender/build_scene.py` runs inside Blender, on Blender's own Python (the standard library and `bpy` only, so nothing from the app's packages). The app checks the shot first with pydantic models in `videogen/scene3d.py`, as `writer.py` and `drawing.py` check Claude's answers, and refuses a mistake with where it is. No tool sends Python, a path or a file name to Blender: a character is named by its asset id. Blender is started with `--background --factory-startup --offline-mode --python-exit-code 1 -noaudio`, so the creator's own Blender set-up (add-ons, start-up file) takes no part and a failure in the script fails the run. *Considered and not chosen:* Claude writing Blender Python for each scene, as the `blender-mcp` connector does in an open Blender. It can do anything Blender can, but a scene cannot be checked before a 20-minute render, two runs need not agree, and it runs a model's code on the creator's computer, against the Assistant's rule of least authority (no shell, file or code tool).
+
+**D3. Places are marks, not coordinates.** A stage has marks across (`far_left`, `left`, `centre`, `right`, `far_right`) and in depth (`front`, `middle`, `back`), and `off_left` and `off_right` outside the frame for entrances and exits. The builder turns marks into positions for the frame's shape, so every mark is inside a wide shot in 16:9 and in 9:16 (an upright stage is narrower, its marks closer). Claude places by name reliably; coordinates invite a character off the frame or inside another.
+
+**D4. The camera is a framing, not a position.** `frame` (wide, medium, close), `on` (names, or the stage), `angle` (front, left, right, high, low) and `move` (none, push_in, pull_back, pan_left, pan_right, follow). The builder works out where the camera stands from the boxes of what it frames, with a margin, for the canvas's shape.
+
+**D5. A character is a model with clips.** A `.glb` file (glTF, the open format most free character packs offer) holds a body, a skeleton and named movement clips. It is imported once and inspected by Blender: its clips with their seconds, its expressions (shape keys), its height, its triangles, and whether it has a mouth that can move. That is kept in `editor/models/<aid>.json`, as a drawing keeps `editor/drawings/<aid>.json`. In the document it is an asset of a new kind, `model`, the one addition to the schema: it has a name and a voice, can be a narration's speaker (`CHARACTER_KINDS`), and is never placed on a track. A shot plays a clip by its own name. The model's note says which clips are its idle, walk, run and talk (guessed from their names at import, and changeable), so `to: right` walks there with the walk clip, facing its way, and idles on arrival.
+
+**D6. One beat, one shot, one clip.** A 3D scene in the edit is an ordinary video asset in the edit's own size on Background, with its data kept in `editor/scenes3d/<aid>.json`, as a chart keeps `editor/charts/<aid>.json`. Everything else stays the Editor's: lines on Narration with their captions, music, titles, and the transitions between beats. When it is rendered again the file gets a new name, so its preview proxy and the export's chunks are made again, as `chart.py` does. A set is shared between beats by its key (`stages`), as backgrounds share a picture by key. A video clip cannot run past its source, so a shot that must last longer is rendered again at its new length. An export in the other layout crops the clip to fill the frame, as it does any video.
+
+**D7. Lines first, then the render.** A mouth needs its line's timings, so a storyboard's plan voices a beat's lines and then renders its shot. When the render starts, it reads the narration clips in the shot's time whose speaker is one of its characters. From each it takes the mouth letters for every frame (`editor.mouth_track`: closed, small, open, round, the letters drawn characters use) and its end; a shot lasts until 0.5 s after its last line (`END_TAIL`) when that is longer than asked. The scene keeps a signature of the lines it was rendered with, so when one is voiced again or moved the scene is stale and says why.
+
+**D8. A mouth as the model allows.** Shape keys for open and round when the model has them; else a jaw bone; else the model's talk clip, or a nod, while it speaks. The sample robot has no mouth, so it nods.
+
+**D9. A draft, a report, then the final.** A draft is 640 px on the longer side at 4 samples: a 5-second shot in about 20 s, three frames in about 10 s. The final is the edit's size at `SCENE3D_SAMPLES`. Every run of the builder also writes a report: for each character at the shot's start, middle and end, its box in the frame, how much of it is inside, who covers whom and who walks through whom. The app turns the report into warnings, by the health check's rule: the checks are Python's, the judgement is Claude's.
+
+**D10. Renders have a queue of their own, and a Stop.** The app's one worker runs every job of every video in turn, and no job can be stopped. A render is a `Job` on a second queue with its own worker (one render at a time: the graphics card is the limit). It does not make its video busy for other jobs. `POST /api/jobs/<id>/stop` ends Blender and keeps what is finished. A render is made in parts of 60 frames, each written as `.part` and renamed (the app's convention), all in one run of Blender so its start is paid once; a run that was stopped or failed goes on from its last finished part. Blender is run with `Popen` and its progress read line by line, because `common.run` waits for the end and has no time limit; when no frame arrives for `SCENE3D_STALL` minutes the run is ended and the job fails saying so. FFmpeg then joins the parts and encodes them once with `config.ENCODE` and the BT.709 tags of the scene renderer.
+
+**D11. A shot is rendered once.** Its key is the sha256 of `[SCENE3D_VERSION, the shot's data with its stage, each model file's signature, the mouth letters, the size, samples, step and look, Blender's version to the minor]`, and its files are in `editor/cache/scenes3d/<key>/`. A shot whose clip is there is not rendered. The parts are removed once the clip is made.
+
+**D12. Time is the price.** A render's estimate is its frames times the seconds a frame of this computer's recorded renders at that size and samples (as `claude_cost()` averages recorded calls); until one is recorded, 1 s a frame at 1080p and 16 samples, scaled by pixels and samples. Each render is recorded in `costs.json` as "This computer", $0, with its frames and seconds, as local Kokoro records its characters. The estimate's item says minutes, and the card follows question 2.
+
+**D13. Tests.** Most tests replace the run of Blender with a fake that writes a small clip with FFmpeg and a report, so the suite needs no Blender. A `needs_blender` marker (like `needs_ffmpeg`) skips the few that run the real one, at 320×180 for a dozen frames. Claude is `FakeAnthropic`, as in `tests/test_assistant.py`. No test makes a paid call.
+
+**Notes from the test before this plan** (its script was a throwaway outside the repository; TASK-116 writes the builder):
+
+- EEVEE is `BLENDER_EEVEE_NEXT` in Blender 4.2 to 4.5 and `BLENDER_EEVEE` from 5.0.
+- The glTF importer (`bpy.ops.import_scene.gltf`) is on with `--factory-startup`. It brings each clip as an action stashed on a muted NLA track, and adds an object named `Icosphere` (its shape for showing bones) that must be hidden from the render.
+- The robot's clips were made at 24 frames a second, so an NLA strip is scaled by 30/24. From Blender 4.4 an action has slots, and a new strip may need its `action_slot` set from `action_suitable_slots`.
+- Blender writes H.264 itself in the background, and `gpu.platform` names the card it rendered on.
+- The clips do not move the character across the ground; the builder moves it, and its speed must match the walk or the feet slide (TASK-122).
+
+## The shot's data
+
+What `scene3d` takes, and what a storyboard beat's `scene3d` holds with its stage:
+
+```json
+{"name": "Pip arrives",
+ "stage": {"kit": "park", "seed": 3, "items": [{"kind": "bench", "at": ["right", "back"]}]},
+ "cast": [{"name": "Pip", "model": "m1a2b3", "colour": "#ff6b14", "at": ["off_left", "front"]},
+          {"name": "Mo", "model": "m1a2b3", "colour": "#3380ff", "at": ["right", "middle"]}],
+ "seconds": 5,
+ "camera": {"frame": "wide", "on": ["Pip", "Mo"], "angle": "front", "move": "push_in"},
+ "acts": [{"who": "Mo", "at": 0, "clip": "Dance"},
+          {"who": "Pip", "at": 0, "to": ["left", "front"]},
+          {"who": "Pip", "at": 3, "clip": "Wave", "faces": "camera"},
+          {"who": "Mo", "at": 2.8, "feels": "Surprised", "for": 1.2},
+          {"who": "Mo", "at": 3.4, "clip": "ThumbsUp"}],
+ "look": "soft"}
+```
+
+- **Limits:** up to 6 characters (a storyboard beat's limit), 1 to 20 seconds (a 20-second shot is about 9 minutes of rendering), up to 24 acts and 40 items. A value out of bounds is refused with what is wrong, never cut short.
+- **Sets in the first release:** the kits `park`, `beach`, `snow`, `room` and `plain` (a floor and a backdrop in two colours), each built from basic shapes with a `seed` and a `palette`, and the items tree, bush, rock, cloud, house, fence, bench and lamp at marks. More come with TASK-123.
+- **Refused before anything is rendered:** an unknown model, clip, expression, mark, kit or item; two characters starting on one mark; an act after the shot's end; a character named twice.
+
+## Tools
+
+| Tool | Kind | What it does |
+| --- | --- | --- |
+| `library_items`, `editor_summary` (more in each) | read | list the 3D characters with their clips, expressions and whether a mouth moves; list the 3D scenes with their state (data only, rendered, stale and why) |
+| `scene3d(project, asset, name, stage, cast, seconds, camera, acts, look)` | edit | saves a shot's data, new or by its id, runs the builder's report and answers with its warnings; free, with Undo; nothing is rendered |
+| `look_at_scene3d(project, asset, seconds)` | read | up to 3 draft frames of a shot at 400 px, as `look_at_edit` shows frames; allowed by `ASSISTANT_LOOK` |
+| `run_action editor_scene3d` (`asset`, `place_at`, `quality`) | job | the estimate in minutes, a card when it is long, the render, and the clip placed on Background |
+| `storyboard` (`stages`, and a beat's `scene3d`) | edit | TASK-120 |
+
+## Settings
+
+| Setting | Kind | Default | Meaning |
+| --- | --- | --- | --- |
+| `SCENES_3D` | choice | `off` | `on` shows 3D scenes and 3D characters in the Editor and gives the Assistant its 3D tools |
+| `BLENDER_PATH` | path | empty | where Blender is; empty looks in the usual places |
+| `SCENE3D_SAMPLES` | float | 16 | passes per frame of a final render, 4 to 64 |
+| `SCENE3D_STEP` | choice | `1` | `1` renders every frame; `2` every second frame, shown twice |
+| `SCENE3D_LOOK` | choice | `soft` | the look of a shot that names none |
+| `SCENE3D_CARD_MINUTES` | float | 2 | a render estimated longer waits for Confirm; 0 makes every render wait |
+| `SCENE3D_STALL` | float | 5 | minutes without a new frame before a render is ended |
+
+Settings gets a **3D scenes** section (`#/settings/scenes3d`) with Blender's status (the version found, or what to install and from where; 4.5 LTS on an Intel Mac), and Settings → Setup gets a Blender row beside FFmpeg's.
+
+## Tasks
+
+### TASK-115: Blender found, checked and set (3 points)
+
+- [ ] `videogen/scene3d.py`: finding Blender and reading its version (D1), `blender_status()`; `SCENES_3D` and `BLENDER_PATH` in `config.configure`, `.env.example` and `SETTINGS`; nothing added to `settings_problems()`.
+- [ ] `webui.py`: a `blender` need in `NEEDS` with its sentence ("Install Blender 4.2 or later (4.5 LTS on an Intel Mac), or say where it is in Settings → 3D scenes."); `api_status`; a `failure_hint` for a Blender failure. `app.js`: the 3D scenes section and the Setup row.
+- [ ] `videogen/smoke.py`: "Blender renders one frame", free, blocked while Blender is missing.
+- [ ] README: installing Blender, with the Intel Mac's version.
+- [ ] Tests: the status with a stand-in program that prints a version, with none, and with one too old; a job that needs Blender refused with the fix while other jobs start; a Settings save that passes with Blender missing; the smoke plan listing the check.
+
+Verification: `python pipeline.py --smoke --only blender --yes` renders a frame on the creator's Mac.
+
+### TASK-116: The shot's data and the builder (8 points)
+
+The spike: it settles whether the builder's shots look right and render in the measured time.
+
+- [ ] `scene3d.py`: the pydantic models of a shot (stage, cast, camera, acts) and their refusals.
+- [ ] `videogen/blender/build_scene.py`: the kits and items; marks for both canvases (D3); a model imported, scaled to its height and coloured; clips on NLA strips, looped or once; a walk to a mark; `faces`; `feels`; the camera's framing and moves (D4); the soft look; draft and final; parts; the report (D9).
+- [ ] Running Blender (D10): progress lines, the stall limit, Stop, parts joined and encoded, the key (D11), the render recorded (D12).
+- [ ] The sample robot in `videogen/blender/assets/` (not a folder named `models`, which `.gitignore` leaves out).
+- [ ] Tests: each refusal; the fake run from data to clip; an unchanged shot not rendered again; a stopped run going on from its last part. With Blender: 12 frames at 320×180 give a clip of 12 frames and a report with both characters inside the frame, in 16:9 and in 9:16.
+
+Verification, and the spike's exit: the test's two-robot 5-second shot renders at 1080p in under 3 minutes and its draft in under 30 s on the creator's Mac (measured before the plan: 131 s, and about 20 s); the creator watches the clip.
+
+### TASK-117: 3D characters in the edit and the library (5 points)
+
+- [ ] `editor.py`: the asset kind `model` (never on a track; a voice and lines of its own, through `CHARACTER_KINDS`).
+- [ ] Import of a `.glb` (up to 50 MB) as an `editor_model` job: Blender inspects it (D5) and renders its portrait, a transparent picture that is its thumbnail. A model without clips is kept as an item for sets.
+- [ ] The licence, asked at import: my own, free without credit (CC0), or free with credit (with the credit's line). It is kept in the asset's provenance, and a credit joins the description as other sources' credits do.
+- [ ] The bin: 3D characters with their clips listed, a voice chosen as for any character, and **Add the sample robot**. The library: a `model` kind saved, added to another video as its own copy, and removed.
+- [ ] Tests: the schema's rules; an import with the inspection faked; the library round trip; a credit in a description. With Blender: the robot's 14 clips and 3 expressions are read.
+
+Verification: in a browser, the robot is dropped in, shows its clips, is given a voice, saved to the library and added to a second video.
+
+### TASK-118: The render job, and a 3D scene in the edit (5 points)
+
+- [ ] `webui.py`: the second queue and its worker; a render that does not make its video busy; `POST /api/jobs/<id>/stop`; a render cut off by a restart goes on from its parts when started again (D10).
+- [ ] The `editor_scene3d` job: the lines read (D7), the shot rendered, the clip added as a video asset with its data kept, or made again in place (D6); the estimate in minutes and the card rule (D12) in the Editor's own Confirm too.
+- [ ] The Inspector for a 3D scene's clip: what it is, how long it took, why it is stale, **Draft**, **Render again**, **Stop**, and **Ask Assistant**.
+- [ ] Tests: a render running while a narration job of the same video starts; Stop, then going on; rendered again in place with its clip on the timeline kept; the estimate from recorded renders; a stale scene named with its reason.
+
+Verification: on the creator's Mac a 10-second shot is rendered, stopped halfway, started again and finishes without rendering the first half twice.
+
+### TASK-119: Assistant: a shot written, looked at and rendered (5 points)
+
+- [ ] `scene3d`, `look_at_scene3d` and `run_action editor_scene3d` (the table above); `library_items` and `editor_summary` extended.
+- [ ] The system prompt: when to make a shot in 3D (the creator asks for 3D), marks and framings, look at the draft before rendering and fix what the report warns of, say a render's time before it, and never render again a shot that did not change.
+- [ ] Tests with `FakeAnthropic`: a shot saved and undone; each refusal answered with what is wrong; the look's request carrying the frames; a long render stopping at its card and a short one starting at once; the result placed at its time.
+
+Verification: a browser walkthrough against the fake Claude endpoint writes a shot, shows its draft frames and its card; **Not now** only.
+
+### TASK-120: Storyboards with 3D beats (5 points)
+
+- [ ] `storyboard`: `stages` shared by key, and a beat's `scene3d` (its stage, cast, camera and acts) in place of a background and 2D characters; a line's speaker may be a 3D character, voiced in its own voice; a character that ends one beat on a mark and starts the next on another is warned about.
+- [ ] `to_make`: after each beat's narration steps, its render step with `place_at`; the plan card says each render's minutes and the total.
+- [ ] Tests: a storyboard of 2D and 3D beats laid out as one change with one Undo; the plan's order; each result placed at its beat with the services and Blender faked; a 3D beat refused while 3D scenes are off, with the reason.
+
+Verification: a walkthrough lays out a three-beat 3D cartoon on a copy and shows its plan; **Not now** only. Then the creator runs one for real.
+
+### TASK-121: Speech and feelings (5 points)
+
+- [ ] The mouth (D8) from each line's letters; expressions by `feels`; the shot's length from its lines (D7).
+- [ ] A scene made stale by a changed line: named by `editor_summary`, the Inspector and the Assistant's health check, with **Render again** as its fix.
+- [ ] Tests: the letters reaching the builder's data frame by frame; another character's line moving no mouth; a line voiced again making its scene stale and no other; a shot lengthened to its last line.
+
+Verification: the creator watches a two-character 3D conversation with sound in the Editor's preview and in an export.
+
+### Later (milestone 3)
+
+| Task | Points | What |
+| --- | --- | --- |
+| TASK-122: Acting | 5 | a clip easing into the next, walks at the speed of their steps so feet do not slide, turns, sitting down and standing up, a thing held in a hand |
+| TASK-123: Sets and looks | 5 | more kits and items, a picture of the edit as a backdrop, a toon look with outlines, times of day |
+| TASK-124: Characters Claude builds in 3D | 8 | a character in parts made of basic shapes with joints, and its walk, wave, nod and talk made by the app, as `draw_character` does in 2D |
+| TASK-125: A character from a picture with AI | 5 | fal.ai's picture-to-3D models behind a card and a price; a skeleton where the service gives one |
+| TASK-126: 3D characters over 2D backgrounds | 8 | a shot rendered with a transparent background as a layer of the edit; the Editor has no transparent video today, so the document, the compositor and the preview change |
+| TASK-127: A scene opened in Blender | 3 | a shot saved as a `.blend` beside its clip, opened in Blender, and a hand-changed one rendered as the scene's clip |
+| TASK-128: 3D in the scene workflow | 3 | a 3D shot as a scene's visual, from the Visuals tab and the Assistant |
+| TASK-129: Windows and WSL | 3 | Windows' Blender started from WSL with its paths translated, and tried there |
+
+## What the first release does not do
+
+- Claude does not write Blender code, and the app never opens Blender's window.
+- There is no 3D editor in the browser: a shot is changed by asking the Assistant, or by rendering it again from the Inspector.
+- A 3D character stays inside its 3D shot. It does not stand over a 2D background or beside a drawn character (TASK-126).
+- Models are `.glb` only; no FBX and no `.blend`.
+- No realistic renderer (Cycles), no rendering on another computer, no physics, hair, cloth or particles.
+- No 3D in the scene workflow (TASK-128), and no WSL (TASK-129).
+
+## Risks
+
+- *A render takes too long, or the computer slows itself down.* Drafts first; every estimate comes from this computer's own renders; parts make a stopped render cheap to go on with; `SCENE3D_STEP` halves the time.
+- *Blender 4.5 LTS is the last for this Mac* and is supported to about mid-2027. The builder is written for 4.5 and 5.x, so a newer computer needs no change.
+- *Models differ.* One may have no walk, no mouth or oddly named clips. The inspection says what a model has, the Assistant is told, and a missing clip is refused before a render.
+- *Claude places things badly.* Marks and framings leave little to place; the report and the draft show what went wrong in seconds, not after a long render.
+- *A model's licence.* It is asked at import and kept with the asset, and credits reach the description.
+- *Nothing here has run with the real Claude.* The measurements above are Blender's; the tools are designed from how the Assistant's storyboards work today.

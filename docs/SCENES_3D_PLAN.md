@@ -1,6 +1,6 @@
 # 3D scenes implementation plan
 
-Last updated: 2026-12-16 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 is done, TASK-116 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-16 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 and TASK-116 are done, TASK-117 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
 
 3D scenes let the Assistant make a shot in 3D: a set, ready-made characters with skeletons that walk, wave and speak, and a camera. The Assistant writes the shot as data, Blender renders it on this computer, and the clip lands on the Editor's Background track at its beat, under the lines, captions and music the Editor already handles. This plan works as the Editor's and the Assistant's did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md (and its requirements into [ASSISTANT_PRD.md](ASSISTANT_PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)) when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -73,11 +73,11 @@ Decided on 2026-12-16: the creator took every answer as assumed ("all as assumed
 
 **D8. A mouth as the model allows.** Shape keys for open and round when the model has them; else a jaw bone; else the model's talk clip, or a nod, while it speaks. The sample robot has no mouth, so it nods.
 
-**D9. A draft, a report, then the final.** A draft is 640 px on the longer side at 4 samples: a 5-second shot in about 20 s, three frames in about 10 s. The final is the edit's size at `SCENE3D_SAMPLES`. Every run of the builder also writes a report: for each character at the shot's start, middle and end, its box in the frame, how much of it is inside, who covers whom and who walks through whom. The app turns the report into warnings, by the health check's rule: the checks are Python's, the judgement is Claude's.
+**D9. A draft, a report, then the final.** A draft is 640 px on the longer side at 4 samples: a 5-second shot in under 30 s, three frames in under 10 s. The final is the edit's size at `SCENE3D_SAMPLES`. The report needs no render: the app itself works out where everything is and when (marks into places, walks into straight lines at a pace, facings into turns, the framing into where the camera stands), and Blender only carries that out. So `scene3d.shot_report` is arithmetic, answered at once: for each character at the shot's start, middle and end, its box in the frame and how much of it is inside, its walks with their times, who is hidden behind whom and who walks through whom. The app turns the numbers into warnings, by the health check's rule: the checks are Python's, the judgement is Claude's. *Changed in TASK-116:* the plan had the builder write the report after building the scene; with the arithmetic in the app it costs nothing, is tested without Blender, and a test with the real Blender compares the two (they agree to half a percent of the frame).
 
-**D10. Renders have a queue of their own, and a Stop.** The app's one worker runs every job of every video in turn, and no job can be stopped. A render is a `Job` on a second queue with its own worker (one render at a time: the graphics card is the limit). It does not make its video busy for other jobs. `POST /api/jobs/<id>/stop` ends Blender and keeps what is finished. A render is made in parts of 60 frames, each written as `.part` and renamed (the app's convention), all in one run of Blender so its start is paid once; a run that was stopped or failed goes on from its last finished part. Blender is run with `Popen` and its progress read line by line, because `common.run` waits for the end and has no time limit; when no frame arrives for `SCENE3D_STALL` minutes the run is ended and the job fails saying so. FFmpeg then joins the parts and encodes them once with `config.ENCODE` and the BT.709 tags of the scene renderer.
+**D10. Renders have a queue of their own, and a Stop.** The app's one worker runs every job of every video in turn, and no job can be stopped. A render is a `Job` on a second queue with its own worker (one render at a time: the graphics card is the limit). It does not make its video busy for other jobs. `POST /api/jobs/<id>/stop` ends Blender and keeps what is finished. A render is made frame by frame as pictures, each written under another name and renamed when whole (the app's convention), all in one run of Blender so its start is paid once; the app asks only for the frames it does not have, so a run that was stopped or failed goes on from its last finished frame. Blender is run with `Popen` and its progress read line by line, because `common.run` waits for the end and has no time limit; when no frame arrives for `SCENE3D_STALL` minutes the run is ended and the job fails saying so. FFmpeg then encodes the pictures once with `config.ENCODE` and the BT.709 tags of the scene renderer; with `SCENE3D_STEP` 2 it shows each rendered frame twice. *Changed in TASK-116:* frames, not parts of 60 frames: a stop loses one frame at most, and Blender's own video writer and its settings take no part.
 
-**D11. A shot is rendered once.** Its key is the sha256 of `[SCENE3D_VERSION, the shot's data with its stage, each model file's signature, the mouth letters, the size, samples, step and look, Blender's version to the minor]`, and its files are in `editor/cache/scenes3d/<key>/`. A shot whose clip is there is not rendered. The parts are removed once the clip is made.
+**D11. A shot is rendered once.** Its key is the sha256 of `[the builder script's contents, the plan as worked out (the set's pieces, each character's places, turns, clips and expressions, the camera's places), each model file's contents, the frames, the size, samples and step, Blender's version to the minor]`, and its files are in a folder named by the key (`editor/cache/scenes3d/<key>/` from TASK-118). A shot whose clip is there is not rendered. The frames are removed once the clip is made. *Changed in TASK-116:* the builder's own contents stand in for a version number, so a changed builder renders anew without anyone remembering to raise a number.
 
 **D12. Time is the price.** A render's estimate is its frames times the seconds a frame of this computer's recorded renders at that size and samples (as `claude_cost()` averages recorded calls); until one is recorded, 1 s a frame at 1080p and 16 samples, scaled by pixels and samples. Each render is recorded in `costs.json` as "This computer", $0, with its frames and seconds, as local Kokoro records its characters. The estimate's item says minutes, and the card follows question 2.
 
@@ -130,11 +130,11 @@ What `scene3d` takes, and what a storyboard beat's `scene3d` holds with its stag
 | --- | --- | --- | --- |
 | `SCENES_3D` | bool | `false` | `true` shows 3D scenes and 3D characters in the Editor and gives the Assistant its 3D tools |
 | `BLENDER_PATH` | program | empty | where Blender is (its program, or Blender.app on a Mac), and the only place looked in when set; empty looks on the PATH and in the usual places |
-| `SCENE3D_SAMPLES` | float | 16 | passes per frame of a final render, 4 to 64 |
-| `SCENE3D_STEP` | choice | `1` | `1` renders every frame; `2` every second frame, shown twice |
-| `SCENE3D_LOOK` | choice | `soft` | the look of a shot that names none |
-| `SCENE3D_CARD_MINUTES` | float | 2 | a render estimated longer waits for Confirm; 0 makes every render wait |
-| `SCENE3D_STALL` | float | 5 | minutes without a new frame before a render is ended |
+| `SCENE3D_SAMPLES` | float | 16 | passes per frame of a final render, 4 to 64 (TASK-116) |
+| `SCENE3D_STEP` | float | 1 | 1 renders every frame; 2 every second frame, shown twice (TASK-116) |
+| `SCENE3D_LOOK` | choice | `soft` | the look of a shot that names none (with TASK-123, when there is a second look) |
+| `SCENE3D_CARD_MINUTES` | float | 2 | a render estimated longer waits for Confirm; 0 makes every render wait (TASK-118) |
+| `SCENE3D_STALL` | float | 5 | minutes without a new frame before a render is ended, 1 to 60 (TASK-116) |
 
 Settings gets a **3D scenes** section (`#/settings/scenes3d`) with Blender's status (the version found, or what to install and from where; 4.5 LTS on an Intel Mac), and Settings → Setup gets a Blender row beside FFmpeg's.
 
@@ -154,11 +154,11 @@ Verification: `python pipeline.py --smoke --only blender --yes` renders a frame 
 
 The spike: it settles whether the builder's shots look right and render in the measured time.
 
-- [ ] `scene3d.py`: the pydantic models of a shot (stage, cast, camera, acts) and their refusals.
-- [ ] `videogen/blender/build_scene.py`: the kits and items; marks for both canvases (D3); a model imported, scaled to its height and coloured; clips on NLA strips, looped or once; a walk to a mark; `faces`; `feels`; the camera's framing and moves (D4); the soft look; draft and final; parts; the report (D9).
-- [ ] Running Blender (D10): progress lines, the stall limit, Stop, parts joined and encoded, the key (D11), the render recorded (D12).
-- [ ] The sample robot in `videogen/blender/assets/` (not a folder named `models`, which `.gitignore` leaves out).
-- [ ] Tests: each refusal; the fake run from data to clip; an unchanged shot not rendered again; a stopped run going on from its last part. With Blender: 12 frames at 320×180 give a clip of 12 frames and a report with both characters inside the frame, in 16:9 and in 9:16.
+- [x] `scene3d.py`: the pydantic models of a shot (stage, cast, camera, acts) and their refusals.
+- [x] `videogen/blender/build_scene.py`: the kits and items; marks for both canvases (D3); a model imported, scaled to its height and coloured; clips on NLA strips, looped or once; a walk to a mark; `faces`; `feels`; the camera's framing and moves (D4); the soft look; draft and final; frames (D10). The report is the app's arithmetic (D9).
+- [x] Running Blender (D10): progress lines, the stall limit, Stop, frames encoded, the key (D11), the render recorded (D12).
+- [x] The sample robot in `videogen/blender/assets/` (not a folder named `models`, which `.gitignore` leaves out).
+- [x] Tests: each refusal; the fake run from data to clip; an unchanged shot not rendered again; a stopped run going on from its last frame. With Blender: 12 frames at 320×180 give a clip of 12 frames and a report with both characters inside the frame, in 16:9 and in 9:16.
 
 Verification, and the spike's exit: the test's two-robot 5-second shot renders at 1080p in under 3 minutes and its draft in under 30 s on the creator's Mac (measured before the plan: 131 s, and about 20 s); the creator watches the clip.
 

@@ -119,6 +119,12 @@ def settings_problems() -> list[str]:
     if config.VOICE_TIMINGS not in ("exact", "even"):
         problems.append(f"VOICE_TIMINGS is '{config.VOICE_TIMINGS}'; use exact (heard by speech-to-text) or even "
                         "(spread over the clip)")
+    if not 4 <= config.SCENE3D_SAMPLES <= 64:
+        problems.append(f"SCENE3D_SAMPLES is {config.SCENE3D_SAMPLES}; use 4 to 64 passes over each frame of a 3D render")
+    if config.SCENE3D_STEP not in (1, 2):
+        problems.append(f"SCENE3D_STEP is {config.SCENE3D_STEP}; use 1 (every frame) or 2 (every second frame, shown twice)")
+    if not 1 <= config.SCENE3D_STALL <= 60:
+        problems.append(f"SCENE3D_STALL is {config.SCENE3D_STALL:g}; use 1 to 60 minutes without a sign of Blender")
     if config.KOKORO_ENGINE not in ("fal", "local"):
         problems.append(f"KOKORO_ENGINE is '{config.KOKORO_ENGINE}'; use fal (through fal.ai) or local (on this computer)")
     elif voice.kokoro_local() and not voice.kokoro_local_status()["ready"]:

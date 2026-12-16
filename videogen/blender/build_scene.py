@@ -1,0 +1,355 @@
+"""Runs inside Blender (videogen/scene3d.py starts it): builds each shot of a job and renders the frames asked for.
+
+    blender --background --factory-startup --python build_scene.py -- <job.json>
+
+The job is the app's own arithmetic carried out, never a model's code: {"plans": [plan, ...]}. A plan says where
+everything is and when (videogen/scene3d.plan_shot): the set's pieces, each character's model file, its places and
+turns as keyframes, its clips as strips, its expressions, the camera's places, and the frames to render as
+[frame, file] pairs. The app asks only for the frames it does not have yet, so a run that was stopped goes on
+where it was; each frame is written under another name and takes its file's name when it is whole. Progress is
+printed as lines starting with "MVG".
+
+Only Blender's own Python is used here (the standard library, bpy and mathutils), nothing from the app's packages.
+"""
+
+import json
+import math
+import os
+import re
+import sys
+import time
+
+import bpy
+from mathutils import Vector
+
+
+def linear(hex_colour: str) -> tuple:
+    """A "#rrggbb" colour as Blender's materials take one (linear light), so it comes out as written."""
+    out = []
+    for i in (1, 3, 5):
+        c = int(hex_colour[i:i + 2], 16) / 255
+        out.append(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
+    return (*out, 1.0)
+
+
+_materials: dict = {}
+
+
+def material(colour: str, rough: float = 0.7, glow: float = 0.0):
+    key = (colour, rough, glow)
+    if key not in _materials:
+        m = bpy.data.materials.new(f"mvg {colour} {rough} {glow}")
+        m.use_nodes = True
+        bsdf = m.node_tree.nodes["Principled BSDF"]
+        bsdf.inputs["Base Color"].default_value = linear(colour)
+        bsdf.inputs["Roughness"].default_value = rough
+        if glow:
+            bsdf.inputs["Emission Color"].default_value = linear(colour)
+            bsdf.inputs["Emission Strength"].default_value = glow
+        _materials[key] = m
+    return _materials[key]
+
+
+def straight(owner) -> None:
+    """Make what was keyed on `owner` move in straight lines between its keys, as the app's arithmetic does (a new
+    key eases in and out, whatever the preferences say)."""
+    action = owner.animation_data.action if owner.animation_data else None
+    if not action:
+        return
+    if hasattr(action, "layers"):   # Blender 4.4 on: an action keeps its curves per slot
+        curves = [c for layer in action.layers for strip in layer.strips for bag in strip.channelbags for c in bag.fcurves]
+    else:
+        curves = list(action.fcurves)
+    for curve in curves:
+        for key in curve.keyframe_points:
+            key.interpolation = "LINEAR"
+
+
+def empty(name: str, at=(0, 0, 0), parent=None):
+    obj = bpy.data.objects.new(name, None)
+    obj.location = at
+    bpy.context.scene.collection.objects.link(obj)
+    obj.parent = parent
+    return obj
+
+
+def shape(kind: str, colour: str, at, scale=(1, 1, 1), parent=None, turn=(0, 0, 0), rough=0.7, glow=0.0, smooth=True,
+          **more):
+    """One basic shape of a set's piece: a ball, tube, cone, box, flat or stone."""
+    add = {"ball": lambda: bpy.ops.mesh.primitive_uv_sphere_add(segments=24, ring_count=12),
+           "tube": lambda: bpy.ops.mesh.primitive_cylinder_add(vertices=more.get("sides", 16)),
+           "cone": lambda: bpy.ops.mesh.primitive_cone_add(vertices=more.get("sides", 20)),
+           "box": lambda: bpy.ops.mesh.primitive_cube_add(size=1),
+           "flat": lambda: bpy.ops.mesh.primitive_plane_add(size=1),
+           "stone": lambda: bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1)}[kind]
+    add()
+    obj = bpy.context.object
+    obj.location, obj.scale, obj.rotation_euler = at, scale, turn
+    obj.data.materials.append(material(colour, rough, glow))
+    if smooth and kind in ("ball", "tube", "cone"):
+        obj.data.polygons.foreach_set("use_smooth", [True] * len(obj.data.polygons))
+    obj.parent = parent
+    return obj
+
+
+# ---------------------------------------------------------------------------- the set
+def piece(item: dict, kit: str) -> None:
+    """One piece of the set, built from basic shapes under a root that places, turns and sizes it."""
+    root = empty(item["kind"], (item["x"], item["y"], item.get("z", 0)))
+    root.rotation_euler = (0, 0, math.radians(item.get("turn", 0)))
+    root.scale = (item.get("size", 1),) * 3
+    snowy = kit == "snow"
+    kind = item["kind"]
+    if kind == "tree":
+        shape("tube", "#6b4423", (0, 0, 0.7), (0.17, 0.17, 0.7), root)
+        shape("cone", "#eef4fa" if snowy else "#2f7d32", (0, 0, 2.3), (1.0, 1.0, 1.15), root)
+        shape("cone", "#ffffff" if snowy else "#3c9440", (0, 0, 3.2), (0.72, 0.72, 0.85), root)
+    elif kind == "bush":
+        for dx, s in ((-0.45, 0.5), (0.0, 0.65), (0.5, 0.48)):
+            shape("ball", "#dfe9f2" if snowy else "#3f9b46", (dx, 0, s * 0.75), (s, s * 0.9, s * 0.8), root)
+    elif kind == "rock":
+        shape("stone", "#8d9199", (0, 0, 0.28), (0.6, 0.5, 0.38), root, smooth=False)
+        shape("stone", "#7b8088", (0.5, 0.15, 0.17), (0.32, 0.3, 0.22), root, smooth=False)
+    elif kind == "cloud":
+        for dx, s in ((-1.0, 0.8), (0.0, 1.15), (1.05, 0.75)):
+            shape("ball", "#ffffff", (dx, 0, 0), (s * 1.25, s * 0.8, s * 0.6), root, rough=1.0, glow=0.35)
+    elif kind == "house":
+        shape("box", "#f1e2c4", (0, 0, 1.2), (3.2, 2.6, 2.4), root)
+        shape("cone", "#b5482f", (0, 0, 3.2), (2.6, 2.2, 0.8), root, turn=(0, 0, math.radians(45)), sides=4, smooth=False)
+        shape("box", "#6b4423", (0, -1.31, 0.75), (0.7, 0.05, 1.5), root)
+        for dx in (-1.0, 1.0):
+            shape("box", "#bfe3ff", (dx, -1.31, 1.5), (0.6, 0.05, 0.6), root, rough=0.2)
+    elif kind == "fence":
+        for dx in (-1.5, -0.5, 0.5, 1.5):
+            shape("box", "#f4efe6", (dx, 0, 0.45), (0.1, 0.1, 0.9), root)
+        for z in (0.35, 0.7):
+            shape("box", "#f4efe6", (0, 0, z), (3.1, 0.05, 0.1), root)
+    elif kind == "bench":
+        shape("box", "#8a5a2b", (0, 0, 0.5), (1.8, 0.5, 0.08), root)
+        shape("box", "#8a5a2b", (0, 0.22, 0.85), (1.8, 0.08, 0.5), root)
+        for dx in (-0.8, 0.8):
+            shape("box", "#4a4a4f", (dx, 0, 0.25), (0.08, 0.45, 0.5), root)
+    elif kind == "lamp":
+        shape("tube", "#3a3d45", (0, 0, 1.5), (0.06, 0.06, 1.5), root)
+        shape("ball", "#ffe9a6", (0, 0, 3.15), (0.24, 0.24, 0.24), root, glow=2.5)
+
+
+def build_set(stage: dict) -> None:
+    kit = stage["kit"]
+    shape("flat", stage["ground"], (0, 60, 0), (400, 400, 1), rough=0.9)
+    if stage.get("hills"):
+        for x, y, s in ((-22, 34, 9.0), (4, 40, 12.0), (27, 33, 8.0)):
+            shape("ball", stage["hills"], (x, y, -s * 0.25), (s * 1.9, s, s * 0.62), rough=0.95)
+    if stage.get("sea"):
+        shape("flat", stage["sea"], (0, 112, 0.02), (400, 200, 1), rough=0.25)
+    if stage.get("walls"):   # a room: a back wall and two side walls, a darker strip along the floor
+        shape("box", stage["walls"], (0, 7.6, 3.5), (44, 0.2, 7))
+        shape("box", "#8a6a48", (0, 7.48, 0.12), (44, 0.06, 0.24))
+        for side in (-1, 1):
+            shape("box", stage["walls"], (side * 15, -2.4, 3.5), (0.2, 20, 7))
+    for item in stage["items"]:
+        piece(item, kit)
+    # The sky is seen as its colour is written, and lights the set with less of it; with the sun, a lit surface
+    # then comes out about as its own colour is written, and a shadow darker
+    world = bpy.data.worlds.new("sky")
+    world.use_nodes = True
+    nodes, links = world.node_tree.nodes, world.node_tree.links
+    seen, lights = nodes["Background"], nodes.new("ShaderNodeBackground")
+    seen.inputs[0].default_value = lights.inputs[0].default_value = linear(stage["sky"])
+    lights.inputs[1].default_value = 0.4
+    path, mix = nodes.new("ShaderNodeLightPath"), nodes.new("ShaderNodeMixShader")
+    links.new(path.outputs["Is Camera Ray"], mix.inputs[0])
+    links.new(lights.outputs[0], mix.inputs[1])
+    links.new(seen.outputs[0], mix.inputs[2])
+    links.new(mix.outputs[0], nodes["World Output"].inputs["Surface"])
+    bpy.context.scene.world = world
+    sun = bpy.data.objects.new("sun", bpy.data.lights.new("sun", "SUN"))
+    sun.data.energy, sun.data.angle = 3.4, math.radians(8)   # (a wide sun: soft shadows)
+    sun.rotation_euler = (math.radians(50), 0, math.radians(35))
+    bpy.context.scene.collection.objects.link(sun)
+
+
+# ---------------------------------------------------------------------------- the characters
+def helper(obj) -> bool:
+    """The glTF importer's own shape for showing bones (not part of a model)."""
+    return obj.type == "MESH" and obj.name.startswith("Icosphere") and not obj.data.materials
+
+
+def character(member: dict) -> None:
+    """One cast member: its model imported under a root that stands on the ground at its place, scaled to its
+    height and tinted; its clips laid out as strips; its places, turns and expressions keyed."""
+    had_objects, had_actions = set(bpy.data.objects), set(bpy.data.actions)
+    bpy.ops.import_scene.gltf(filepath=member["file"])
+    new = [o for o in bpy.data.objects if o not in had_objects]
+    clips = {}
+    for action in (a for a in bpy.data.actions if a not in had_actions):
+        base = re.sub(r"\.\d{3}$", "", action.name)   # (a second copy of a model gets "Walking.001")
+        clips[base if base in member["clips"] else action.name] = action
+    root = empty(member["name"])
+    lo, hi = member["box"]["min"], member["box"]["max"]
+    grow = member["height"] / (hi[2] - lo[2])
+    for o in new:
+        if helper(o):
+            o.hide_render = True
+        elif o.parent is None:   # (the model's own middle over the root, its feet on the ground)
+            o.parent = root
+            o.location = Vector(o.location) - Vector(((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]))
+    root.scale = (grow,) * 3
+    if member.get("colour"):
+        for o in new:
+            for m in (o.data.materials if o.type == "MESH" else ()):
+                if m and m.use_nodes and re.sub(r"\.\d{3}$", "", m.name) in member["tint"]:
+                    m.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = linear(member["colour"])
+    for o in new:
+        if o.type == "MESH" and o.data.shape_keys:   # the face: the clips' own expressions make way for the shot's
+            o.data.shape_keys.animation_data_clear()
+            blocks = o.data.shape_keys.key_blocks
+            for block in blocks[1:]:
+                block.value = 0
+            for frame, name, value in member["feels"]:
+                if name in blocks:
+                    blocks[name].value = value
+                    blocks[name].keyframe_insert("value", frame=frame)
+            straight(o.data.shape_keys)
+    rig = next((o for o in new if o.type == "ARMATURE"), None) or next((o for o in new if o.animation_data), None)
+    if rig and rig.animation_data:
+        ad = rig.animation_data
+        ad.action = None
+        for track in list(ad.nla_tracks):
+            ad.nla_tracks.remove(track)
+        track = ad.nla_tracks.new()
+        for s in member["strips"]:
+            action = clips.get(s["clip"])
+            if not action:
+                continue
+            strip = track.strips.new(s["clip"], int(s["start"]), action)
+            if getattr(strip, "action_slot", True) is None and strip.action_suitable_slots:   # (Blender 4.4 on)
+                strip.action_slot = strip.action_suitable_slots[0]
+            once = action.frame_range[1] - action.frame_range[0]
+            strip.repeat = max(0.05, (s["end"] - s["start"]) / once) if once > 0 else 1
+    for frame, x, y in member["pos"]:
+        root.location = (x, y, 0)
+        root.keyframe_insert("location", frame=frame)
+    for frame, degrees in member["yaw"]:
+        root.rotation_euler = (0, 0, math.radians(degrees))
+        root.keyframe_insert("rotation_euler", frame=frame)
+    straight(root)
+
+
+# ---------------------------------------------------------------------------- the camera and the render
+def camera(cam: dict):
+    aim = empty("aim")
+    obj = bpy.data.objects.new("camera", bpy.data.cameras.new("camera"))
+    obj.data.lens, obj.data.sensor_width, obj.data.sensor_fit = cam["lens"], 36, "AUTO"
+    obj.data.clip_end = 1000
+    bpy.context.scene.collection.objects.link(obj)
+    bpy.context.scene.camera = obj
+    follow = obj.constraints.new("TRACK_TO")
+    follow.target, follow.track_axis, follow.up_axis = aim, "TRACK_NEGATIVE_Z", "UP_Y"
+    for frame, at, to in cam["keys"]:
+        obj.location, aim.location = at, to
+        obj.keyframe_insert("location", frame=frame)
+        aim.keyframe_insert("location", frame=frame)
+    straight(obj)
+    straight(aim)
+    return obj
+
+
+def check(plan: dict, cam) -> None:
+    """Where Blender's own camera puts each character's box, for the app's arithmetic to be compared with."""
+    from bpy_extras.object_utils import world_to_camera_view
+    scene, seen = bpy.context.scene, []
+    for frame in plan["check"]:
+        scene.frame_set(frame)
+        bpy.context.view_layer.update()
+        for member in plan["cast"]:
+            root = bpy.data.objects[member["name"]]
+            x, y, _ = root.matrix_world.translation
+            w, d, h = member["size"]
+            xs, ys = [], []
+            for dx in (-w / 2, w / 2):
+                for dy in (-d / 2, d / 2):
+                    for z in (0, h):
+                        p = world_to_camera_view(scene, cam, Vector((x + dx, y + dy, z)))
+                        xs.append(p.x)
+                        ys.append(1 - p.y)
+            seen.append({"frame": frame, "name": member["name"], "at": [round(x, 3), round(y, 3)],
+                         "box": [round(v, 4) for v in (min(xs), min(ys), max(xs), max(ys))]})
+    print("MVG check " + json.dumps(seen), flush=True)
+
+
+def build(plan: dict) -> None:
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    _materials.clear()
+    scene = bpy.context.scene
+    r = scene.render
+    r.fps = plan["fps"]   # (before a model is imported: its clips then come in the app's frames)
+    scene.frame_start, scene.frame_end = 1, plan["frames"]
+    build_set(plan["stage"])
+    for member in plan["cast"]:
+        character(member)
+    cam = camera(plan["camera"])
+    for engine in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"):   # (its name in Blender 4.2 to 4.5, then from 5.0)
+        try:
+            r.engine = engine
+            break
+        except TypeError:
+            continue
+    scene.eevee.taa_render_samples = plan["samples"]
+    scene.view_settings.view_transform = "Standard"   # cartoon colours as given
+    r.resolution_x, r.resolution_y, r.resolution_percentage = plan["size"][0], plan["size"][1], 100
+    r.image_settings.file_format, r.image_settings.color_mode, r.image_settings.compression = "PNG", "RGB", 15
+    r.use_file_extension = False
+    if plan.get("check"):
+        check(plan, cam)
+    render_frames(plan)
+
+
+def runs(frames: list) -> list:
+    """Frames as runs that each have one step between their frames: [(first, last, step)]."""
+    out, k = [], 0
+    while k < len(frames):
+        step, end = (frames[k + 1] - frames[k] if k + 1 < len(frames) else 1), k
+        while end + 1 < len(frames) and frames[end + 1] - frames[end] == step:
+            end += 1
+        out.append((frames[k], frames[end], max(1, step)))
+        k = end + 1
+    return out
+
+
+def render_frames(plan: dict) -> None:
+    """Render the frames asked for. Each run of frames is one animation render (Blender keeps its renderer between
+    the frames, which a draft feels); a frame is written under a name of its own and takes its file's name when it
+    is whole, so a file with a frame's name is always a whole picture."""
+    if not plan["render"]:
+        return
+    scene, files = bpy.context.scene, {int(frame): path for frame, path in plan["render"]}
+    had, state = plan.get("had", 0), {"done": 0, "since": time.time()}   # (had: frames an earlier run rendered)
+    scene.render.filepath = os.path.join(os.path.dirname(plan["render"][0][1]), "frame#####.part")
+
+    def wrote(scene, *_):
+        frame = scene.frame_current
+        os.replace(scene.render.frame_path(frame=frame), files[frame])
+        state["done"] += 1
+        print(f"MVG frame {had + state['done']} {had + len(files)} {time.time() - state['since']:.2f}", flush=True)
+        state["since"] = time.time()
+
+    bpy.app.handlers.render_write.append(wrote)
+    try:
+        for first, last, step in runs(sorted(files)):
+            scene.frame_start, scene.frame_end, scene.frame_step = first, last, step
+            bpy.ops.render.render(animation=True)
+    finally:
+        bpy.app.handlers.render_write.remove(wrote)
+
+
+with open(sys.argv[sys.argv.index("--") + 1], encoding="utf-8") as f:
+    job = json.load(f)
+for number, one in enumerate(job["plans"], 1):
+    print(f"MVG plan {number} {len(job['plans'])}", flush=True)
+    build(one)
+try:
+    import gpu
+    print("MVG renderer:", f"{gpu.platform.vendor_get()} ({gpu.platform.renderer_get()})", flush=True)
+except Exception as e:   # (no graphics card to ask)
+    print("MVG renderer:", f"unknown ({type(e).__name__})", flush=True)

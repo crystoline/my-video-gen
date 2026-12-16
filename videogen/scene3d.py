@@ -7,9 +7,13 @@ never refuses a Settings save or stops the command line.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import math
 import os
 import platform
 import queue
+import random
 import re
 import shutil
 import subprocess
@@ -18,8 +22,11 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
+from typing import Literal
 
-from . import config
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+from . import common, config, costs, render
 
 
 BLENDER_MIN = (4, 2)        # the first Blender with the renderer the builder uses (EEVEE Next)
@@ -186,3 +193,808 @@ def blender_test_frame(folder: Path) -> dict:
     m = re.search(r"^MVG renderer: (.*)$", said, re.M)
     return {"file": out, "renderer": m.group(1).strip() if m else ""}
 
+
+# ----------------------------------------------------------------------------
+# The shot's data (TASK-116). A shot is written as data, by the Assistant or a storyboard: a set, a cast standing on
+# marks, a camera as a framing, and acts. It is checked here before anything is built or rendered, and refused
+# with where the mistake is.
+# ----------------------------------------------------------------------------
+ACROSS = ("far_left", "left", "centre", "right", "far_right")   # marks across the stage, as the camera sees them
+OFF = ("off_left", "off_right")                                  # outside the frame, for entrances and exits
+DEPTHS = ("front", "middle", "back")
+KITS = ("park", "beach", "snow", "room", "plain")
+ITEMS = ("tree", "bush", "rock", "cloud", "house", "fence", "bench", "lamp")
+LOOKS = ("soft",)
+FRAMINGS = ("wide", "medium", "close")
+ANGLES = ("front", "left", "right", "high", "low")
+MOVES = ("none", "push_in", "pull_back", "pan_left", "pan_right", "follow")
+FACINGS = ("camera", "left", "right", "away")
+NO_FEELING = ("none", "neutral")
+MAX_CAST, MIN_SECONDS, MAX_SECONDS, MAX_ACTS, MAX_ITEMS = 6, 1.0, 20.0, 24, 40
+SAMPLE_MODEL = "robot"       # the built-in sample character's id
+ASSETS = BLENDER_SCRIPTS / "assets"
+COLOUR = r"^#[0-9a-fA-F]{6}$"
+
+
+def check_mark(value, off: bool) -> list[str]:
+    """A mark as [across, depth], or ValueError saying what a mark is."""
+    across = ACROSS + (OFF if off else ())
+    if not (isinstance(value, (list, tuple)) and len(value) == 2 and value[0] in across and value[1] in DEPTHS):
+        raise ValueError(f'a place is [across, depth], e.g. ["left", "front"]: across is one of {", ".join(across)}; '
+                         f"depth is one of {', '.join(DEPTHS)}")
+    return [value[0], value[1]]
+
+
+class _Part(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+
+class Item(_Part):
+    kind: Literal[ITEMS]
+    at: list
+
+    @field_validator("at")
+    @classmethod
+    def _at(cls, v):
+        return check_mark(v, off=False)
+
+
+class Stage(_Part):
+    kit: Literal[KITS] = "park"
+    seed: int = Field(0, ge=0, le=9999)
+    items: list[Item] = Field(default_factory=list, max_length=MAX_ITEMS)
+    ground: str | None = Field(None, pattern=COLOUR)
+    sky: str | None = Field(None, pattern=COLOUR)
+
+
+class Member(_Part):
+    name: str = Field(min_length=1, max_length=40)
+    model: str = Field(min_length=1, max_length=40)
+    colour: str | None = Field(None, pattern=COLOUR)
+    at: list
+    faces: str = "camera"
+
+    @field_validator("at")
+    @classmethod
+    def _at(cls, v):
+        return check_mark(v, off=True)
+
+
+class Camera(_Part):
+    frame: Literal[FRAMINGS] = "wide"
+    on: list[str] = Field(default_factory=list, max_length=MAX_CAST)
+    angle: Literal[ANGLES] = "front"
+    move: Literal[MOVES] = "none"
+
+
+class Act(_Part):
+    who: str
+    at: float = Field(0, ge=0, le=MAX_SECONDS)
+    clip: str | None = None
+    to: list | None = None
+    faces: str | None = None
+    feels: str | None = None
+    for_: float | None = Field(None, alias="for", gt=0, le=MAX_SECONDS)
+
+    @field_validator("to")
+    @classmethod
+    def _to(cls, v):
+        return None if v is None else check_mark(v, off=True)
+
+
+class Shot(_Part):
+    name: str = Field("", max_length=80)
+    stage: Stage = Field(default_factory=Stage)
+    cast: list[Member] = Field(default_factory=list, max_length=MAX_CAST)
+    seconds: float = Field(5, ge=MIN_SECONDS, le=MAX_SECONDS)
+    camera: Camera = Field(default_factory=Camera)
+    acts: list[Act] = Field(default_factory=list, max_length=MAX_ACTS)
+    look: Literal[LOOKS] = "soft"
+
+
+def _unset(data):
+    """The data without what a tool call sends for "nothing here" ("" and null anywhere, an empty place, a length
+    of 0), so the defaults apply."""
+    if isinstance(data, dict):
+        return {k: _unset(v) for k, v in data.items()
+                if v is not None and v != "" and not (k in ("to", "for") and v in ([], 0))}
+    return [_unset(v) for v in data] if isinstance(data, list) else data
+
+
+# How a clip plays when an act does not say for how long, guessed from its name: over and over (a walk, a dance),
+# once and then held (sitting down stays sat), or once and then back to standing about
+LOOPING = ("idle", "walk", "run", "jog", "danc", "fly", "swim", "talk", "crawl", "breath", "loop")
+HOLDING = ("sit", "death", "die", "dead", "sleep", "lie", "lying", "fall", "kneel")
+ROLES = {"idle": ("idle", "breath", "stand"), "walk": ("walk",), "run": ("run", "jog", "sprint"), "talk": ("talk", "speak")}
+
+
+def clip_kind(name: str) -> str:
+    low = name.lower()
+    if any(w in low for w in HOLDING):
+        return "hold"
+    return "loop" if any(w in low for w in LOOPING) else "once"
+
+
+def model_details(inspected: dict, file: Path, name: str = "") -> dict:
+    """A model as a shot needs it, from what Blender read in it (videogen/blender/inspect_model.py): its clips by
+    name with their seconds and how each plays, its expressions, its box, and the guesses a creator may change (its
+    height on the stage; which clips are its idle, walk, run and talk; the material a cast's colour tints)."""
+    clips = {c["name"]: {"seconds": float(c["seconds"]), "plays": clip_kind(c["name"])} for c in inspected.get("clips") or []}
+    roles = {}
+    for role, words in ROLES.items():   # the shortest name that has the word ("Walking" before "WalkJump")
+        named = sorted((c for c in clips if any(w in c.lower() for w in words)
+                        and (role != "idle" or clip_kind(c) == "loop" or "idle" in c.lower())), key=len)
+        roles[role] = named[0] if named else ""
+    plain = [m["name"] for m in inspected.get("materials") or [] if not m.get("textured")]
+    return {"name": name or Path(file).stem, "file": str(file), "clips": clips, "roles": roles,
+            "expressions": list(inspected.get("expressions") or []), "box": inspected.get("box"),
+            "height": 2.0, "tint": plain[:1], "triangles": inspected.get("triangles", 0),
+            "head": inspected.get("head", ""), "jaw": inspected.get("jaw", "")}
+
+
+def sample_model() -> dict:
+    """The built-in sample character (videogen/blender/assets/README.md), as model_details gives one."""
+    return model_details(common.load_json(ASSETS / "RobotExpressive.json"), ASSETS / "RobotExpressive.glb", "Robot")
+
+
+def clean_shot(data: dict, models: dict) -> dict:
+    """The shot as kept and built, every default filled in, or ValueError naming what is wrong and where. `models`
+    are the 3D characters it may cast, by id (model_details)."""
+    if not isinstance(data, dict):
+        raise ValueError("A 3D shot is an object with stage, cast, seconds, camera and acts")
+    try:
+        shot = Shot.model_validate(_unset(data))
+    except ValidationError as e:
+        problems = [f"{'.'.join(str(p) for p in err['loc']) or 'shot'}: {err['msg'].removeprefix('Value error, ')}"
+                    for err in e.errors()[:6]]
+        raise ValueError("The 3D shot was not saved: " + "; ".join(problems)) from None
+    problems, names, starts = [], {}, {}
+    for i, m in enumerate(shot.cast):
+        key = m.name.strip().lower()
+        if key in names:
+            problems.append(f"cast.{i}.name: {m.name} is cast twice (give each character its own name)")
+        names[key] = m
+        m.name = m.name.strip()
+        if m.model not in models:
+            problems.append(f"cast.{i}.model: there is no 3D character {m.model!r} here (there "
+                            f"{'is' if len(models) == 1 else 'are'}: {', '.join(sorted(models)) or 'none'})")
+        if tuple(m.at) in starts and m.at[0] not in OFF:
+            problems.append(f"cast.{i}.at: {m.name} and {starts[tuple(m.at)]} both start at {m.at[0]} {m.at[1]}")
+        starts.setdefault(tuple(m.at), m.name)
+
+    def facing(value: str, where: str, who: str) -> str:
+        low = value.strip().lower()
+        if low in FACINGS:
+            return low
+        if low in names and names[low].name != who:
+            return names[low].name
+        problems.append(f"{where}: {value!r} is not a way to face (camera, left, right, away, or another character's name)")
+        return "camera"
+
+    for i, m in enumerate(shot.cast):
+        m.faces = facing(m.faces, f"cast.{i}.faces", m.name)
+    for i, name in enumerate(shot.camera.on):
+        if name.strip().lower() not in names:
+            problems.append(f"camera.on.{i}: {name!r} is not in the cast ({', '.join(m.name for m in shot.cast) or 'empty'}); "
+                            "leave on empty to frame the whole stage")
+        else:
+            shot.camera.on[i] = names[name.strip().lower()].name
+    if shot.camera.move == "follow" and not shot.camera.on:
+        problems.append("camera.move: follow needs the character to follow in camera.on")
+    for i, act in enumerate(shot.acts):
+        member = names.get(act.who.strip().lower())
+        if not member:
+            problems.append(f"acts.{i}.who: {act.who!r} is not in the cast ({', '.join(m.name for m in shot.cast) or 'empty'})")
+            continue
+        act.who = member.name
+        model = models.get(member.model) or {"clips": {}, "expressions": []}
+        if act.at >= shot.seconds:
+            problems.append(f"acts.{i}.at: {act.at:g} s is at or after the shot's end ({shot.seconds:g} s)")
+        if act.clip is None and act.to is None and act.faces is None and act.feels is None:
+            problems.append(f"acts.{i}: an act has a clip, a place to go (to), a way to face (faces) or a feeling (feels)")
+        if act.clip is not None and act.clip not in model["clips"] and member.model in models:
+            problems.append(f"acts.{i}.clip: {act.clip!r} is not a clip of {member.name}'s model "
+                            f"({', '.join(model['clips']) or 'it has none'})")
+        if act.feels is not None and act.feels.lower() in NO_FEELING:
+            act.feels = "none"
+        elif act.feels is not None and act.feels not in model["expressions"] and member.model in models:
+            problems.append(f"acts.{i}.feels: {act.feels!r} is not an expression of {member.name}'s model "
+                            f"({', '.join(model['expressions']) or 'it has none'}; none ends one)")
+        if act.faces is not None:
+            act.faces = facing(act.faces, f"acts.{i}.faces", member.name)
+    if problems:
+        raise ValueError("The 3D shot was not saved: " + "; ".join(problems[:8])
+                         + (f"; and {len(problems) - 8} more" if len(problems) > 8 else ""))
+    return shot.model_dump(by_alias=True, exclude_none=True)
+
+
+# ----------------------------------------------------------------------------
+# Where everything is, and when. The app works a shot out itself (marks into places, walks into straight lines at a
+# pace, facings into turns, the camera's framing into where it stands) and Blender only carries that out. So what
+# a shot will show can be checked by arithmetic, at once and without Blender (shot_report).
+#
+# The stage: x runs across (right is the camera's right), y away from the camera, z up; a character at a turn of
+# 0 degrees faces the camera, and a positive turn is to its left as seen from above (towards the camera's right).
+# ----------------------------------------------------------------------------
+SPACING = {False: 2.2, True: 1.25}            # between marks across, for a wide frame and an upright one
+DEPTH_Y = {"front": 0.0, "middle": 2.2, "back": 4.4}
+OFF_BEYOND = 1.0                              # an off mark is at least this far past the far mark, then clears the frame
+HURRY = 1.6                                   # a walk this many times faster than its pace is said to hurry
+WALK_SPEED, RUN_SPEED = 1.5, 3.6              # a character two units tall, in units a second
+TURN, EASE = 0.3, 0.2                         # seconds a turn takes, and an expression to come or go
+LENS = {"wide": 35.0, "medium": 50.0, "close": 70.0}
+VIEW = {"front": (0, 6), "left": (-28, 8), "right": (28, 8), "high": (0, 28), "low": (0, -5)}   # sideways and up, degrees
+MARGIN = {"wide": 0.08, "medium": 0.06, "close": 0.05}   # of the frame kept free around what a shot frames
+CUT = {"wide": (0.0, 1.05, 1.0), "medium": (0.42, 1.06, 0.85), "close": (0.62, 1.07, 0.6)}   # of a character: from, to, width
+KIT_LOOKS = {
+    "park": {"ground": "#4c9a3a", "sky": "#7dbcff", "hills": "#3f8a34", "scatter": {"tree": 9, "bush": 8, "rock": 3, "cloud": 4}},
+    "beach": {"ground": "#efd9a3", "sky": "#86d3ff", "sea": "#2f8fd0", "scatter": {"rock": 4, "bush": 2, "cloud": 4}},
+    "snow": {"ground": "#f3f7fc", "sky": "#c6defa", "hills": "#e6eef8", "scatter": {"tree": 8, "rock": 4, "cloud": 3}},
+    "room": {"ground": "#c9a276", "sky": "#f3ead8", "walls": "#efe3cc", "scatter": {}},
+    "plain": {"ground": "#dfe3ea", "sky": "#c9d6f2", "scatter": {}},
+}
+BEHIND = {"tree": 1.4, "bush": 0.9, "rock": 0.9, "house": 2.6, "fence": 1.0, "bench": 0.9, "lamp": 0.9}   # an item stands this far behind its mark
+
+
+def frame_at(seconds: float, fps: int) -> int:
+    return 1 + round(seconds * fps)
+
+
+def at_frame(keys: list, frame: float) -> list:
+    """A keyed value at a frame: on a straight line between the keys around it, held before the first and after
+    the last (as Blender plays the same keys)."""
+    if frame <= keys[0][0]:
+        return keys[0][1:]
+    for a, b in zip(keys, keys[1:]):
+        if frame <= b[0]:
+            t = (frame - a[0]) / (b[0] - a[0]) if b[0] > a[0] else 1.0
+            return [u + (v - u) * t for u, v in zip(a[1:], b[1:])]
+    return keys[-1][1:]
+
+
+def set_pieces(stage: dict, upright: bool) -> dict:
+    """The set as built: the kit's colours, its scenery scattered behind the acting area by the seed, and the
+    shot's own items standing just behind their marks."""
+    look = KIT_LOOKS[stage["kit"]]
+    rng = random.Random(stage["seed"] * 31 + KITS.index(stage["kit"]))
+    items, placed = [], []
+    for kind, count in look["scatter"].items():
+        for _ in range(count):
+            if kind == "cloud":
+                items.append({"kind": kind, "x": round(rng.uniform(-22, 22), 2), "y": round(rng.uniform(20, 34), 2),
+                              "z": round(rng.uniform(7, 11), 2), "size": round(rng.uniform(0.9, 1.6), 2)})
+                continue
+            for _try in range(20):   # (not on top of another piece)
+                x, y = rng.uniform(-17, 17), rng.uniform(6.6, 19)
+                if all(math.hypot(x - px, y - py) > 1.7 for px, py in placed):
+                    break
+            placed.append((x, y))
+            items.append({"kind": kind, "x": round(x, 2), "y": round(y, 2), "size": round(rng.uniform(0.85, 1.25), 2),
+                          "turn": round(rng.uniform(0, 360))})
+    for item in stage["items"]:
+        x, y = mark_xy(item["at"], upright, {})
+        if item["kind"] == "cloud":
+            items.append({"kind": "cloud", "x": x, "y": y + 12, "z": 7.5, "size": 1.2})
+        else:
+            items.append({"kind": item["kind"], "x": x, "y": y + BEHIND[item["kind"]], "size": 1.0, "turn": 0})
+    return {"kit": stage["kit"], "ground": stage.get("ground") or look["ground"], "sky": stage.get("sky") or look["sky"],
+            "hills": look.get("hills"), "sea": look.get("sea"), "walls": look.get("walls"), "items": items}
+
+
+def mark_xy(mark: list, upright: bool, off: dict) -> tuple[float, float]:
+    """A mark's place on the ground. `off` is how far out each off mark is at each depth, once the camera is known
+    ({(side, depth): x}); until then an off mark is OFF_BEYOND past the far mark."""
+    across, depth = mark
+    reach = 2 * SPACING[upright]
+    if across in OFF:
+        x = off.get((across, depth), reach + OFF_BEYOND)
+        return (-x if across == "off_left" else x), DEPTH_Y[depth]
+    return (ACROSS.index(across) - 2) * SPACING[upright], DEPTH_Y[depth]
+
+
+def member_size(member: dict, model: dict) -> list[float]:
+    """A character's box on the stage: across, deep and tall."""
+    lo, hi = model["box"]["min"], model["box"]["max"]
+    grow = model["height"] / (hi[2] - lo[2])
+    return [round((hi[0] - lo[0]) * grow, 3), round((hi[1] - lo[1]) * grow, 3), model["height"]]
+
+
+def turn_to(direction: tuple[float, float]) -> float:
+    """The turn, in degrees, that faces a direction on the ground."""
+    return math.degrees(math.atan2(direction[0], -direction[1]))
+
+
+def nearest_turn(target: float, now: float) -> float:
+    """The same facing as `target`, written as the turn nearest to `now` (so a character turns the short way)."""
+    return now + (target - now + 180) % 360 - 180
+
+
+def moves(shot: dict, models: dict, upright: bool, fps: int, off: dict) -> tuple[dict, list[str]]:
+    """Each character's places over the shot as keys [frame, x, y], its walks, and what to warn of."""
+    frames, out, warnings = frame_at(shot["seconds"], fps) - 1, {}, []
+    for m in shot["cast"]:
+        model = models[m["model"]]
+        pos, walks = [[1, *mark_xy(m["at"], upright, off)]], []
+        mine = sorted((a for a in shot["acts"] if a["who"] == m["name"]), key=lambda a: a["at"])
+        for act in (a for a in mine if a.get("to")):
+            start = frame_at(act["at"], fps)
+            here, there = at_frame(pos, start), mark_xy(act["to"], upright, off)
+            far = math.hypot(there[0] - here[0], there[1] - here[1])
+            if far < 0.05:
+                continue
+            clip = act.get("clip") or model["roles"]["walk"]
+            pace = RUN_SPEED if clip and clip == model["roles"]["run"] else WALK_SPEED
+            usual = max(0.3, far / pace)
+            # It is there before its next act (a wave, a turn, another walk), hurrying if it must
+            until = min((a["at"] - act["at"] for a in mine if a["at"] > act["at"] and (a.get("clip") or a.get("to") or a.get("faces"))),
+                        default=usual)
+            takes = act.get("for") or max(0.3, min(usual, until))
+            end = max(start + 1, frame_at(act["at"] + takes, fps))
+            pos = [k for k in pos if k[0] < start] + [[start, *here], [end, *there]]
+            walks.append({"start": start, "end": end, "clip": clip, "turn": turn_to((there[0] - here[0], there[1] - here[1])),
+                          "faces": act.get("faces") or "camera", "to": act["to"]})
+            if usual / takes > HURRY:
+                warnings.append(f"{m['name']} hurries to {act['to'][0]} {act['to'][1]}: it has {takes:.1f} s and its usual pace "
+                                f"takes {usual:.1f} s, so its feet slide (start the walk sooner, put its next act later, or "
+                                "start it from a nearer mark)")
+            if end > frames + 1 and act["to"][0] not in OFF:
+                warnings.append(f"{m['name']} is still on the way to {act['to'][0]} {act['to'][1]} when the shot ends: the "
+                                f"walk takes {takes:.1f} s from {act['at']:g} s and the shot is {shot['seconds']:g} s long "
+                                "(start it sooner, give the act a shorter \"for\", or lengthen the shot)")
+            if not clip:
+                warnings.append(f"{m['name']}'s model has no walking clip, so it slides to {act['to'][0]} {act['to'][1]}")
+        out[m["name"]] = {"pos": pos, "walks": walks}
+    return out, warnings
+
+
+def turns(shot: dict, member: dict, moved: dict, fps: int) -> list:
+    """A character's facing over the shot as keys [frame, degrees]: how it starts, the way each walk goes and how
+    it faces on arriving, and each act that turns it."""
+    def facing(way: str, frame: int) -> float:
+        if way in FACINGS:
+            return {"camera": 0.0, "left": -90.0, "right": 90.0, "away": 180.0}[way]
+        me, them = at_frame(moved[member["name"]]["pos"], frame), at_frame(moved[way]["pos"], frame)
+        return turn_to((them[0] - me[0], them[1] - me[1])) if math.hypot(them[0] - me[0], them[1] - me[1]) > 0.05 else 0.0
+
+    took = max(1, round(TURN * fps))
+    events = []   # (frame, order, the way to face or the turn itself)
+    for walk in moved[member["name"]]["walks"]:
+        events += [(walk["start"], 0, walk["turn"]), (walk["end"], 1, walk["faces"])]
+    for act in shot["acts"]:
+        if act["who"] == member["name"] and act.get("faces") and not act.get("to"):
+            events.append((frame_at(act["at"], fps), 2, act["faces"]))
+    yaw = [[1, facing(member["faces"], 1)]]
+    for frame, _order, way in sorted(events, key=lambda e: e[:2]):
+        now = at_frame(yaw, frame)[0]
+        target = way if isinstance(way, float) else facing(way, frame + took)
+        if frame <= 1:   # (a walk or a turn that starts with the shot: it starts that way)
+            yaw = [[1, target]]
+            continue
+        yaw = [k for k in yaw if k[0] < frame] + [[frame, now], [frame + took, nearest_turn(target, now)]]
+    return [[f, round(d, 2)] for f, d in yaw]
+
+
+def strips(shot: dict, member: dict, model: dict, walks: list, fps: int) -> list[dict]:
+    """A character's clips over the shot, one after another: {"clip", "start", "end"} in frames (a clip shorter
+    than its strip plays again). It stands about in its idle clip; a walk plays its walking clip; an act's clip
+    plays for the act's "for", else as its name suggests (clip_kind). Between strips the last pose is held."""
+    last = frame_at(shot["seconds"], fps)   # (one past the shot's last frame)
+    idle, out = model["roles"]["idle"], []
+
+    def put(start: int, end: int, clip: str, then_idle: bool) -> None:
+        nonlocal out
+        out = [dict(s, end=min(s["end"], start)) for s in out if s["start"] < start]
+        if clip and end > start:
+            out.append({"clip": clip, "start": start, "end": end})
+        if then_idle and idle and end < last:
+            out.append({"clip": idle, "start": max(start, end), "end": last})
+
+    put(1, 1, "", True)
+    events = [(w["start"], w["end"], w["clip"], True) for w in walks]
+    clip_acts = sorted((a for a in shot["acts"] if a["who"] == member["name"] and a.get("clip") and not a.get("to")),
+                       key=lambda a: a["at"])
+    for act in clip_acts:
+        start = frame_at(act["at"], fps)
+        plays, once = model["clips"][act["clip"]]["plays"], max(1, round(model["clips"][act["clip"]]["seconds"] * fps))
+        if act.get("for"):
+            events.append((start, frame_at(act["at"] + act["for"], fps), act["clip"], True))
+        elif plays == "loop":
+            events.append((start, last, act["clip"], False))   # (until the next act cuts it)
+        else:
+            events.append((start, start + once, act["clip"], plays == "once"))
+    for start, end, clip, then_idle in sorted(events, key=lambda e: e[0]):
+        put(start, min(end, last), clip, then_idle)
+    return [s for s in out if s["end"] > s["start"]]
+
+
+def feelings(shot: dict, member: dict, fps: int) -> list:
+    """A character's expressions as keys [frame, expression, 0 to 1]: each comes over EASE seconds at its act,
+    stays for the act's "for" (else until the next one, or the end) and goes."""
+    ease, last = max(1, round(EASE * fps)), frame_at(shot["seconds"], fps)
+    acts = sorted((a for a in shot["acts"] if a["who"] == member["name"] and a.get("feels")), key=lambda a: a["at"])
+    keys = []
+    for i, act in enumerate(acts):
+        if act["feels"] == "none":
+            continue
+        start = frame_at(act["at"], fps)
+        ends = [frame_at(act["at"] + act["for"], fps)] if act.get("for") else []
+        ends += [frame_at(acts[i + 1]["at"], fps)] if i + 1 < len(acts) else []
+        keys += [[start, act["feels"], 0.0], [start + ease, act["feels"], 1.0]]
+        if ends and min(ends) < last:
+            end = max(min(ends), start + ease)
+            keys += [[end, act["feels"], 1.0], [end + ease, act["feels"], 0.0]]
+    return keys
+
+
+# ---------------------------------------------------------------------------- the camera
+def view_angles(lens: float, size: tuple[int, int]) -> tuple[float, float]:
+    """Half of what the camera sees across and upwards, as tangents (the film's 36 mm is the frame's longer side)."""
+    w, h = size
+    longer = 18.0 / lens
+    return (longer, longer * h / w) if w >= h else (longer * w / h, longer)
+
+
+def camera_place(aim: tuple, view: tuple[float, float], distance: float) -> tuple:
+    """Where a camera stands that looks at `aim` from `distance`, turned sideways and raised by `view` degrees
+    (never under the ground)."""
+    side, up = math.radians(view[0]), math.radians(view[1])
+    return (aim[0] + distance * math.sin(side) * math.cos(up), aim[1] - distance * math.cos(side) * math.cos(up),
+            max(0.3, aim[2] + distance * math.sin(up)))
+
+
+def on_screen(cam: tuple, aim: tuple, lens: float, size: tuple[int, int], point: tuple) -> tuple[float, float, float]:
+    """Where a point of the stage is in the frame: across and down as 0 to 1 (outside the frame beyond that), and
+    how far in front of the camera it is (behind it when negative)."""
+    f = [a - c for a, c in zip(aim, cam)]
+    n = math.sqrt(sum(v * v for v in f)) or 1.0
+    f = [v / n for v in f]
+    r = (f[1], -f[0], 0.0)   # forward x up-axis: the camera's right, level with the ground
+    rn = math.hypot(r[0], r[1]) or 1.0
+    r = (r[0] / rn, r[1] / rn, 0.0)
+    u = (r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0])
+    v = [p - c for p, c in zip(point, cam)]
+    deep = sum(a * b for a, b in zip(v, f))
+    if deep <= 1e-6:
+        return 0.5, 0.5, deep
+    across, upward = view_angles(lens, size)
+    x = sum(a * b for a, b in zip(v, r)) / deep / across
+    y = sum(a * b for a, b in zip(v, u)) / deep / upward
+    return 0.5 + x / 2, 0.5 - y / 2, deep
+
+
+def corners(box: tuple) -> list[tuple]:
+    (x0, y0, z0), (x1, y1, z1) = box
+    return [(x, y, z) for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)]
+
+
+def screen_box(cam: tuple, aim: tuple, lens: float, size: tuple[int, int], box: tuple) -> list[float] | None:
+    """A box of the stage as its box in the frame [left, top, right, bottom], or None when part of it is behind
+    the camera."""
+    seen = [on_screen(cam, aim, lens, size, c) for c in corners(box)]
+    if any(deep <= 1e-6 for _x, _y, deep in seen):
+        return None
+    return [min(s[0] for s in seen), min(s[1] for s in seen), max(s[0] for s in seen), max(s[1] for s in seen)]
+
+
+def fit_distance(box: tuple, aim: tuple, view: tuple, lens: float, size: tuple[int, int], margin: float) -> float:
+    """How far back the camera stands for the whole box to be in the frame with a margin around it."""
+    distance = 1.2
+    while distance < 400:
+        seen = screen_box(camera_place(aim, view, distance), aim, lens, size, box)
+        if seen and seen[0] >= margin and seen[1] >= margin and seen[2] <= 1 - margin and seen[3] <= 1 - margin:
+            return distance
+        distance *= 1.04
+    return distance
+
+
+def body_box(at: tuple, size: list, cut: tuple = CUT["wide"]) -> tuple:
+    """A character's box where it stands, or the part of it a framing shows (CUT: from, to and width, as shares)."""
+    w, d, h = size
+    return ((at[0] - w * cut[2] / 2, at[1] - d / 2, h * cut[0]), (at[0] + w * cut[2] / 2, at[1] + d / 2, h * cut[1]))
+
+
+def union(boxes: list[tuple]) -> tuple:
+    return (tuple(min(b[0][i] for b in boxes) for i in range(3)), tuple(max(b[1][i] for b in boxes) for i in range(3)))
+
+
+def camera_keys(shot: dict, moved: dict, sizes: dict, upright: bool, size: tuple[int, int], fps: int) -> dict:
+    """The camera over the shot: its lens and keys [frame, where it stands, what it looks at], from the framing.
+    It frames the characters named in `on` wherever they stand on the stage during the shot (the whole stage when
+    none is named), from the angle asked for, and moves as asked."""
+    cam, frames = shot["camera"], frame_at(shot["seconds"], fps) - 1
+    lens, view, cut = LENS[cam["frame"]], VIEW[cam["angle"]], CUT[cam["frame"]]
+    reach = 2 * SPACING[upright]
+    margin = MARGIN[cam["frame"]] + (0.07 if cam["move"].startswith("pan") else 0)
+
+    def framed(frame: int | None) -> tuple:
+        """What is framed: at one frame (following), or over the whole shot."""
+        boxes = []
+        for name in cam["on"]:
+            spots = [at_frame(moved[name]["pos"], frame)] if frame else [k[1:] for k in moved[name]["pos"]]
+            staged = [s for s in spots if abs(s[0]) <= reach + 0.01] or spots   # (not where it waits off the stage)
+            boxes += [body_box(s, sizes[name], cut) for s in (spots if frame else staged)]
+        return union(boxes) if boxes else ((-reach - 0.9, 0.0, 0.0), (reach + 0.9, DEPTH_Y["back"], 2.3))
+
+    def middle(box: tuple) -> tuple:
+        return tuple((a + b) / 2 for a, b in zip(*box))
+
+    ease = lambda t: t * t * (3 - 2 * t)   # noqa: E731 (a move starts and ends gently)
+    whole = framed(None)
+    steps = sorted(set(range(1, frames + 1, 2)) | {frames}) if cam["move"] != "none" else [1, frames]
+    if cam["move"] == "follow":
+        still = body_box((0.0, 0.0), sizes[cam["on"][0]], cut)
+        distance = fit_distance(still, middle(still), view, lens, size, margin)
+    else:
+        distance = fit_distance(whole, middle(whole), view, lens, size, margin)
+    keys = []
+    for frame in steps:
+        t = ease((frame - 1) / max(1, frames - 1))
+        aim, far = middle(whole), distance
+        if cam["move"] == "follow":
+            aim = middle(body_box(at_frame(moved[cam["on"][0]]["pos"], frame), sizes[cam["on"][0]], cut))
+        elif cam["move"] == "push_in":
+            far = distance * (1.25 - 0.25 * t)
+        elif cam["move"] == "pull_back":
+            far = distance * (1 + 0.25 * t)
+        place = camera_place(aim, view, far)
+        if cam["move"].startswith("pan"):   # the view slides a little across what it frames, the camera with it
+            slide = 0.12 * 2 * distance * view_angles(lens, size)[0] * (t - 0.5) * (1 if cam["move"] == "pan_right" else -1)
+            aim, place = (aim[0] + slide, aim[1], aim[2]), (place[0] + slide, place[1], place[2])
+        keys.append([frame, [round(v, 4) for v in place], [round(v, 4) for v in aim]])
+    return {"lens": lens, "keys": keys}
+
+
+def camera_at(camera: dict, frame: int) -> tuple[tuple, tuple]:
+    """Where the camera stands and what it looks at, at a frame."""
+    flat = at_frame([[k[0], *k[1], *k[2]] for k in camera["keys"]], frame)
+    return tuple(flat[:3]), tuple(flat[3:])
+
+
+def clear_of_frame(shot: dict, camera: dict, sizes: dict, upright: bool, size: tuple[int, int]) -> dict:
+    """How far out each off mark the shot uses must be for a character waiting there to be out of the frame at
+    every moment: {(side, depth): x}."""
+    used = {tuple(m["at"]) for m in shot["cast"]} | {tuple(a["to"]) for a in shot["acts"] if a.get("to")}
+    widest = max((s for s in sizes.values()), key=lambda s: s[0], default=[1.5, 1.5, 2.0])
+    out = {}
+    for side, depth in (u for u in used if u[0] in OFF):
+        x = 2 * SPACING[upright] + OFF_BEYOND
+        for _ in range(120):
+            box = body_box(((-x if side == "off_left" else x), DEPTH_Y[depth]), widest)
+            seen = [screen_box(*camera_at(camera, k[0]), camera["lens"], size, box) for k in camera["keys"]]
+            if all(s is None or s[2] < 0 or s[0] > 1 or s[3] < 0 or s[1] > 1 for s in seen):
+                break
+            x += 0.25
+        out[(side, depth)] = round(x, 2)
+    return out
+
+
+def plan_shot(shot: dict, models: dict, size: tuple[int, int], fps: int | None = None) -> dict:
+    """A checked shot (clean_shot) worked out for a frame of `size`: everything the builder places and keys, and
+    what shot_report reads. Nothing of a computer's own is in it but each model's file."""
+    fps = fps or config.FPS
+    upright = size[1] > size[0]
+    sizes = {m["name"]: member_size(m, models[m["model"]]) for m in shot["cast"]}
+    off: dict = {}
+    for _ in range(2):   # the camera frames where the cast stands on the stage; the off marks then clear its frame
+        moved, warnings = moves(shot, models, upright, fps, off)
+        camera = camera_keys(shot, moved, sizes, upright, size, fps)
+        if shot["camera"]["move"] == "follow":
+            break   # (a camera that follows a character sees it wherever it waits)
+        off = clear_of_frame(shot, camera, sizes, upright, size)
+    cast = []
+    for m in shot["cast"]:
+        model = models[m["model"]]
+        cast.append({"name": m["name"], "file": model["file"], "height": model["height"], "box": model["box"],
+                     "size": sizes[m["name"]], "clips": list(model["clips"]), "tint": model["tint"],
+                     "colour": m.get("colour"), "pos": [[k[0], round(k[1], 3), round(k[2], 3)] for k in moved[m["name"]]["pos"]],
+                     "yaw": turns(shot, m, moved, fps), "strips": strips(shot, m, model, moved[m["name"]]["walks"], fps),
+                     "walks": [{"to": " ".join(w["to"]), "from": round((w["start"] - 1) / fps, 2),
+                                "until": round((w["end"] - 1) / fps, 2)} for w in moved[m["name"]]["walks"]],
+                     "feels": feelings(shot, m, fps)})
+    return {"name": shot.get("name", ""), "size": list(size), "fps": fps,
+            "frames": frame_at(shot["seconds"], fps) - 1, "seconds": shot["seconds"], "look": shot["look"],
+            "stage": set_pieces(shot["stage"], upright), "cast": cast, "camera": camera,
+            "on": shot["camera"]["on"], "reach": 2 * SPACING[upright], "warnings": warnings}
+
+
+# ---------------------------------------------------------------------------- the report
+def _area(box: list) -> float:
+    return max(0.0, box[2] - box[0]) * max(0.0, box[3] - box[1])
+
+
+def _overlap(a: list, b: list) -> float:
+    return _area([max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])])
+
+
+def shot_report(plan: dict) -> dict:
+    """What a planned shot will show, by arithmetic: each character at the start, the middle and the end (its box
+    in the frame as [left, top, right, bottom] from 0 to 1, how much of it is inside, who hides it), and what is
+    worth fixing before a render, in words: {"seconds", "characters", "warnings"}. The judgement is Claude's and
+    the creator's; a warning is only what the numbers show."""
+    size, camera, frames = tuple(plan["size"]), plan["camera"], plan["frames"]
+    moments = (("start", 1), ("middle", (frames + 1) // 2), ("end", frames))
+    warnings, characters = list(plan["warnings"]), []
+    watched = plan["on"] or [m["name"] for m in plan["cast"]]
+    seen: dict = {}
+    for m in plan["cast"]:
+        rows = []
+        for when, frame in moments:
+            spot = at_frame(m["pos"], frame)
+            cam, aim = camera_at(camera, frame)
+            box = screen_box(cam, aim, camera["lens"], size, body_box(spot, m["size"]))
+            inside = 0.0 if box is None or _area(box) <= 0 else _overlap(box, [0, 0, 1, 1]) / _area(box)
+            staged = abs(spot[0]) <= plan["reach"] + 0.01
+            seen[(m["name"], when)] = (box, on_screen(cam, aim, camera["lens"], size, (spot[0], spot[1], m["size"][2] / 2))[2])
+            rows.append({"when": when, "seconds": round((frame - 1) / plan["fps"], 2),
+                         "box": [round(v, 2) for v in box] if box else None, "inside": round(inside, 2)})
+            if staged and m["name"] in watched and inside < 0.9:
+                warnings.append(f"{m['name']} is {'out of' if inside < 0.05 else 'partly outside'} the frame at the {when} "
+                                f"({inside:.0%} of it is inside): frame it wider, name it in camera.on, or move it")
+            elif staged and m["name"] in watched and box and box[3] - box[1] < 0.12:
+                warnings.append(f"{m['name']} is small in the frame at the {when} ({box[3] - box[1]:.0%} of its height): "
+                                "name the characters in camera.on to frame them, not the whole stage")
+        characters.append({"name": m["name"], "at": rows, "walks": m["walks"]})
+    for when, _frame in moments:   # who hides whom: the nearer one's box over the farther one's
+        for i, a in enumerate(plan["cast"]):
+            for b in plan["cast"][i + 1:]:
+                (box_a, deep_a), (box_b, deep_b) = seen[(a["name"], when)], seen[(b["name"], when)]
+                if not box_a or not box_b:
+                    continue
+                back, front = (a, b) if deep_a > deep_b else (b, a)
+                back_box = box_a if back is a else box_b
+                share = _overlap(box_a, box_b) / _area(back_box) if _area(back_box) > 0 else 0
+                if share > 0.5 and _overlap(back_box, [0, 0, 1, 1]) > 0:
+                    warnings.append(f"{back['name']} is mostly hidden behind {front['name']} at the {when}: "
+                                    "put them on different marks across, or bring one forward")
+    for i, a in enumerate(plan["cast"]):   # who walks through whom: the same ground at the same time
+        for b in plan["cast"][i + 1:]:
+            for frame in range(1, frames + 1, max(1, plan["fps"] // 5)):
+                pa, pb = at_frame(a["pos"], frame), at_frame(b["pos"], frame)
+                if math.hypot(pa[0] - pb[0], pa[1] - pb[1]) < 0.35 * (a["size"][0] + b["size"][0]):
+                    warnings.append(f"{a['name']} and {b['name']} are in the same place at {(frame - 1) / plan['fps']:.1f} s: "
+                                    "one walks through the other (send one by another depth, or move one first)")
+                    break
+    return {"seconds": plan["seconds"], "characters": characters, "warnings": list(dict.fromkeys(warnings))}
+
+
+# ----------------------------------------------------------------------------
+# Rendering. Blender renders a planned shot frame by frame as pictures, each written beside its name and renamed
+# when whole, so a run that was stopped or failed goes on from its last finished frame. FFmpeg then makes the clip
+# once, with the app's own encoder settings. A shot is rendered once: its clip is kept by a key of what shapes it.
+# ----------------------------------------------------------------------------
+COST_TASK = "scene3d"       # how a render is recorded in costs.json (free, on this computer: its frames and seconds)
+DRAFT_SIDE, DRAFT_SAMPLES = 640, 4   # a draft: this many pixels on the longer side, and passes over each frame
+_signatures: dict = {}
+
+
+def render_quality(kind: str, size: tuple[int, int]) -> dict:
+    """How a shot is rendered: "final" in the frame's own size with the settings' passes and step, or "draft",
+    small and rough, to see it in seconds."""
+    if kind == "final":
+        return {"kind": "final", "size": [int(size[0]), int(size[1])], "samples": int(config.SCENE3D_SAMPLES),
+                "step": int(config.SCENE3D_STEP)}
+    grow = DRAFT_SIDE / max(size)
+    return {"kind": "draft", "size": [max(2, round(size[0] * grow / 2) * 2), max(2, round(size[1] * grow / 2) * 2)],
+            "samples": DRAFT_SAMPLES, "step": 1}
+
+
+def model_signature(path: Path) -> str:
+    """What a model file holds, as a short hash (worked out once per file, until the file changes)."""
+    stat = Path(path).stat()
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    if key not in _signatures:
+        digest = hashlib.sha256()
+        with open(path, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                digest.update(block)
+        _signatures[key] = digest.hexdigest()[:20]
+    return _signatures[key]
+
+
+def shot_key(plan: dict, quality: dict) -> str:
+    """What a render is made of: everything the builder places and keys, each model file's contents, the builder
+    itself (a changed builder renders anew), the size, passes and step, and Blender's version to the minor. The
+    same key means the same clip."""
+    cast = [{k: v for k, v in m.items() if k not in ("file", "walks")} | {"model": model_signature(m["file"])}
+            for m in plan["cast"]]
+    raw = json.dumps([model_signature(BLENDER_SCRIPTS / "build_scene.py"), plan["stage"], cast, plan["camera"], plan["frames"], plan["fps"], plan["look"],
+                      quality["size"], quality["samples"], quality["step"],
+                      ".".join(blender_status()["version"].split(".")[:2])], sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
+
+
+def frame_seconds(size: tuple[int, int] | list, samples: int, entries: list[dict] | None = None) -> float:
+    """About how long one frame takes to render here: the average of this computer's latest recorded renders at
+    that size and number of passes, else a guess (a second for 1920x1080 at 16 passes, by pixels and passes)."""
+    w, h = size
+    found = [e for e in (costs.all_costs() if entries is None else entries)
+             if e.get("task") == COST_TASK and e.get("frames") and e.get("seconds")
+             and e.get("size") == [w, h] and e.get("samples") == samples][-10:]
+    if found:
+        return sum(e["seconds"] for e in found) / sum(e["frames"] for e in found)
+    return max(0.05, (w * h) / (1920 * 1080) * samples / 16)
+
+
+def render_seconds(frames: int, quality: dict, entries: list[dict] | None = None) -> float:
+    """About how long rendering a shot of `frames` frames takes: its frames, and Blender's start."""
+    return 8 + math.ceil(frames / quality["step"]) * frame_seconds(quality["size"], quality["samples"], entries)
+
+
+def render_frames(plan: dict, folder: Path, quality: dict, which: list[int], what: str, on_progress=None,
+                  stop: threading.Event | None = None) -> dict:
+    """Have Blender render the frames `which` of a planned shot into `folder` as f00001.png, f00002.png… in that
+    order, leaving alone the ones already there: {"files", "rendered", "seconds", "renderer"}. `on_progress(done,
+    of)` is called as frames finish. What was rendered is recorded even when the run is stopped or fails."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for part in folder.glob("*.part"):
+        part.unlink()
+    files = [folder / f"f{k:05d}.png" for k in range(1, len(which) + 1)]
+    had = sum(f.exists() for f in files)
+    out = {"files": files, "rendered": 0, "seconds": 0.0, "renderer": ""}
+    if had == len(files):
+        return out
+    builder = {k: plan[k] for k in ("fps", "frames", "stage", "cast", "camera", "look")}
+    # (only the frames not yet there: a run that was stopped or failed goes on from them)
+    builder.update(size=quality["size"], samples=quality["samples"], had=had,
+                   render=[[n, str(f)] for n, f in zip(which, files) if not f.exists()])
+    job = folder / "job.json"
+    common.save_json(job, {"plans": [builder]})
+
+    def line(text: str) -> None:
+        m = re.match(r"MVG frame (\d+) (\d+)", text)
+        if m and on_progress:
+            on_progress(int(m.group(1)), int(m.group(2)))
+
+    began = time.time()
+    try:
+        said = run_blender("build_scene.py", [job], timeout=None, on_line=line, stop=stop,
+                           stall=config.SCENE3D_STALL * 60)
+        m = re.search(r"^MVG renderer: (.*)$", said, re.M)
+        out["renderer"] = m.group(1).strip() if m else ""
+    finally:
+        job.unlink(missing_ok=True)
+        out["rendered"], out["seconds"] = sum(f.exists() for f in files) - had, round(time.time() - began, 1)
+        if out["rendered"]:
+            costs.record_cost(costs.LOCAL_SERVICE, COST_TASK, what, 0.0, frames=out["rendered"], seconds=out["seconds"],
+                              size=list(quality["size"]), samples=quality["samples"])
+    missing = [f.name for f in files if not f.exists()]
+    if missing:
+        raise RuntimeError(f"Blender finished without {len(missing)} of {len(files)} frames ({missing[0]}…)")
+    return out
+
+
+def encode_frames(folder: Path, count: int, fps: int, step: int, frames: int, out: Path) -> None:
+    """The clip of a shot's rendered frames (f00001.png… in `folder`): H.264 with the app's encoder settings and
+    colour tags, `frames` frames long; with a step of 2 each rendered frame is shown twice."""
+    part = out.with_name(out.name + ".part")
+    vf = f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,{render.TAG_BT709}"
+    common.run(["ffmpeg", "-y", "-v", "error", "-framerate", f"{fps}/{step}", "-start_number", "1",
+                "-i", folder / "f%05d.png", "-vf", vf, "-an", *config.ENCODE, "-frames:v", frames, "-f", "mp4", part])
+    part.replace(out)
+
+
+def render_shot(plan: dict, work: Path, quality: dict, on_progress=None, stop: threading.Event | None = None) -> dict:
+    """The clip of a planned shot at a quality, rendered unless it is already in `work` (a folder of clips kept by
+    their keys): {"file", "key", "cached", "rendered" (frames rendered now), "seconds" (they took), "renderer"}.
+    A stopped or failed render keeps its frames in `work`, and the next call goes on from them."""
+    key = shot_key(plan, quality)
+    clip = Path(work) / key / "clip.mp4"
+    if clip.exists():
+        return {"file": clip, "key": key, "cached": True, "rendered": 0, "seconds": 0.0, "renderer": ""}
+    which = list(range(1, plan["frames"] + 1, quality["step"]))
+    folder = clip.parent / "frames"
+    name = plan.get("name") or "a 3D shot"
+    made = render_frames(plan, folder, quality, which, f"{name}: {len(which)} frames at {quality['size'][0]}x"
+                         f"{quality['size'][1]}, {quality['samples']} passes", on_progress, stop)
+    encode_frames(folder, len(which), plan["fps"], quality["step"], plan["frames"], clip)
+    shutil.rmtree(folder, ignore_errors=True)
+    return {"file": clip, "key": key, "cached": False, "rendered": made["rendered"], "seconds": made["seconds"],
+            "renderer": made["renderer"]}
+
+
+def render_stills(plan: dict, work: Path, quality: dict, which: list[int], stop: threading.Event | None = None) -> list[Path]:
+    """A few frames of a planned shot as pictures, to look at before a render (kept by the shot's key, so asking
+    again renders nothing)."""
+    folder = Path(work) / shot_key(plan, quality) / ("stills-" + "-".join(str(n) for n in which))
+    name = plan.get("name") or "a 3D shot"
+    return render_frames(plan, folder, quality, which, f"{name}: {len(which)} frames to look at", stop=stop)["files"]

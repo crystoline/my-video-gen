@@ -28,7 +28,7 @@ TASK_LABELS = {
     "translate": "Translations", "topics": "Topic ideas", "narrate": "Narration", "prompts": "AI image prompts",
     "direction": "Transitions and picture motion", "music": "Music pauses", "smoke": "Live check of the services",
     "image": "AI images", "video": "AI video clips", "assistant": "Assistant", "draw": "Drawings for scenes",
-    "description": "Video description",
+    "description": "Video description", "scene3d": "3D scenes rendered",
 }
 LOCAL_SERVICE = "This computer"   # work done here at no cost (Kokoro's voices read locally, TASK-099): kept for its count
 SERVICES = ("Claude", "ElevenLabs", "fal.ai", LOCAL_SERVICE)
@@ -109,8 +109,9 @@ def cost_summary(entries: list[dict]) -> dict:
     for e in entries:
         usd = entry_usd(e)
         for key, bucket in ((e.get("service"), services), ((e.get("service"), e.get("task")), rows)):
-            row = bucket.setdefault(key, {"calls": 0, "usd": 0.0, "characters": 0, "searches": 0, "unpriced": 0})
+            row = bucket.setdefault(key, {"calls": 0, "usd": 0.0, "characters": 0, "searches": 0, "unpriced": 0, "frames": 0})
             row["calls"] += 1
+            row["frames"] += int(e.get("frames") or 0) if e.get("task") == "scene3d" else 0
             row["characters"] += int(e.get("characters") or 0)
             row["searches"] += int(e.get("searches") or 0)
             if usd is None:
@@ -142,8 +143,10 @@ def describe_costs(summary: dict) -> str:
         return ""
     parts, characters, here = [], "", ""
     for s in summary["services"]:
-        if s["service"] == LOCAL_SERVICE:   # (free: told by its characters, not as a price)
-            here = f"{s['characters']:,} characters read on this computer (free)"
+        if s["service"] == LOCAL_SERVICE:   # (free: told by its characters and its 3D frames, not as a price)
+            here = " and ".join(text for count, text in (
+                (s["characters"], f"{s['characters']:,} characters read on this computer (free)"),
+                (s["frames"], f"{s['frames']:,} 3D frames rendered on this computer (free)")) if count)
             continue
         if s["service"] == "ElevenLabs" and not summary["elevenlabs_priced"]:
             characters = f"{s['characters']:,} ElevenLabs characters"

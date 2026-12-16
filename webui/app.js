@@ -3465,6 +3465,8 @@ function editorPanel(vals) {
 // 3D scenes (docs/SCENES_3D_PLAN.md): on or off, where Blender is, and what was found on this computer. A missing
 // Blender is said here and by the 3D jobs; it never stops a save of these settings.
 function scenes3dPanel(vals) {
+  const num = (key, min, max, step) => h("input", { type: "number", min, max, step, value: vals[key], style: "width:6rem",
+    oninput: e => { vals[key] = Number(e.target.value); } });
   const box = h("div", { class: "stack", id: "blender-status", style: "gap:.4rem" });
   const draw = s => {
     const again = h("button", { type: "button", class: "small", onclick: async e => {
@@ -3488,7 +3490,10 @@ function scenes3dPanel(vals) {
     h("div", { class: "field-grid" },
       h("label", { style: "grid-column:1/-1" }, h("span", {}, "Where Blender is: its program, or Blender.app on a Mac (empty looks on the PATH and in the usual places)"),
         h("input", { id: "blender-path", value: vals.BLENDER_PATH || "", maxlength: 300, style: "width:100%", placeholder: "found by itself",
-          oninput: e => { vals.BLENDER_PATH = e.target.value.trim(); } }))),
+          oninput: e => { vals.BLENDER_PATH = e.target.value.trim(); } })),
+      h("label", {}, h("span", {}, "A final render: passes over each frame (4-64; more is smoother and slower, 16 suits most shots)"), num("SCENE3D_SAMPLES", 4, 64, 1)),
+      h("label", {}, h("span", {}, "Frames rendered: 1 = every frame; 2 = every second frame, each shown twice (half the time, a little less smooth)"), num("SCENE3D_STEP", 1, 2, 1)),
+      h("label", {}, h("span", {}, "Minutes without a new frame before a render is ended as stuck (1-60)"), num("SCENE3D_STALL", 1, 60, 1))),
     box,
     h("p", { class: "muted small" }, "Blender is free. After a change to where it is, save, then press Check again. ",
       "A terminal can try a render: ", h("code", {}, "python pipeline.py --smoke --only blender --yes"), "."));

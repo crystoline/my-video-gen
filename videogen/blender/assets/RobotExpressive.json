@@ -1,0 +1,98 @@
+{
+ "clips": [
+  {
+   "name": "Dance",
+   "seconds": 3.333
+  },
+  {
+   "name": "Death",
+   "seconds": 0.958
+  },
+  {
+   "name": "Idle",
+   "seconds": 3.333
+  },
+  {
+   "name": "Jump",
+   "seconds": 0.708
+  },
+  {
+   "name": "No",
+   "seconds": 1.667
+  },
+  {
+   "name": "Punch",
+   "seconds": 0.833
+  },
+  {
+   "name": "Running",
+   "seconds": 0.958
+  },
+  {
+   "name": "Sitting",
+   "seconds": 0.417
+  },
+  {
+   "name": "Standing",
+   "seconds": 0.417
+  },
+  {
+   "name": "ThumbsUp",
+   "seconds": 1.583
+  },
+  {
+   "name": "Walking",
+   "seconds": 0.958
+  },
+  {
+   "name": "WalkJump",
+   "seconds": 0.833
+  },
+  {
+   "name": "Wave",
+   "seconds": 1.833
+  },
+  {
+   "name": "Yes",
+   "seconds": 1.667
+  }
+ ],
+ "expressions": [
+  "Angry",
+  "Surprised",
+  "Sad"
+ ],
+ "box": {
+  "min": [
+   -1.5207,
+   -1.4357,
+   0.0002
+  ],
+  "max": [
+   1.5788,
+   1.3588,
+   4.0296
+  ]
+ },
+ "triangles": 3234,
+ "bones": 43,
+ "head": "Head",
+ "jaw": "",
+ "materials": [
+  {
+   "name": "Main",
+   "triangles": 2224,
+   "textured": false
+  },
+  {
+   "name": "Grey",
+   "triangles": 814,
+   "textured": false
+  },
+  {
+   "name": "Black",
+   "triangles": 196,
+   "textured": false
+  }
+ ]
+}

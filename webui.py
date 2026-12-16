@@ -3791,7 +3791,8 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "ASSISTANT_FRAMES": "bool", "ASSISTANT_LOOK": "bool", "ASSISTANT_CACHE_HOUR": "bool", "ASSISTANT_CHIPS": "bool", "ASSISTANT_SUGGESTIONS": "bool", "ASSISTANT_SUGGESTIONS_AUTO": "bool", "ASSISTANT_FALLBACK": "bool",
     "ASSISTANT_STREAM": "bool",
     "ASSISTANT_DIR": "folder",
-    "SCENES_3D": "bool", "BLENDER_PATH": "program",
+    "SCENES_3D": "bool", "BLENDER_PATH": "program", "SCENE3D_SAMPLES": "float", "SCENE3D_STEP": "float",
+    "SCENE3D_STALL": "float",
 }
 FOLDER_DEFAULTS = {"LIBRARY_DIR": "library", "ASSISTANT_DIR": "assistant", "KOKORO_LOCAL_DIR": "models/kokoro"}
 
@@ -3862,7 +3863,8 @@ def current_settings() -> dict:
             "ASSISTANT_LOOK": pl.ASSISTANT_LOOK, "ASSISTANT_CACHE_HOUR": pl.ASSISTANT_CACHE_HOUR,
             "ASSISTANT_FALLBACK": pl.ASSISTANT_FALLBACK,
             "ASSISTANT_STREAM": pl.ASSISTANT_STREAM, "ASSISTANT_DIR": rel_to_app(Path(pl.ASSISTANT_DIR)),
-            "SCENES_3D": pl.SCENES_3D, "BLENDER_PATH": pl.BLENDER_PATH}
+            "SCENES_3D": pl.SCENES_3D, "BLENDER_PATH": pl.BLENDER_PATH, "SCENE3D_SAMPLES": pl.SCENE3D_SAMPLES,
+            "SCENE3D_STEP": pl.SCENE3D_STEP, "SCENE3D_STALL": pl.SCENE3D_STALL}
 
 
 def env_value(value: str) -> str:

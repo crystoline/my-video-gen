@@ -1113,3 +1113,196 @@ def project_models(project: Path, doc: dict | None) -> dict:
         except (OSError, ValueError, KeyError, TypeError):
             continue
     return out
+
+
+# ----------------------------------------------------------------------------
+# 3D scenes in an edit (TASK-118). A shot's data is kept in editor/scenes3d/<id>.json. Rendered, it is an ordinary
+# video asset of that id in editor/media/; rendered again, the asset stays and its file gets a new name, so the
+# preview's proxy and an export's chunks are made again (as a chart drawn again, chart.chart_item). The clips are
+# kept by their keys in editor/cache/scenes3d/, with the frames of a render that was stopped.
+# ----------------------------------------------------------------------------
+SCENES_DIR = "scenes3d"
+SCENE_CACHE = "cache/scenes3d"
+QUALITIES = ("final", "draft")
+PARTS = {"stage": "set", "cast": "cast", "seconds": "length", "camera": "camera", "acts": "acts", "look": "look"}   # what a shot's picture is made of
+
+
+def scene3d_path(project: Path, aid: str) -> Path:
+    return Path(project) / editor.EDITOR_DIR / SCENES_DIR / f"{aid}.json"
+
+
+def scene3d_work(project: Path) -> Path:
+    return Path(project) / editor.EDITOR_DIR / SCENE_CACHE
+
+
+def read_scene3d(project: Path, aid: str) -> dict | None:
+    """What is kept of a 3D scene: {"shot": its data, "render": how its clip was rendered or None, "took": the
+    seconds of its latest render by key}. None when `aid` is not one (it is asked for by name: an id only)."""
+    if not re.fullmatch(r"[0-9a-f]{8}", str(aid or "")):
+        return None
+    try:
+        kept = common.load_json(scene3d_path(project, aid))
+    except (OSError, ValueError):
+        return None
+    return kept if isinstance(kept, dict) and isinstance(kept.get("shot"), dict) else None
+
+
+def save_scene3d(project: Path, shot: dict, aid: str | None = None) -> tuple[str, dict]:
+    """A 3D shot's data kept for the project's edit, new or in place of the scene `aid` (whose clip, once rendered,
+    is then stale until it is rendered again). The shot is checked first (clean_shot says what is wrong and
+    where) and nothing is rendered. Returns the scene's id and the shot as planned in the edit's size
+    (shot_report says what it will show)."""
+    project = Path(project)
+    with editor.editor_lock(project):   # (a render of this scene may be writing what it took)
+        doc = editor.load_document(project)
+        if doc is None:
+            raise ValueError("This video has no edit yet; open the editor first")
+        kept = read_scene3d(project, aid) if aid else None
+        if aid and not kept:
+            raise ValueError("That is not a 3D scene of this edit")
+        models = project_models(project, doc)
+        shot = clean_shot(shot, models)
+        plan = plan_shot(shot, models, editor.canvas_size(doc))
+        aid = aid or editor.new_id()
+        path = scene3d_path(project, aid)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        common.save_json(path, dict(kept or {"render": None, "took": {}}, shot=shot))
+    return aid, plan
+
+
+def scene3d_state(project: Path, doc: dict | None, aid: str, models: dict | None = None) -> dict | None:
+    """A 3D scene as the Editor and the Assistant show it: its name, length and cast, and its `state`: "data" (not
+    rendered yet), "rendered", or "stale" with `why` in words. A rendered one says its quality, its frames and the
+    seconds its render took."""
+    kept = read_scene3d(project, aid)
+    if not kept:
+        return None
+    shot, done = kept["shot"], kept.get("render")
+    asset = ((doc or {}).get("assets") or {}).get(aid)
+    out = {"id": aid, "name": shot.get("name") or "", "seconds": shot["seconds"],
+           "cast": [m["name"] for m in shot["cast"]], "state": "data", "why": ""}
+    if not done or not asset or asset.get("kind") != "video":
+        return out
+    models = project_models(project, doc) if models is None else models
+    gone = [m["name"] for m in shot["cast"] if m["model"] not in models]
+    changed = [word for part, word in PARTS.items() if shot.get(part) != done["shot"].get(part)]
+    if gone:
+        out["why"] = f"its character {gone[0]} is no longer in the edit"
+    elif changed:
+        listed = changed[0] if len(changed) == 1 else f"{', '.join(changed[:-1])} and {changed[-1]}"
+        out["why"] = f"its {listed} {'were' if len(changed) > 1 or changed[0] == 'acts' else 'was'} changed after it was rendered"
+    out.update(state="stale" if out["why"] else "rendered", quality=done["quality"], frames=done["frames"],
+               size=done["size"], samples=done["samples"], took=done["seconds"], at=done["at"])
+    return out
+
+
+def scene3d_states(project: Path, doc: dict | None) -> dict:
+    """Every 3D scene kept for the edit by id (scene3d_state), the ones not rendered yet too."""
+    folder = Path(project) / editor.EDITOR_DIR / SCENES_DIR
+    if not doc or not folder.is_dir():
+        return {}
+    models = project_models(project, doc)
+    states = {p.stem: scene3d_state(project, doc, p.stem, models) for p in sorted(folder.glob("*.json"))}
+    return {aid: state for aid, state in states.items() if state}
+
+
+def _scene3d_plan(project: Path, doc: dict | None, aid: str, kind: str) -> tuple[dict, dict, dict, dict]:
+    """A kept scene ready to render: what is kept, its shot, its plan in the edit's size, and the quality."""
+    if doc is None:
+        raise ValueError("This video has no edit yet; open the editor first")
+    if kind not in QUALITIES:
+        raise ValueError("A 3D scene is rendered as final or as draft")
+    kept = read_scene3d(project, aid)
+    if not kept:
+        raise ValueError("That is not a 3D scene of this edit")
+    models = project_models(project, doc)
+    try:
+        shot = clean_shot(kept["shot"], models)
+    except ValueError as e:   # (a character taken out of the edit since the shot was written)
+        raise ValueError(str(e).replace("The 3D shot was not saved", "This 3D scene cannot be rendered")) from None
+    size = editor.canvas_size(doc)
+    return kept, shot, plan_shot(shot, models, size), render_quality(kind, size)
+
+
+def scene3d_estimate(project: Path, doc: dict | None, aid: str, kind: str = "final") -> dict:
+    """What rendering a 3D scene would take now: {"name", "frames" still to render, "of", "seconds", "size",
+    "samples"}. Nothing is left when its clip is kept already, and the frames of a stopped render count as done."""
+    _kept, shot, plan, quality = _scene3d_plan(project, doc, aid, kind)
+    folder = scene3d_work(project) / shot_key(plan, quality)
+    of = len(range(1, plan["frames"] + 1, quality["step"]))
+    left = 0 if (folder / "clip.mp4").exists() else max(0, of - len(list((folder / "frames").glob("f*.png"))))
+    return {"name": shot.get("name") or "3D scene", "frames": left, "of": of, "size": quality["size"],
+            "samples": quality["samples"],
+            "seconds": round(8 + left * frame_seconds(quality["size"], quality["samples"])) if left else 0}
+
+
+def render_scene3d(project: Path, aid: str, kind: str = "final", on_progress=None, stop: threading.Event | None = None,
+                 background: bool = True) -> tuple[dict, dict]:
+    """Render the 3D scene `aid` of the project's edit ("final", or a small rough "draft") and put its clip in the
+    edit: a new video asset of that id, or, rendered before, the same asset with its new file, so the clips that
+    show it stay where they are (one is cut short when the shot got shorter). Its provenance carries the credits
+    its cast's models ask for. A render that was stopped or failed goes on from its frames. One new revision (none
+    when the edit shows this very render already). Returns the asset and the saved document."""
+    project = Path(project)
+    kept, shot, plan, quality = _scene3d_plan(project, editor.load_document(project), aid, kind)
+    work, key, name = scene3d_work(project), shot_key(plan, quality), shot.get("name") or "3D scene"
+    for earlier in kept.get("took") or {}:   # the frames of an earlier, other render of this scene are of no use now
+        if earlier != key:
+            shutil.rmtree(work / earlier / "frames", ignore_errors=True)
+    began = time.time()
+    try:
+        made = render_shot(dict(plan, name=name), work, quality, on_progress, stop)
+    finally:   # (stopped or failed too: the time this render has taken so far, for when it goes on)
+        took = round((kept.get("took") or {}).get(key, 0) + time.time() - began, 1)
+        with editor.editor_lock(project):
+            common.save_json(scene3d_path(project, aid), dict(read_scene3d(project, aid) or kept, took={key: took}))
+    dest = project / editor.EDITOR_DIR / "media" / f"{aid}_{key[:8]}.mp4"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with editor.editor_lock(project):
+        doc = editor.load_document(project)
+        if doc is None:
+            raise ValueError("The edit was removed while the 3D scene was rendered")
+        old = doc["assets"].get(aid)
+        if old and old.get("file") == dest.relative_to(project).as_posix() and dest.exists():
+            common.log(f"The 3D scene “{name}” is in the edit as rendered: nothing was rendered")
+            return old, doc
+        shutil.copyfile(made["file"], dest)   # (an earlier revision keeps its own file)
+        try:
+            asset = editor.describe_asset(dest, "video", name)
+        except Exception:
+            dest.unlink(missing_ok=True)
+            raise
+        asset["file"] = dest.relative_to(project).as_posix()
+        asset["meta"] = f"3D scene · {'draft · ' if kind == 'draft' else ''}{editor.clock_text(asset['frames'])}"
+        credits = list(dict.fromkeys(c for c in ((doc["assets"].get(m["model"], {}).get("prov") or {}).get("credit")
+                                                 for m in shot["cast"]) if c))
+        asset["prov"] = {"provider": "Blender", "chosen": "scene3d", "credit": "; ".join(credits),
+                         "text": "3D scene · rendered on this computer with Blender"}
+        if old:
+            asset["added"] = old.get("added") or asset["added"]
+            for c in doc["clips"]:
+                if c.get("asset") != aid:
+                    continue
+                c.pop("saved", None)
+                c["in"] = min(c.get("in") or 0, asset["frames"] - 1)   # (a clip cannot run past its source)
+                c["len"] = min(c["len"], asset["frames"] - c["in"])
+                for keys in ("kfs", "poses"):
+                    if c.get(keys):
+                        c[keys] = [k for k in c[keys] if k["f"] <= c["len"]]
+        doc["assets"][aid] = asset
+        try:
+            doc = editor.save_document(project, doc, None)
+        except Exception:
+            dest.unlink(missing_ok=True)
+            raise
+        done = {"key": key, "quality": kind, "size": quality["size"], "samples": quality["samples"],
+                "step": quality["step"], "frames": asset["frames"], "seconds": took, "shot": shot,
+                "at": editor.now_stamp(), "renderer": made["renderer"]}
+        common.save_json(scene3d_path(project, aid), dict(read_scene3d(project, aid) or kept, render=done, took={key: took}))
+    if old:
+        editor.forget_proxy(project, aid)   # (the preview's small copy is of the scene as it was)
+    editor.start_derived(project, aid, "video", background)
+    common.log(f"Rendered the {'draft' if kind == 'draft' else 'final'} of the 3D scene “{name}”: {plan['frames']} frames at "
+               f"{quality['size'][0]}×{quality['size'][1]}"
+               + (", kept from an earlier render" if made["cached"] else f", {took:.0f} s on this computer"))
+    return asset, doc

@@ -48,9 +48,12 @@ app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 ** 3   # custom video clips can be l
 
 
 # ----------------------------------------------------------------------------
-# Jobs: one worker thread runs pipeline steps in order, capturing their log lines
+# Jobs: one worker thread runs pipeline steps in order, capturing their log lines. 3D renders have a queue and a
+# worker of their own (TASK-118): one render at a time beside every other job, and the only jobs with a Stop.
 # ----------------------------------------------------------------------------
 class Job:
+    aside = False   # a 3D render: on the renders' queue, never making its video busy, and it can be stopped
+
     def __init__(self, project: str | None, action: str, label: str, fn, params: dict, retry: dict | None = None):
         self.id = uuid.uuid4().hex[:12]
         self.project, self.action, self.label, self.fn, self.params = project, action, label, fn, params
@@ -63,6 +66,7 @@ class Job:
         self.lines: list[str] = []
         self.error: str | None = None
         self.created, self.started, self.finished = time.time(), None, None
+        self.stop = threading.Event()   # set by Stop: a render ends Blender and keeps what is finished
 
     def to_dict(self, since: int | None = None) -> dict:
         d = {"id": self.id, "project": self.project, "action": self.action, "label": self.label,
@@ -73,6 +77,8 @@ class Job:
             d["waiting"] = self.waiting
         if self.live is not None:
             d["live"] = self.live
+        if self.aside:
+            d["stops"] = True
         if since is not None:
             d["lines"] = self.lines[since:]
         return d
@@ -80,6 +86,7 @@ class Job:
 
 JOBS: dict[str, Job] = {}
 JOB_QUEUE: "queue.Queue[Job]" = queue.Queue()
+RENDER_QUEUE: "queue.Queue[Job]" = queue.Queue()
 _current = threading.local()
 _jobs_lock = threading.Lock()
 
@@ -93,15 +100,18 @@ def _capture(line: str) -> None:
 pl.LOG_HOOKS.append(_capture)
 
 
-def worker() -> None:
+def worker(jobs: "queue.Queue[Job]" = JOB_QUEUE) -> None:
     while True:
-        run_job(JOB_QUEUE.get())
+        run_job(jobs.get())
 
 
 def run_job(job: Job) -> None:
     """Run a job in this thread, capturing its log lines and charging its paid calls (the queue's worker, and an
     Assistant turn's own thread)."""
-    job.status, job.started = "running", time.time()
+    with _jobs_lock:
+        if job.status == "stopped":   # a render stopped while it waited its turn (api_stop_job): it never starts
+            return
+        job.status, job.started = "running", time.time()
     record_job(job)
     _current.job = job
     status = "failed"
@@ -112,6 +122,10 @@ def run_job(job: Job) -> None:
         log_spend(job, folder)
         pl.log(f"Finished: {job.label}")
         status = "done"
+    except pl.Stopped as e:   # the creator's Stop is no failure: nothing to fix, and what was finished is kept
+        log_spend(job, folder)
+        status, job.error = "stopped", str(e)
+        job.lines.append(f"[{datetime.now():%H:%M:%S}] {job.error}")
     except (Exception, SystemExit) as e:
         log_spend(job, folder)
         job.error = str(e) or type(e).__name__
@@ -155,7 +169,7 @@ def all_jobs() -> list[Job]:
 
 
 def busy(slug: str) -> Job | None:
-    return next((j for j in all_jobs() if j.project == slug and j.status in ("queued", "running")), None)
+    return next((j for j in all_jobs() if j.project == slug and not j.aside and j.status in ("queued", "running")), None)
 
 
 def enqueue(project: str | None, action: str, label: str, fn, retry: dict | None = None, **params) -> Job:
@@ -168,10 +182,20 @@ def enqueue(project: str | None, action: str, label: str, fn, retry: dict | None
     return job
 
 
+def enqueue_render(project: str, action: str, label: str, fn, retry: dict | None = None, **params) -> Job:
+    """Queue a 3D render: it waits for the render before it only, and its video stays free for every other job."""
+    job = Job(project, action, label, fn, params, retry)
+    job.aside = True
+    remember_job(job)
+    record_job(job)
+    RENDER_QUEUE.put(job)
+    return job
+
+
 def remember_job(job: Job) -> None:
     with _jobs_lock:
         JOBS[job.id] = job
-        finished = [j for j in JOBS.values() if j.status in ("done", "failed")]
+        finished = [j for j in JOBS.values() if j.status in ("done", "failed", "stopped")]
         for old in finished[:-200]:   # keep memory bounded
             JOBS.pop(old.id, None)
 
@@ -198,10 +222,10 @@ STAGES = {
     "build": ("Build", "video"), "editor_export": ("Export", "editor"), "editor_generate": ("Generate", "editor"),
     "editor_publish": ("Publish", "editor"), "editor_remove_bg": ("Background removal", "editor"),
     "editor_instagram": ("Instagram", "editor"), "editor_cut_sheet": ("Background removal", "editor"),
-    "editor_model": ("3D character", "editor"),
+    "editor_model": ("3D character", "editor"), "editor_scene3d": ("3D scene", "editor"),
 }
 EDITOR_ACTIONS = {"editor_export", "editor_generate", "editor_publish", "editor_remove_bg", "editor_instagram",
-                  "editor_cut_sheet", "editor_narrate", "editor_align", "editor_describe"}   # jobs of the Editor: they need its document, not a script
+                  "editor_cut_sheet", "editor_narrate", "editor_align", "editor_describe", "editor_scene3d"}   # jobs of the Editor: they need its document, not a script
 SCENE_VISUAL_ACTIONS = {"find_visual", "pick_visual", "generate_visual", "use_chart", "write_prompt", "animate_visual",
                         "use_drawing", "draw_scene"}
 # A job that succeeds also settles earlier failures of these actions (a render fetches missing visuals and needs
@@ -1892,7 +1916,7 @@ def estimate_summary(items: list[dict]) -> dict:
 RETRY_FIELDS = ("action", "scene", "minutes", "language", "kind", "prompt", "count", "candidate", "query", "shot",
                 "seconds", "privacy", "publish_at", "synthetic", "source", "layout", "range", "captions", "style", "takes",
                 "export", "title", "description", "confirm", "channel", "clip", "boxes", "text", "name", "speaker",
-                "voice", "library")
+                "voice", "library", "asset", "quality")
 
 
 def publish_time(value) -> str | None:
@@ -2097,6 +2121,8 @@ def api_estimate(slug):
                  else [_cost("Claude", "write the description", claude_cost("description", pl.all_costs()))] if action == "editor_describe"
                  else [])
         out = dict(estimate_summary(items), spent=spend(pl.load_costs(p))["usd"])
+        if action == "editor_scene3d":
+            out.update(scene3d_card(p, data))
         if speaks:   # the voice it is read in: the narrator's, or the character's (its own, or the one it gets)
             out["voice"] = voice_facts(speaks)
         return jsonify(out)
@@ -2590,6 +2616,7 @@ def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
             "models": {aid: {"clips": [dict(c, name=name) for name, c in m["clips"].items()], "expressions": m["expressions"],
                              "roles": m["roles"], "triangles": m["triangles"]}
                        for aid, m in pl.project_models(p, doc).items()},
+            "scenes3d": scenes3d_shown(slug, p, doc),
             "frames": pl.timeline_length(doc) if doc else 0,
             "size": list(pl.canvas_size(doc)) if doc else None, "tracks": pl.TRACKS, "state": pl.editor_state(p),
             "preview": pl.import_preview(p), "styles": pl.style_texts(doc),
@@ -2598,7 +2625,17 @@ def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
                       "publish": setup_problems(p, "editor_publish"),
                       "instagram": setup_problems(p, "editor_instagram"),
                       "narrate": setup_problems(p, "editor_narrate"), "align": setup_problems(p, "editor_align"),
-                      "model": setup_problems(p, "editor_model")}}
+                      "model": setup_problems(p, "editor_model"), "scene3d": setup_problems(p, "editor_scene3d")}}
+
+
+def scenes3d_shown(slug: str, p: Path, doc: dict | None) -> dict:
+    """The edit's 3D scenes by id as the Inspector shows them (scene_state), each with its render while one is
+    queued or running: {"id", "status", "stage"}."""
+    scenes = pl.scene3d_states(p, doc)
+    for j in all_jobs():
+        if j.aside and j.project == slug and j.status in ("queued", "running") and j.params.get("asset") in scenes:
+            scenes[j.params["asset"]]["job"] = {"id": j.id, "status": j.status, "stage": j.stage}
+    return scenes
 
 
 @app.post("/api/projects/<slug>/editor/import")
@@ -2982,6 +3019,8 @@ def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
         return start_editor_instagram(p, slug, data, retry)
     if action == "editor_describe":
         return start_editor_describe(p, slug, data, retry)
+    if action == "editor_scene3d":
+        return start_editor_scene3d(p, slug, doc, data, retry)
     layout = str(data.get("layout") or doc["canvas"])
     if layout not in pl.CANVASES:
         raise ValueError("Choose the 9:16 or the 16:9 layout")
@@ -2991,6 +3030,52 @@ def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
     captions = bool(data.get("captions", True))
     return enqueue(slug, action, f"Export revision {doc['rev']} ({layout})", job_editor_export, retry=retry,
                    slug=slug, layout=layout, first=first, last=last, captions=captions)
+
+
+def minutes_text(seconds: float) -> str:
+    """A render's time as a card says it: "under a minute", "about 3 minutes"."""
+    minutes = round(seconds / 60)
+    return "under a minute" if seconds < 50 else f"about {_count(max(minutes, 1), 'minute')}"
+
+
+def scene3d_card(p: Path, data: dict) -> dict:
+    """What rendering a 3D scene takes (time is its price, D12): the words a card says, the minutes, and whether
+    it waits for Confirm (longer than SCENE3D_CARD_MINUTES; with 0, every render that renders anything)."""
+    quality = str(data.get("quality") or "final")
+    est = pl.scene3d_estimate(p, pl.load_document(p), str(data.get("asset") or ""), quality)
+    size = f"{est['size'][0]}×{est['size'][1]}"
+    if not est["frames"]:
+        text = f"• {pl.LOCAL_SERVICE}: “{est['name']}” is rendered already at {size}; its clip is used (free, no wait)"
+    else:
+        text = (f"• {pl.LOCAL_SERVICE}: render {_count(est['frames'], 'frame')} of “{est['name']}” with Blender at {size}"
+                + (f" (the other {est['of'] - est['frames']} are kept from before)" if est["frames"] < est["of"] else "")
+                + f", {minutes_text(est['seconds'])} (free)")
+    return {"text": text, "time": minutes_text(est["seconds"]), "seconds": est["seconds"],
+            "minutes": round(est["seconds"] / 60, 1), "frames": est["frames"],
+            "of": est["of"], "quality": quality,
+            "confirm": est["seconds"] / 60 > pl.SCENE3D_CARD_MINUTES}
+
+
+def start_editor_scene3d(p: Path, slug: str, doc: dict, data: dict, retry: dict) -> Job:
+    """Queue the render of a 3D scene of the edit ("asset": its id; "quality": final, or draft). It joins the
+    renders' own queue, so the video stays free; a scene is rendered by one job at a time."""
+    aid, quality = str(data.get("asset") or ""), str(data.get("quality") or "final")
+    est = pl.scene3d_estimate(p, doc, aid, quality)   # (refuses what cannot be rendered, with why, before it is queued)
+    if any(j.aside and j.project == slug and j.params.get("asset") == aid and j.status in ("queued", "running")
+           for j in all_jobs()):
+        abort(409, "This 3D scene is being rendered already. Stop that render first, or wait for it.")
+    return enqueue_render(slug, "editor_scene3d", f"Render the 3D scene “{est['name']}”" + (" as a draft" if quality == "draft" else ""),
+                          job_editor_scene3d, retry=retry, slug=slug, asset=aid, quality=quality)
+
+
+def job_editor_scene3d(slug: str, asset: str, quality: str) -> None:
+    job = getattr(_current, "job", None)
+
+    def progress(done: int, of: int) -> None:
+        if job is not None:   # (every frame: kept in memory only, jobs.json is not rewritten for each)
+            job.stage = {"name": f"frame {done} of {of}", "step": done, "of": of}
+
+    pl.render_scene3d(pl.PROJECTS_DIR / slug, asset, quality, on_progress=progress, stop=job.stop if job else None)
 
 
 def job_editor_export(slug: str, layout: str, first: int, last: int, captions: bool) -> None:
@@ -3462,6 +3547,27 @@ def api_job(job_id):
     return jsonify(job.to_dict(since=int(request.args.get("since", 0))))
 
 
+@app.post("/api/jobs/<job_id>/stop")
+def api_stop_job(job_id):
+    """Stop a 3D render (the one kind of job that can be stopped): Blender is ended and the frames it finished are
+    kept, so rendering the scene again goes on from them. A render still waiting its turn never starts."""
+    job = JOBS.get(job_id)
+    if not job:
+        abort(404, "Unknown job (the web UI may have restarted)")
+    if not job.aside:
+        abort(409, "Only a 3D render can be stopped")
+    with _jobs_lock:   # (against the worker taking it up at this moment)
+        waiting = job.status == "queued"
+        if waiting:
+            job.status, job.error, job.finished = "stopped", "Stopped before it started", time.time()
+        elif job.status == "running":
+            job.stop.set()
+    if waiting:
+        _write_activity(job, "stopped")
+        record_job(job, "stopped")
+    return jsonify(job.to_dict())
+
+
 # ----------------------------------------------------------------------------
 # Routes: the Assistant (docs/ASSISTANT_PRD.md). A turn runs in a thread of its own (never behind a render, never
 # blocking a video's jobs) as a job of the action "assistant", charged to the thread's video; its tools call the
@@ -3851,7 +3957,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "ASSISTANT_STREAM": "bool",
     "ASSISTANT_DIR": "folder",
     "SCENES_3D": "bool", "BLENDER_PATH": "program", "SCENE3D_SAMPLES": "float", "SCENE3D_STEP": "float",
-    "SCENE3D_STALL": "float",
+    "SCENE3D_STALL": "float", "SCENE3D_CARD_MINUTES": "float",
 }
 FOLDER_DEFAULTS = {"LIBRARY_DIR": "library", "ASSISTANT_DIR": "assistant", "KOKORO_LOCAL_DIR": "models/kokoro"}
 
@@ -3923,7 +4029,8 @@ def current_settings() -> dict:
             "ASSISTANT_FALLBACK": pl.ASSISTANT_FALLBACK,
             "ASSISTANT_STREAM": pl.ASSISTANT_STREAM, "ASSISTANT_DIR": rel_to_app(Path(pl.ASSISTANT_DIR)),
             "SCENES_3D": pl.SCENES_3D, "BLENDER_PATH": pl.BLENDER_PATH, "SCENE3D_SAMPLES": pl.SCENE3D_SAMPLES,
-            "SCENE3D_STEP": pl.SCENE3D_STEP, "SCENE3D_STALL": pl.SCENE3D_STALL}
+            "SCENE3D_STEP": pl.SCENE3D_STEP, "SCENE3D_STALL": pl.SCENE3D_STALL,
+            "SCENE3D_CARD_MINUTES": pl.SCENE3D_CARD_MINUTES}
 
 
 def env_value(value: str) -> str:
@@ -4212,6 +4319,7 @@ def main() -> None:
     TOPICS_PATH = args.topics_file.resolve()
     pl.PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
     threading.Thread(target=worker, daemon=True, name="jobs").start()
+    threading.Thread(target=worker, args=(RENDER_QUEUE,), daemon=True, name="renders").start()
     for problem in pl.settings_problems():
         print(f"Setting problem: {problem}")
     print(f"MyVideoGen web UI: http://localhost:{args.port}  (Ctrl+C to stop)")

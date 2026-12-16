@@ -155,7 +155,7 @@ async function pollActivity() {
       el.hidden = false;
     } else el.hidden = true;
     if (S.view === "project" && S.slug) {
-      const mine = jobs.find(x => x.project === S.slug);
+      const mine = jobs.find(x => x.project === S.slug && !x.stops);   // (a 3D render leaves its video free: the Editor follows it)
       if (mine && !followers.has(mine.id)) watchProjectJob(mine);
     }
     const sig = jobs.map(x => x.id + x.status).join(",");
@@ -3493,7 +3493,8 @@ function scenes3dPanel(vals) {
           oninput: e => { vals.BLENDER_PATH = e.target.value.trim(); } })),
       h("label", {}, h("span", {}, "A final render: passes over each frame (4-64; more is smoother and slower, 16 suits most shots)"), num("SCENE3D_SAMPLES", 4, 64, 1)),
       h("label", {}, h("span", {}, "Frames rendered: 1 = every frame; 2 = every second frame, each shown twice (half the time, a little less smooth)"), num("SCENE3D_STEP", 1, 2, 1)),
-      h("label", {}, h("span", {}, "Minutes without a new frame before a render is ended as stuck (1-60)"), num("SCENE3D_STALL", 1, 60, 1))),
+      h("label", {}, h("span", {}, "Minutes without a new frame before a render is ended as stuck (1-60)"), num("SCENE3D_STALL", 1, 60, 1)),
+      h("label", {}, h("span", {}, "A render estimated longer than this many minutes waits for Confirm (0-120; 0 = every render waits)"), num("SCENE3D_CARD_MINUTES", 0, 120, 0.5))),
     box,
     h("p", { class: "muted small" }, "Blender is free. After a change to where it is, save, then press Check again. ",
       "A terminal can try a render: ", h("code", {}, "python pipeline.py --smoke --only blender --yes"), "."));

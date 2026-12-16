@@ -125,6 +125,8 @@ def settings_problems() -> list[str]:
         problems.append(f"SCENE3D_STEP is {config.SCENE3D_STEP}; use 1 (every frame) or 2 (every second frame, shown twice)")
     if not 1 <= config.SCENE3D_STALL <= 60:
         problems.append(f"SCENE3D_STALL is {config.SCENE3D_STALL:g}; use 1 to 60 minutes without a sign of Blender")
+    if not 0 <= config.SCENE3D_CARD_MINUTES <= 120:
+        problems.append(f"SCENE3D_CARD_MINUTES is {config.SCENE3D_CARD_MINUTES:g}; use 0 to 120 minutes (0 = every 3D render waits for Confirm)")
     if config.KOKORO_ENGINE not in ("fal", "local"):
         problems.append(f"KOKORO_ENGINE is '{config.KOKORO_ENGINE}'; use fal (through fal.ai) or local (on this computer)")
     elif voice.kokoro_local() and not voice.kokoro_local_status()["ready"]:

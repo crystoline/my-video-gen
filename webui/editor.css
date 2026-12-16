@@ -93,6 +93,7 @@
 .ed-sel-name { font-weight: 600; font-size: 15px; line-height: 1.25; margin-top: 2px; overflow-wrap: anywhere; }
 .ed-section { padding: .8rem 1rem; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: .45rem; }
 .ed-section-title { font-weight: 600; }
+.ed-section progress { width: 100%; }   /* a 3D render's frames (TASK-118) */
 .ed-section textarea, .ed-section input[type=text], .ed-section input:not([type]) { width: 100%; font: inherit; }
 .ed-slider { display: grid; grid-template-columns: 60px minmax(0, 1fr) 44px; align-items: center; gap: .5rem; }
 .ed-slider input { width: 100%; margin: 0; }

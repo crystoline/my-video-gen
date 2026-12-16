@@ -143,7 +143,7 @@ def wait(client, job_id: str, want: str = "done", timeout: float = 900) -> dict:
     end = time.time() + timeout
     while time.time() < end:
         j = client.get(f"/api/jobs/{job_id}?since=0").get_json()
-        if j["status"] in ("done", "failed"):
+        if j["status"] in ("done", "failed", "stopped"):
             assert j["status"] == want, f"job {j['label']} ended {j['status']}: {j['error']}\n" + "\n".join(j["lines"])
             return j
         time.sleep(0.05)

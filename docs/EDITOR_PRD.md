@@ -272,6 +272,15 @@ Shots in 3D that Blender renders on the creator's computer and the Editor places
   - **A character like the others:** it has a voice of its own, may be the speaker of a line, and is in the library as "3D character" with its clips, portrait and voice; added to another video it is that video's own copy.
   - **Refused, with the reason:** a file that is not a `.glb` or not glTF inside, one Blender cannot read or that has no shape, one over the limit, a missing licence or credit line; and, with what to do, 3D scenes switched off or Blender missing.
 
+- **FR-E70** A 3D scene is a clip of the edit that Blender renders on this computer, and renders again in place (TASK-118).
+  - **What it is:** a shot's data kept beside the edit, and, once rendered, an ordinary clip in the edit's own size in Project media and on Background. Lines, captions, music, titles and transitions stay the Editor's. Its provenance says it was rendered on this computer, and carries the credit lines its characters' models ask for, so they reach a post's text and a description.
+  - **A render has a queue of its own:** one render at a time, beside every other job. It does not make its video busy: the edit is changed and saved, narrations are made and exports run while it renders. A scene is rendered by one job at a time.
+  - **Time is its price:** before a render the app says how many frames it will render and about how long that takes here, from this computer's own recorded renders at that size (a second a frame at 1920×1080 until one is recorded). A render estimated longer than `SCENE3D_CARD_MINUTES` (2; Settings → 3D scenes; 0 = every render) waits for **Confirm**, as paid work does; drafts and short renders start at once.
+  - **Stop** ends Blender and keeps the frames it finished. A stopped render is not a failure. **Render again** goes on from those frames, and so does a render that the web interface's stopping cut off (offered again with **Try again**).
+  - **Draft and final:** a draft is 640 pixels on its longer side at 4 passes, to see the shot move in under a minute; the final is the edit's size at the passes set in Settings. The clip says which it is.
+  - **Rendered again in place:** the clip on the timeline stays where it is and shows the new render (cut short when the shot got shorter); the preview's small copy is made again. A render that would change nothing renders nothing.
+  - **The Inspector** of a 3D scene's clip says who is in it, how it was rendered and how long that took, and, when it is out of date, why (its camera was changed after it was rendered; its character is no longer in the edit). Its buttons are **Draft**, **Render again**, **Stop** with the frames counted while it renders, and **Ask Assistant**.
+
 ## Non-functional requirements
 
 | Area | Requirement | How it is met |

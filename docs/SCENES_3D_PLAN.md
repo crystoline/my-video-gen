@@ -1,6 +1,6 @@
 # 3D scenes implementation plan
 
-Last updated: 2026-12-16 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-117 are done, TASK-118 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-16 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-118 are done, TASK-119 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
 
 3D scenes let the Assistant make a shot in 3D: a set, ready-made characters with skeletons that walk, wave and speak, and a camera. The Assistant writes the shot as data, Blender renders it on this computer, and the clip lands on the Editor's Background track at its beat, under the lines, captions and music the Editor already handles. This plan works as the Editor's and the Assistant's did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md (and its requirements into [ASSISTANT_PRD.md](ASSISTANT_PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)) when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -77,7 +77,7 @@ Decided on 2026-12-16: the creator took every answer as assumed ("all as assumed
 
 **D10. Renders have a queue of their own, and a Stop.** The app's one worker runs every job of every video in turn, and no job can be stopped. A render is a `Job` on a second queue with its own worker (one render at a time: the graphics card is the limit). It does not make its video busy for other jobs. `POST /api/jobs/<id>/stop` ends Blender and keeps what is finished. A render is made frame by frame as pictures, each written under another name and renamed when whole (the app's convention), all in one run of Blender so its start is paid once; the app asks only for the frames it does not have, so a run that was stopped or failed goes on from its last finished frame. Blender is run with `Popen` and its progress read line by line, because `common.run` waits for the end and has no time limit; when no frame arrives for `SCENE3D_STALL` minutes the run is ended and the job fails saying so. FFmpeg then encodes the pictures once with `config.ENCODE` and the BT.709 tags of the scene renderer; with `SCENE3D_STEP` 2 it shows each rendered frame twice. *Changed in TASK-116:* frames, not parts of 60 frames: a stop loses one frame at most, and Blender's own video writer and its settings take no part.
 
-**D11. A shot is rendered once.** Its key is the sha256 of `[the builder script's contents, the plan as worked out (the set's pieces, each character's places, turns, clips and expressions, the camera's places), each model file's contents, the frames, the size, samples and step, Blender's version to the minor]`, and its files are in a folder named by the key (`editor/cache/scenes3d/<key>/` from TASK-118). A shot whose clip is there is not rendered. The frames are removed once the clip is made. *Changed in TASK-116:* the builder's own contents stand in for a version number, so a changed builder renders anew without anyone remembering to raise a number.
+**D11. A shot is rendered once.** Its key is the sha256 of `[the builder script's contents, the plan as worked out (the set's pieces, each character's places, turns, clips and expressions, the camera's places), each model file's contents, the frames, the size, samples and step, Blender's version to the minor]`, and its files are in a folder named by the key (`editor/cache/scenes3d/<key>/` from TASK-118). A shot whose clip is there is not rendered. The frames are removed once the clip is made, and the frames of a stopped render go when its scene is rendered as something else. *Changed in TASK-116:* the builder's own contents stand in for a version number, so a changed builder renders anew without anyone remembering to raise a number.
 
 **D12. Time is the price.** A render's estimate is its frames times the seconds a frame of this computer's recorded renders at that size and samples (as `claude_cost()` averages recorded calls); until one is recorded, 1 s a frame at 1080p and 16 samples, scaled by pixels and samples. Each render is recorded in `costs.json` as "This computer", $0, with its frames and seconds, as local Kokoro records its characters. The estimate's item says minutes, and the card follows question 2.
 
@@ -133,7 +133,7 @@ What `scene3d` takes, and what a storyboard beat's `scene3d` holds with its stag
 | `SCENE3D_SAMPLES` | float | 16 | passes per frame of a final render, 4 to 64 (TASK-116) |
 | `SCENE3D_STEP` | float | 1 | 1 renders every frame; 2 every second frame, shown twice (TASK-116) |
 | `SCENE3D_LOOK` | choice | `soft` | the look of a shot that names none (with TASK-123, when there is a second look) |
-| `SCENE3D_CARD_MINUTES` | float | 2 | a render estimated longer waits for Confirm; 0 makes every render wait (TASK-118) |
+| `SCENE3D_CARD_MINUTES` | float | 2 | a render estimated longer waits for Confirm, 0 to 120; 0 makes every render wait (TASK-118) |
 | `SCENE3D_STALL` | float | 5 | minutes without a new frame before a render is ended, 1 to 60 (TASK-116) |
 
 Settings gets a **3D scenes** section (`#/settings/scenes3d`) with Blender's status (the version found, or what to install and from where; 4.5 LTS on an Intel Mac), and Settings → Setup gets a Blender row beside FFmpeg's.
@@ -174,16 +174,16 @@ Verification: in a browser, the robot is dropped in, shows its clips, is given a
 
 ### TASK-118: The render job, and a 3D scene in the edit (5 points)
 
-- [ ] `webui.py`: the second queue and its worker; a render that does not make its video busy; `POST /api/jobs/<id>/stop`; a render cut off by a restart goes on from its parts when started again (D10).
-- [ ] The `editor_scene3d` job: the lines read (D7), the shot rendered, the clip added as a video asset with its data kept, or made again in place (D6), with the credits of its cast's models in its provenance; the estimate in minutes and the card rule (D12) in the Editor's own Confirm too.
-- [ ] The Inspector for a 3D scene's clip: what it is, how long it took, why it is stale, **Draft**, **Render again**, **Stop**, and **Ask Assistant**.
-- [ ] Tests: a render running while a narration job of the same video starts; Stop, then going on; rendered again in place with its clip on the timeline kept; the estimate from recorded renders; a stale scene named with its reason.
+- [x] `webui.py`: the second queue and its worker; a render that does not make its video busy; `POST /api/jobs/<id>/stop`; a render cut off by a restart goes on from its frames when started again (D10). A stopped job ends as `stopped`, which is not a failure; one still waiting its turn never starts.
+- [x] The `editor_scene3d` job: the shot rendered, the clip added as a video asset with its data kept, or made again in place (D6), with the credits of its cast's models in its provenance; the estimate in minutes and the card rule (D12) in the Editor's own Confirm too. *Changed in TASK-118:* the lines are read in TASK-121, where a mouth first uses them: until then a line changes nothing in the picture, and a scene made stale by one would be rendered again for nothing. A new scene's clip is placed at a time by the Assistant's tool (`place_at`, TASK-119); in the Editor it is in Project media and is placed with **+**.
+- [x] The Inspector for a 3D scene's clip: what it is, how long it took, why it is stale, **Draft**, **Render again**, **Stop**, and **Ask Assistant**.
+- [x] Tests: a render running while a narration job of the same video starts; Stop, then going on; rendered again in place with its clip on the timeline kept; the estimate from recorded renders; a stale scene named with its reason.
 
 Verification: on the creator's Mac a 10-second shot is rendered, stopped halfway, started again and finishes without rendering the first half twice.
 
 ### TASK-119: Assistant: a shot written, looked at and rendered (5 points)
 
-- [ ] `scene3d`, `look_at_scene3d` and `run_action editor_scene3d` (the table above); `library_items` and `editor_summary` extended.
+- [ ] `scene3d`, `look_at_scene3d` and `run_action editor_scene3d` with `place_at` (the table above; `scene3d.save_scene3d`, `scene3d_state` and the job are there since TASK-118); `library_items` and `editor_summary` extended.
 - [ ] The system prompt: when to make a shot in 3D (the creator asks for 3D), marks and framings, look at the draft before rendering and fix what the report warns of, say a render's time before it, and never render again a shot that did not change.
 - [ ] Tests with `FakeAnthropic`: a shot saved and undone; each refusal answered with what is wrong; the look's request carrying the frames; a long render stopping at its card and a short one starting at once; the result placed at its time.
 
@@ -199,7 +199,7 @@ Verification: a walkthrough lays out a three-beat 3D cartoon on a copy and shows
 
 ### TASK-121: Speech and feelings (5 points)
 
-- [ ] The mouth (D8) from each line's letters; expressions by `feels`; the shot's length from its lines (D7).
+- [ ] The lines read when a render starts (D7; moved here from TASK-118); the mouth (D8) from each line's letters; expressions by `feels`; the shot's length from its lines (D7).
 - [ ] A scene made stale by a changed line: named by `editor_summary`, the Inspector and the Assistant's health check, with **Render again** as its fix.
 - [ ] Tests: the letters reaching the builder's data frame by frame; another character's line moving no mouth; a line voiced again making its scene stale and no other; a shot lengthened to its last line.
 

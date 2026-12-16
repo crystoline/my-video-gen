@@ -205,6 +205,7 @@ class Editor {
   }
 
   async unmount() {
+    this.unmounted = true;   // (a render being followed is followed no more)
     window.removeEventListener("keydown", this.onKey);
     window.removeEventListener("beforeunload", this.onUnload);
     this.stop();
@@ -223,6 +224,8 @@ class Editor {
     this.drawn = new Set(p.drawn || []);   // what was drawn in the app: the drawing tool opens it again (TASK-101)
     this.charts = new Set(p.charts || []);   // the charts made for the edit: the chart's dialog opens them again (TASK-109)
     this.models = p.models || {};   // the 3D characters: each one's clips and expressions (TASK-117)
+    this.scenes = p.scenes3d || {};   // the 3D scenes: each one's state, and its render while one runs (TASK-118)
+    this.followRenders();
     this.dirty = false; this.conflict = null; this.saveError = null;
     if (!keepHistory) { this.past = []; this.future = []; }
     if (this.doc && this.sel && !this.clip(this.sel)) this.sel = null;
@@ -289,6 +292,7 @@ class Editor {
         this.rev = data.doc.rev;
         this.urls = data.urls || this.urls;
         this.payload = data;
+        this.scenes = data.scenes3d || this.scenes;
         if ((this.gen || 0) === gen) {   // nothing changed meanwhile: the server's copy (defaults filled in) is ours
           this.doc = data.doc;
           this.dirty = false;
@@ -502,6 +506,7 @@ class Editor {
     if (m.kind === "template") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.templateDialog(m, close));
     if (m.kind === "gen") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.genDialog(m, close));
     if (m.kind === "rembg") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.rembgDialog(m, close));
+    if (m.kind === "render3d") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget) close(); } }, this.renderDialog(m, close));
     if (m.kind === "brush") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.brushDialog(m, close));
     if (m.kind === "sheet") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.sheetDialog(m, close));
     let body;
@@ -3019,6 +3024,8 @@ class Editor {
       return h("div", { class: "ed-slider" }, h("span", { class: "muted small" }, label),
         h("input", { type: "range", min, max, step, value, oninput: e => { oninput(Number(e.target.value)); val.textContent = shown.replace(/^-?[\d.]+/, String(Math.round(Number(e.target.value)))); } }), val);
     };
+    const scene3d = this.sceneSection(c, section);
+    if (scene3d) out.push(scene3d);
     if (c.track === "cap") {
       out.push(section("Caption text", h("textarea", { rows: 3, value: c.text, onchange: e => this.setText(c.id, e.target.value) }),
         h("p", { class: "muted small" }, c.link ? "Linked to its narration clip. Moving or trimming the narration moves this caption." : "Not linked to a narration clip.")));
@@ -3112,6 +3119,128 @@ class Editor {
   }
   setField(id, key, value, coalesce = false) {
     this.commit(d => { d.clips.find(x => x.id === id)[key] = value; }, coalesce, ["preview", "timeline"]);
+  }
+
+  // ---------------------------------------------------------------- 3D scenes (TASK-118)
+  // A 3D scene is a clip that Blender rendered on this computer from a shot kept beside the edit. Its render has a
+  // queue of its own and leaves the video free, so nothing here sets this.busy: the edit goes on, and is saved,
+  // while it renders. When it finishes, its clip joins the edit as a new revision on the server.
+  followRenders() {
+    this.renders = this.renders || {};
+    for (const [aid, s] of Object.entries(this.scenes)) if (s.job && !this.renders[aid]) this.followRender(aid, s.job);
+  }
+
+  async followRender(aid, job) {
+    this.renders[aid] = job;
+    let j = job, misses = 0;
+    while (!this.unmounted && (j.status === "queued" || j.status === "running")) {
+      await new Promise(r => setTimeout(r, 1000));
+      try { j = await this.ctx.api("GET", `/api/jobs/${job.id}?since=0`); misses = 0; }
+      catch (e) { if (String(e.message).includes("Unknown job") || ++misses > 5) break; continue; }
+      const was = this.renders[aid];
+      this.renders[aid] = j;
+      if (!this.unmounted) this.showRender(aid, was);
+    }
+    delete this.renders[aid];
+    if (this.unmounted) return;
+    if (j.status === "failed") this.ctx.toast(`${j.label} failed: ${j.error}`, true);
+    else if (j.status === "stopped") this.ctx.toast("The render was stopped. The frames it finished are kept: Render again goes on from them.");
+    await this.takeScene(aid);
+  }
+
+  // A render's progress in the Inspector while its clip is the one selected. The count is written in place, and the
+  // Inspector is built again only when the render starts or changes state, so a slider being dragged or a field
+  // being typed in is not replaced every second.
+  showRender(aid, was) {
+    const c = this.sel ? this.clip(this.sel) : null, j = this.renders[aid];
+    if (!c || c.asset !== aid) return;
+    const bar = this.root.querySelector(".ed-scene3d-bar"), line = this.root.querySelector(".ed-scene3d-progress");
+    if (j.stage && bar && line) { bar.max = j.stage.of; bar.value = j.stage.step; line.textContent = `Rendering: ${j.stage.name}`; }
+    else if (was.status !== j.status || !was.stage !== !j.stage) this.update(["inspector"]);
+  }
+
+  // The scene as the server has it now. Without unsaved edits the server's copy is taken whole. With them, when the
+  // render's own revision is the only one since ours, the scene's clip joins our document, which is saved from that
+  // revision; anything else is left to the next save, which meets the newer revision and offers both.
+  async takeScene(aid) {
+    while (this.saving) await new Promise(r => setTimeout(r, 100));
+    let p;
+    try { p = await this.ctx.api("GET", this.base); } catch (e) { return; }
+    if (this.unmounted || this.conflict || !this.doc || !p.doc) return;
+    if (!this.dirty) this.setPayload(p, true);
+    else {
+      this.scenes = p.scenes3d || this.scenes;
+      const theirs = p.doc.assets[aid];
+      if (theirs && p.doc.rev === this.rev + 1) {
+        this.doc.assets[aid] = theirs;
+        for (const c of this.doc.clips) {
+          if (c.asset !== aid) continue;   // (a clip cannot run past its source: cut as the server cut it)
+          c.in = Math.min(c.in || 0, theirs.frames - 1);
+          c.len = Math.min(c.len, theirs.frames - c.in);
+          if (c.kfs) c.kfs = c.kfs.filter(k => k.f <= c.len);
+        }
+        this.doc.rev = p.doc.rev; this.rev = p.doc.rev; this.urls = p.urls || this.urls; this.payload = p;
+      }
+    }
+    this.update();
+  }
+
+  async renderScene(aid, quality) {
+    if (this.dirty && !(await this.save("leave"))) { this.ctx.toast("The edit could not be saved, so nothing was rendered.", true); return; }
+    let est;
+    try { est = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/estimate`, { action: "editor_scene3d", asset: aid, quality }); }
+    catch (e) { this.ctx.toast(e.message, true); return; }
+    if (est.confirm) { this.modal = { kind: "render3d", asset: aid, quality, estimate: est }; this.update(["modal"]); return; }   // a long render waits for Confirm, as paid work does
+    await this.startRender(aid, quality);
+  }
+
+  async startRender(aid, quality) {
+    try {
+      const job = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`, { action: "editor_scene3d", asset: aid, quality });
+      this.followRender(aid, job);
+    } catch (e) { this.ctx.toast(e.message, true); }
+    this.update(["inspector"]);
+  }
+
+  async stopRender(aid) {
+    const job = (this.renders || {})[aid];
+    if (!job) return;
+    try { await this.ctx.api("POST", `/api/jobs/${job.id}/stop`); } catch (e) { this.ctx.toast(e.message, true); }
+  }
+
+  renderDialog(m, close) {
+    const h = this.h, est = m.estimate, s = this.scenes[m.asset] || {};
+    const heading = `Render ${s.name ? `“${s.name}”` : "the 3D scene"}${m.quality === "draft" ? " as a draft" : ""}`;
+    return h("div", { class: "ed-dialog ed-dialog-narrow", role: "dialog", "aria-label": heading },
+      h("div", { class: "row between" }, h("h2", {}, heading), h("button", { class: "small", onclick: close }, "Close")),
+      h("p", {}, est.text.replace(/^• /, "")),
+      h("p", { class: "muted small" }, "Rendering costs nothing, but it keeps this computer's graphics card busy for that long. It runs beside your work: you can go on editing, and stop it at any time. The frames it has finished are kept, so starting it again goes on from them."),
+      h("div", { class: "row" },
+        h("button", { class: "primary", onclick: () => { close(); this.startRender(m.asset, m.quality); } }, `Confirm ${est.time} and render`),
+        h("button", { onclick: close }, "Not now")));
+  }
+
+  sceneSection(c, section) {
+    const h = this.h, s = c.asset ? (this.scenes || {})[c.asset] : null;
+    if (!s) return null;
+    const job = (this.renders || {})[c.asset], cannot = this.setupProblems("scene3d").length > 0;
+    const took = !s.took ? "" : s.took < 90 ? ` · took ${Math.round(s.took)} s` : ` · took ${Math.round(s.took / 60)} min`;
+    const stage = job && job.stage;
+    return section("3D scene",
+      h("p", { class: "muted small ed-scene3d-what" }, `${s.cast.join(", ") || "No characters"} · a shot rendered by Blender on this computer. Its lines, captions and music stay on their own tracks.`),
+      s.state === "data" ? null : h("p", { class: "small ed-scene3d-made" },
+        `${s.quality === "draft" ? "Draft" : "Final"} render · ${s.size[0]}×${s.size[1]} · ${s.samples} passes${took}.`
+        + (s.quality === "draft" ? " A draft is small and rough: Render again makes the final." : "")),
+      s.state === "stale" ? h("p", { class: "ed-state bad ed-scene3d-stale" }, `Out of date: ${s.why}. Render again to show the shot as it is now.`) : null,
+      job ? [
+        h("p", { class: "small ed-scene3d-progress", role: "status" }, job.status === "queued" ? "Waiting for another render to finish…" : stage ? `Rendering: ${stage.name}` : "Starting Blender…"),
+        stage ? h("progress", { class: "ed-scene3d-bar", max: stage.of, value: stage.step, "aria-label": "Render progress" }) : null,
+        h("button", { class: "small ed-scene3d-stop", title: "End the render; the frames it finished are kept, and Render again goes on from them", onclick: () => this.stopRender(c.asset) }, "Stop"),
+      ] : h("div", { class: "row" },
+        h("button", { class: "small ed-scene3d-draft", disabled: cannot, title: "A small, rough render in well under a minute, to see the shot move", onclick: () => this.renderScene(c.asset, "draft") }, "Draft"),
+        h("button", { class: "small ed-scene3d-render" + (s.state === "stale" || s.quality === "draft" ? " primary" : ""), disabled: cannot, title: "Render the shot in the edit's own size; its clip stays where it is on the timeline", onclick: () => this.renderScene(c.asset, "final") }, "Render again")),
+      job ? null : this.setupNote("scene3d"),
+      this.ctx.openAssistant ? h("button", { class: "small ed-ask", title: "Ask the Assistant to change the shot: its set, its cast, what they do, the camera", onclick: e => this.ctx.openAssistant(e.currentTarget) }, "Ask Assistant") : null);
   }
 
   // ---------------------------------------------------------------- layer order: the document's order is the draw order

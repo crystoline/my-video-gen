@@ -80,7 +80,7 @@ def configure() -> None:
     global DRAWING_MODEL, DRAWING_STYLE, DRAWING_SECONDS, DRAW_COLOURS, DRAW_STEADY, DRAW_STARTER_POSES
     global CHART_ANIMATE, CHART_SECONDS, CHART_THEME
     global DESCRIPTION_CLOSING, DESCRIPTION_HASHTAGS
-    global SCENES_3D, BLENDER_PATH, SCENE3D_SAMPLES, SCENE3D_STEP, SCENE3D_STALL
+    global SCENES_3D, BLENDER_PATH, SCENE3D_SAMPLES, SCENE3D_STEP, SCENE3D_STALL, SCENE3D_CARD_MINUTES
     global ASSISTANT, ASSISTANT_MODEL, ASSISTANT_EFFORT, ASSISTANT_MAX_STEPS, ASSISTANT_FRAMES, ASSISTANT_FALLBACK, ASSISTANT_DIR
     global ASSISTANT_CHIPS, ASSISTANT_SUGGESTIONS, ASSISTANT_SUGGESTIONS_AUTO, ASSISTANT_STREAM, KEEP_UPLOADS, ASSISTANT_LOOK, ASSISTANT_MAX_CHIPS
     global ASSISTANT_CACHE_HOUR, ASSISTANT_FILE_CHARS
@@ -233,6 +233,9 @@ def configure() -> None:
     SCENE3D_SAMPLES = int(float(os.getenv("SCENE3D_SAMPLES") or 16))
     SCENE3D_STEP = int(float(os.getenv("SCENE3D_STEP") or 1))
     SCENE3D_STALL = float(os.getenv("SCENE3D_STALL") or 5)
+    # A render estimated to take longer than this many minutes waits for Confirm, as paid work does (0-120; 0 =
+    # every render waits)
+    SCENE3D_CARD_MINUTES = float(os.getenv("SCENE3D_CARD_MINUTES") or 2)
     # The shared library of characters and rendered clips saved from the Editor (index.json, the files, thumbs/);
     # relative to the MyVideoGen folder unless absolute
     LIBRARY_DIR = _path("LIBRARY_DIR", "library")

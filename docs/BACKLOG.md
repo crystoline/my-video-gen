@@ -118,6 +118,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-112 | Assistant: the list of suggestions keeps itself (Claude ticks off what its work settles however it was asked), and many items are marked at once | Assistant | P1 | 2 | DONE |
 | TASK-113 | A pause inside a narration: `[pause]` or `[pause 0.8]` in a line, made as real quiet by the app in every voice, its read parts kept so a changed pause costs nothing, and a few placed by Claude | Voice | P1 | 3 | DONE |
 | TASK-114 | A scene read much faster than the video's others is noticed: named in the log, on the Script tab and by the Assistant's health check, with what helps | Voice | P1 | 2 | DONE |
+| TASK-130 | An export's sound mix is made exactly as long as the export: with FFmpeg 9.1 it could be padded without end and fill the disk | Editor export | P0 | 1 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -1661,3 +1662,22 @@ Verification: VERIFIED: `tests/test_voice_pace.py` (4 tests, a faked voice with 
 - In the browser (w68, a copy of `why-is-there-gravity` with its real narration; job requests were blocked in the page and none was made): scene 1 came back as 235.5 words a minute against a usual 164.8 and fast, the other nine (122 to 177) not. Its card showed **Voice ready** and **Read fast** and under the counts "Read at 236 words a minute; this video's scenes are usually read at about 165. It may sound rushed. Scene actions has what helps: Regenerate voice for another take, or Add a pause at cursor after a short sentence."; no other card had either. A pause typed into the line: **Voice out of date**, the note gone; typed back: both there again. Settings showed the field at 25; saved at 45 (to the stand-in file; the real `.env` kept its modification time) the scene was no longer fast, nor at 0; 5 was refused by name; back at 25 it was fast again. The page and the server reported no error.
 - Not tried: the Assistant's finding with the real Claude (the finding is the app's own data; what Claude says about it is its judgement). A second take of the creator's scene was not made: it is a paid narration in their project, theirs to start.
 - Considered and left out: reading a fast scene again automatically and keeping the calmer take. It would spend the creator's characters beyond the estimate they confirmed. It can be added as a setting that is off by default if wanted.
+
+## TASK-130: An export's sound mix ends with the export
+
+Found on 2026-12-16 while the whole suite ran on the creator's Mac for TASK-115: the disk went from 149 GB free to 1.2 GB in a few minutes. `tests/test_compose.py::test_the_music_ducks_under_the_narration_in_the_export` had written a `ducked_mix.wav` of 158,564,876,288 bytes into pytest's temporary folder, and every test after it failed with "No space left on device" (5 failed, 206 errors). The one file was deleted and the space came back. The cause is in the app, not the test: an Editor export with sound could do the same to a creator's disk.
+
+`compose.mix_audio` ended the mix with `amix=duration=longest`, then `apad` (quiet without end), then `atrim=duration=<the export's length>`. With FFmpeg 7 the trim ends the padding. With FFmpeg 9.1 (the build this Mac has, the newest static build for Intel Macs) the padding after `amix` is not ended in some mixes, and FFmpeg writes quiet until something stops it.
+
+- [x] **The mix is made as long as the export.** Quiet of exactly the export's length (`anullsrc` with `-t` on the input) is one more input of `amix`, so `duration=longest` is that length whatever the clips are; an edit without sound is that quiet alone. There is no `apad` in the mix.
+- [x] **And is told to end there.** `atrim` stays, and the mix's output has `-t` with the same length, which ends the file whatever a filter does.
+- [x] **A test** (`test_the_mix_is_as_long_as_the_export_and_is_never_padded_without_end`): a narration from 2 to 4 s over music that ends at 6 s in a 10-second export, plain, ducked and without any sound: each export is 10 s and 300 frames, quiet after 7 s, and its mix command has no `apad` and ends with `-t 10.000000`.
+
+Verification: VERIFIED on FFmpeg 9.1 (macOS, 2026-12-16), with every trial's output capped (`-fs 30M`) so none could fill the disk.
+
+- The fault reproduced outside the app: a 2-second voice delayed by 2 s mixed with 6 s of music, padded and trimmed to 10 s, wrote 157 s of sound before the cap ended it; the same with the ducking envelope on a 6-second timeline. Without `apad`, or with the quiet input, the lengths were exact (10.00, 6.00, 4.00 and 4.00 s in four cases).
+- `apad=whole_dur=<length>` was tried in its place and did not pad to the length in that graph on 9.1, so it is not used.
+- `tests/test_compose.py` and `tests/test_editor_export.py`: 30 passed in 36 s with the free space unchanged; the test that had filled the disk is among them.
+- Looked at and left alone: `voice.py` pads a reading with `apad` and an output `-t` (that form ends), and `render.py` loops music with `-stream_loop -1` under `atrim` and `amix=duration=first`; the whole suite passes with both.
+- Not tried: FFmpeg 7 and 8 with the new mix on this Mac (only 9.1 is installed); the filters used are in every FFmpeg since 4. The earlier tests of the mix (levels, ducking, lengths) pass unchanged.
+- For whoever runs the suite on a new FFmpeg: a watch on the free space costs nothing (the session ran pytest beside a small script that ends it when 20 GB are gone).

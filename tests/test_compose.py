@@ -449,6 +449,37 @@ def test_the_music_ducks_under_the_narration_in_the_export(tmp_path, monkeypatch
     assert part_balance == pytest.approx(whole_balance, rel=0.06)
 
 
+@needs_ffmpeg
+def test_the_mix_is_as_long_as_the_export_and_is_never_padded_without_end(tmp_path, monkeypatch):
+    """TASK-130: a narration that starts late over music that ends before the export does. The mix used to end with
+    an endless padding that was then trimmed; FFmpeg 9.1 did not stop it after amix and wrote until the disk was
+    full. The mix is now made as long as the export from quiet of that length, and told to end there."""
+    monkeypatch.setattr(pl, "CANVASES", SMALL)
+    p, doc = project_with(tmp_path, {"white": ((255, 255, 255), (10, 10))})
+    (p / "audio").mkdir()
+    tone_file(p / "audio" / "voice.wav", 2, freq=1000, amp=0.25)
+    tone_file(p / "audio" / "bed.wav", 6, freq=220, amp=0.3)
+    doc["assets"]["voice"] = {"kind": "audio", "file": "audio/voice.wav", "name": "voice", "frames": 60}
+    doc["assets"]["bed"] = {"kind": "audio", "file": "audio/bed.wav", "name": "bed", "frames": 180}
+    doc["clips"] = [{"id": "bg", "track": "bg", "asset": "white", "start": 0, "len": 300},
+                    {"id": "v", "track": "nar", "asset": "voice", "start": 60, "len": 60, "vol": 40},   # 2-4 s
+                    {"id": "m", "track": "mus", "asset": "bed", "start": 0, "len": 180, "vol": 100}]    # 0-6 s
+    doc["duck"] = 0
+    doc = pl.validate_document(doc)
+    commands, real = [], pl.run
+    monkeypatch.setattr(pl, "run", lambda cmd, cwd=None: commands.append([str(c) for c in cmd]) or real(cmd, cwd))
+    picture = pl.render_picture(p, doc, "16:9", 0, 300, False, tmp_path / "picture.mp4")
+    for name, variant in (("plain", doc), ("ducked", dict(doc, duck=9)),
+                          ("silent", dict(doc, clips=[c for c in doc["clips"] if c["track"] == "bg"]))):
+        commands.clear()
+        out = pl.mix_audio(p, variant, picture, tmp_path / f"{name}.mp4", 0, 300)
+        assert pl.media_duration(out) == pytest.approx(10, abs=0.15) and pl.video_frames(out) == 300, name
+        assert loudness_between(out, 7.0, 2.5, tmp_path) is None, f"{name}: quiet once the music has ended"
+        mix = next(c for c in commands if c[-1].endswith("_mix.wav"))
+        assert "apad" not in mix[mix.index("-filter_complex") + 1] and mix[-3:-1] == ["-t", "10.000000"], name
+    assert tone_level(tmp_path / "plain.mp4", 220, 1.0, 0.5, tmp_path) > 0.01 and not list(tmp_path.glob("*_mix.wav"))
+
+
 def test_mouth_shapes_match_the_vectors():
     for c in VECTORS["mouth_shape_at"]:
         assert pl.mouth_shape_at(c["clips"], c["clip"], c["frame"], c["tracks"], c["muted"], c.get("speakers")) == c["want"], c["name"]

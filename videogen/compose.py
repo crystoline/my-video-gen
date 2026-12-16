@@ -1042,16 +1042,18 @@ def mix_audio(project: Path, doc: dict, picture: Path, out: Path, first: int, la
         chains.append(f"[{len(clips)}:a]pan=stereo|c0=c0|c1=c0,{render.AUDIO_FORMAT}[env]")
         chains.append("[mb][env]amultiply[md]")
         labels = [lab for k, lab in enumerate(labels) if k not in music] + ["[md]"]
-    if len(labels) > 1:
-        chains.append(f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0:duration=longest[m]")
-    elif clips:
-        chains.append(f"{labels[0]}acopy[m]")
-    else:
-        chains.append(f"anullsrc=r=48000:cl=stereo,{render.AUDIO_FORMAT}[m]")
-    chains.append(f"[m]apad,atrim=duration={seconds:.6f}[a]")
+    # Quiet as long as the export, mixed in with the clips: the mix is then exactly that long. (It used to be padded
+    # without end and trimmed; FFmpeg 9.1 did not stop such a padding after amix and wrote until the disk was full.)
+    quiet = len(clips) + (envelope is not None)
+    inputs += ["-f", "lavfi", "-t", f"{seconds:.6f}", "-i", "anullsrc=r=48000:cl=stereo"]
+    chains.append(f"[{quiet}:a]{render.AUDIO_FORMAT}[quiet]")
+    labels.append("[quiet]")
+    chains.append(f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0:duration=longest[m]" if len(labels) > 1
+                  else f"{labels[0]}acopy[m]")
+    chains.append(f"[m]atrim=duration={seconds:.6f}[a]")
     mixed = out.with_name(out.stem + "_mix.wav")
     common.run(["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", ";".join(chains), "-map", "[a]",
-                "-c:a", "pcm_s16le", mixed], cwd=out.parent)
+                "-c:a", "pcm_s16le", "-t", f"{seconds:.6f}", mixed], cwd=out.parent)   # (-t: it ends there, whatever happens)
     lufs = render.integrated_loudness(mixed)
     gain = config.VOICE_LUFS - lufs if lufs is not None else 0.0
     limiter = "alimiter=limit=0.891" + (":level=false" if common.ffmpeg_filter_has_option("alimiter", "level") else "")

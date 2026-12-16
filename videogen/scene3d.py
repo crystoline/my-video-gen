@@ -26,7 +26,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from . import common, config, costs, render
+from . import common, config, costs, editor, render
 
 
 BLENDER_MIN = (4, 2)        # the first Blender with the renderer the builder uses (EEVEE Next)
@@ -998,3 +998,118 @@ def render_stills(plan: dict, work: Path, quality: dict, which: list[int], stop:
     folder = Path(work) / shot_key(plan, quality) / ("stills-" + "-".join(str(n) for n in which))
     name = plan.get("name") or "a 3D shot"
     return render_frames(plan, folder, quality, which, f"{name}: {len(which)} frames to look at", stop=stop)["files"]
+
+
+# ----------------------------------------------------------------------------
+# 3D characters in an edit (TASK-117). A .glb file joins an edit as an asset of the kind "model": its file, what
+# Blender read in it and its portrait are kept together in editor/models/. It has a name and a voice like any
+# character, is never placed on a track, and is cast in 3D shots by its asset id.
+# ----------------------------------------------------------------------------
+MODELS_DIR = "models"                    # in a project's editor/ folder: <asset id>.glb, .json (as inspected), .png (portrait)
+MODEL_MAX_BYTES = 50 * 1024 * 1024
+LICENCES = {"own": "Your own model", "cc0": "Free to use, no credit needed (CC0)", "credit": "Free to use with credit"}
+SAMPLE_NAME = "Robot"
+SAMPLE_CREDIT = "RobotExpressive by Tomás Laulhé (Quaternius), changes by Don McCurdy (CC0)"
+
+
+def clean_licence(licence: str, credit: str = "") -> tuple[str, str]:
+    """How a model may be used, as asked at its import: (one of LICENCES, the credit's line), or ValueError."""
+    licence, credit = str(licence or "").strip().lower(), " ".join(str(credit or "").split())[:200]
+    if licence not in LICENCES:
+        raise ValueError("Say how the model may be used: it is your own (own), free to use without credit (cc0), or "
+                         "free to use with credit (credit, with the credit's line)")
+    if licence == "credit" and not credit:
+        raise ValueError("Give the credit's line as the model's page asks for it (its name, its maker and its licence)")
+    return licence, credit if licence == "credit" else ""
+
+
+def inspect_model(model: Path, details: Path, portrait: Path | None = None) -> dict:
+    """What Blender reads in a .glb (videogen/blender/inspect_model.py), kept in `details`; with `portrait`, a
+    picture of it on a transparent background."""
+    run_blender("inspect_model.py", [model, details] + ([portrait] if portrait else []), timeout=300)
+    return common.load_json(details)
+
+
+def model_meta(inspected: dict) -> str:
+    """A 3D character's second line in the bin: "3D character · 14 clips · 3 expressions"."""
+    clips, faces = len(inspected.get("clips") or []), len(inspected.get("expressions") or [])
+    if not clips:
+        return "3D item · it has no movement clips, so it stands still"
+    return (f"3D character · {clips} clip{'' if clips == 1 else 's'}"
+            + (f" · {faces} expression{'' if faces == 1 else 's'}" if faces else ""))
+
+
+def model_files(project: Path, asset: dict) -> tuple[Path, Path, Path]:
+    """A 3D character's file, what Blender read in it, and its portrait."""
+    glb = Path(project) / asset["file"]
+    return glb, glb.with_suffix(".json"), glb.with_suffix(".png")
+
+
+def add_model(project: Path, src: Path | None, name: str = "", licence: str = "own", credit: str = "") -> tuple[str, dict]:
+    """A .glb file added to the project's edit as a 3D character (a new revision): copied into editor/models/,
+    read by Blender (its clips, expressions and size) and given a portrait. Without `src`, the sample robot that
+    comes with the app, which needs no reading. Returns the asset id and the saved document; ValueError says what
+    is wrong with the file."""
+    project = Path(project)
+    sample = src is None
+    licence, credit = ("cc0", "") if sample else clean_licence(licence, credit)
+    src = ASSETS / "RobotExpressive.glb" if sample else Path(src)
+    shown = " ".join(str(name or "").split())[:80] or (SAMPLE_NAME if sample else src.stem)
+    if src.suffix.lower() != ".glb":
+        raise ValueError("A 3D character is a .glb file (glTF binary, the format most free character packs offer)")
+    size = src.stat().st_size
+    if size > MODEL_MAX_BYTES:
+        raise ValueError(f"{shown} is {size / 1e6:.0f} MB; a 3D character can be up to {MODEL_MAX_BYTES // (1024 * 1024)} MB")
+    with open(src, "rb") as f:
+        if f.read(4) != b"glTF":
+            raise ValueError(f"{shown} is not a .glb file (it does not start as one)")
+    aid = editor.new_id()
+    folder = project / editor.EDITOR_DIR / MODELS_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    glb, details, portrait = model_files(project, {"file": (folder / f"{aid}.glb").relative_to(project).as_posix()})
+    try:
+        shutil.copy2(src, glb)
+        if sample:
+            shutil.copy2(src.with_suffix(".json"), details)
+            shutil.copy2(src.with_suffix(".png"), portrait)
+            inspected = common.load_json(details)
+        else:
+            inspected = inspect_model(glb, details, portrait)
+        if not inspected.get("triangles") or not inspected.get("box"):
+            raise ValueError("there is no shape in it")
+        with editor.editor_lock(project):
+            doc = editor.load_document(project)
+            if doc is None:
+                raise ValueError("this video has no edit yet; open the editor first")
+            text = ("Sample character · " + SAMPLE_CREDIT if sample else "Your own 3D model" if licence == "own"
+                    else "3D model · free to use, no credit needed (CC0)" if licence == "cc0" else f"3D model · {credit}")
+            doc["assets"][aid] = {
+                "kind": "model", "added": editor.now_stamp(), "file": glb.relative_to(project).as_posix(), "name": shown,
+                "meta": model_meta(inspected),
+                "prov": {"provider": "MyVideoGen" if sample else "Your file", "chosen": "sample" if sample else "upload",
+                         "license": LICENCES[licence], "credit": credit, "text": text}}
+            doc = editor.save_document(project, doc, None)
+    except Exception as e:
+        for path in (glb, details, portrait):
+            path.unlink(missing_ok=True)
+        raise ValueError(f"Could not add {shown} as a 3D character ({str(e)[:300]})") from None
+    clips = [c["name"] for c in inspected.get("clips") or []]
+    common.log(f"3D character {shown} added: {len(clips)} clips ({', '.join(clips) or 'none, it stands still'})"
+               + (f"; expressions {', '.join(inspected['expressions'])}" if inspected.get("expressions") else ""))
+    return aid, doc
+
+
+def project_models(project: Path, doc: dict | None) -> dict:
+    """The edit's 3D characters as a shot casts them, by asset id (model_details). One whose file or details are
+    missing or unreadable is left out, so a shot that casts it is refused by name."""
+    out = {}
+    for aid, a in ((doc or {}).get("assets") or {}).items():
+        if a.get("kind") != "model":
+            continue
+        glb, details, _portrait = model_files(project, a)
+        try:
+            if glb.is_file():
+                out[aid] = model_details(common.load_json(details), glb, a.get("name") or aid)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return out

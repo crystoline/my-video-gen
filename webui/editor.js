@@ -222,6 +222,7 @@ class Editor {
     this.mouths = p.mouths || {};   // a mouth track per narration with word timings
     this.drawn = new Set(p.drawn || []);   // what was drawn in the app: the drawing tool opens it again (TASK-101)
     this.charts = new Set(p.charts || []);   // the charts made for the edit: the chart's dialog opens them again (TASK-109)
+    this.models = p.models || {};   // the 3D characters: each one's clips and expressions (TASK-117)
     this.dirty = false; this.conflict = null; this.saveError = null;
     if (!keepHistory) { this.past = []; this.future = []; }
     if (this.doc && this.sel && !this.clip(this.sel)) this.sel = null;
@@ -493,6 +494,8 @@ class Editor {
     if (m.kind === "export") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.exportDialog(m, close));
     if (m.kind === "save") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.saveDialog(m, close));
     if (m.kind === "rig") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.rigDialog(m, close));
+    if (m.kind === "model-import") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.modelImportDialog(m, close));
+    if (m.kind === "model") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget) close(); } }, this.modelDialog(m, close));
     if (m.kind === "flip") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.flipDialog(m, close));
     if (m.kind === "nar") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.narDialog(m, close));
     if (m.kind === "align") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.alignDialog(m, close));
@@ -1079,7 +1082,7 @@ class Editor {
   // (as editor.edit_characters)
   speakers() {
     const onStage = new Set(this.doc.clips.filter(c => c.track === "char").map(c => c.asset));
-    return Object.entries(this.doc.assets).filter(([aid, a]) => a.kind === "rig" || (a.kind === "image" && (onStage.has(aid) || a.voice)));
+    return Object.entries(this.doc.assets).filter(([aid, a]) => a.kind === "rig" || a.kind === "model" || (a.kind === "image" && (onStage.has(aid) || a.voice)));
   }
   // A character by its name; two of the same name (a library character added twice) by where each first appears
   speakerName(aid, cast = this.speakers()) {
@@ -1788,6 +1791,7 @@ class Editor {
     for (const [aid, a] of Object.entries(this.doc.assets)) {
       let track = "sfx";
       if (a.kind === "rig") track = "char";
+      else if (a.kind === "model") track = null;   // a 3D character plays in a 3D scene, never on a track
       else if (a.kind === "image") track = a.alpha || /^Character/.test(a.meta || "") ? "char" : "bg";   // a library character keeps its track
       else if (a.kind === "video") track = "bg";
       else if (/^Narration/.test(a.name || "")) track = "nar";
@@ -1815,8 +1819,10 @@ class Editor {
           "aria-label": `Cut out characters from ${it.name}`, onclick: () => this.openSheet(it.aid) }, "\u2702") : null,   // TASK-052
         it.kind === "audio" && it.track !== "mus" ? h("button", { class: "ed-add ed-music", title: "Add as music at playhead", "aria-label": "Add as music",
           onclick: () => this.addItem({ ...it, track: "mus" }) }, "\u266a") : null,   // any sound can be music (TASK-047)
-        h("button", { class: "ed-add", title: it.title ? "Add at playhead" : `Add to ${trackOf(it.track).name} at playhead`, onclick: () => this.addItem(it) }, "+")));
-    const file = h("input", { type: "file", hidden: true, multiple: true, accept: ".png,.jpg,.jpeg,.webp,.mp4,.mov,.webm,.mp3,.wav,.m4a,.ogg,.srt",
+        it.kind === "model" ? h("button", { class: "ed-add ed-model", title: "Its clips, its voice and the library", "aria-label": `Open the 3D character ${it.name}`,
+          onclick: () => this.openModel(it.aid) }, "\u2026")   // TASK-117: not placed on a track; it is cast in 3D scenes
+          : h("button", { class: "ed-add", title: it.title ? "Add at playhead" : `Add to ${trackOf(it.track).name} at playhead`, onclick: () => this.addItem(it) }, "+")));
+    const file = h("input", { type: "file", hidden: true, multiple: true, accept: ".png,.jpg,.jpeg,.webp,.mp4,.mov,.webm,.mp3,.wav,.m4a,.ogg,.srt,.glb",
       onchange: () => { if (file.files.length) this.importFiles([...file.files]); } });
     return [
       h("div", { class: "seg ed-bin-tabs" }, seg("media", "Project media"), seg("library", "Library")),
@@ -1829,6 +1835,8 @@ class Editor {
           onclick: () => this.openChart() }, "Chart") : null,
         h("button", { onclick: () => this.openRig() }, "Assemble character"),
         h("button", { onclick: () => this.openFlip() }, "Make a flip-book"),
+        ((this.ctx.status || {}).settings || {}).SCENES_3D ? h("button", { class: "ed-3d", title: "A 3D character for 3D scenes: a .glb file, or the sample robot",
+          onclick: () => this.openModelImport() }, "3D character") : null,
         h("button", { onclick: () => file.click() }, "Import media"), file),
     ];
   }
@@ -1836,6 +1844,8 @@ class Editor {
   // One file lands on the timeline at the playhead; several at once only join Project media (a pack of pictures
   // is not a stack of clips)
   async importFiles(files) {
+    const model = files.find(f => /\.glb$/i.test(f.name));   // a 3D character is asked how it may be used first
+    if (model) { this.openModelImport(model); files = files.filter(f => f !== model); if (!files.length) return; }
     if (files.length === 1) return this.importMedia(files[0]);
     let n = 0;
     for (const f of files) n += (await this.importMedia(f, false)) ? 1 : 0;
@@ -1874,7 +1884,8 @@ class Editor {
   libraryMeta(it) {   // an item's second line, as the server writes a copy's meta
     const kind = it.kind === "render" ? `Rendered clip · ${clockText(it.frames || 0)}`
       : it.kind === "rig" ? `Character rig · ${(it.parts || []).length} part${(it.parts || []).length === 1 ? "" : "s"}`
-      : it.kind === "template" ? `Template · ${it.clips || 0} clip${it.clips === 1 ? "" : "s"} · ${clockText(it.frames || 0)} · ${it.canvas || ""}` : "Character";
+      : it.kind === "template" ? `Template · ${it.clips || 0} clip${it.clips === 1 ? "" : "s"} · ${clockText(it.frames || 0)} · ${it.canvas || ""}`
+      : it.kind === "model" ? `3D character · ${(it.clips || []).length} clip${(it.clips || []).length === 1 ? "" : "s"}` : "Character";
     return `${kind} · from ${it.project_title || it.project || "a video"}`;
   }
   isSaved(c) {   // a character that is in the library: saved from here, or a copy of an item that is still there
@@ -1902,8 +1913,8 @@ class Editor {
       const p = await this.ctx.api("POST", `${this.base}/library`, { item: it.id });
       this.setPayload(p, true);
       const added = this.binItems().find(x => x.aid === p.asset);
-      if (added) this.addItem(added); else this.update();
-      this.ctx.toast(`${it.name} added from the library`);
+      if (added && added.kind !== "model") this.addItem(added); else this.update();
+      this.ctx.toast(it.kind === "model" ? `${it.name} added from the library: it is in Project media, to be cast in 3D scenes` : `${it.name} added from the library`);
     } catch (e) { this.ctx.toast(e.message, true); }
   }
 
@@ -1934,8 +1945,9 @@ class Editor {
           h("label", { class: "muted small", for: "ed-save-name" }, "Name"),
           h("input", { id: "ed-save-name", value: m.name, oninput: e => { m.name = e.target.value; }, onkeydown: e => { if (e.key === "Enter") this.saveCharacter(); } }),
           h("p", { class: "muted small" }, "Saved with its source, licence and credit. Each project keeps its own copy, so edits reopen even if the library entry is removed."),
+          a && a.kind === "model" ? h("p", { class: "muted small" }, "Its file, its clips and expressions, and its voice go with it.") : null,
           a && a.kind === "rig" ? h("p", { class: "muted small" }, `Its ${a.parts.length} part${a.parts.length === 1 ? "" : "s"}, their pivots and parents, and its ${Object.keys(a.poses || {}).length} saved pose${Object.keys(a.poses || {}).length === 1 ? "" : "s"} go with it.`) : null,
-          a && !a.alpha ? h("p", { class: "small ed-note" }, "This picture has no transparency, so it keeps its background. Cancel and press Remove background… in the Inspector first if it should be cut out.") : null)),
+          a && a.kind === "image" && !a.alpha ? h("p", { class: "small ed-note" }, "This picture has no transparency, so it keeps its background. Cancel and press Remove background… in the Inspector first if it should be cut out.") : null)),
       m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
       h("div", { class: "ed-actions-end" },
         h("button", { onclick: close, disabled: m.busy }, "Cancel"),
@@ -2022,7 +2034,106 @@ class Editor {
       const big = a.parts.filter(p => this.urls[p.asset]).reduce((b, p) => (!b || p.w > b.w ? p : b), null);
       return big ? this.urls[big.asset].file : null;
     }
+    if (a.kind === "model") return (this.urls[aid] || {}).thumb || null;   // its portrait
     return a.kind === "image" && this.urls[aid] ? this.urls[aid].file : null;
+  }
+
+  // ---------------------------------------------------------------- 3D characters (TASK-117): a .glb, or the sample robot
+  // A 3D character joins Project media through a job (Blender reads its clips and draws its portrait). It is asked
+  // how it may be used first; it is then cast in 3D scenes, and has a voice like any character.
+  openModelImport(file = null) {
+    this.modal = { kind: "model-import", file, sample: !file, name: file ? file.name.replace(/\.glb$/i, "") : "", licence: "", credit: "", busy: false, error: null, stage: null };
+    this.update(["modal"]);
+  }
+  modelImportDialog(m, close) {
+    const h = this.h, missing = this.setupProblems("model");
+    const pick = h("input", { type: "file", hidden: true, accept: ".glb", onchange: () => {
+      if (pick.files.length) { m.file = pick.files[0]; m.sample = false; m.name = m.name || m.file.name.replace(/\.glb$/i, ""); this.update(["modal"]); } } });
+    const radio = (value, label) => h("label", { class: "row" }, h("input", { type: "radio", name: "ed-model-licence", checked: m.licence === value,
+      onchange: () => { m.licence = value; this.update(["modal"]); } }), h("span", {}, label));
+    const ready = !missing.length && (m.sample || (m.file && m.licence && (m.licence !== "credit" || m.credit.trim())));
+    return h("div", { class: "ed-dialog ed-dialog-narrow", role: "dialog", "aria-label": "Add a 3D character" },
+      h("h2", {}, "Add a 3D character"),
+      h("p", { class: "muted small" }, "A 3D character is a .glb file with a body, a skeleton and movement clips (a walk, a wave), as most free character packs offer. It is cast in 3D scenes, which Blender renders on this computer."),
+      missing.length ? h("p", { class: "ed-state bad" }, missing.join(" ")) : null,
+      h("div", { class: "row" },
+        h("button", { class: m.sample ? "active" : "", "aria-pressed": String(m.sample), disabled: m.busy, onclick: () => { m.sample = true; m.file = null; this.update(["modal"]); } }, "The sample robot"),
+        h("button", { class: !m.sample ? "active" : "", "aria-pressed": String(!m.sample), disabled: m.busy, onclick: () => pick.click() }, m.file ? "Another .glb file…" : "A .glb file…"), pick),
+      m.sample ? h("p", { class: "small" }, "A robot that walks, runs, waves, dances, nods and sits, with three expressions. It is free to use and needs no credit (CC0).")
+        : h("div", { class: "stack" },
+          h("p", { class: "small" }, m.file ? `${m.file.name} · ${(m.file.size / 1e6).toFixed(1)} MB (up to 50 MB)` : "Choose a .glb file."),
+          h("label", { class: "muted small", for: "ed-model-name" }, "Name"),
+          h("input", { id: "ed-model-name", value: m.name, maxlength: 80, oninput: e => { m.name = e.target.value; } }),
+          h("p", { class: "muted small", style: "margin:.4rem 0 0" }, "How may this model be used? Its page says so."),
+          radio("own", "I made it, or I own it"),
+          radio("cc0", "Free to use, no credit needed (CC0, public domain)"),
+          radio("credit", "Free to use with credit (CC BY and the like)"),
+          m.licence === "credit" ? h("input", { id: "ed-model-credit", value: m.credit, maxlength: 200, placeholder: "Its name, its maker and its licence, as its page asks", "aria-label": "The credit's line",
+            oninput: e => { m.credit = e.target.value; this.update(["modal"]); } }) : null,
+          m.licence === "credit" ? h("p", { class: "muted small" }, "The line goes into the description of a video that shows the character.") : null),
+      m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
+      m.busy ? h("p", { class: "muted small" }, m.stage || "Blender is reading the model and drawing its portrait…") : null,
+      h("div", { class: "ed-actions-end" },
+        h("button", { onclick: close, disabled: m.busy }, "Cancel"),
+        h("button", { class: "primary", disabled: m.busy || !ready, onclick: () => this.addModel() }, m.busy ? "Adding…" : m.sample ? "Add the sample robot" : "Add to Project media")));
+  }
+  async addModel() {
+    const m = this.modal;
+    if (!m || m.kind !== "model-import" || m.busy) return;
+    if (this.dirty && !(await this.save("leave"))) { m.error = "The edit could not be saved first."; this.update(["modal"]); return; }
+    const form = new FormData();
+    if (m.sample) form.append("sample", "1");
+    else { form.append("file", m.file, m.file.name); form.append("name", m.name.trim()); form.append("licence", m.licence); form.append("credit", m.credit.trim()); }
+    m.busy = true; m.error = null;
+    this.update(["modal"]);
+    try {
+      const before = new Set(Object.keys(this.doc.assets));
+      const job = await this.ctx.api("POST", `${this.base}/model`, form, true);
+      for (;;) {
+        await new Promise(r => setTimeout(r, 700));
+        const j = await this.ctx.api("GET", `/api/jobs/${job.id}?since=0`);
+        if (j.status === "failed") throw new Error(j.error || "The model could not be added; the Log tab says why");
+        if (j.status === "done") break;
+      }
+      this.setPayload(await this.ctx.api("GET", this.base), true);
+      const aid = Object.keys(this.doc.assets).find(id => !before.has(id) && this.doc.assets[id].kind === "model");
+      this.modal = aid ? { kind: "model", asset: aid } : null;
+      this.update();
+      this.ctx.toast(aid ? `${this.doc.assets[aid].name} is in Project media` : "The 3D character was added");
+    } catch (e) {
+      m.busy = false; m.error = e.message;
+      this.update(["modal"]);
+    }
+  }
+  // A 3D character's own dialog: what it can do (its clips and expressions), how it may be used, its voice, the library
+  openModel(aid) {
+    this.modal = { kind: "model", asset: aid };
+    this.update(["modal"]);
+  }
+  modelDialog(m, close) {
+    const h = this.h, a = this.doc.assets[m.asset], d = this.models[m.asset], url = this.thumbUrl(m.asset);
+    if (!a) return h("div", { class: "ed-dialog ed-dialog-narrow", role: "dialog" }, h("p", {}, "This 3D character is no longer in the edit."),
+      h("div", { class: "ed-actions-end" }, h("button", { onclick: close }, "Close")));
+    const plays = { loop: "plays over and over", hold: "plays once and stays", once: "plays once" };
+    const section = (title, ...kids) => h("div", { class: "ed-section" }, title ? h("div", { class: "ed-section-title" }, title) : null, ...kids);
+    return h("div", { class: "ed-dialog ed-dialog-narrow", role: "dialog", "aria-label": `3D character ${a.name}` },
+      h("h2", {}, a.name || "3D character"),
+      h("div", { class: "ed-save-row" },
+        h("div", { class: "ed-save-thumb" }, url ? h("img", { src: url, alt: "" }) : null),
+        h("div", { class: "ed-save-fields" },
+          h("p", { class: "small" }, a.meta || "3D character"),
+          h("p", { class: "muted small" }, (a.prov || {}).text || ""),
+          h("p", { class: "muted small" }, "It is cast in 3D scenes: ask the Assistant for a 3D scene with it. It is not placed on a track."))),
+      !d ? h("p", { class: "ed-state bad" }, "What Blender read in this model is missing from the video's folder, so it cannot be cast. Add the model again.")
+        : section("What it can do",
+          d.clips.length ? h("ul", { class: "small ed-model-clips" }, d.clips.map(c => h("li", {}, h("b", {}, c.name), ` · ${c.seconds.toFixed(1)} s · ${plays[c.plays] || c.plays}`)))
+            : h("p", { class: "small" }, "It has no movement clips: it stands still, as a thing on a set."),
+          d.expressions.length ? h("p", { class: "small" }, `Expressions: ${d.expressions.join(", ")}.`) : h("p", { class: "muted small" }, "It has no expressions."),
+          d.clips.length ? h("p", { class: "muted small" }, `It walks with ${d.roles.walk || "no clip (it slides)"} and stands about with ${d.roles.idle || "no clip (it stands still)"}.`) : null),
+      this.voiceSection({ asset: m.asset, name: a.name }, a, section),
+      h("div", { class: "ed-actions-end" },
+        h("button", { onclick: () => { this.modal = { kind: "save", clip: null, asset: m.asset, name: a.name || "3D character", busy: false, error: null }; this.update(["modal"]); } }, "Save to library"),
+        h("button", { class: "primary", onclick: close }, "Close")));
   }
 
   // ---------------------------------------------------------------- character rigs: parts, pivots, parents and poses
@@ -2237,7 +2348,7 @@ class Editor {
         h("button", { class: "small", onclick: () => this.keepVoice(item, a.voice) }, a.voice ? "Keep this voice in the library" : "Clear it in the library")) : null);
   }
   setVoice(aid, id, name) {
-    this.commit(d => { if (id) d.assets[aid].voice = { id, name: name || "" }; else delete d.assets[aid].voice; }, false, ["inspector"]);
+    this.commit(d => { if (id) d.assets[aid].voice = { id, name: name || "" }; else delete d.assets[aid].voice; }, false, ["inspector", "modal"]);
   }
   async keepVoice(item, voice) {
     try {

@@ -15,14 +15,16 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-from . import common, config, drawing, editor
+from . import common, config, drawing, editor, scene3d
 
 INDEX_FILE = "index.json"
 THUMBS_DIR = "thumbs"
-LIBRARY_KINDS = {"character": "Character", "render": "Rendered clip", "rig": "Character rig", "template": "Template"}
+LIBRARY_KINDS = {"character": "Character", "render": "Rendered clip", "rig": "Character rig", "template": "Template",
+                 "model": "3D character"}
 THUMB_SIZE = 192       # a thumbnail's longer side, in pixels
 NO_ALPHA_NOTE = "No transparency: the picture keeps its background (background removal is later work)"
 DRAWING_SUFFIX = ".drawing.json"   # beside an item that was drawn in the app: the drawing, for the drawing tool
+MODEL_SUFFIX = ".model.json"       # beside a 3D character: what Blender read in it (its clips, expressions and size)
 
 _library_lock = threading.RLock()
 
@@ -100,7 +102,7 @@ def _voice_of(thing: dict) -> dict:
 
 
 def set_item_voice(item_id: str, voice_id: str, name: str = "") -> dict:
-    """A library character's voice (a picture or a rig), as the Inspector keeps it for the next video; "" takes
+    """A library character's voice (a picture, a rig or a 3D character), as the edit keeps it for the next video; "" takes
     it away. Returns the item."""
     from . import channels
     value = channels.clean_voice(voice_id)
@@ -109,7 +111,7 @@ def set_item_voice(item_id: str, voice_id: str, name: str = "") -> dict:
         item = next((it for it in index if it.get("id") == item_id), None)
         if not item:
             raise ValueError("That library item no longer exists")
-        if item.get("kind") not in ("character", "rig"):
+        if item.get("kind") not in ("character", "rig", "model"):
             raise ValueError("Only a character has a voice")
         if value:
             item["voice"] = {"id": value, "name": " ".join(str(name or "").split())[:80]}
@@ -297,6 +299,66 @@ def _add_rig(project: Path, item: dict) -> tuple[str, dict]:
     return rid, doc
 
 
+def _save_model(project: Path, asset: dict, name: str) -> dict:
+    """A 3D character of the edit copied into the library (save_character's 3D case): its .glb, what Blender read
+    in it, and its portrait as the thumbnail."""
+    glb, details, portrait = scene3d.model_files(project, asset)
+    if not glb.is_file() or not details.is_file():
+        raise ValueError(f"The file {asset['file']} or what was read in it is missing from the video's folder")
+    inspected = common.load_json(details)
+    item_id = f"lib-{editor.new_id()}"
+    with _library_lock:
+        index = library_index()   # read first: a damaged index stops the save before any file is copied
+        lib = library_dir()
+        lib.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(glb, lib / f"{item_id}.glb")
+        shutil.copy2(details, lib / f"{item_id}{MODEL_SUFFIX}")
+        thumb = None
+        if portrait.is_file():
+            thumb = lib / THUMBS_DIR / f"{item_id}.png"
+            try:
+                _thumbnail(portrait, thumb)
+            except Exception:   # (a portrait Pillow cannot read: the character is kept without a thumbnail)
+                thumb = None
+        item = {"id": item_id, "kind": "model", "name": name or asset.get("name") or "3D character",
+                "file": f"{item_id}.glb", "details": f"{item_id}{MODEL_SUFFIX}",
+                "thumb": f"{THUMBS_DIR}/{thumb.name}" if thumb else None,
+                "clips": [c["name"] for c in inspected.get("clips") or []],
+                "expressions": list(inspected.get("expressions") or []), "alpha": True, "frames": None, "note": "",
+                "project": project.name, "project_title": _project_title(project), "prov": dict(asset.get("prov") or {}),
+                "created": datetime.now().isoformat(timespec="seconds")} | _voice_of(asset)
+        index.append(item)
+        save_library_index(index)
+    return item
+
+
+def _add_model(project: Path, item: dict) -> tuple[str, dict]:
+    """A library 3D character copied into the project's editor/models/ as its own (add_library_item's 3D case),
+    with its voice, its provenance and the library id."""
+    src, details = library_item_path(item), library_item_path(item, "details")
+    if not src or not src.is_file() or not details or not details.is_file():
+        raise ValueError(f"The library file for {item.get('name') or item['id']} is missing")
+    thumb = library_item_path(item, "thumb")
+    with editor.editor_lock(project):
+        doc = editor.load_document(project)
+        if doc is None:
+            raise ValueError("This video has no edit yet; open the editor first")
+        aid = editor.new_id()
+        folder = project / editor.EDITOR_DIR / scene3d.MODELS_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        asset = {"kind": "model", "added": editor.now_stamp(), "file": (folder / f"{aid}.glb").relative_to(project).as_posix(),
+                 "name": item["name"], "meta": scene3d.model_meta(common.load_json(details)),
+                 "prov": dict(item.get("prov") or {}, library=item["id"], from_project=item.get("project"))} | _voice_of(item)
+        glb, kept, portrait = scene3d.model_files(project, asset)
+        shutil.copy2(src, glb)
+        shutil.copy2(details, kept)
+        if thumb and thumb.is_file():
+            shutil.copy2(thumb, portrait)
+        doc["assets"][aid] = asset
+        doc = editor.save_document(project, doc, None)
+    return aid, doc
+
+
 def save_character(project: Path, aid: str, name: str, clip_id: str | None = None) -> tuple[dict, dict | None]:
     """Save a picture of the project's edit as a character: the file copied into the library with a thumbnail,
     its size, transparency and provenance, and which video it came from. A picture without transparency is saved
@@ -314,10 +376,12 @@ def save_character(project: Path, aid: str, name: str, clip_id: str | None = Non
         drawn = _drawing_of(project, doc, aid)
         if asset["kind"] == "rig":
             item = _save_rig(project, doc, asset, name, drawn)
+        elif asset["kind"] == "model":
+            item = _save_model(project, asset, name)
         elif asset.get("pictures"):
             raise ValueError("A flip-book is not saved to the library yet; save one of its pictures instead")
         elif asset["kind"] != "image":
-            raise ValueError("Only a picture or a character rig can be saved as a character")
+            raise ValueError("Only a picture, a character rig or a 3D character can be saved as a character")
         else:
             item = _save_picture(project, asset, name, drawn)
         item_id = item["id"]
@@ -402,6 +466,8 @@ def add_library_item(project: Path, item_id: str) -> tuple[str, dict]:
             raise ValueError("That library item no longer exists")
         if item.get("kind") == "rig":
             return _add_rig(project, item)
+        if item.get("kind") == "model":
+            return _add_model(project, item)
         src = library_item_path(item)
         if not src or not src.is_file():
             raise ValueError(f"The library file for {item.get('name') or item_id} is missing")
@@ -448,7 +514,7 @@ def remove_library_item(item_id: str) -> list[dict]:
             raise ValueError("That library item no longer exists")
         index.remove(item)
         save_library_index(index)
-        for key in ("file", "thumb", "drawing"):
+        for key in ("file", "thumb", "drawing", "details"):
             path = library_item_path(item, key)
             if path:
                 path.unlink(missing_ok=True)

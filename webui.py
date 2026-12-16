@@ -198,6 +198,7 @@ STAGES = {
     "build": ("Build", "video"), "editor_export": ("Export", "editor"), "editor_generate": ("Generate", "editor"),
     "editor_publish": ("Publish", "editor"), "editor_remove_bg": ("Background removal", "editor"),
     "editor_instagram": ("Instagram", "editor"), "editor_cut_sheet": ("Background removal", "editor"),
+    "editor_model": ("3D character", "editor"),
 }
 EDITOR_ACTIONS = {"editor_export", "editor_generate", "editor_publish", "editor_remove_bg", "editor_instagram",
                   "editor_cut_sheet", "editor_narrate", "editor_align", "editor_describe"}   # jobs of the Editor: they need its document, not a script
@@ -2572,6 +2573,11 @@ def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
         if a["kind"] == "rig":   # made of parts, each an asset with its own file
             urls[aid] = {"file": None, "proxy": None, "waveform": None}
             continue
+        if a["kind"] == "model":   # a 3D character: its portrait is what the bin shows
+            portrait = pl.model_files(p, a)[2]
+            urls[aid] = {"file": None, "proxy": None, "waveform": None,
+                         "thumb": file_url(slug, portrait) if portrait.exists() else None}
+            continue
         proxy = pl.proxy_path(p, aid)
         urls[aid] = {"file": file_url(slug, p / a["file"]),
                      "proxy": file_url(slug, proxy) if a["kind"] == "video" and proxy.exists() else None,
@@ -2580,6 +2586,10 @@ def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
     return {"doc": doc, "urls": urls, "mouths": pl.mouth_tracks(p, doc), "voices": pl.editor_voices(p, doc),
             "drawn": pl.drawn_ids(p, doc),   # what was drawn in the app: the drawing tool can open it again
             "charts": pl.chart_ids(p, doc),   # the charts made for the edit: the chart's dialog can open them again
+            # The 3D characters as their dialog shows them: each clip with its seconds and how it plays, the expressions
+            "models": {aid: {"clips": [dict(c, name=name) for name, c in m["clips"].items()], "expressions": m["expressions"],
+                             "roles": m["roles"], "triangles": m["triangles"]}
+                       for aid, m in pl.project_models(p, doc).items()},
             "frames": pl.timeline_length(doc) if doc else 0,
             "size": list(pl.canvas_size(doc)) if doc else None, "tracks": pl.TRACKS, "state": pl.editor_state(p),
             "preview": pl.import_preview(p), "styles": pl.style_texts(doc),
@@ -2587,7 +2597,8 @@ def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
             "setup": {"export": setup_problems(p, "editor_export"), "generate": setup_problems(p, "editor_generate"),
                       "publish": setup_problems(p, "editor_publish"),
                       "instagram": setup_problems(p, "editor_instagram"),
-                      "narrate": setup_problems(p, "editor_narrate"), "align": setup_problems(p, "editor_align")}}
+                      "narrate": setup_problems(p, "editor_narrate"), "align": setup_problems(p, "editor_align"),
+                      "model": setup_problems(p, "editor_model")}}
 
 
 @app.post("/api/projects/<slug>/editor/import")
@@ -2688,6 +2699,54 @@ def api_editor_media(slug):
     finally:
         tmp.unlink(missing_ok=True)
     return jsonify(dict(editor_payload(slug, p, doc), asset=aid))
+
+
+@app.post("/api/projects/<slug>/editor/model")
+def api_editor_model(slug):
+    """A 3D character added to the edit, as a job (Blender reads the file and renders its portrait): a .glb file
+    with how it may be used (licence: own, cc0, or credit with the credit's line), or the sample robot (sample)."""
+    p = project_dir(slug)
+    if not pl.load_document(p):
+        abort(409, "This video has no edit yet. Open the Editor tab first.")
+    problems = setup_problems(p, "editor_model")
+    if problems:
+        abort(409, " ".join(problems))
+    form = request.form
+    if form.get("sample"):
+        return jsonify(enqueue(slug, "editor_model", "Add the sample 3D character", job_editor_model, slug=slug, src=None,
+                               name=str(form.get("name") or ""), licence="cc0", credit="").to_dict())
+    licence, credit = pl.clean_licence(form.get("licence") or "", form.get("credit") or "")
+    f = request.files.get("file")
+    if not f or not f.filename:
+        raise ValueError("Choose a .glb file")
+    if Path(f.filename).suffix.lower() != ".glb":
+        raise ValueError("A 3D character is a .glb file (glTF binary, the format most free character packs offer)")
+    require_idle(slug)   # (before the file is kept: a busy video keeps nothing)
+    name = " ".join(str(form.get("name") or Path(f.filename).stem).split())[:80]
+    upload_dir = p / "uploads"
+    upload_dir.mkdir(exist_ok=True)
+    tmp = upload_dir / f"model_{int(time.time() * 1000)}.glb"
+    f.save(tmp)
+    if tmp.stat().st_size > pl.MODEL_MAX_BYTES:
+        size = tmp.stat().st_size
+        tmp.unlink(missing_ok=True)
+        raise ValueError(f"{name} is {size / 1e6:.0f} MB; a 3D character can be up to {pl.MODEL_MAX_BYTES // (1024 * 1024)} MB")
+    try:
+        job = enqueue(slug, "editor_model", f"Add the 3D character {name}", job_editor_model, slug=slug, src=str(tmp),
+                      name=name, licence=licence, credit=credit)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    return jsonify(job.to_dict())
+
+
+def job_editor_model(slug: str, src: str | None, name: str, licence: str, credit: str) -> None:
+    p = pl.PROJECTS_DIR / slug
+    try:
+        pl.add_model(p, Path(src) if src else None, name, licence, credit)
+    finally:
+        if src:
+            Path(src).unlink(missing_ok=True)
 
 
 @app.post("/api/projects/<slug>/editor/touchup")

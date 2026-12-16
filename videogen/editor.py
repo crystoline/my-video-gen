@@ -83,6 +83,10 @@ class Transition(BaseModel):
     frames: int = Field(ge=1, le=300)
 
 
+# What can speak with a voice of its own: a picture or a rig on Characters, and a 3D character (TASK-117)
+CHARACTER_KINDS = ("image", "rig", "model")
+
+
 class Provenance(BaseModel):
     model_config = ConfigDict(extra="allow")
     text: str = ""           # the one line the Inspector and the publish screen show
@@ -152,7 +156,7 @@ class CharacterVoice(BaseModel):
 
 class Asset(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["image", "video", "audio", "rig"]
+    kind: Literal["image", "video", "audio", "rig", "model"]   # (model: a 3D character, cast in 3D shots, TASK-117)
     file: str                 # a path inside the project folder (empty for a rig, which is made of parts)
     name: str = ""
     width: int | None = None
@@ -168,13 +172,14 @@ class Asset(BaseModel):
     added: str | None = None    # when it joined the edit (ISO time); the bin lists the newest first
     pictures: list[str] = []    # a flip-book (TASK-056): pictures of this edit shown in turn at `rate`; `file` copies the first
     rate: float | None = None   # a flip-book: pictures a second
-    voice: CharacterVoice | None = None   # a character (a picture or a rig): the voice it speaks in (TASK-081)
+    voice: CharacterVoice | None = None   # a character (a picture, a rig or a 3D character): the voice it speaks in (TASK-081)
     speaker: str | None = Field(None, max_length=40)   # a narration: the character whose line it is (none: the narrator)
 
     @model_validator(mode="after")
     def _check(self):
-        if self.voice is not None and self.kind not in ("image", "rig"):
-            raise ValueError(f"{self.kind} {self.name or self.file!r}: only a character (a picture or a rig) has a voice")
+        if self.voice is not None and self.kind not in CHARACTER_KINDS:
+            raise ValueError(f"{self.kind} {self.name or self.file!r}: only a character (a picture, a rig or a 3D "
+                             "character) has a voice")
         if self.speaker is not None and self.kind != "audio":
             raise ValueError(f"{self.kind} {self.name or self.file!r}: only a narration has a speaker")
         if self.pictures or self.rate is not None:
@@ -186,7 +191,7 @@ class Asset(BaseModel):
         path = Path(self.file)
         if path.is_absolute() or ".." in path.parts or not self.file:
             raise ValueError(f"asset file {self.file!r} must be a path inside the project")
-        if self.kind != "image" and (self.frames is None or self.frames < 1):
+        if self.kind not in ("image", "model") and (self.frames is None or self.frames < 1):
             raise ValueError(f"{self.kind} {self.name or self.file!r} needs its length in frames")
         return self
 
@@ -356,6 +361,9 @@ class Document(BaseModel):
                 a = self.assets.get(c.asset)
                 if a is None:
                     raise ValueError(f"clip {c.id} uses an unknown asset {c.asset}")
+                if a.kind == "model":
+                    raise ValueError(f"clip {c.id}: {a.name or c.asset} is a 3D character; it plays in a 3D scene and "
+                                     "is not placed on a track")
                 sound = a.kind == "audio" or (a.kind == "video" and a.audio)   # a clip with sound plays on a sound track too
                 if (a.kind == "audio" and c.track not in AUDIO_TRACKS) or (c.track in AUDIO_TRACKS and not sound):
                     raise ValueError(f"clip {c.id}: a {a.kind} cannot go on {TRACKS[c.track]}")
@@ -795,14 +803,12 @@ def narration_name(text: str, name: str = "") -> str:
     return name if name.startswith("Narration") else f"Narration · {name}"
 
 
-CHARACTER_KINDS = ("image", "rig")   # what can speak with a voice of its own (a picture or a rig on Characters)
-
-
 def edit_characters(doc: dict) -> list[str]:
-    """The edit's characters, in the bin's order: its rigs, and the pictures on Characters or with a voice."""
+    """The edit's characters, in the bin's order: its rigs and 3D characters, and the pictures on Characters or
+    with a voice."""
     on_stage = {c.get("asset") for c in doc.get("clips") or [] if c.get("track") == "char"}
     return [aid for aid, a in (doc.get("assets") or {}).items()
-            if a.get("kind") == "rig" or a.get("kind") == "image" and (aid in on_stage or a.get("voice"))]
+            if a.get("kind") in ("rig", "model") or a.get("kind") == "image" and (aid in on_stage or a.get("voice"))]
 
 
 def speaker_voice(project: Path, doc: dict, speaker: str | None) -> tuple[dict, bool]:
@@ -815,7 +821,7 @@ def speaker_voice(project: Path, doc: dict, speaker: str | None) -> tuple[dict, 
         return narrator, False
     a = (doc.get("assets") or {}).get(speaker)
     if not a or a.get("kind") not in CHARACTER_KINDS:
-        raise ValueError("The speaker must be a character of this edit (a picture or a rig)")
+        raise ValueError("The speaker must be a character of this edit (a picture, a rig or a 3D character)")
     who = {"character": a.get("name") or speaker, "speed": config.VOICE_SPEED}
     own = a.get("voice") or {}
     if own.get("id"):

@@ -1,6 +1,6 @@
 # 3D scenes implementation plan
 
-Last updated: 2026-12-16 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 and TASK-116 are done, TASK-117 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-16 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-117 are done, TASK-118 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
 
 3D scenes let the Assistant make a shot in 3D: a set, ready-made characters with skeletons that walk, wave and speak, and a camera. The Assistant writes the shot as data, Blender renders it on this computer, and the clip lands on the Editor's Background track at its beat, under the lines, captions and music the Editor already handles. This plan works as the Editor's and the Assistant's did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md (and its requirements into [ASSISTANT_PRD.md](ASSISTANT_PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)) when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -164,18 +164,18 @@ Verification, and the spike's exit: the test's two-robot 5-second shot renders a
 
 ### TASK-117: 3D characters in the edit and the library (5 points)
 
-- [ ] `editor.py`: the asset kind `model` (never on a track; a voice and lines of its own, through `CHARACTER_KINDS`).
-- [ ] Import of a `.glb` (up to 50 MB) as an `editor_model` job: Blender inspects it (D5) and renders its portrait, a transparent picture that is its thumbnail. A model without clips is kept as an item for sets.
-- [ ] The licence, asked at import: my own, free without credit (CC0), or free with credit (with the credit's line). It is kept in the asset's provenance, and a credit joins the description as other sources' credits do.
-- [ ] The bin: 3D characters with their clips listed, a voice chosen as for any character, and **Add the sample robot**. The library: a `model` kind saved, added to another video as its own copy, and removed.
-- [ ] Tests: the schema's rules; an import with the inspection faked; the library round trip; a credit in a description. With Blender: the robot's 14 clips and 3 expressions are read.
+- [x] `editor.py`: the asset kind `model` (never on a track; a voice and lines of its own, through `CHARACTER_KINDS`).
+- [x] Import of a `.glb` (up to 50 MB) as an `editor_model` job: Blender inspects it (D5) and renders its portrait, a transparent picture that is its thumbnail. A model without clips is kept and said to stand still (as an item of a set: TASK-123).
+- [x] The licence, asked at import: my own, free without credit (CC0), or free with credit (with the credit's line). It is kept in the asset's provenance. (A credit joins the description through the 3D scene that shows the character: TASK-118.)
+- [x] The bin: 3D characters with their clips listed, a voice chosen as for any character, and **Add the sample robot**. The library: a `model` kind saved, added to another video as its own copy, and removed.
+- [x] Tests: the schema's rules; an import with the inspection faked; the library round trip (a credit in a description: TASK-118). With Blender: the robot's 14 clips and 3 expressions are read.
 
-Verification: in a browser, the robot is dropped in, shows its clips, is given a voice, saved to the library and added to a second video.
+Verification: in a browser, the robot is dropped in, shows its clips, is given a voice, saved to the library and added to a second video. **Done on 2026-12-16** in a headless browser (the sample robot; [BACKLOG.md](BACKLOG.md), TASK-117).
 
 ### TASK-118: The render job, and a 3D scene in the edit (5 points)
 
 - [ ] `webui.py`: the second queue and its worker; a render that does not make its video busy; `POST /api/jobs/<id>/stop`; a render cut off by a restart goes on from its parts when started again (D10).
-- [ ] The `editor_scene3d` job: the lines read (D7), the shot rendered, the clip added as a video asset with its data kept, or made again in place (D6); the estimate in minutes and the card rule (D12) in the Editor's own Confirm too.
+- [ ] The `editor_scene3d` job: the lines read (D7), the shot rendered, the clip added as a video asset with its data kept, or made again in place (D6), with the credits of its cast's models in its provenance; the estimate in minutes and the card rule (D12) in the Editor's own Confirm too.
 - [ ] The Inspector for a 3D scene's clip: what it is, how long it took, why it is stale, **Draft**, **Render again**, **Stop**, and **Ask Assistant**.
 - [ ] Tests: a render running while a narration job of the same video starts; Stop, then going on; rendered again in place with its clip on the timeline kept; the estimate from recorded renders; a stale scene named with its reason.
 

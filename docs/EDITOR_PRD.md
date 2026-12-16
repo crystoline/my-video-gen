@@ -265,6 +265,13 @@ Shots in 3D that Blender renders on the creator's computer and the Editor places
   - **Free, and recorded:** each render is an entry of "This computer" in the costs with its frames and seconds, which the next estimate is worked out from (until one is recorded: a second a frame at 1920×1080 and 16 passes).
   - **A sample character** comes with the app: a robot with 14 clips and 3 expressions (CC0; its credit is in `videogen/blender/assets/README.md`).
 
+- **FR-E69** A 3D character joins an edit from a `.glb` file, or as the sample robot (TASK-117).
+  - **Added** with **3D character** in the bin (shown while 3D scenes are on) or by importing a `.glb` (up to 50 MB). It is a job: Blender reads the model's movement clips with their lengths, its expressions and its size, and draws its portrait. The sample robot needs no reading.
+  - **How it may be used is asked first:** I made it or own it; free to use without credit (CC0); or free to use with credit, with the credit's line as the model's page asks for it. The answer is kept with the character, and a credit reaches the description of a video that shows it.
+  - **In Project media** it shows its portrait and what was read ("3D character · 14 clips · 3 expressions"). **…** opens its dialog: each clip with its seconds and how it plays, its expressions, the clips it walks and stands about with, its voice (**Choose…**, as for any character; **Narrate as …**), and **Save to library**. It is never placed on a track; it is cast in 3D scenes.
+  - **A character like the others:** it has a voice of its own, may be the speaker of a line, and is in the library as "3D character" with its clips, portrait and voice; added to another video it is that video's own copy.
+  - **Refused, with the reason:** a file that is not a `.glb` or not glTF inside, one Blender cannot read or that has no shape, one over the limit, a missing licence or credit line; and, with what to do, 3D scenes switched off or Blender missing.
+
 ## Non-functional requirements
 
 | Area | Requirement | How it is met |

@@ -18,7 +18,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from . import assistant, channels, claude, common, config, costs, instagram, visuals, voice, youtube
+from . import assistant, channels, claude, common, config, costs, instagram, scene3d, visuals, voice, youtube
 
 
 SMOKE_TASK = "smoke"      # the task the calls are recorded under (costs.TASK_LABELS names it)
@@ -26,7 +26,7 @@ SMOKE_TEXT = "Hello."     # what ElevenLabs reads: the fewest characters that ma
 SMOKE_TOKENS = {"input_tokens": 60, "output_tokens": 12, "cache_write_tokens": 0, "cache_write_1h_tokens": 0,
                 "cache_read_tokens": 0, "searches": 0}   # about what the Claude check uses, for its estimate
 SMOKE_SECONDS = 1.0       # about how long the sound ElevenLabs reads is, for the transcription's estimate
-SMOKE_IDS = ("claude", "assistant", "fal", "narrate", "transcribe", "youtube", "instagram")
+SMOKE_IDS = ("claude", "assistant", "fal", "narrate", "transcribe", "youtube", "instagram", "blender")
 SMOKE_ASK = "This is a connection check from the app, not the creator. Answer with the single word: ok"
 SMOKE_MARKS = {"ok": "✓", "failed": "✗", "skipped": "–"}
 
@@ -99,6 +99,9 @@ def smoke_checks() -> list[dict]:
          "blocked": "" if config.YT_TOKEN.exists() else "Not signed in to YouTube (python pipeline.py --login)"},
         {"id": "instagram", "service": "Instagram", "what": "look up the account and its posting quota", "usd": 0.0,
          "unit": "free", "blocked": "" if instagram.ig_enabled() else instagram.IG_NOT_SET_UP},
+        {"id": "blender", "service": "Blender",
+         "what": f"render one small frame on this computer ({(blender := scene3d.blender_status())['name'] or 'Blender'})",
+         "usd": 0.0, "unit": "free", "blocked": blender["problem"]},
     ]
 
 
@@ -209,8 +212,14 @@ def smoke_instagram(state: dict) -> str:
     return f"@{a.get('username') or a['id']}{quota}"
 
 
+def smoke_blender(state: dict) -> str:
+    made = scene3d.blender_test_frame(state["tmp"])
+    return (f"{scene3d.blender_status()['name']} rendered a frame"
+            + (f" on {made['renderer']}" if made["renderer"] else ""))
+
+
 SMOKE_RUNNERS = {"claude": smoke_claude, "assistant": smoke_assistant, "fal": smoke_fal, "narrate": smoke_narrate, "transcribe": smoke_transcribe,
-                 "youtube": smoke_youtube, "instagram": smoke_instagram}
+                 "youtube": smoke_youtube, "instagram": smoke_instagram, "blender": smoke_blender}
 
 
 # ---------------------------------------------------------------------------- the command

@@ -45,6 +45,8 @@ TEST_ENV = {
     "CHANNELS_FILE": str(TMP / "channels.json"),
     "ASSISTANT": "", "ASSISTANT_MODEL": "", "ASSISTANT_EFFORT": "", "ASSISTANT_MAX_STEPS": "", "ASSISTANT_MAX_CHIPS": "", "ASSISTANT_FILE_CHARS": "", "ASSISTANT_FRAMES": "", "ASSISTANT_LOOK": "", "ASSISTANT_CACHE_HOUR": "", "ASSISTANT_CHIPS": "", "ASSISTANT_SUGGESTIONS": "", "ASSISTANT_SUGGESTIONS_AUTO": "",
     "ASSISTANT_FALLBACK": "", "ASSISTANT_STREAM": "", "ASSISTANT_DIR": str(TMP / "assistant"),
+    # No test finds a Blender by accident: the ones that need one say where it is (helpers.fake_blender, needs_blender)
+    "SCENES_3D": "", "BLENDER_PATH": str(TMP / "no-blender"),
 }
 os.environ.update(TEST_ENV)
 sys.path.insert(0, str(ROOT))

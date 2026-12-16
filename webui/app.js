@@ -2821,10 +2821,10 @@ const SETTINGS_GROUPS = [
   ["Audio", [["sound", "Sound mix"], ["voice", "Voice generation"], ["music", "Music library"]]],
   ["Video & visuals", [["video", "Video"], ["sources", "Visual sources"], ["ai", "AI visuals"],
     ["drawings", "Drawings"], ["charts", "Charts"]]],
-  ["Editor", [["editor", "Editor"]]],
+  ["Editor", [["editor", "Editor"], ["scenes3d", "3D scenes", "Blender 3D characters render"]]],
   ["Assistant", [["assistant", "Assistant"]]],
   ["Publishing", [["description", "Description"], ["captions", "Caption languages"], ["instagram", "Instagram Reels"]]],
-  ["Setup", [["setup", "Setup", "API keys Anthropic Claude ElevenLabs fal.ai YouTube Instagram FFmpeg connections"]]],
+  ["Setup", [["setup", "Setup", "API keys Anthropic Claude ElevenLabs fal.ai YouTube Instagram FFmpeg Blender connections"]]],
 ];
 
 const settingsHref = key => `#/settings/${key}`;
@@ -3155,6 +3155,7 @@ function settingsPanels(voiced, vals, save, updateChannelTracks) {
     chartsPanel(vals),
     descriptionPanel(vals),
     editorPanel(vals),
+    scenes3dPanel(vals),
     instagramPanel(vals, save),
     assistantPanel(vals),
     h("div", { class: "panel stack", id: "set-captions" }, h("h2", {}, "Caption languages"),
@@ -3461,6 +3462,38 @@ function editorPanel(vals) {
     h("p", { class: "muted small" }, "Generating from the editor uses the fal.ai models and prices above; the Generate dialog shows the estimate first. Publishing an export uses the YouTube sign-in."));
 }
 
+// 3D scenes (docs/SCENES_3D_PLAN.md): on or off, where Blender is, and what was found on this computer. A missing
+// Blender is said here and by the 3D jobs; it never stops a save of these settings.
+function scenes3dPanel(vals) {
+  const box = h("div", { class: "stack", id: "blender-status", style: "gap:.4rem" });
+  const draw = s => {
+    const again = h("button", { type: "button", class: "small", onclick: async e => {
+      e.currentTarget.disabled = true;
+      try { draw(S.status.scenes3d = await api("GET", "/api/scenes3d/blender?refresh=1")); }
+      catch (err) { toast(err.message, true); e.currentTarget.disabled = false; }
+    } }, "Check again");
+    box.replaceChildren(...(s.ready
+      ? [h("p", { class: "small", style: "margin:0" }, chip("Found", "ok"), ` ${s.name} at `, h("code", {}, s.path), ".")]
+      : [h("p", { class: "small", style: "margin:0" }, chip(s.found ? "Not usable" : "Not found", "warn"), ` ${s.problem}.`),
+        h("ul", { class: "small", style: "margin:0" }, s.steps.map(step => h("li", {}, step)))]),
+      h("div", { class: "row" }, again));
+  };
+  draw(S.status.scenes3d);
+  return h("div", { class: "panel stack", id: "set-scenes3d" }, h("h2", {}, "3D scenes"),
+    h("p", { class: "muted small" }, "Shots in 3D: a set, characters that walk, wave and speak, and a camera. The Assistant writes a shot, Blender renders it on this computer, and the clip is placed in the Editor under the lines, captions and music. ",
+      "Rendering is free and takes time: about half a minute for each second of video on a laptop's graphics card, said before a render starts."),
+    h("label", { class: "row settings-option" }, h("input", { type: "checkbox", id: "scenes3d-on", checked: !!vals.SCENES_3D,
+      onchange: e => { vals.SCENES_3D = e.target.checked; } }),
+      h("span", { style: "margin:0" }, "Offer 3D scenes in the Editor and to the Assistant")),
+    h("div", { class: "field-grid" },
+      h("label", { style: "grid-column:1/-1" }, h("span", {}, "Where Blender is: its program, or Blender.app on a Mac (empty looks on the PATH and in the usual places)"),
+        h("input", { id: "blender-path", value: vals.BLENDER_PATH || "", maxlength: 300, style: "width:100%", placeholder: "found by itself",
+          oninput: e => { vals.BLENDER_PATH = e.target.value.trim(); } }))),
+    box,
+    h("p", { class: "muted small" }, "Blender is free. After a change to where it is, save, then press Check again. ",
+      "A terminal can try a render: ", h("code", {}, "python pipeline.py --smoke --only blender --yes"), "."));
+}
+
 // Posting Reels from the Editor: the login the token was made with, how the video reaches Meta, the API version, and
 // a check of the account the token belongs to (the token and the account id themselves stay in .env)
 function instagramPanel(vals, save) {
@@ -3600,6 +3633,8 @@ function statusPanel(st) {
     h("dl", { class: "settings-checks" },
       row("FFmpeg", st.ffmpeg ? chip("Available", "ok") : chip("Setup needed", "warn"),
         st.ffmpeg ? [st.ffmpeg, " · ", st.xfade ? "Cross-fades available" : "Hard cuts"] : "Install FFmpeg and restart the web UI."),
+      row("Blender", st.scenes3d.ready ? chip("Available", "ok") : chip("Optional", "accent"),
+        [st.scenes3d.ready ? `${st.scenes3d.name} · ` : "Needed only for 3D scenes · ", h("a", { href: settingsHref("scenes3d") }, "3D scenes settings")]),
       row("Projects folder", null, h("code", {}, st.projects_dir)),
       row("Models", null, `Writer ${st.models.writer} · Fact-check ${st.models.factcheck} · Voice ${st.models.voice}`)),
     h("p", { class: "muted small" }, "Change API keys and the models above in ", h("code", {}, ".env"),

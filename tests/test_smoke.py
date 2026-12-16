@@ -11,18 +11,19 @@ from types import SimpleNamespace
 import pytest
 
 import pipeline as pl
-from helpers import FakeResponse, FakeStream, say
+from helpers import FakeResponse, FakeStream, fake_blender, say
 from videogen import config, costs, smoke
 
 
 class Calls:
-    """Stand-ins for the seven calls the check makes, in the modules that define them (through pipeline.<name>),
+    """Stand-ins for the calls the check makes, in the modules that define them (through pipeline.<name>),
     recording the order they were made in; the ids in `fail` refuse the request."""
 
     def __init__(self, monkeypatch, fail=()):
         self.made: list[str] = []
         self.fail = set(fail)
-        for name in ("claude_json", "fal_upload", "fal_run", "tts", "stt", "youtube_channel", "ig_account"):
+        for name in ("claude_json", "fal_upload", "fal_run", "tts", "stt", "youtube_channel", "ig_account",
+                     "blender_test_frame"):
             monkeypatch.setattr(pl, name, getattr(self, name))
         self.requests: list[dict] = []
         client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(
@@ -78,9 +79,15 @@ class Calls:
                 "api": "instagram", "upload": "link"}
 
 
+    def blender_test_frame(self, folder):
+        self._hit("blender")
+        return {"file": folder / "blender-test.png", "renderer": "Test Graphics"}
+
+
 def everything_set_up(monkeypatch, tmp_path):
-    """fal.ai, a YouTube sign-in and Instagram on top of the test environment's Claude and ElevenLabs keys, and
-    the ledger in a folder of this test's own."""
+    """fal.ai, a YouTube sign-in, Instagram and a stand-in Blender on top of the test environment's Claude and
+    ElevenLabs keys, and the ledger in a folder of this test's own."""
+    monkeypatch.setenv("BLENDER_PATH", str(fake_blender(tmp_path / "blender")))
     monkeypatch.setenv("PROJECTS_DIR", str(tmp_path / "projects"))
     monkeypatch.setenv("FAL_KEY", "test-fal")
     monkeypatch.setenv("AI_VISUALS", "images")
@@ -115,7 +122,8 @@ def test_the_plan_names_each_service_with_its_smallest_call_and_what_it_costs(mo
     monkeypatch.setenv("ELEVENLABS_STT_COST_PER_HOUR", "0.40")
     pl.configure()
     plan = {c["id"]: c for c in smoke.smoke_checks()}
-    assert list(plan) == ["claude", "assistant", "fal", "narrate", "transcribe", "youtube", "instagram"]
+    assert list(plan) == ["claude", "assistant", "fal", "narrate", "transcribe", "youtube", "instagram", "blender"]
+    assert plan["blender"]["usd"] == 0 and "BLENDER_PATH points to" in plan["blender"]["blocked"]
     assert plan["assistant"]["blocked"] == "" and 0.01 < plan["assistant"]["usd"] < 0.2
     assert "claude-opus-5-5" in plan["assistant"]["what"] and plan["assistant"]["unit"].endswith(" tokens")
     assert plan["claude"]["blocked"] == "" and 0 < plan["claude"]["usd"] < 0.01 and "claude-sonnet-5-5" in plan["claude"]["what"]
@@ -157,8 +165,10 @@ def test_with_yes_each_service_is_called_once_and_the_spend_is_recorded(monkeypa
     calls = Calls(monkeypatch)
     code, out = run_cli(monkeypatch, capsys, "--smoke", "--yes")
     assert code == 0, out
-    assert calls.made == ["claude", "assistant", "fal_upload", "fal", "narrate", "transcribe", "youtube", "instagram"]
-    assert "7 of 7 calls answered. Spent:" in out and "✗" not in out
+    assert calls.made == ["claude", "assistant", "fal_upload", "fal", "narrate", "transcribe", "youtube", "instagram",
+                          "blender"]
+    assert "8 of 8 calls answered. Spent:" in out and "✗" not in out
+    assert "✓ Blender: Blender 4.5.18 LTS rendered a frame on Test Graphics" in out
     request = calls.requests[0]   # a turn's request: its instructions, every tool, none to be used
     assert request["model"] == "claude-opus-5-5" and request["tool_choice"] == {"type": "none"}
     assert len(request["tools"]) == len(pl.ASSIST_TOOLS) and request["system"][0]["text"] == pl.assistant.system_text()
@@ -180,9 +190,10 @@ def test_a_failing_service_does_not_stop_the_others_and_the_exit_code_says_so(mo
     calls = Calls(monkeypatch, fail={"fal", "youtube"})
     code, out = run_cli(monkeypatch, capsys, "--smoke", "--yes")
     assert code == 1
-    assert calls.made == ["claude", "assistant", "fal_upload", "fal", "narrate", "transcribe", "youtube", "instagram"]
+    assert calls.made == ["claude", "assistant", "fal_upload", "fal", "narrate", "transcribe", "youtube", "instagram",
+                          "blender"]
     assert "✗ fal.ai: RuntimeError: fal refused the request (401)" in out and "✗ YouTube: RuntimeError" in out
-    assert "5 of 7 calls answered, 2 failed." in out
+    assert "6 of 8 calls answered, 2 failed." in out
     assert [e["service"] for e in smoke_entries()] == ["Claude", "Claude", "ElevenLabs", "ElevenLabs"]   # a refused call is not billed
 
 
@@ -215,5 +226,5 @@ def test_nothing_runs_before_any_setup_and_a_check_that_is_not_ready_is_counted(
     assert code == 1 and calls.made == [] and "Nothing can be checked yet" in out
     everything_set_up(monkeypatch, tmp_path)   # (keeps the empty keys: only fal.ai, YouTube and Instagram can run)
     code, out = run_cli(monkeypatch, capsys, "--smoke", "--yes")
-    assert code == 0 and calls.made == ["fal_upload", "fal", "youtube", "instagram"]
-    assert "3 of 3 calls answered, 4 not ready. Spent: about $0.01." in out
+    assert code == 0 and calls.made == ["fal_upload", "fal", "youtube", "instagram", "blender"]
+    assert "4 of 4 calls answered, 4 not ready. Spent: about $0.01." in out

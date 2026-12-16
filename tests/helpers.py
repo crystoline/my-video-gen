@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import itertools
+import os
 import shutil
 import time
 from pathlib import Path
@@ -15,7 +16,26 @@ import pipeline as pl
 H = {"X-Requested-By": "myvideogen"}
 HAS_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 needs_ffmpeg = pytest.mark.skipif(not HAS_FFMPEG, reason="FFmpeg is not installed")
+# The Blender on this computer, wherever the test environment's BLENDER_PATH points: only the tests marked
+# needs_blender start it (a few frames at 320x180); every other test uses fake_blender or a faked run
+REAL_BLENDER = pl.find_blender("")
+needs_blender = pytest.mark.skipif(not REAL_BLENDER, reason="Blender is not installed")
 _topics = itertools.count(1)
+
+
+def fake_blender(folder: Path, version: str = "4.5.18 LTS", says: str | None = None) -> Path:
+    """A stand-in for Blender's program that only answers --version (`says`: its whole answer instead), and counts
+    how often it was asked in <folder>/asked.txt."""
+    folder.mkdir(parents=True, exist_ok=True)
+    line = says if says is not None else f"Blender {version}"
+    if os.name == "nt":
+        path = folder / "blender.bat"
+        path.write_text(f"@echo x>>\"%~dp0asked.txt\"\r\n@echo {line}\r\n", encoding="utf-8")
+    else:
+        path = folder / "blender"
+        path.write_text(f"#!/bin/sh\necho x >> \"$(dirname \"$0\")/asked.txt\"\necho '{line}'\n", encoding="utf-8")
+        path.chmod(0o755)
+    return path
 
 
 def png_bytes(color=(40, 80, 160), size=(1600, 900)) -> bytes:

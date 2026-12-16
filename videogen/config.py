@@ -80,6 +80,7 @@ def configure() -> None:
     global DRAWING_MODEL, DRAWING_STYLE, DRAWING_SECONDS, DRAW_COLOURS, DRAW_STEADY, DRAW_STARTER_POSES
     global CHART_ANIMATE, CHART_SECONDS, CHART_THEME
     global DESCRIPTION_CLOSING, DESCRIPTION_HASHTAGS
+    global SCENES_3D, BLENDER_PATH
     global ASSISTANT, ASSISTANT_MODEL, ASSISTANT_EFFORT, ASSISTANT_MAX_STEPS, ASSISTANT_FRAMES, ASSISTANT_FALLBACK, ASSISTANT_DIR
     global ASSISTANT_CHIPS, ASSISTANT_SUGGESTIONS, ASSISTANT_SUGGESTIONS_AUTO, ASSISTANT_STREAM, KEEP_UPLOADS, ASSISTANT_LOOK, ASSISTANT_MAX_CHIPS
     global ASSISTANT_CACHE_HOUR, ASSISTANT_FILE_CHARS
@@ -221,6 +222,11 @@ def configure() -> None:
         DESCRIPTION_HASHTAGS = min(15, max(0, int(float(os.getenv("DESCRIPTION_HASHTAGS") or 3))))
     except ValueError:
         DESCRIPTION_HASHTAGS = 3
+    # 3D scenes (videogen/scene3d.py, docs/SCENES_3D_PLAN.md): whether the Editor and the Assistant offer them, and
+    # where Blender is (its program, or Blender.app on a Mac; empty = `blender` on the PATH, then the usual places).
+    # A missing Blender stops only the jobs that need it
+    SCENES_3D = _flag("SCENES_3D", False)
+    BLENDER_PATH = (os.getenv("BLENDER_PATH") or "").strip()
     # The shared library of characters and rendered clips saved from the Editor (index.json, the files, thumbs/);
     # relative to the MyVideoGen folder unless absolute
     LIBRARY_DIR = _path("LIBRARY_DIR", "library")

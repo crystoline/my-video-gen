@@ -283,6 +283,9 @@ def failure_hint(action: str, error: str, status: str) -> str:
     if "elevenlabs" in e and any(w in e for w in ("401", "402", "403", "404", "429", "quota", "voice")):
         return ("ElevenLabs refused the request. Check ELEVENLABS_API_KEY, the voice ID (the channel's voice in "
                 "Settings, or ELEVENLABS_VOICE_ID) and the characters left on your plan, then try again.")
+    if "blender" in e and any(w in e for w in ("not found", "not a program", "too old", "did not answer as blender")):
+        return ("Blender is missing, too old or not where the app looks. Settings → 3D scenes says what was found "
+                "and what to install; then try again.")
     if "ffmpeg" in e and any(w in e for w in ("not found", "no such file", "not installed")):
         return "FFmpeg is missing or not on the PATH. Install it, restart the web interface and try again."
     if "--login" in e or "invalid_grant" in e or ("expired" in e and "token" in e):
@@ -1580,6 +1583,7 @@ NEEDS = {
     "upload": ("youtube",), "upload_short": ("youtube",), "editor_export": ("ffmpeg",), "editor_generate": ("fal",),
     "editor_publish": ("youtube",), "editor_remove_bg": ("fal",), "editor_instagram": ("instagram",),
     "editor_cut_sheet": ("fal",), "editor_narrate": ("voice",), "editor_align": ("elevenlabs",),
+    "editor_scene3d": ("blender", "ffmpeg"), "editor_model": ("blender",),   # (3D scenes, docs/SCENES_3D_PLAN.md)
 }
 
 
@@ -1619,6 +1623,11 @@ def setup_problems(p: Path, action: str, speaks: dict | None = None) -> list[str
                             f"in Settings, or ELEVENLABS_VOICE_ID in .env.")
     if "ffmpeg" in needs and not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
         problems.append("Install FFmpeg (with ffprobe) and restart the web interface.")
+    if "blender" in needs:   # (only these jobs: a missing Blender is never one of pl.settings_problems())
+        if not pl.SCENES_3D:
+            problems.append("Switch 3D scenes on in Settings → 3D scenes.")
+        elif not (blender := pl.blender_status())["ready"]:
+            problems.append(blender["problem"] + ".")
     if "fal" in needs and not pl.ai_enabled():
         problems.append("Add your fal.ai key (FAL_KEY) to .env and switch AI visuals on in Settings (AI_VISUALS).")
     if "youtube" in needs:
@@ -3782,6 +3791,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "ASSISTANT_FRAMES": "bool", "ASSISTANT_LOOK": "bool", "ASSISTANT_CACHE_HOUR": "bool", "ASSISTANT_CHIPS": "bool", "ASSISTANT_SUGGESTIONS": "bool", "ASSISTANT_SUGGESTIONS_AUTO": "bool", "ASSISTANT_FALLBACK": "bool",
     "ASSISTANT_STREAM": "bool",
     "ASSISTANT_DIR": "folder",
+    "SCENES_3D": "bool", "BLENDER_PATH": "program",
 }
 FOLDER_DEFAULTS = {"LIBRARY_DIR": "library", "ASSISTANT_DIR": "assistant", "KOKORO_LOCAL_DIR": "models/kokoro"}
 
@@ -3851,7 +3861,8 @@ def current_settings() -> dict:
             "ASSISTANT_SUGGESTIONS_AUTO": pl.ASSISTANT_SUGGESTIONS_AUTO,
             "ASSISTANT_LOOK": pl.ASSISTANT_LOOK, "ASSISTANT_CACHE_HOUR": pl.ASSISTANT_CACHE_HOUR,
             "ASSISTANT_FALLBACK": pl.ASSISTANT_FALLBACK,
-            "ASSISTANT_STREAM": pl.ASSISTANT_STREAM, "ASSISTANT_DIR": rel_to_app(Path(pl.ASSISTANT_DIR))}
+            "ASSISTANT_STREAM": pl.ASSISTANT_STREAM, "ASSISTANT_DIR": rel_to_app(Path(pl.ASSISTANT_DIR)),
+            "SCENES_3D": pl.SCENES_3D, "BLENDER_PATH": pl.BLENDER_PATH}
 
 
 def env_value(value: str) -> str:
@@ -4034,7 +4045,14 @@ def api_status():
         "languages": pl.LANGUAGES, "ages": list(pl.AGES.items()),   # (in order)
         "voice_providers": [[k, pl.provider_label(k)] for k in pl.VOICE_PROVIDERS],   # (Kokoro says where it is read)
         "assistant": {"on": pl.ASSISTANT == "on", "model": pl.ASSISTANT_MODEL, "chips": pl.ASSISTANT_CHIPS},
+        "scenes3d": pl.blender_status(),   # (Blender is asked for its version once, then when its file changes)
     })
+
+
+@app.get("/api/scenes3d/blender")
+def api_blender():
+    """Whether Blender is found and new enough for 3D scenes, and what to do when not; ?refresh=1 asks it again."""
+    return jsonify(pl.blender_status(refresh=bool(request.args.get("refresh"))))
 
 
 @app.put("/api/settings")
@@ -4085,6 +4103,12 @@ def api_save_settings():
             if unknown:
                 raise ValueError(f"Unknown visual provider(s): {', '.join(unknown)}")
             updates[key] = ",".join(names) or "none"
+        elif kind == "program":   # a program anywhere on this computer, or empty to look for it in the usual places
+            updates[key] = str(value or "").strip()
+            # (only a newly typed path is checked: one that .env already holds must not refuse every other save)
+            if updates[key] and updates[key] != shown.get(key) and not pl.blender_program(updates[key]):
+                raise ValueError(f"{key}: {updates[key]} is not a program on this computer (give Blender's program, "
+                                 "or Blender.app on a Mac)")
         elif kind == "folder":   # a folder inside the MyVideoGen folder, made when it is missing (empty = the default)
             value = str(value or "").strip().replace("\\", "/").rstrip("/") or FOLDER_DEFAULTS[key]
             if value != current_settings().get(key):   # what .env holds (perhaps a folder elsewhere) may stay

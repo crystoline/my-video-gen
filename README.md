@@ -63,6 +63,8 @@ FFmpeg depends on the Mac's processor (Apple menu → About This Mac):
 
 Check it with `ffmpeg -version`.
 
+**Optional, for 3D scenes:** install [Blender](https://www.blender.org/download/) 4.2 or later (free). On an Intel Mac take [4.5 LTS](https://www.blender.org/download/lts/4-5/), the last version made for Intel Macs. Installed the usual way (Blender.app in Applications on a Mac), the app finds it; anywhere else, say where in Settings → **3D scenes**, which also shows what was found. `python pipeline.py --smoke --only blender --yes` renders one small frame to check it. Nothing else in the app needs Blender, and a missing Blender stops only the 3D jobs.
+
 `.env`, `client_secret.json`, `youtube_token.json`, `channels.json`, `music/` and `projects/` are listed in `.gitignore`, so they stay out of version control.
 
 ## 2. Get your keys (put them in `.env`)

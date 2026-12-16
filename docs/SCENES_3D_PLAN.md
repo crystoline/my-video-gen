@@ -1,6 +1,6 @@
 # 3D scenes implementation plan
 
-Last updated: 2026-12-16 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-16 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 is done, TASK-116 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
 
 3D scenes let the Assistant make a shot in 3D: a set, ready-made characters with skeletons that walk, wave and speak, and a camera. The Assistant writes the shot as data, Blender renders it on this computer, and the clip lands on the Editor's Background track at its beat, under the lines, captions and music the Editor already handles. This plan works as the Editor's and the Assistant's did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md (and its requirements into [ASSISTANT_PRD.md](ASSISTANT_PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)) when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -128,8 +128,8 @@ What `scene3d` takes, and what a storyboard beat's `scene3d` holds with its stag
 
 | Setting | Kind | Default | Meaning |
 | --- | --- | --- | --- |
-| `SCENES_3D` | choice | `off` | `on` shows 3D scenes and 3D characters in the Editor and gives the Assistant its 3D tools |
-| `BLENDER_PATH` | path | empty | where Blender is; empty looks in the usual places |
+| `SCENES_3D` | bool | `false` | `true` shows 3D scenes and 3D characters in the Editor and gives the Assistant its 3D tools |
+| `BLENDER_PATH` | program | empty | where Blender is (its program, or Blender.app on a Mac), and the only place looked in when set; empty looks on the PATH and in the usual places |
 | `SCENE3D_SAMPLES` | float | 16 | passes per frame of a final render, 4 to 64 |
 | `SCENE3D_STEP` | choice | `1` | `1` renders every frame; `2` every second frame, shown twice |
 | `SCENE3D_LOOK` | choice | `soft` | the look of a shot that names none |
@@ -142,13 +142,13 @@ Settings gets a **3D scenes** section (`#/settings/scenes3d`) with Blender's sta
 
 ### TASK-115: Blender found, checked and set (3 points)
 
-- [ ] `videogen/scene3d.py`: finding Blender and reading its version (D1), `blender_status()`; `SCENES_3D` and `BLENDER_PATH` in `config.configure`, `.env.example` and `SETTINGS`; nothing added to `settings_problems()`.
-- [ ] `webui.py`: a `blender` need in `NEEDS` with its sentence ("Install Blender 4.2 or later (4.5 LTS on an Intel Mac), or say where it is in Settings → 3D scenes."); `api_status`; a `failure_hint` for a Blender failure. `app.js`: the 3D scenes section and the Setup row.
-- [ ] `videogen/smoke.py`: "Blender renders one frame", free, blocked while Blender is missing.
-- [ ] README: installing Blender, with the Intel Mac's version.
-- [ ] Tests: the status with a stand-in program that prints a version, with none, and with one too old; a job that needs Blender refused with the fix while other jobs start; a Settings save that passes with Blender missing; the smoke plan listing the check.
+- [x] `videogen/scene3d.py`: finding Blender and reading its version (D1), `blender_status()`; `SCENES_3D` and `BLENDER_PATH` in `config.configure`, `.env.example` and `SETTINGS`; nothing added to `settings_problems()`.
+- [x] `webui.py`: a `blender` need in `NEEDS` with its sentence ("Install Blender 4.2 or later (4.5 LTS on an Intel Mac), or say where it is in Settings → 3D scenes."); `api_status`; a `failure_hint` for a Blender failure. `app.js`: the 3D scenes section and the Setup row.
+- [x] `videogen/smoke.py`: "Blender renders one frame", free, blocked while Blender is missing.
+- [x] README: installing Blender, with the Intel Mac's version.
+- [x] Tests: the status with a stand-in program that prints a version, with none, and with one too old; a job that needs Blender refused with the fix while other jobs start; a Settings save that passes with Blender missing; the smoke plan listing the check.
 
-Verification: `python pipeline.py --smoke --only blender --yes` renders a frame on the creator's Mac.
+Verification: `python pipeline.py --smoke --only blender --yes` renders a frame on the creator's Mac. **Done on 2026-12-16** (Blender 4.5.18 LTS, 3.4 s, on the Radeon Pro 560X); what was built, and what differs, is in [BACKLOG.md](BACKLOG.md), TASK-115.
 
 ### TASK-116: The shot's data and the builder (8 points)
 

@@ -242,6 +242,19 @@ FR-E1 to FR-E64 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 c
 
   *Added on 2026-12-11: the creator asked "Gemerating youtube kind of description should also be available". An animation made in the Editor has no script, so its Publish screen opened with the credits only.*
 
+### 3D scenes (TASK-115 onwards)
+
+Shots in 3D that Blender renders on the creator's computer and the Editor places as clips, planned in [SCENES_3D_PLAN.md](SCENES_3D_PLAN.md).
+
+- **FR-E67** Blender is an optional program on the creator's computer, found and checked by the app (TASK-115).
+  - **Found:** where `BLENDER_PATH` says and nowhere else when it is set (a Mac's Blender.app stands for the program inside it); else `blender` on the PATH, then the usual places for the system. Blender 4.2 or later is needed; on an Intel Mac that is 4.5 LTS, the last one made for it.
+  - **Said:** Settings → **3D scenes** has the switch (`SCENES_3D`, off to start with), where Blender is, and what was found: the version and its place, or one sentence about what is wrong with what to install and from where, and **Check again**. Settings → Setup has a Blender row.
+  - **In nobody's way:** a missing, old or wrong Blender refuses only the jobs that need it (`editor_scene3d`, `editor_model`), each with what to do. It never refuses a Settings save and never stops another job or the command line.
+  - **Checked for real:** `python pipeline.py --smoke --only blender --yes` renders one small frame and names the graphics card; it is free.
+  - **Run safely:** Blender is started without its window, without the creator's add-ons and start-up file and without the network, on one of the app's own scripts; nothing the Assistant or a file says becomes code or a path for it.
+
+  *Added on 2026-12-16: the creator asked for "3D scenes to the Assistant using Blender and all related feature" after a test render on their Mac.*
+
 ## Non-functional requirements
 
 | Area | Requirement | How it is met |

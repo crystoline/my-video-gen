@@ -1,6 +1,6 @@
 # 3D scenes implementation plan
 
-Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-125 are done (TASK-125 without a real request to fal.ai: it is paid, and waits for the creator), TASK-126 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-126 are done (TASK-125 without a real request to fal.ai: it is paid, and waits for the creator), TASK-127 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
 
 3D scenes let the Assistant make a shot in 3D: a set, ready-made characters with skeletons that walk, wave and speak, and a camera. The Assistant writes the shot as data, Blender renders it on this computer, and the clip lands on the Editor's Background track at its beat, under the lines, captions and music the Editor already handles. This plan works as the Editor's and the Assistant's did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md (and its requirements into [ASSISTANT_PRD.md](ASSISTANT_PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)) when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -120,6 +120,7 @@ What `scene3d` takes, and what a storyboard beat's `scene3d` holds with its stag
 - **More sets and looks (TASK-123):** the kits `forest`, `desert`, `street` and `space`; the items cactus, flowers, table, chair, sign, car and mountain; `"time": "sunset"` or `"night"` in the stage; `"backdrop": "<a picture's asset id>"` in the stage, for a still picture of the edit that stands behind it; and `"look": "toon"`.
 - **A character built from shapes (TASK-124):** the Assistant writes a character as parts, each a few basic shapes about a joint, and the app makes it a 3D character with its own clips (see TASK-124 below). It is cast like any other.
 - **A character from a picture (TASK-125):** a picture of the edit goes to fal.ai's picture-to-3D model, behind its price, and the answer joins the edit as a 3D character (see TASK-125 below). It is the one paid thing in 3D.
+- **No place (TASK-126):** `"kit": "none"` in the stage makes the shot a layer: only its cast and the items placed, on nothing, in frames that are clear around them. Its clip goes on Characters, over what the edit has on Background (see TASK-126 below). A `backdrop` is refused with it.
 - **A thing in a hand (TASK-122):** a cast member may hold one small thing for the whole shot: `"holds": {"thing": "balloon", "hand": "left", "colour": "#e23c3c"}`. The things are ball, balloon, flower, flag and cup; the hand is left or right (right when not said). It is refused when the model has no such hand.
 
 ## Tools
@@ -279,11 +280,25 @@ Verification: it is paid, so a real character needs the creator's word. Everythi
 
 *Done on 2026-12-17, without a real request:* the request and the reading of the answer follow fal.ai's published description of each model; the job, the card and the dialog were run against stand-ins, and the joining of clips with the real Blender on files the app made itself. No picture has been sent to fal.ai, so what Meshy really answers (how its walk looks on the stage, whether its hands and head are found, how a drawn character turns out) is not known. The first real one costs about 1.40 USD ([BACKLOG.md](BACKLOG.md), TASK-125).
 
+### TASK-126: 3D characters over 2D backgrounds (8 points)
+
+- [x] A shot with no place (`"kit": "none"`) is a layer: no ground, no scenery and no sky are drawn, and Blender renders its frames with a clear background. The kit's light still falls on the cast.
+- [x] A soft dark patch lies under each character, where its shadow would fall, and goes where the character goes. (The renderer has no ground that takes a shadow and nothing else, and without a patch a character floats over the picture behind it.)
+- [x] The clip keeps its transparency: VP9 in a `.webm`, and the asset says `alpha`. A video added to the edit that has such transparency is recognised too.
+- [x] The export draws it over what is under it: the compositor reads the clip's transparency.
+- [x] The preview draws it too: it plays the `.webm` itself (no small H.264 copy, which would lose what is clear). Chrome, Brave, Edge and Firefox show it; Safari shows black where it is clear.
+- [x] It goes on **Characters** at the size of the canvas, as its camera framed it: from the bin, by the Assistant's `place_at`, and by a storyboard. A scene on Background that becomes a layer is moved there when it is rendered again.
+- [x] The Assistant: the kit in `scene3d` and in a storyboard's `stages`; a layer beat keeps its `background`, `transition` and `camera`, in place of its `characters` only; cards and outcomes say Characters; a look says that white is where the layer is clear.
+- [x] Tests: the plan of a layer; the frames to the export with a stand-in Blender and the real FFmpeg; the Assistant's look, render and placing; a storyboard beat; with the real Blender, one layer rendered and its pixels read.
+
+Verification: a layer is rendered with the real Blender, placed over a picture in the Editor in a browser, the preview's pixels are read, and the edit is exported and looked at.
+
+*Done on 2026-12-17:* a three-second layer (the robot walks in and waves) was rendered as a draft through the app's job (14 s), added from the bin over a drawn meadow in headless Chromium, and the preview showed the meadow around the robot; the export was looked at as frames, and nobody watched it play. Left out: a shade under the set's items (a bench on a layer has none), a layer beside 2D characters in one storyboard beat, and Safari's preview ([BACKLOG.md](BACKLOG.md), TASK-126).
+
 ### Later (milestone 3)
 
 | Task | Points | What |
 | --- | --- | --- |
-| TASK-126: 3D characters over 2D backgrounds | 8 | a shot rendered with a transparent background as a layer of the edit; the Editor has no transparent video today, so the document, the compositor and the preview change |
 | TASK-127: A scene opened in Blender | 3 | a shot saved as a `.blend` beside its clip, opened in Blender, and a hand-changed one rendered as the scene's clip |
 | TASK-128: 3D in the scene workflow | 3 | a 3D shot as a scene's visual, from the Visuals tab and the Assistant |
 | TASK-129: Windows and WSL | 3 | Windows' Blender started from WSL with its paths translated, and tried there |
@@ -292,7 +307,7 @@ Verification: it is paid, so a real character needs the creator's word. Everythi
 
 - Claude does not write Blender code, and the app never opens Blender's window.
 - There is no 3D editor in the browser: a shot is changed by asking the Assistant, or by rendering it again from the Inspector.
-- A 3D character stays inside its 3D shot. It does not stand over a 2D background or beside a drawn character (TASK-126).
+- A 3D character stays inside its 3D shot. (Since TASK-126 a shot with no place is a layer over a 2D background; a 3D character still does not act beside a drawn one as one cast.)
 - Models are `.glb` only; no FBX and no `.blend`.
 - No realistic renderer (Cycles), no rendering on another computer, no physics, hair, cloth or particles.
 - No 3D in the scene workflow (TASK-128), and no WSL (TASK-129).

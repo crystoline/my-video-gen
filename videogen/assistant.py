@@ -221,7 +221,11 @@ member may hold one small thing for the whole shot (holds: the thing and the han
 (editor_summary says which). A set has a time of day (stage.time: day, sunset or night), and may stand in front of \
 a still picture of the edit in place of the kit's own scenery (stage.backdrop: the picture's id, from \
 editor_summary's pictures; the kit's ground stays). look is soft, or toon for flat colours with dark outlines: \
-keep one look through a cartoon, and one time of day in one place unless the story changes it. scene3d renders nothing: it answers with what the shot will show (each character's box in the frame at the \
+keep one look through a cartoon, and one time of day in one place unless the story changes it. A shot with no \
+place (stage.kit: none) is a layer: only its cast and the items you place, on nothing; its clip is clear around \
+them and goes on Characters, over what the edit has on Background at that time (a picture, a clip, a generated \
+still). Use it when the creator wants 3D characters in front of a 2D background of theirs: put that background on \
+Background for the same time, since without one the layer shows on black. scene3d renders nothing: it answers with what the shot will show (each character's box in the frame at the \
 start, the middle and the end, the walks with their times) and warnings in words. Fix every warning, or say why you \
 leave it. Then look_at_scene3d (a few rough frames, in seconds) before any render, and fix what you see. A render \
 takes time on this computer, not money: say how long it will take before you start it (scene3d's result says), \
@@ -230,7 +234,7 @@ a card for their Confirm. run_action editor_scene3d renders it, with options.pla
 clip on Background. Never render again a shot that did not change (its state says rendered); one whose data changed \
 says stale, with why, and is rendered again in place. A cartoon in 3D is a storyboard whose beats are 3D shots: a \
 beat's scene3d (stage, cast, camera, acts; the shot lasts the beat's seconds) in place of its background and \
-characters, its set shared with other beats by a key in stages (one place: start a character on the mark the beat \
+characters (a layer's, in place of its characters only: the beat keeps its background), its set shared with other beats by a key in stages (one place: start a character on the mark the beat \
 before left it on), and its lines as in any beat: a speaker is a cast name, and reads in its 3D character's voice \
 (two cast names on one 3D character share that voice). The result gives each 3D beat's scene id: look at each \
 (look_at_scene3d), fix what is wrong (scene3d with that id), then propose its to_make with plan. A beat's lines \
@@ -2213,8 +2217,8 @@ ASSIST_ACTIONS = {
     "editor_scene3d": ("Render a 3D scene", "Blender on this computer: free, but it takes time, and a render longer "
                        "than the creator's limit waits on a card that says how long; options.asset (the 3D scene's id, "
                        "from scene3d or editor_summary), options.quality (final, or draft: small and rough, in well "
-                       "under a minute), options.place_at (seconds: where its clip goes on Background, as long as "
-                       "the shot; a scene already on the timeline is rendered again in place, so leave it out)"),
+                       "under a minute), options.place_at (seconds: where its clip goes on Background, or a layer's "
+                       "on Characters, as long as the shot; a scene already on the timeline is rendered again in place, so leave it out)"),
     "editor_model_ai": ("Make a 3D character from a picture", "fal.ai, and a few minutes; options.source (a still "
                         "picture's asset id, from editor_summary's pictures: the character alone, whole and facing "
                         "the viewer), options.name (the name its lines use). The outcome says its clips"),
@@ -2443,7 +2447,7 @@ def tool_run_action(host, slug, project, action, scene=0, options=None):
         if action in ASSIST_PUBLISH:
             card["publish"] = publish_facts(action, data, state)
         if place:
-            card.update(place=place, then=place_note(action, place))
+            card.update(place=place, then=place_note(action, place, estimate.get("layer")))
         elif placed_note(action, data):
             card["then"] = placed_note(action, data, estimate.get("placement"))
         if estimate.get("confirm"):   # (a long render: its time is its price, and the card says it)
@@ -2640,7 +2644,7 @@ def plan_step(host, name: str, step: dict) -> dict:
         cost.update(seconds=estimate["seconds"],
                     time=f"{estimate['time']} of rendering (free)" if estimate["frames"] else "rendered already (free)")
     return {"action": action, "title": title, "data": data, "status": "todo", "estimate": cost,
-            **({"place": place, "then": place_note(action, place)} if place else {})}
+            **({"place": place, "then": place_note(action, place, estimate.get("layer"))} if place else {})}
 
 
 @assist_tool("plan", "Propose several jobs for one video as one plan card: the steps in order with each one's "
@@ -2965,17 +2969,22 @@ def story_shot(k: int, beat: dict, seconds: float, stages: dict, models: dict, s
     if not isinstance(given, dict) or set(given) - set(STORY_SHOT):
         raise AssistantError(f"Beat {k}'s scene3d is an object with {', '.join(STORY_SHOT)}: the shot lasts the "
                              "beat's seconds")
-    extra = [f for f in ("background", "characters", "transition", "camera") if beat.get(f)]
-    if extra:
-        raise AssistantError(f"Beat {k} is a 3D beat, and its shot is its whole picture: leave out {', '.join(extra)} "
-                             "(the camera is scene3d.camera; a transition into the shot is set in the Editor once "
-                             "it is rendered)")
     stage = given.get("stage") or {}
     if isinstance(stage, str):
         if stage not in stages:
             raise AssistantError(f"Beat {k}'s scene3d: there is no set {stage!r} in stages "
                                  f"({', '.join(stages) or 'stages is empty'})")
         stage = stages[stage]
+    if isinstance(stage, dict) and stage.get("kit") == scene3d.NO_PLACE:   # a layer: over the beat's own background
+        if beat.get("characters"):
+            raise AssistantError(f"Beat {k}'s 3D shot is a layer over its background: leave out characters (its cast "
+                                 "are the characters)")
+    else:
+        extra = [f for f in ("background", "characters", "transition", "camera") if beat.get(f)]
+        if extra:
+            raise AssistantError(f"Beat {k} is a 3D beat, and its shot is its whole picture: leave out {', '.join(extra)} "
+                                 "(the camera is scene3d.camera; a transition into the shot is set in the Editor once "
+                                 "it is rendered). Only a shot with no place (stage.kit none) goes over a background")
     called = " ".join(str(given.get("name") or beat.get("title") or f"Beat {k}").split())[:80]
     try:
         shot = scene3d.clean_shot({"name": called, "stage": stage, "cast": given.get("cast") or [], "seconds": seconds,
@@ -3057,7 +3066,9 @@ STORY_VOICES = {"type": "array", "items": {"type": "object"}, "description": "Vo
                       "scene3d": {"type": "object", "description": "A 3D beat: one 3D shot in place of background, "
                                   "characters, transition and camera, as the scene3d tool takes it, {name, stage, "
                                   "cast, camera, acts, look}; its length is the beat's seconds (up to "
-                                  f"{scene3d.MAX_SECONDS:g}), and stage may be a key of stages. A line's speaker "
+                                  f"{scene3d.MAX_SECONDS:g}), and stage may be a key of stages. With no place "
+                                  "(stage.kit none) it is a layer over the beat's own background, transition and "
+                                  "camera, in place of its characters only. A line's speaker "
                                   "may be one of its cast, by name. Nothing is rendered: to_make lists its render "
                                   "after its lines. Leave it out of a 2D beat"}},
                   "required": ["seconds"]}},
@@ -3851,15 +3862,15 @@ def story_place(data: dict) -> tuple[dict, dict | None]:
     return data, place
 
 
-def place_note(action: str, place: dict) -> str:
-    """Where the card says the result will go."""
+def place_note(action: str, place: dict, layer: bool = False) -> str:
+    """Where the card says the result will go (a 3D shot with no place: a layer, on Characters)."""
     at = f"{float(place['place_at']):g} s"
     if action == "editor_narrate":
         pause = place.get("place_pause")
         return (f"Then placed on Narration at {at}" + (f", {pause:g} s after the line before it" if pause else "")
                 + (", with its captions" if place.get("captions") else ""))
     also = [f"{s['at']:g}" for s in place.get("place_also") or []]
-    return (f"Then placed on Background at {at}" + (f" for {float(place['place_len']):g} s" if place.get("place_len") else "")
+    return (f"Then placed on {'Characters, over the Background,' if layer else 'Background'} at {at}" + (f" for {float(place['place_len']):g} s" if place.get("place_len") else "")
             + (f", and again at {', '.join(also)} s" if also else ""))
 
 
@@ -3927,9 +3938,10 @@ def place_result(host, name: str, job_id: str, place: dict) -> dict:
                                              "start": first, "len": last - first, "link": clip["id"]})
             else:
                 whole = int(a.get("frames") or 0) / fps if place.get("asset") else 0   # (a 3D scene: all of its clip)
+                track = "char" if a.get("kind") == "video" and a.get("alpha") else "bg"   # (a 3D shot with no place: a layer, over the Background)
                 for c in doc["clips"] if place.get("asset") else []:   # the shot before, lengthened to its last line, ends here
                     kept = scene3d.read_scene3d(config.PROJECTS_DIR / name, c.get("asset")) \
-                        if c["track"] == "bg" and c["start"] < at < c["start"] + c["len"] else None
+                        if c["track"] == track and c["start"] < at < c["start"] + c["len"] else None
                     # (only a tail its lines gave it: a clip laid over this time on purpose is left alone)
                     if kept and c["start"] - int(c.get("in") or 0) + scene3d.frame_at(kept["shot"]["seconds"], fps) - 1 <= at:
                         c["len"], cut = at - c["start"], doc["assets"][c["asset"]].get("name") or c["asset"]
@@ -3938,7 +3950,9 @@ def place_result(host, name: str, job_id: str, place: dict) -> dict:
                 for start, seconds, move in spans:
                     want = round(seconds * fps)   # (a clip no longer than its source)
                     clip = {"id": f"as{uuid.uuid4().hex[:8]}", "asset": aid, "name": a.get("name") or "",
-                            "start": start, "track": "bg", "len": max(1, min(want, int(a.get("frames") or want)))}
+                            "start": start, "track": track, "len": max(1, min(want, int(a.get("frames") or want)))}
+                    if track == "char":
+                        clip.update(scene3d.LAYER_POSE)
                     if move and a.get("kind") == "image":
                         clip["kfs"] = camera_kfs(move, clip["len"])
                     clips.append(clip)
@@ -3952,7 +3966,7 @@ def place_result(host, name: str, job_id: str, place: dict) -> dict:
                     continue
                 raise
             clip = clips[0]
-            where = "Narration" if clip["track"] == "nar" else "Background"
+            where = {"nar": "Narration", "char": "Characters, over what is on Background there"}.get(clip["track"], "Background")
             again = [assist_seconds(c["start"]) for c in clips[1:]]
             return {"placed": f"“{clip['name'] or aid}” placed at {assist_seconds(clip['start'])} s on {where}"
                               + (f", and again at {', '.join(f'{s:g}' for s in again)} s" if again else "")
@@ -4442,7 +4456,7 @@ MARK_OFF = dict(MARK_PROP, description=MARK_PROP["description"] + ". Also across
               "asset": {"type": "string", "description": "The 3D scene to write again (its id, from editor_summary), or '' for a new one"},
               "name": {"type": "string", "description": "The shot's name, as the media list shows it"},
               "stage": {"type": "object", "description": "The set", "properties": {
-                  "kit": {"type": "string", "description": "One of " + ", ".join(scene3d.KITS) + " (plain: a floor and a backdrop)"},
+                  "kit": {"type": "string", "description": "One of " + ", ".join(scene3d.KITS) + " (plain: a floor and a backdrop; none: no place at all, for a layer over the edit's own Background)"},
                   "seed": {"type": "integer", "description": "0 to 9999: the same seed places the kit's own pieces the same way, so shots of one place share it"},
                   "items": {"type": "array", "description": f"Up to {scene3d.MAX_ITEMS} things that stand at marks",
                             "items": {"type": "object", "properties": {
@@ -4526,7 +4540,7 @@ def tool_scene3d(host, slug, project, asset, name, stage, cast, seconds, camera,
                         after=scene3d.read_scene3d(folder, sid)["shot"])
     res = {"change": cid, "done": what, "editor_changed": video, "asset": sid, "state": scene["state"],
            **({"why": scene["why"]} if scene.get("why") else {}), "characters": report["characters"],
-           "warnings": report["warnings"]}
+           "warnings": report["warnings"], **({"layer": report["layer"]} if report.get("layer") else {})}
     if copied:
         res["added_to_the_edit"] = [f"{called} (3D character {aid}, from the library)" for aid, called in copied.items()]
     problems = (ed.get("setup") or {}).get("scene3d") or []
@@ -4572,8 +4586,9 @@ def tool_look_at_scene3d(host, slug, project, asset, seconds=None):
     except (ValueError, RuntimeError) as e:   # (not a scene of this edit; Blender failed or was ended)
         raise AssistantError(str(e)) from None
     called = ((ed.get("scenes3d") or {}).get(asset) or {}).get("name") or "The 3D shot"
+    rough = "a rough draft frame; white is where the layer is clear" if report.get("layer") else "a rough draft frame"
     return ToolImages(dict(report, asset=asset, frames=[t for t, _ in frames]),
-                      [(f"{called} at {t:g} s of {report['seconds']:g} s (a rough draft frame)", small_jpeg(f, ASSIST_LOOK_EDIT))
+                      [(f"{called} at {t:g} s of {report['seconds']:g} s ({rough})", small_jpeg(f, ASSIST_LOOK_EDIT))
                        for t, f in frames])
 
 

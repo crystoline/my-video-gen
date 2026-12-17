@@ -3086,7 +3086,7 @@ def scene3d_card(p: Path, data: dict) -> dict:
                 + f", {pl.minutes_text(est['seconds'])} (free)")
     return {"text": text, "name": est["name"], "time": pl.minutes_text(est["seconds"]), "seconds": est["seconds"],
             "minutes": round(est["seconds"] / 60, 1), "frames": est["frames"],
-            "of": est["of"], "quality": quality,
+            "of": est["of"], "quality": quality, "layer": est["layer"],
             "confirm": est["seconds"] / 60 > pl.SCENE3D_CARD_MINUTES}
 
 

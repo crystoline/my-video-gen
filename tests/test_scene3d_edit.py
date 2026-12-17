@@ -46,7 +46,13 @@ class Renderer:
                     if stop is not None and stop.is_set():
                         raise scene3d.Stopped("Stopped: Blender was ended, and what it had finished is kept")
                     time.sleep(0.01)
-            Image.new("RGB", tuple(plan["size"]), (40 + frame % 200, 90, 160)).save(path, "PNG")
+            if plan["stage"].get("clear"):   # a layer's frame: clear, with something solid in its middle
+                w, h = plan["size"]
+                picture = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+                picture.paste((230, 120, 20, 255), (w // 4, h // 4, 3 * w // 4, 3 * h // 4))
+            else:
+                picture = Image.new("RGB", tuple(plan["size"]), (40 + frame % 200, 90, 160))
+            picture.save(path, "PNG")
             on_line(f"MVG frame {plan['had'] + done} {plan['had'] + len(plan['render'])} 0.01")
         return "MVG renderer: Test Graphics (None)"
 

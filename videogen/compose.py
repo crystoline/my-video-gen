@@ -447,27 +447,31 @@ def write_duck(gains: list[float], seconds: float, path: Path) -> Path:
 # ----------------------------------------------------------------------------
 class FrameSource:
     """Frames of a clip at config.FPS from `first` on, decoded by FFmpeg into raw RGB. Frames are asked for in
-    order; one past the end is the last one shown (a transition's outgoing clip holds its last frame)."""
+    order; one past the end is the last one shown (a transition's outgoing clip holds its last frame). With
+    `alpha` the clip is a layer with transparency (a .webm: VP9, whose transparency only libvpx's decoder reads),
+    and its frames come as RGBA."""
 
-    def __init__(self, path: Path, first: int, w: int, h: int):
+    def __init__(self, path: Path, first: int, w: int, h: int, alpha: bool = False):
         from PIL import Image
         self.w, self.h, self.next, self.last = w, h, first, None
-        self.blank = Image.new("RGB", (w, h), (0, 0, 0))
+        self.mode = "RGBA" if alpha else "RGB"
+        self.blank = Image.new(self.mode, (w, h), (0, 0, 0, 0) if alpha else (0, 0, 0))
         vf = f"fps={config.FPS},scale={w}:{h}:in_color_matrix={render.source_matrix(path)}:flags=bilinear"
-        self.proc = subprocess.Popen(["ffmpeg", "-v", "error", "-ss", f"{first / config.FPS:.6f}", "-i", str(path),
-                                      "-vf", vf, "-f", "rawvideo", "-pix_fmt", RAW_FORMAT, "-"],
+        self.proc = subprocess.Popen(["ffmpeg", "-v", "error", *(["-c:v", "libvpx-vp9"] if alpha else []),
+                                      "-ss", f"{first / config.FPS:.6f}", "-i", str(path),
+                                      "-vf", vf, "-f", "rawvideo", "-pix_fmt", "rgba" if alpha else RAW_FORMAT, "-"],
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
     def get(self, index: int):
         from PIL import Image
-        size = self.w * self.h * 3
+        size = self.w * self.h * len(self.mode)
         while self.next <= index and self.proc.stdout:
             data = self.proc.stdout.read(size)
             if len(data) < size:   # the end of the clip
                 self.proc.stdout.close()
                 self.proc.stdout = None
                 break
-            self.last = Image.frombytes("RGB", (self.w, self.h), data)
+            self.last = Image.frombytes(self.mode, (self.w, self.h), data)
             self.next += 1
         return self.last or self.blank
 
@@ -516,7 +520,7 @@ class Sources:
         index = min(clip.get("in", 0) + (n - clip["start"]), (asset.get("frames") or 1) - 1)
         vs = self.videos.get(clip["id"])
         if vs is None:
-            vs = self.videos[clip["id"]] = FrameSource(path, index, asset["width"], asset["height"])
+            vs = self.videos[clip["id"]] = FrameSource(path, index, asset["width"], asset["height"], bool(asset.get("alpha")))
         return vs.get(index)
 
     def image(self, aid: str):

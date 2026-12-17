@@ -28,7 +28,7 @@ from typing import Annotated, Literal
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from . import common, config, costs, editor, render, visuals
+from . import common, compose, config, costs, editor, render, visuals
 
 
 BLENDER_MIN = (4, 2)        # the first Blender with the renderer the builder uses (EEVEE Next)
@@ -214,7 +214,8 @@ def blender_test_frame(folder: Path) -> dict:
 ACROSS = ("far_left", "left", "centre", "right", "far_right")   # marks across the stage, as the camera sees them
 OFF = ("off_left", "off_right")                                  # outside the frame, for entrances and exits
 DEPTHS = ("front", "middle", "back")
-KITS = ("park", "beach", "snow", "room", "plain", "forest", "desert", "street", "space")   # (new ones at the end: a seed's layout is by a kit's place here)
+KITS = ("park", "beach", "snow", "room", "plain", "forest", "desert", "street", "space", "none")   # (new ones at the end: a seed's layout is by a kit's place here)
+NO_PLACE = "none"   # the kit of a shot that is a layer (TASK-126): its cast and its items on nothing, over the edit's own background
 ITEMS = ("tree", "bush", "rock", "cloud", "house", "fence", "bench", "lamp",
          "cactus", "flowers", "table", "chair", "sign", "car", "mountain")
 TIMES = ("day", "sunset", "night")
@@ -402,7 +403,10 @@ def clean_shot(data: dict, models: dict, pictures: dict | None = None) -> dict:
                     for err in e.errors()[:6]]
         raise ValueError("The 3D shot was not saved: " + "; ".join(problems)) from None
     problems, names, starts = [], {}, {}
-    if shot.stage.backdrop and shot.stage.backdrop not in (pictures or {}):
+    if shot.stage.backdrop and shot.stage.kit == NO_PLACE:
+        problems.append("stage.backdrop: a shot with no place (kit none) is a layer over the edit's own Background; "
+                        "leave the backdrop out, or give it a kit")
+    elif shot.stage.backdrop and shot.stage.backdrop not in (pictures or {}):
         problems.append(f"stage.backdrop: {shot.stage.backdrop!r} is not a picture of this edit (a backdrop is a still "
                         "picture in the edit's media, by its id from editor_summary)")
     for i, m in enumerate(shot.cast):
@@ -506,6 +510,8 @@ KIT_LOOKS = {
     "street": {"ground": "#b9bcc2", "sky": "#8cc8ff", "road": "#5b5e66", "row": 7, "from": 12.6,
                "scatter": {"tree": 6, "bush": 4, "cloud": 3}},
     "space": {"ground": "#a3a6b0", "sky": "#060914", "hills": "#8f929c", "scatter": {"rock": 10, "star": 80}, "ambient": "#5d6480"},
+    # no place: nothing is built or seen behind the cast (its sky only lights them), and the frames are transparent
+    NO_PLACE: {"ground": "#dfe3ea", "sky": "#c9d6f2", "scatter": {}, "inside": True, "clear": True},
 }
 BEHIND = {"tree": 1.4, "bush": 0.9, "rock": 0.9, "house": 2.6, "fence": 1.0, "bench": 0.9, "lamp": 0.9,   # an item stands this far behind its mark
           "cactus": 1.0, "flowers": 0.7, "table": 1.0, "chair": 0.8, "sign": 0.9, "car": 1.7}
@@ -519,6 +525,10 @@ LIGHTS = {
     "night": {"sun": 1.0, "lean": 42, "turn": -40, "colour": "#c9d4ff", "fill": 0.6, "sky": "#0f1838", "ambient": "#46558c", "stars": 60},
 }
 BACKDROP_Y = 9.0   # a backdrop picture stands this far back: behind the back marks and what stands at them
+# Where a layer's clip goes on Characters so that it covers the canvas as its camera framed it (a character is
+# compose.CHAR_WIDTH of the canvas wide at scale 100)
+# shortcut: a layer is a Characters clip scaled up to the canvas, so its scale reads 277.78; give layers a layout of their own when that confuses
+LAYER_POSE = {"x": 50.0, "y": 50.0, "scale": round(100 / compose.CHAR_WIDTH, 4)}
 
 
 def frame_at(seconds: float, fps: int) -> int:
@@ -585,7 +595,7 @@ def set_pieces(stage: dict, upright: bool) -> dict:
     return {"kit": stage["kit"], "ground": stage.get("ground") or look["ground"],
             "sky": stage.get("sky") or light.get("sky") or look["sky"],
             "hills": scenery.get("hills"), "sea": scenery.get("sea"), "walls": scenery.get("walls"),
-            "road": scenery.get("road"), "items": items,
+            "road": scenery.get("road"), "items": items, "clear": bool(look.get("clear")),
             "light": {k: light[k] for k in ("sun", "lean", "turn", "colour", "fill")}
             | {"ambient": light.get("ambient") or look.get("ambient")}}   # (none: the sky's own colour lights the set)
 
@@ -1112,7 +1122,11 @@ def shot_report(plan: dict) -> dict:
                     warnings.append(f"{a['name']} and {b['name']} are in the same place at {(frame - 1) / plan['fps']:.1f} s: "
                                     "one walks through the other (send one by another depth, or move one first)")
                     break
-    return {"seconds": plan["seconds"], "characters": characters, "warnings": list(dict.fromkeys(warnings))}
+    report = {"seconds": plan["seconds"], "characters": characters, "warnings": list(dict.fromkeys(warnings))}
+    if plan["stage"].get("clear"):
+        report["layer"] = ("no place: the frames are clear where nothing stands, and its clip goes on Characters, over "
+                           "what the edit has on Background at that time")
+    return report
 
 
 # ----------------------------------------------------------------------------
@@ -1120,6 +1134,13 @@ def shot_report(plan: dict) -> dict:
 # when whole, so a run that was stopped or failed goes on from its last finished frame. FFmpeg then makes the clip
 # once, with the app's own encoder settings. A shot is rendered once: its clip is kept by a key of what shapes it.
 # ----------------------------------------------------------------------------
+def clip_name(plan: dict) -> str:
+    """A rendered shot's file in its work folder: a layer's (no place) keeps its transparency, as VP9."""
+    return "clip.webm" if plan["stage"].get("clear") else "clip.mp4"
+
+
+LAYER_ENCODE = ["-c:v", "libvpx-vp9", "-crf", "24", "-b:v", "0", "-deadline", "good", "-cpu-used", "4", "-row-mt", "1",
+                "-auto-alt-ref", "0", "-g", "30"]   # a layer's clip: VP9 keeps transparency (not with alt-ref frames); a key frame a second, for seeking
 COST_TASK = "scene3d"       # how a render is recorded in costs.json (free, on this computer: its frames and seconds)
 DRAFT_SIDE, DRAFT_SAMPLES = 640, 4   # a draft: this many pixels on the longer side, and passes over each frame
 _signatures: dict = {}
@@ -1226,11 +1247,16 @@ def render_frames(plan: dict, folder: Path, quality: dict, which: list[int], wha
 
 def encode_frames(folder: Path, count: int, fps: int, step: int, frames: int, out: Path) -> None:
     """The clip of a shot's rendered frames (f00001.png… in `folder`): H.264 with the app's encoder settings and
-    colour tags, `frames` frames long; with a step of 2 each rendered frame is shown twice."""
+    colour tags, `frames` frames long; with a step of 2 each rendered frame is shown twice. A .webm is a layer's
+    clip: VP9 with the frames' transparency, which the compositor and the browsers that draw it keep."""
     part = out.with_name(out.name + ".part")
-    vf = f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,{render.TAG_BT709}"
-    common.run(["ffmpeg", "-y", "-v", "error", "-framerate", f"{fps}/{step}", "-start_number", "1",
-                "-i", folder / "f%05d.png", "-vf", vf, "-an", *config.ENCODE, "-frames:v", frames, "-f", "mp4", part])
+    frames_in = ["ffmpeg", "-y", "-v", "error", "-framerate", f"{fps}/{step}", "-start_number", "1", "-i", folder / "f%05d.png"]
+    if out.suffix == ".webm":
+        vf = f"scale=out_color_matrix=bt709:out_range=tv,format=yuva420p,{render.TAG_BT709}"
+        common.run([*frames_in, "-vf", vf, "-an", *LAYER_ENCODE, "-r", fps, "-frames:v", frames, "-f", "webm", part])
+    else:
+        vf = f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,{render.TAG_BT709}"
+        common.run([*frames_in, "-vf", vf, "-an", *config.ENCODE, "-frames:v", frames, "-f", "mp4", part])
     part.replace(out)
 
 
@@ -1239,7 +1265,7 @@ def render_shot(plan: dict, work: Path, quality: dict, on_progress=None, stop: t
     their keys): {"file", "key", "cached", "rendered" (frames rendered now), "seconds" (they took), "renderer"}.
     A stopped or failed render keeps its frames in `work`, and the next call goes on from them."""
     key = shot_key(plan, quality)
-    clip = Path(work) / key / "clip.mp4"
+    clip = Path(work) / key / clip_name(plan)
     if clip.exists():
         return {"file": clip, "key": key, "cached": True, "rendered": 0, "seconds": 0.0, "renderer": ""}
     which = list(range(1, plan["frames"] + 1, quality["step"]))
@@ -1753,7 +1779,8 @@ def set_words(shot: dict, doc: dict | None = None) -> str:
     """A shot's set in a few words, as the Inspector and the Assistant's summary say it: "park at night, in front
     of the picture Castle, toon look"."""
     stage = shot["stage"]
-    words = stage["kit"] + (f" at {stage['time']}" if stage.get("time") not in (None, "day") else "")
+    words = ("no place: a layer over the edit's background" if stage["kit"] == NO_PLACE else stage["kit"]) \
+        + (f" at {stage['time']}" if stage.get("time") not in (None, "day") else "")
     if stage.get("backdrop"):
         named = (((doc or {}).get("assets") or {}).get(stage["backdrop"]) or {}).get("name")
         words += f", in front of the picture {named or stage['backdrop']}"
@@ -1783,7 +1810,7 @@ def scene3d_state(project: Path, doc: dict | None, aid: str, models: dict | None
     elif changed:
         listed = changed[0] if len(changed) == 1 else f"{', '.join(changed[:-1])} and {changed[-1]}"
         out["why"] = f"its {listed} {'were' if len(changed) > 1 or changed[0] == 'acts' else 'was'} changed after it was rendered"
-    elif any(c["track"] == "bg" and c.get("asset") == aid for c in doc["clips"]) and \
+    elif any(c["track"] in ("bg", "char") and c.get("asset") == aid for c in doc["clips"]) and \
             scene_lines(project, doc, aid, shot)["lines"] != (done.get("lines") or ""):
         out["why"] = "its characters' lines were voiced, moved or changed after it was rendered"   # (D7)
     out.update(state="stale" if out["why"] else "rendered", quality=done["quality"], frames=done["frames"],
@@ -1803,14 +1830,15 @@ def scene3d_states(project: Path, doc: dict | None) -> dict:
 
 def scene_lines(project: Path, doc: dict, aid: str, shot: dict, at: float | None = None) -> dict:
     """The lines said in a 3D scene's time by its cast (D7), read from the edit as it is now: the narration clips
-    under the scene's clip on Background (or, before its first render, from `at` seconds on) whose speaker is one
+    under the scene's clip on Background (a layer's, on Characters; or, before its first render, from `at` seconds
+    on) whose speaker is one
     of its 3D characters. {"says": each speaking character's mouth track, one letter per frame of the shot;
     "seconds": the shot's length, which is LINE_TAIL after its last line when that is longer than asked (a line
     that starts in the shot; up to MAX_SECONDS); "lines": a signature of both, "" when nothing is said}.
     Two characters cast from one 3D character: the line is the one's whom its narration names ("Beat 2 · Pip"),
     else the first's. A line without word timings moves no mouth."""
     fps, quiet = config.FPS, {"says": {}, "seconds": shot["seconds"], "lines": ""}
-    shown = min((c for c in doc["clips"] if c["track"] == "bg" and c.get("asset") == aid), key=lambda c: c["start"], default=None)
+    shown = min((c for c in doc["clips"] if c["track"] in ("bg", "char") and c.get("asset") == aid), key=lambda c: c["start"], default=None)
     if shown is None and at is None:
         return quiet
     t0 = shown["start"] - int(shown.get("in") or 0) if shown else round(float(at) * fps)
@@ -1875,9 +1903,9 @@ def scene3d_estimate(project: Path, doc: dict | None, aid: str, kind: str = "fin
     _kept, shot, plan, quality = _scene3d_plan(project, doc, aid, kind, at)
     folder = scene3d_work(project) / shot_key(plan, quality)
     of = len(range(1, plan["frames"] + 1, quality["step"]))
-    left = 0 if (folder / "clip.mp4").exists() else max(0, of - len(list((folder / "frames").glob("f*.png"))))
+    left = 0 if (folder / clip_name(plan)).exists() else max(0, of - len(list((folder / "frames").glob("f*.png"))))
     return {"name": shot.get("name") or "3D scene", "frames": left, "of": of, "size": quality["size"],
-            "samples": quality["samples"],
+            "samples": quality["samples"], "layer": bool(plan["stage"].get("clear")),
             "seconds": round(8 + left * frame_seconds(quality["size"], quality["samples"])) if left else 0}
 
 
@@ -1938,7 +1966,8 @@ def render_scene3d(project: Path, aid: str, kind: str = "final", on_progress=Non
         took = round((kept.get("took") or {}).get(key, 0) + time.monotonic() - began, 1)
         with editor.editor_lock(project):
             common.save_json(scene3d_path(project, aid), dict(read_scene3d(project, aid) or kept, took={key: took}))
-    dest = project / editor.EDITOR_DIR / "media" / f"{aid}_{key[:8]}.mp4"
+    layer = bool(plan["stage"].get("clear"))   # (no place: a transparent clip, which goes over the edit's background)
+    dest = project / editor.EDITOR_DIR / "media" / f"{aid}_{key[:8]}{'.webm' if layer else '.mp4'}"
     dest.parent.mkdir(parents=True, exist_ok=True)
     with editor.editor_lock(project):
         doc = editor.load_document(project)
@@ -1954,8 +1983,8 @@ def render_scene3d(project: Path, aid: str, kind: str = "final", on_progress=Non
         except Exception:
             dest.unlink(missing_ok=True)
             raise
-        asset["file"] = dest.relative_to(project).as_posix()
-        asset["meta"] = f"3D scene · {'draft · ' if kind == 'draft' else ''}{editor.clock_text(asset['frames'])}"
+        asset["file"], asset["alpha"] = dest.relative_to(project).as_posix(), layer
+        asset["meta"] = f"3D {'layer' if layer else 'scene'} · {'draft · ' if kind == 'draft' else ''}{editor.clock_text(asset['frames'])}"
         cast = [doc["assets"].get(m["model"], {}).get("prov") or {} for m in shot["cast"]]
         credits = list(dict.fromkeys(p["credit"] for p in cast if p.get("credit")))
         ai = next((p["ai"] for p in cast if p.get("ai")), None)   # (a character Claude built: its clip is AI media, as a drawn character's is)
@@ -1967,8 +1996,13 @@ def render_scene3d(project: Path, aid: str, kind: str = "final", on_progress=Non
                 if c.get("asset") != aid:
                     continue
                 c.pop("saved", None)
+                if layer and c["track"] == "bg":   # the scene became a layer: on Background it would show on black
+                    c.pop("transition", None)
+                    c.update(track="char", **LAYER_POSE)
                 whole = not c.get("in") and c["len"] == int(old.get("frames") or 0)   # (it showed all of the shot)
-                later = [x["start"] for x in doc["clips"] if x["track"] == c["track"] and x["start"] > c["start"]]
+                # (what a longer shot may not run into: the next clip on Background; on Characters, only the next layer)
+                later = [x["start"] for x in doc["clips"] if x["track"] == c["track"] and x["start"] > c["start"]
+                         and (c["track"] == "bg" or (doc["assets"].get(x.get("asset")) or {}).get("kind") == "video")]
                 grown = min(asset["frames"], min(later, default=c["start"] + asset["frames"]) - c["start"]) if whole else 0
                 c["in"] = min(c.get("in") or 0, asset["frames"] - 1)   # (a clip cannot run past its source)
                 c["len"] = min(max(c["len"], grown), asset["frames"] - c["in"])   # (a longer shot: up to the next clip)

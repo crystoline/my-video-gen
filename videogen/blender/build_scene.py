@@ -177,7 +177,8 @@ def piece(item: dict, kit: str, dim: float = 1.0) -> None:
 
 def build_set(stage: dict) -> None:
     kit = stage["kit"]
-    shape("flat", stage["ground"], (0, 60, 0), (400, 400, 1), rough=0.9)
+    if not stage.get("clear"):   # (a layer has no ground: the edit's own background is behind its cast)
+        shape("flat", stage["ground"], (0, 60, 0), (400, 400, 1), rough=0.9)
     if stage.get("hills"):
         for x, y, s in ((-22, 34, 9.0), (4, 40, 12.0), (27, 33, 8.0)):
             shape("ball", stage["hills"], (x, y, -s * 0.25), (s * 1.9, s, s * 0.62), rough=0.95)
@@ -394,6 +395,44 @@ def character(member: dict) -> None:
 INK = 0.022   # how thick the line around a shape is, in the stage's units (a character is two tall)
 
 
+def shade(member: dict) -> None:
+    """A soft dark patch on the ground under a cast member, where its shadow would lie. A layer has no ground to
+    take a shadow (and this renderer has none that takes a shadow and nothing else), and without one a character
+    floats over the picture behind it. It goes where the character goes."""
+    root = bpy.data.objects[member["name"]]
+    lo, hi = member["box"]["min"], member["box"]["max"]
+    wide, n = 0.6 * max(hi[0] - lo[0], hi[1] - lo[1]), 32   # (in the model's own units: its root gives it its size)
+    ring = [(math.cos(2 * math.pi * k / n), math.sin(2 * math.pi * k / n)) for k in range(n)]
+    mesh = bpy.data.meshes.new("shade")
+    mesh.from_pydata([(0, 0, 0)] + [(x * wide * r, y * wide * r, 0) for r in (0.5, 1.0) for x, y in ring], [],
+                     [(0, 1 + k, 1 + (k + 1) % n) for k in range(n)]
+                     + [(1 + k, 1 + n + k, 1 + n + (k + 1) % n, 1 + (k + 1) % n) for k in range(n)])
+    dark = mesh.attributes.new("shade", "FLOAT", "POINT")   # how dark: most in the middle, nothing at its edge
+    for i, value in enumerate([0.5] + [0.34] * n + [0.0] * n):
+        dark.data[i].value = value
+    m = bpy.data.materials.new("shade")
+    m.use_nodes = True
+    nodes, links = m.node_tree.nodes, m.node_tree.links
+    nodes.clear()
+    out, black, clear, mix, how = (nodes.new(k) for k in ("ShaderNodeOutputMaterial", "ShaderNodeEmission", "ShaderNodeBsdfTransparent",
+                                                          "ShaderNodeMixShader", "ShaderNodeAttribute"))
+    how.attribute_name = "shade"
+    black.inputs["Color"].default_value = (0, 0, 0, 1)
+    links.new(how.outputs["Fac"], mix.inputs[0])
+    links.new(clear.outputs[0], mix.inputs[1])
+    links.new(black.outputs[0], mix.inputs[2])
+    links.new(mix.outputs[0], out.inputs["Surface"])
+    if hasattr(m, "surface_render_method"):   # (Blender 4.2 on; before it, blend_method)
+        m.surface_render_method = "BLENDED"
+    else:
+        m.blend_method = "BLEND"
+    mesh.materials.append(m)
+    patch = bpy.data.objects.new(member["name"] + " shade", mesh)
+    bpy.context.scene.collection.objects.link(patch)
+    patch.parent, patch.location = root, (0, 0, 0.01)
+    patch["plain"], patch.visible_shadow = True, False   # (no line around it, and it shades nothing itself)
+
+
 def toon(light: dict) -> None:
     """The toon look: every surface in two flat tones of its own colour, the brighter where the sun reaches it, and
     a dark line around each shape. The line is a shell around the shape, turned inside out and seen only from
@@ -521,8 +560,11 @@ def build(plan: dict) -> None:
     r.fps = plan["fps"]   # (before a model is imported: its clips then come in the app's frames)
     scene.frame_start, scene.frame_end = 1, plan["frames"]
     build_set(plan["stage"])
+    clear = bool(plan["stage"].get("clear"))   # a layer: its cast on nothing, in frames that are transparent around them
     for member in plan["cast"]:
         character(member)
+        if clear:
+            shade(member)
     cam = camera(plan["camera"])
     if plan.get("look") == "toon":
         toon(plan["stage"]["light"])
@@ -535,7 +577,8 @@ def build(plan: dict) -> None:
     scene.eevee.taa_render_samples = plan["samples"]
     scene.view_settings.view_transform = "Standard"   # cartoon colours as given
     r.resolution_x, r.resolution_y, r.resolution_percentage = plan["size"][0], plan["size"][1], 100
-    r.image_settings.file_format, r.image_settings.color_mode, r.image_settings.compression = "PNG", "RGB", 15
+    r.film_transparent = clear
+    r.image_settings.file_format, r.image_settings.color_mode, r.image_settings.compression = "PNG", "RGBA" if clear else "RGB", 15
     r.use_file_extension = False
     if plan.get("check"):
         check(plan, cam)

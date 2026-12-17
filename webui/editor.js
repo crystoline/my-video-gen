@@ -2,7 +2,7 @@
 // the Inspector and the timeline, over the document webui.py keeps per video (GET/PUT /api/projects/<slug>/editor).
 // app.js loads this module when the tab opens and calls mountEditor(root, ctx); the instance's unmount() flushes
 // the last save. The pose maths comes from pose.js, the same functions the export uses.
-import { poseAt, layout, presetKeyframes, rigLayouts, mouthShapeAt, duckEnvelope, facingAt, POSE, PART_POSE, REST_POSE, MOUTH_SHAPES, CANVASES, DUCK, EASES } from "./pose.js";
+import { poseAt, layout, presetKeyframes, rigLayouts, mouthShapeAt, duckEnvelope, facingAt, CHAR_WIDTH, POSE, PART_POSE, REST_POSE, MOUTH_SHAPES, CANVASES, DUCK, EASES } from "./pose.js";
 
 const FPS = 30;
 const TRACKS = [
@@ -1798,7 +1798,7 @@ class Editor {
       if (a.kind === "rig") track = "char";
       else if (a.kind === "model") track = null;   // a 3D character plays in a 3D scene, never on a track
       else if (a.kind === "image") track = a.alpha || /^Character/.test(a.meta || "") ? "char" : "bg";   // a library character keeps its track
-      else if (a.kind === "video") track = "bg";
+      else if (a.kind === "video") track = a.alpha ? "char" : "bg";   // a clip with transparency (a 3D layer) goes over the Background
       else if (/^Narration/.test(a.name || "")) track = "nar";
       else if (/^Music/.test(a.meta || "")) track = "mus";
       items.push({ aid, name: a.name || aid, meta: a.meta || a.kind, track, kind: a.kind, prov: a.prov, added: a.added || "", flip: !!(a.pictures || []).length });
@@ -2594,7 +2594,9 @@ class Editor {
       ? { id, track: "title", text: "Title", name: "Title", start: at, len, ...POSE, y: 22, kfs: [] }
       : isAudio({ track: it.track })
         ? { id, track: it.track, asset: it.aid, name: a.name, start: at, len, in: 0, vol: it.track === "mus" ? 35 : 80, fade_in: 0, fade_out: 0 }
-        : { id, track: it.track, asset: it.aid, name: a.name, start: at, len, in: 0, ...POSE, y: it.track === "char" ? 66 : 50, kfs: [] };
+        : { id, track: it.track, asset: it.aid, name: a.name, start: at, len, in: 0, ...POSE, y: it.track === "char" ? 66 : 50, kfs: [],
+            // a 3D layer covers the canvas as its camera framed it (videogen/scene3d.py LAYER_POSE)
+            ...(it.track === "char" && a.kind === "video" ? { y: 50, scale: +(100 / CHAR_WIDTH).toFixed(4) } : {}) };
     // A clip with its own sound (a rendered clip from the library) brings it along on Sound effects: one asset, two clips
     const sound = !it.title && a.kind === "video" && a.audio && !isAudio(clip)
       ? { id: this.newId("a"), track: "sfx", asset: it.aid, name: a.name, start: at, len, in: 0, vol: 80, fade_in: 0, fade_out: 0 } : null;

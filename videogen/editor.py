@@ -603,12 +603,14 @@ def clock_text(frames: int) -> str:
 
 
 def probe_media(path: Path) -> dict:
-    """A clip's or sound's length in seconds, picture size and whether it has picture and sound (ffprobe)."""
+    """A clip's or sound's length in seconds, picture size and whether it has picture and sound (ffprobe); and
+    whether its picture has transparency the compositor can read ("alpha": a VP9 .webm that says so)."""
     out = common.run(["ffprobe", "-v", "error", "-show_entries",
-                      "stream=codec_type,width,height:stream_side_data=rotation:format=duration", "-of", "json", path])
+                      "stream=codec_type,codec_name,width,height:stream_tags=alpha_mode:stream_side_data=rotation:format=duration",
+                      "-of", "json", path])
     data = json.loads(out)
     info = {"duration": float((data.get("format") or {}).get("duration") or 0), "width": None, "height": None,
-            "video": False, "audio": False}
+            "video": False, "audio": False, "alpha": False}
     for s in data.get("streams", []):
         if s.get("codec_type") == "video" and not info["video"]:
             width, height = int(s.get("width") or 0) or None, int(s.get("height") or 0) or None
@@ -616,7 +618,8 @@ def probe_media(path: Path) -> dict:
                              if d.get("rotation") is not None), 0)
             if rotation % 180 == 90:   # a phone clip FFmpeg shows turned: its picture is the other way round
                 width, height = height, width
-            info.update(video=True, width=width, height=height)
+            alpha = s.get("codec_name") == "vp9" and str((s.get("tags") or {}).get("alpha_mode") or "") == "1"
+            info.update(video=True, width=width, height=height, alpha=alpha)
         elif s.get("codec_type") == "audio":
             info["audio"] = True
     if info["duration"] <= 0:
@@ -650,7 +653,7 @@ def describe_asset(path: Path, kind: str, name: str) -> dict:
         if kind == "audio" and not info["audio"]:
             raise ValueError("the file has no sound")
         frames = max(1, round(info["duration"] * config.FPS))
-        width, height, alpha = info["width"], info["height"], False
+        width, height, alpha = info["width"], info["height"], kind == "video" and bool(info.get("alpha"))
         audio = kind == "video" and info["audio"]   # a clip with its own sound may also go on a sound track
         meta = f"{'Imported clip' if kind == 'video' else 'Imported audio'} · {clock_text(frames)}"
         text = "Your file"
@@ -1012,11 +1015,16 @@ def proxy_path(project: Path, aid: str) -> Path:
 
 
 def make_proxy(project: Path, aid: str) -> Path:
-    """A small H.264 copy of a clip (at most config.EDITOR_PROXY_HEIGHT high, no sound) for the browser preview."""
+    """A small H.264 copy of a clip (at most config.EDITOR_PROXY_HEIGHT high, no sound) for the browser preview.
+    A clip with transparency gets none: the preview plays the clip itself."""
     out = proxy_path(project, aid)
     if out.exists():
         return out
-    src = asset_file(project, load_document(project), aid)
+    doc = load_document(project)
+    src = asset_file(project, doc, aid)
+    if doc["assets"][aid].get("alpha"):
+        # shortcut: H.264 holds no transparency, so a layer plays in the preview at its full size; make it a small VP9 copy when one stutters
+        return src
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(out.stem + ".part.mp4")
     common.run(["ffmpeg", "-y", "-i", src, "-vf", f"scale=-2:'min(ih,{config.EDITOR_PROXY_HEIGHT})'",

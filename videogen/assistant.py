@@ -4524,7 +4524,10 @@ SHOT_PROPS = {"name": {"type": "string", "description": "The shot's name, as the
      "on": {"type": "array", "items": {"type": "string"},
             "description": "The characters it frames, by name; [] for the whole stage"},
      "angle": {"type": "string", "description": "One of " + ", ".join(scene3d.ANGLES)},
-     "move": {"type": "string", "description": "One of " + ", ".join(scene3d.MOVES) + " (follow keeps on the first character of on)"}}},
+     "move": {"type": "string", "description": "One of " + ", ".join(scene3d.MOVES) + " (follow keeps on the first character of on; "
+              "an orbit goes a little way around what it frames, a crane rises over it or comes down to it)"},
+     "focus": {"type": "string", "description": "deep (all of it sharp, the default) or shallow (what it frames is sharp and what is "
+               "behind it is soft: for a medium or close shot of someone, with on naming them)"}}},
  "acts": {"type": "array", "description": f"Up to {scene3d.MAX_ACTS} things that happen: each has who and at, "
           "and one or more of clip, to, faces and feels",
           "items": {"type": "object", "properties": {

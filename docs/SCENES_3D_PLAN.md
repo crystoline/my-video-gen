@@ -1,6 +1,6 @@
 # 3D scenes implementation plan
 
-Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 are done (TASK-125 with one real request to fal.ai, confirmed by the creator, which worked and showed two defects, both fixed; TASK-129 written and tested with a stand-in, and not tried on a Windows computer: there was none) · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 are done (TASK-125 with one real request to fal.ai, confirmed by the creator, which worked and showed two defects, both fixed; TASK-129 written and tested with a stand-in, and not tried on a Windows computer: there was none); TASK-131, asked for by the creator on 2026-12-17, is done too · Tasks TASK-115 to TASK-121 (the first release), TASK-122 to TASK-129 (later) and TASK-131 (asked for afterwards) for [BACKLOG.md](BACKLOG.md)
 
 3D scenes let the Assistant make a shot in 3D: a set, ready-made characters with skeletons that walk, wave and speak, and a camera. The Assistant writes the shot as data, Blender renders it on this computer, and the clip lands on the Editor's Background track at its beat, under the lines, captions and music the Editor already handles. This plan works as the Editor's and the Assistant's did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md (and its requirements into [ASSISTANT_PRD.md](ASSISTANT_PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)) when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -39,6 +39,7 @@ Not measured: a detailed, textured character; a render long enough to heat the c
 | 1. A 3D clip in the edit | TASK-115 to TASK-118 | 21 | Blender is found and checked without getting in any other job's way; a shot written as data renders to a clip in either layout; a `.glb` character is imported, named, voiced and kept in the library; a render says its time, shows progress, stops, goes on where it stopped, and is rendered again in place |
 | 2. The Assistant directs (the first release, with milestone 1) | TASK-119 to TASK-121 | 15 | The Assistant writes a shot, looks at its draft and corrects it; a storyboard with 3D beats and lines becomes one plan whose renders are placed at their beats; mouths follow their own lines, and a shot says when its lines changed after it was rendered |
 | 3. Later | TASK-122 to TASK-129 | about 40 | Smoother acting, more sets and a toon look, characters Claude builds in 3D, a character from a picture with AI, 3D characters over 2D backgrounds, a scene opened in Blender, 3D in the scene workflow, Windows with WSL |
+| 4. Asked for afterwards | TASK-131 | 3 | The camera goes around what it frames, rises over it, and may have a shallow focus |
 
 The first release is milestones 1 and 2, 36 points.
 
@@ -63,7 +64,7 @@ Decided on 2026-12-16: the creator took every answer as assumed ("all as assumed
 
 **D3. Places are marks, not coordinates.** A stage has marks across (`far_left`, `left`, `centre`, `right`, `far_right`) and in depth (`front`, `middle`, `back`), and `off_left` and `off_right` outside the frame for entrances and exits. The builder turns marks into positions for the frame's shape, so every mark is inside a wide shot in 16:9 and in 9:16 (an upright stage is narrower, its marks closer). Claude places by name reliably; coordinates invite a character off the frame or inside another.
 
-**D4. The camera is a framing, not a position.** `frame` (wide, medium, close), `on` (names, or the stage), `angle` (front, left, right, high, low) and `move` (none, push_in, pull_back, pan_left, pan_right, follow). The builder works out where the camera stands from the boxes of what it frames, with a margin, for the canvas's shape.
+**D4. The camera is a framing, not a position.** `frame` (wide, medium, close), `on` (names, or the stage), `angle` (front, left, right, high, low) and `move` (none, push_in, pull_back, pan_left, pan_right, follow). The builder works out where the camera stands from the boxes of what it frames, with a margin, for the canvas's shape. *Added in TASK-131:* the moves `orbit_left`, `orbit_right`, `crane_up` and `crane_down`, which stay within the angles a still camera has, and `focus` (deep, or shallow: what it frames is sharp and what is behind is soft). The lens's opening is the app's arithmetic too, never a number the Assistant writes.
 
 **D5. A character is a model with clips.** A `.glb` file (glTF, the open format most free character packs offer) holds a body, a skeleton and named movement clips. It is imported once and inspected by Blender: its clips with their seconds, its expressions (shape keys), its height, its triangles, and whether it has a mouth that can move. That is kept in `editor/models/<aid>.json`, as a drawing keeps `editor/drawings/<aid>.json`. In the document it is an asset of a new kind, `model`, the one addition to the schema: it has a name and a voice, can be a narration's speaker (`CHARACTER_KINDS`), and is never placed on a track. A shot plays a clip by its own name. The model's note says which clips are its idle, walk, run and talk (guessed from their names at import, and changeable), so `to: right` walks there with the walk clip, facing its way, and idles on arrival.
 
@@ -340,6 +341,20 @@ The app has run in WSL (Linux inside Windows) with a Windows browser. Blender fo
 Verification: on a Windows computer with WSL, `python pipeline.py --smoke --only blender --yes` renders a frame with Windows' Blender, and a draft of a 3D scene renders from the Editor.
 
 *Written on 2026-12-17, not tried where it is meant to run.* The tests pass with a stand-in for WSL, and every 3D test passes on the Mac as before (its Blender gets the same paths as before). What is not known until it runs on Windows: whether Blender reads and writes WSL's files through `\\wsl.localhost` at a usable speed, whether Stop ends Windows' Blender (the app ends the program it started, which in WSL is a go-between), and whether Blender's window opens from the app (Open in Blender). A project kept on a Windows drive (`/mnt/c/...`) gives Blender plain `C:\` paths ([BACKLOG.md](BACKLOG.md), TASK-129).
+
+### TASK-131: A camera that goes around, rises, and has a shallow focus (3 points)
+
+Asked for by the creator on 2026-12-17. A camera could push in, pull back, slide across and follow; it could not go around a character or rise over one, and nothing in a frame was softer than the rest.
+
+- [x] `scene3d.py`: the moves `orbit_left`, `orbit_right` (40 degrees around what is framed, level, at one distance), `crane_up` and `crane_down` (22 degrees up over it, or down to it), in `camera_keys`. Neither goes further round or higher than the still angles (28 degrees each way), for which the sets are built. The camera stands far enough for what it frames to be inside the frame all the way.
+- [x] `scene3d.py`: `camera.focus` (deep or shallow). With shallow, the plan's camera has an `fstop`: the widest opening that keeps every corner of what is framed sharp at every moment (`SHARP`), and never blurs what is far behind by more than `SOFT` (`soft`, a thin lens's rule).
+- [x] `build_scene.py`: the camera's depth of field from the plan's `fstop`, sharp on the point the camera looks at.
+- [x] `assistant.py`: the `scene3d` tool's `camera` says the four moves in words and has `focus`.
+- [x] Tests: the moves and the opening as arithmetic in both layouts; with the real Blender, an orbit whose boxes agree with the arithmetic, and a striped picture that blurs behind a character whose face does not change.
+
+Verification: a draft of a close shot with `"move": "orbit_right", "focus": "shallow"` shows the character sharp from three places around it, and its set soft behind it.
+
+*Done on 2026-12-17.* The frames were looked at (drafts of each move in four sets, and full-size frames deep beside shallow); nobody watched a move play, and the Assistant was not asked for one with the real Claude. Details in [BACKLOG.md](BACKLOG.md), TASK-131.
 
 ## What the first release does not do
 

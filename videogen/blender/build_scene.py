@@ -518,6 +518,8 @@ def camera(cam: dict):
         aim.keyframe_insert("location", frame=frame)
     straight(obj)
     straight(aim)
+    if cam.get("fstop"):   # a shallow focus: sharp where it looks, soft before and behind that
+        obj.data.dof.use_dof, obj.data.dof.focus_object, obj.data.dof.aperture_fstop = True, aim, cam["fstop"]
     return obj
 
 

@@ -209,7 +209,7 @@ def test_a_shot_is_kept_with_its_defaults_and_each_mistake_is_refused_with_its_p
                            "acts": [{"who": "pip", "at": 1, "clip": "Wave", "to": [], "for": 0, "faces": "", "feels": "NONE"}],
                            "camera": {"on": ["PIP"]}, "name": ""}, ROBOT)
     assert least["seconds"] == 5 and least["stage"] == {"kit": "park", "seed": 0, "items": []}
-    assert least["camera"] == {"frame": "wide", "on": ["Pip"], "angle": "front", "move": "none"}
+    assert least["camera"] == {"frame": "wide", "on": ["Pip"], "angle": "front", "move": "none", "focus": "deep"}
     assert least["acts"] == [{"who": "Pip", "at": 1.0, "clip": "Wave", "feels": "none"}]
 
     def cast(**changes):

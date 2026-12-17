@@ -285,7 +285,8 @@ HANDS = ("left", "right")
 LOOKS = ("soft", "toon")   # toon: every surface in two flat tones of its colour, with a dark line around each shape
 FRAMINGS = ("wide", "medium", "close")
 ANGLES = ("front", "left", "right", "high", "low")
-MOVES = ("none", "push_in", "pull_back", "pan_left", "pan_right", "follow")
+MOVES = ("none", "push_in", "pull_back", "pan_left", "pan_right", "follow", "orbit_left", "orbit_right", "crane_up", "crane_down")
+FOCUSES = ("deep", "shallow")   # shallow: what the camera frames is sharp, what is behind and in front of it is soft
 FACINGS = ("camera", "left", "right", "away")
 NO_FEELING = ("none", "neutral")
 MAX_CAST, MIN_SECONDS, MAX_SECONDS, MAX_ACTS, MAX_ITEMS = 6, 1.0, 20.0, 24, 40
@@ -352,6 +353,7 @@ class Camera(_Part):
     on: list[str] = Field(default_factory=list, max_length=MAX_CAST)
     angle: Literal[ANGLES] = "front"
     move: Literal[MOVES] = "none"
+    focus: Literal[FOCUSES] = "deep"
 
 
 class Act(_Part):
@@ -556,6 +558,8 @@ BLEND = 0.2                                   # seconds a clip takes to ease int
 HELD = 0.16                                   # a held thing's size, as a share of its holder's height
 LENS = {"wide": 35.0, "medium": 50.0, "close": 70.0}
 VIEW = {"front": (0, 6), "left": (-28, 8), "right": (28, 8), "high": (0, 28), "low": (0, -5)}   # sideways and up, degrees
+ORBIT, CRANE = 20, 22   # degrees: an orbit goes this far to each side of its middle, and a crane rises this far
+SHARP, SOFT = 0.003, 0.02   # shallow focus, of the frame's longer side: the most blur on what is framed, and the blur of what is far behind it
 MARGIN = {"wide": 0.08, "medium": 0.06, "close": 0.05}   # of the frame kept free around what a shot frames
 CUT = {"wide": (0.0, 1.05, 1.0), "medium": (0.42, 1.06, 0.85), "close": (0.62, 1.07, 0.6)}   # of a character: from, to, width
 KIT_LOOKS = {
@@ -1011,10 +1015,17 @@ def union(boxes: list[tuple]) -> tuple:
     return (tuple(min(b[0][i] for b in boxes) for i in range(3)), tuple(max(b[1][i] for b in boxes) for i in range(3)))
 
 
+def soft(lens: float, fstop: float, focus: float, deep: float | None) -> float:
+    """How soft a point is that is `deep` in front of a camera (None: far away) whose lens is sharp at `focus` and
+    open to `fstop`: its blur as a share of the frame's longer side (the film's 36 mm), by a thin lens's rule."""
+    return lens * lens * (1.0 if deep is None else abs(deep - focus) / deep) / (fstop * (focus * 1000 - lens) * 36)
+
+
 def camera_keys(shot: dict, moved: dict, sizes: dict, upright: bool, size: tuple[int, int], fps: int) -> dict:
     """The camera over the shot: its lens and keys [frame, where it stands, what it looks at], from the framing.
     It frames the characters named in `on` wherever they stand on the stage during the shot (the whole stage when
-    none is named), from the angle asked for, and moves as asked."""
+    none is named), from the angle asked for, and moves as asked. With a shallow focus it has an `fstop` too: the
+    widest opening that keeps what it frames sharp at every moment, and blurs what is far behind by SOFT at most."""
     cam, frames = shot["camera"], frame_at(shot["seconds"], fps) - 1
     lens, view, cut = LENS[cam["frame"]], VIEW[cam["angle"]], CUT[cam["frame"]]
     reach = 2 * SPACING[upright]
@@ -1032,15 +1043,24 @@ def camera_keys(shot: dict, moved: dict, sizes: dict, upright: bool, size: tuple
     def middle(box: tuple) -> tuple:
         return tuple((a + b) / 2 for a, b in zip(*box))
 
+    def looked(t: float) -> tuple:
+        """The angle at a moment of the move: its own, but for a move around what is framed, which never goes
+        further round or higher than the angles there are (the sets are built to be seen from those)."""
+        side, up = view
+        if around and cam["move"].startswith("orbit"):
+            side = max(ORBIT - VIEW["right"][0], min(VIEW["right"][0] - ORBIT, side)) + ORBIT * (2 * t - 1) * (1 if cam["move"] == "orbit_right" else -1)
+        elif around:
+            up = min(up, VIEW["high"][1] - CRANE) + CRANE * (t if cam["move"] == "crane_up" else 1 - t)
+        return side, up
+
     ease = lambda t: t * t * (3 - 2 * t)   # noqa: E731 (a move starts and ends gently)
-    whole = framed(None)
+    whole, around = framed(None), cam["move"].startswith(("orbit", "crane"))
     steps = sorted(set(range(1, frames + 1, 2)) | {frames}) if cam["move"] != "none" else [1, frames]
-    if cam["move"] == "follow":
-        still = body_box((0.0, 0.0), sizes[cam["on"][0]], cut)
-        distance = fit_distance(still, middle(still), view, lens, size, margin)
-    else:
-        distance = fit_distance(whole, middle(whole), view, lens, size, margin)
-    keys = []
+    still = body_box((0.0, 0.0), sizes[cam["on"][0]], cut) if cam["move"] == "follow" else whole
+    # (around what is framed, it is far enough for the whole of it to be in the frame all the way round)
+    distance = max(fit_distance(still, middle(still), looked(t), lens, size, margin)
+                   for t in ((0, 0.25, 0.5, 0.75, 1) if around else (0,)))
+    keys, fstop = [], 0.0
     for frame in steps:
         t = ease((frame - 1) / max(1, frames - 1))
         aim, far = middle(whole), distance
@@ -1050,12 +1070,17 @@ def camera_keys(shot: dict, moved: dict, sizes: dict, upright: bool, size: tuple
             far = distance * (1.25 - 0.25 * t)
         elif cam["move"] == "pull_back":
             far = distance * (1 + 0.25 * t)
-        place = camera_place(aim, view, far)
+        place = camera_place(aim, looked(t), far)
         if cam["move"].startswith("pan"):   # the view slides a little across what it frames, the camera with it
             slide = 0.12 * 2 * distance * view_angles(lens, size)[0] * (t - 0.5) * (1 if cam["move"] == "pan_right" else -1)
             aim, place = (aim[0] + slide, aim[1], aim[2]), (place[0] + slide, place[1], place[2])
         keys.append([frame, [round(v, 4) for v in place], [round(v, 4) for v in aim]])
-    return {"lens": lens, "keys": keys}
+        if cam["focus"] == "shallow":   # (it is sharp where it looks: on the middle of what it frames)
+            sharp = math.dist(place, aim)
+            deeps = [on_screen(place, aim, lens, size, c)[2] for c in corners(framed(frame) if cam["move"] == "follow" else whole)]
+            # (the opening that gives a blur is the blur at that opening: the two change places in the rule)
+            fstop = max(fstop, soft(lens, SOFT, sharp, None), *(soft(lens, SHARP, sharp, d) for d in deeps if d > 0.01))
+    return {"lens": lens, "keys": keys} | ({"fstop": round(fstop, 3)} if fstop else {})
 
 
 def camera_at(camera: dict, frame: int) -> tuple[tuple, tuple]:

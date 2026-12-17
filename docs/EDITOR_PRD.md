@@ -294,7 +294,7 @@ Shots in 3D that Blender renders on the creator's computer and the Editor places
   - **From one clip to the next:** a clip eases into the next over 0.2 seconds. After a clip that plays once, its last pose is kept: sat down, a character stays sat until it gets up.
   - **A turn** takes as long as its angle, 0.3 seconds a quarter turn.
   - **A thing in a hand:** a ball, a balloon, a flower, a flag or a cup, in the left or right hand, for the whole shot. It stays upright and goes where the hand goes.
-  - **Its dialog** says which clips sit it down and get it up, and which hands can hold a thing. A character added before this task says nothing of hands, and holds nothing until it is added again.
+  - **Its dialog** says which clips sit it down and get it up, and which hands can hold a thing. The two are found by their names; a clip named for getting up is one even when its name says where it sat (`Sit_Chair_StandUp`), and of several the one named most like the sit clip is taken (TASK-132). A character added before this task says nothing of hands, and holds nothing until it is added again.
 
   *Added on 2026-12-17. Measured in Blender and looked at as frames of a rendered shot; nobody watched one play. Tried with the sample robot only.*
 - **FR-E74** A 3D character can be built from basic shapes (the Assistant's `build_character`, [ASSISTANT_PRD.md](ASSISTANT_PRD.md) FR-A69; TASK-124).

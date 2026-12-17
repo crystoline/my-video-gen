@@ -401,7 +401,7 @@ ROLES = {"idle": ("idle", "breath", "stand"), "walk": ("walk",), "run": ("run", 
 
 def clip_kind(name: str) -> str:
     low = name.lower()
-    if any(w in low for w in HOLDING):
+    if any(w in low for w in HOLDING) and not any(w in low for w in ROLES["stand"]):   # ("Sit_Chair_StandUp" gets up: it does not stay sat)
         return "hold"
     return "loop" if any(w in low for w in LOOPING) else "once"
 
@@ -417,6 +417,8 @@ def model_details(inspected: dict, file: Path, name: str = "") -> dict:
         named = sorted((c for c in clips if any(w in c.lower() for w in words)
                         and (role != "idle" or (clip_kind(c) == "loop" or "idle" in c.lower()) and "sit" not in c.lower())
                         and (role != "stand" or clip_kind(c) == "once")), key=len)   # (getting up, not standing about)
+        if role == "stand":   # (the one named most like its sit clip: "Sit_Chair_StandUp" after "Sit_Chair_Down", not "Lie_StandUp")
+            named.sort(key=lambda c: -len(os.path.commonprefix([c.lower(), roles["sit"].lower()])))
         roles[role] = named[0] if named else ""
     plain = [m["name"] for m in inspected.get("materials") or [] if not m.get("textured")]
     return {"name": name or Path(file).stem, "file": str(file), "clips": clips, "roles": roles,

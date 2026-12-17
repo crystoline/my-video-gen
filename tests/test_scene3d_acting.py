@@ -81,6 +81,13 @@ def test_each_clip_eases_into_the_next_a_gap_keeps_the_last_pose_and_a_turn_take
                               "expressions": [], "box": None}, "m.glb")
     assert named["roles"]["idle"] == "Standing Idle" and named["roles"]["sit"] == "Sit Down" and named["roles"]["stand"] == "Stand Up"
     assert named["hands"] is None, "a model added before hands were read"
+    # A pack's names (KayKit's): the clip that gets up has "sit" in its name too, and is the one that goes with the clip that sits down
+    pack = pl.model_details({"clips": [{"name": n, "seconds": 1} for n in ("Idle", "Lie_Down", "Lie_StandUp", "Sit_Chair_Down", "Sit_Chair_Idle",
+                                                                             "Sit_Chair_StandUp", "Sit_Floor_Down", "Sit_Floor_StandUp")],
+                             "expressions": [], "box": None}, "m.glb")
+    assert pack["roles"]["idle"] == "Idle" and pack["roles"]["sit"] == "Sit_Chair_Down" and pack["roles"]["stand"] == "Sit_Chair_StandUp"
+    assert {n: pack["clips"][n]["plays"] for n in ("Sit_Chair_Down", "Sit_Chair_StandUp", "Lie_StandUp")} == {
+        "Sit_Chair_Down": "hold", "Sit_Chair_StandUp": "once", "Lie_StandUp": "once"}
 
 
 def test_a_small_thing_in_a_hand_is_checked_and_planned():

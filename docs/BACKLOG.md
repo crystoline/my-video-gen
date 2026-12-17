@@ -135,6 +135,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-129 | 3D scenes: Windows and WSL. When the app runs in WSL it finds Windows' own Blender, takes its path as Windows or as WSL writes it, and gives it every path as Windows reads it (the script, the files, and each path inside a job). Tested with a stand-in for WSL. Not yet tried on a Windows computer | Editor (3D scenes) | P2 | 3 | DONE |
 | TASK-130 | An export's sound mix is made exactly as long as the export: with FFmpeg 9.1 it could be padded without end and fill the disk | Editor export | P0 | 1 | DONE |
 | TASK-131 | 3D scenes: more of the camera. It goes around what it frames (`orbit_left`, `orbit_right`), rises over it or comes down to it (`crane_up`, `crane_down`), and may have a shallow focus (`camera.focus`), which keeps what it frames sharp and softens what is behind | Editor (3D scenes) | P2 | 3 | DONE |
+| TASK-132 | 3D scenes: a clip that gets a character up is known by its name when the name says where it sat too (`Sit_Chair_StandUp`), and goes with the clip that sits it down. Found with the first character from a free pack (KayKit's Mage) | Editor (3D scenes) | P2 | 1 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -2238,3 +2239,26 @@ Verification (2026-12-17, on the creator's Mac, Blender 4.5.18 LTS; nothing paid
   - A layer (a shot with no place, TASK-126) with a shallow focus was not tried: there is nothing behind its cast to blur.
   - Already so before this task: in an upright frame, the close lens on two characters at the far marks from a side angle stands the camera at a room's side wall (15.0 across). An orbit goes no further out than that.
   - Already so before this task: the report says a character is "partly outside the frame" in a medium or a close shot of it, because it measures the whole body and those framings show part of it (the robot alone: 46% inside in a close shot, 78% in a medium one).
+
+## TASK-132: A pack's stand-up clip is known as one
+
+Found on 2026-12-17 with the first 3D character from a free pack, which the creator asked to try: the Mage of KayKit's Adventurers ([on GitHub](https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0); its licence file says CC0, free for commercial use, credit optional). The app read it well but for one thing: it said the model had no clip for getting up. The pack names that clip `Sit_Chair_StandUp`, and a name with "sit" in it was taken for a clip that sits down and stays sat (`scene3d.clip_kind`), which the stand-up role leaves out ([EDITOR_PRD.md](EDITOR_PRD.md) FR-E72).
+
+- [x] **A name that says getting up is not a staying down** (`clip_kind`): a clip whose name has a stand-up word (`standup`, `stand_up`, `getup`, and the others of `ROLES["stand"]`) plays once and ends, whatever else its name says. `Sit_Chair_StandUp`, `Sit_Floor_StandUp` and `Lie_StandUp` were all "hold".
+- [x] **It goes with its sit clip** (`model_details`): of several clips that get up, the stand-up role takes the one named most like the sit clip (`Sit_Chair_StandUp` after `Sit_Chair_Down`), not the shortest name (`Lie_StandUp`, which gets up from lying).
+- [x] **A test** in `tests/test_scene3d_acting.py` with the pack's own clip names: the roles, and how each of the three clips plays. It fails on the code as it was.
+- [x] **The README** says that a pack's character works as it is, and the two things to mind (below).
+
+Verification (2026-12-17, on the creator's Mac, Blender 4.5.18 LTS; nothing paid):
+
+- The Mage, as the app's own import read it (`add_model`, in a scratch project): 69 clips (the file has 76; the seven named as a pose, such as T-Pose and Sit_Chair_Pose, are left out), 41 bones, both hands and the head found, no jaw and no expressions, so it nods when it speaks. Roles: Idle, Walking_A (0.83 a second at its own size), Running_A (3.56), Sit_Chair_Down. Its stand-up role was empty before this task and is Sit_Chair_StandUp after it, and a shot where it sits and then walks is told to play that clip first.
+- **It came holding everything.** The pack's file has a staff, a wand and two spellbooks in the character's hands at once, as its portrait showed. They were taken out of a copy of the file (four nodes removed from its JSON and the rest renumbered; nothing re-encoded): 4,509 triangles in place of 5,683, the hat and the cape kept. A first try that only cut the four from the scene left them in the file, and Blender still read them: the character's box then reached 0.9 under the ground.
+- Looked at, as frames: its portrait; drafts at six moments of a 12-second shot (it walks in, cheers, sits on the floor, gets up, runs off) with an orbit and a shallow focus; two frames in the final size of a medium shot. All as asked for. Its hat shades its face by day.
+- It is in the creator's library as "Mage" (the copy without the hand props), and the creator's running web UI lists it.
+- Every 3D test file passes with the fix (81 passed in 7 minutes, the real Blender's tests among them). The whole suite was not run again after it: it passed on the commit before (655, TASK-131), and this task changes how two names are read.
+- Known and left.
+  - The other four characters of the pack (Knight, Barbarian, Rogue, Rogue_Hooded) come with their props in hand too, and were not added.
+  - The app has no way to choose which parts of a file to keep: props are taken out before a file is added. The copy was made by a script of the session, which is not in the repository.
+  - It walks slowly for its size (short legs): about 4 seconds from one mark to the next, as its clip's steps are. The app warns when a walk has less time and suggests its run.
+  - Its sit role is the chair's (`Sit_Chair_Down`, the first of the equally short names); on a stage with no chair it sits on nothing. `Sit_Floor_Down` and `Sit_Floor_StandUp` are for the floor, named in the act. Then the app does not know it is sat (only the role's clip counts), so no warning asks for the stand-up clip.
+  - Nobody watched it move: frames only. No shot was rendered from the creator's own app, and the Assistant was not asked to cast it with the real Claude.

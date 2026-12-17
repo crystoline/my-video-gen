@@ -1246,6 +1246,12 @@ def scene3d_estimate(project: Path, doc: dict | None, aid: str, kind: str = "fin
             "seconds": round(8 + left * frame_seconds(quality["size"], quality["samples"])) if left else 0}
 
 
+def minutes_text(seconds: float) -> str:
+    """A render's time as a card says it: "under a minute", "about 3 minutes"."""
+    minutes = max(round(seconds / 60), 1)
+    return "under a minute" if seconds < 50 else f"about {minutes} minute{'' if minutes == 1 else 's'}"
+
+
 LOOK_FRAMES = 3   # how many frames of a scene one look shows
 
 

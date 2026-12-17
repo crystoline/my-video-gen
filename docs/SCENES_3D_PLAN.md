@@ -1,6 +1,6 @@
 # 3D scenes implementation plan
 
-Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-119 are done, TASK-120 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-120 are done, TASK-121 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
 
 3D scenes let the Assistant make a shot in 3D: a set, ready-made characters with skeletons that walk, wave and speak, and a camera. The Assistant writes the shot as data, Blender renders it on this computer, and the clip lands on the Editor's Background track at its beat, under the lines, captions and music the Editor already handles. This plan works as the Editor's and the Assistant's did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md (and its requirements into [ASSISTANT_PRD.md](ASSISTANT_PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)) when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -122,7 +122,7 @@ What `scene3d` takes, and what a storyboard beat's `scene3d` holds with its stag
 | `scene3d(project, asset, name, stage, cast, seconds, camera, acts, look)` | edit | saves a shot's data, new or by its id, runs the builder's report and answers with its warnings; free, with Undo; nothing is rendered |
 | `look_at_scene3d(project, asset, seconds)` | read | up to 3 draft frames of a shot at 400 px, as `look_at_edit` shows frames; allowed by `ASSISTANT_LOOK` |
 | `run_action editor_scene3d` (`asset`, `place_at`, `quality`) | job | the estimate in minutes, a card when it is long, the render, and the clip placed on Background |
-| `storyboard` (`stages`, and a beat's `scene3d`) | edit | TASK-120 |
+| `storyboard` (`stages`, and a beat's `scene3d`) | edit | a beat as a 3D shot, its set shared by key; the shots written with the layout as one change; `to_make` lists a beat's lines, then its render with `place_at` |
 
 ## Settings
 
@@ -193,11 +193,13 @@ Verification: a browser walkthrough against the fake Claude endpoint writes a sh
 
 ### TASK-120: Storyboards with 3D beats (5 points)
 
-- [ ] `storyboard`: `stages` shared by key, and a beat's `scene3d` (its stage, cast, camera and acts) in place of a background and 2D characters; a line's speaker may be a 3D character, voiced in its own voice; a character that ends one beat on a mark and starts the next on another is warned about.
-- [ ] `to_make`: after each beat's narration steps, its render step with `place_at`; the plan card says each render's minutes and the total.
-- [ ] Tests: a storyboard of 2D and 3D beats laid out as one change with one Undo; the plan's order; each result placed at its beat with the services and Blender faked; a 3D beat refused while 3D scenes are off, with the reason.
+- [x] `storyboard`: `stages` shared by key, and a beat's `scene3d` (its stage, cast, camera and acts) in place of a background and 2D characters; a line's speaker may be a 3D character, voiced in its own voice; a character that ends one beat on a mark and starts the next on another is warned about.
+- [x] `to_make`: after each beat's narration steps, its render step with `place_at`; the plan card says each render's minutes and the total.
+- [x] Tests: a storyboard of 2D and 3D beats laid out as one change with one Undo; the plan's order; each result placed at its beat with the services and Blender faked; a 3D beat refused while 3D scenes are off, with the reason.
 
-Verification: a walkthrough lays out a three-beat 3D cartoon on a copy and shows its plan; **Not now** only. Then the creator runs one for real.
+Verification: a walkthrough lays out a three-beat 3D cartoon on a copy and shows its plan; **Not now** only. Then the creator runs one for real. **Done on 2026-12-17** in a headless browser against a local stand-in for Claude ([BACKLOG.md](BACKLOG.md), TASK-120); the creator's own run is still to come.
+
+*Changed in TASK-120:* a jump is warned about only between two beats in a row on the same set (another set is another place). A 3D beat takes no transition (one is set in the Editor on its clip). One 3D character cast under two names has one voice (D5), which the result says. The walkthrough found that Blender could not lay clips of most lengths one after another; `build_scene.py` now cuts a short strip from its clip and repeats a long one a hair short.
 
 ### TASK-121: Speech and feelings (5 points)
 

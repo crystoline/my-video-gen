@@ -225,8 +225,11 @@ def character(member: dict) -> None:
             strip = track.strips.new(s["clip"], int(s["start"]), action)
             if getattr(strip, "action_slot", True) is None and strip.action_suitable_slots:   # (Blender 4.4 on)
                 strip.action_slot = strip.action_suitable_slots[0]
-            once = action.frame_range[1] - action.frame_range[0]
-            strip.repeat = max(0.05, (s["end"] - s["start"]) / once) if once > 0 else 1
+            once, length = action.frame_range[1] - action.frame_range[0], s["end"] - s["start"]
+            if 0 < length < once:   # the clip's start only (a repeat cannot go below a tenth of a clip)
+                strip.action_frame_end = action.frame_range[0] + length
+            elif once > 0:   # (a hair short: a 32-bit end must not reach into the next strip, which then has no room)
+                strip.repeat = length / once * (1 - 1e-6)
     for frame, x, y in member["pos"]:
         root.location = (x, y, 0)
         root.keyframe_insert("location", frame=frame)

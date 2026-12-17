@@ -909,11 +909,12 @@ export function mountAssistant(ctx) {
       : it.usd ? `about $${it.usd.toFixed(2)}` : "no price set";
     const cost = e => {   // a step of several priced parts (a character: its picture, then its cut-out) shows one total
       const items = (e && e.items) || [];
+      if (e && e.time) return e.time;   // a 3D render: free, and its time is its price
       if (!items.length) return "free";
       if (items.length > 1 && e.usd && items.every(it => it.usd && !it.chars)) return `about $${e.usd.toFixed(2)} (${items.map(it => it.what).join(" + ")})`;
       return items.map(amount).join(", ");
     };
-    const mark = { done: "✓ ", failed: "✗ ", running: "… ", "not run": "– " };
+    const mark = { done: "✓ ", failed: "✗ ", running: "… ", "not run": "– ", stopped: "■ " };
     const total = [est.usd ? (est.usd < 0.005 ? "under $0.01" : `about $${est.usd.toFixed(2)}`) : "",
       est.elevenlabs_chars ? `${est.elevenlabs_chars.toLocaleString()} ElevenLabs characters` : ""].filter(Boolean).join(" + ");
     const decided = { confirmed: "Confirmed: all steps", steps: "Step by step: each paid step gets its own card",
@@ -926,6 +927,7 @@ export function mountAssistant(ctx) {
         s.placed || s.not_placed || s.then ? h("div", { class: "muted small" }, s.placed || s.not_placed || s.then) : null,
         s.error ? h("div", { class: "as-step-error" }, s.error) : null))),
       h("div", {}, h("strong", {}, total ? `Total: ${total}` : "Nothing is paid for.")),
+      est.render ? h("div", {}, `The 3D renders take ${est.render} on this computer in all.`) : null,
       c.checkpoint ? h("div", { class: "muted small" }, "The plan stops after the script, for you to read it.") : null,
       c.spent != null ? h("div", { class: "muted small" }, `Spent on this video so far: ${usdText(c.spent)}`) : null,
       c.waiting

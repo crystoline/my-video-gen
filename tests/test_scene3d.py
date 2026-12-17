@@ -487,3 +487,20 @@ def test_the_real_blender_builds_the_shot_where_the_arithmetic_says(monkeypatch,
             assert row["box"] == pytest.approx(box, abs=0.005), (size, row, box)
         report = pl.shot_report(plan)
         assert report["warnings"] == [] and all(row["inside"] == 1 for c in report["characters"] for row in c["at"]), report
+
+
+@needs_blender
+def test_the_real_blender_lays_clips_of_any_length_one_after_another(monkeypatch, tmp_path):
+    """Found by TASK-120's walkthrough: a strip whose length is not a round share of its clip (60 frames of the
+    100-frame Idle), or shorter than a tenth of it, did not fit before the next one, and Blender ended."""
+    use_blender(monkeypatch, REAL_BLENDER)
+    shot = pl.clean_shot(shot_with(seconds=4, acts=[{"who": "Mo", "at": 0.2, "clip": "Yes", "for": 0.1},
+                                                    {"who": "Mo", "at": 0.5, "clip": "Wave"},
+                                                    {"who": "Pip", "at": 2, "clip": "ThumbsUp"}]), ROBOT)
+    plan = pl.plan_shot(shot, ROBOT, (320, 180))
+    lengths = {m["name"]: [s["end"] - s["start"] for s in m["strips"]] for m in plan["cast"]}
+    assert lengths == {"Pip": [60, 47, 13], "Mo": [6, 3, 6, 55, 50]}
+    job = tmp_path / "strips.json"
+    pl.save_json(job, {"plans": [{k: plan[k] for k in ("fps", "frames", "stage", "cast", "camera", "look")}
+                                 | {"size": [320, 180], "samples": 4, "render": [], "had": 0, "check": [1, 120]}]})
+    assert len(json.loads(re.search(r"^MVG check (.*)$", pl.run_blender("build_scene.py", [job]), re.M).group(1))) == 4

@@ -527,6 +527,28 @@ test("a plan card lists its steps and total, and takes Confirm all, Step by step
 });
 
 
+test("a plan card says each 3D render's time and the renders' total, which is not money", async () => {
+  const s = server();
+  const t = mount(s, { slug: "why", where: "the Editor of “Why?”", route: "#/p/why/editor" }, { open: true });
+  await t.dockApi.follow("why");
+  t.dockApi.send("Render the cartoon");
+  await tick(10);
+  const render = (name, at, status) => ({ action: "editor_scene3d", title: `Render the 3D shot “${name}”`, status,
+    estimate: { items: [], usd: 0, seconds: 240, time: "about 4 minutes of rendering (free)" }, then: `Then placed on Background at ${at} s` });
+  const plan = { id: "k000000005", kind: "plan", project: "why", action: "plan", title: "Render two shots", video: "Why?", spent: 0,
+    status: "confirmed", waiting: false, checkpoint: false, estimate: { usd: 0, elevenlabs_chars: 0, items: [], render: "about 8 minutes" },
+    steps: [render("Pip arrives", 0, "stopped"), render("Mo waves", 5, "not run")] };
+  s.finish([{ type: "tool", name: "plan", says: "Planning: Render two shots", done: true, error: null, card: plan },
+    { type: "turn", status: "done", usd: 0.01, priced: true }]);
+  await tick(30);
+  const el = t.dock.querySelector(".as-plan"), steps = el.querySelectorAll(".as-step");
+  assert.equal(steps[0].textContent, "■ Render the 3D shot “Pip arrives” · about 4 minutes of rendering (free)Then placed on Background at 0 s");
+  assert.ok(steps[1].textContent.startsWith("– Render the 3D shot “Mo waves”"));
+  assert.ok(el.textContent.includes("Nothing is paid for.The 3D renders take about 8 minutes on this computer in all."));
+  t.dockApi.unmount();
+});
+
+
 test("quick-action chips follow the page and send their words; the context names the Editor's clip and playhead", async () => {
   const s = server();
   const where = { slug: null, page: "videos", where: "the Videos page", route: "#/" };

@@ -213,7 +213,14 @@ takes time on this computer, not money: say how long it will take before you sta
 render a draft first when the creator has not seen the shot, and the final when they like it; a long one waits on \
 a card for their Confirm. run_action editor_scene3d renders it, with options.place_at the first time, to put its \
 clip on Background. Never render again a shot that did not change (its state says rendered); one whose data changed \
-says stale, with why, and is rendered again in place."""
+says stale, with why, and is rendered again in place. A cartoon in 3D is a storyboard whose beats are 3D shots: a \
+beat's scene3d (stage, cast, camera, acts; the shot lasts the beat's seconds) in place of its background and \
+characters, its set shared with other beats by a key in stages (one place: start a character on the mark the beat \
+before left it on), and its lines as in any beat: a speaker is a cast name, and reads in its 3D character's voice \
+(two cast names on one 3D character share that voice). The result gives each 3D beat's scene id: look at each \
+(look_at_scene3d), fix what is wrong (scene3d with that id), then propose its to_make with plan. A beat's lines \
+are voiced first, then its shot is rendered and placed at the beat; the plan card says each render's time and \
+the total."""
 
 _assist_locks: dict[str, threading.Lock] = {}
 _assist_locks_guard = threading.Lock()
@@ -426,7 +433,16 @@ ASSIST_3D = ("scene3d", "look_at_scene3d")   # the tools given only while 3D sce
 
 
 def assist_definitions() -> list[dict]:
-    return [t.definition() for t in ASSIST_TOOLS.values() if config.SCENES_3D or t.name not in ASSIST_3D]
+    if config.SCENES_3D:
+        return [t.definition() for t in ASSIST_TOOLS.values()]
+    out = [t.definition() for t in ASSIST_TOOLS.values() if t.name not in ASSIST_3D]
+    for k, d in enumerate(out):
+        if d["name"] == "storyboard":   # (without its 3D inputs: the sets by key, and a beat's shot)
+            d = out[k] = json.loads(json.dumps(d))
+            d["input_schema"]["properties"].pop("stages")
+            d["input_schema"]["required"].remove("stages")
+            d["input_schema"]["properties"]["beats"]["items"]["properties"].pop("scene3d")
+    return out
 
 
 def run_tool(host, slug: str | None, name: str, args) -> tuple[str | list, bool]:
@@ -1598,6 +1614,16 @@ def undo_editor(host, name: str, data: dict) -> None:
         raise AssistantError("The edit has changed since that change, so undoing it would lose those changes: the "
                              "Editor's History (Restore) has the revision from before it.")
     host.call("PUT", f"/api/projects/{name}/editor", {"doc": data["before"], "rev": data["after_rev"], "keep": "assistant"})
+    drop_scenes(host, name, data.get("scenes3d") or [])   # (a storyboard's 3D beats: their data is beside the document)
+
+
+def drop_scenes(host, name: str, ids) -> None:
+    """3D scenes that were only written taken out again (a layout undone, or one that was not saved)."""
+    for sid in ids:
+        try:
+            host.call("POST", f"/api/projects/{name}/editor/scene3d", {"asset": sid, "remove": True})
+        except AssistantError:   # (rendered since, or being rendered: its clip is the edit's, and it stays)
+            pass
 
 
 def undo_scene3d(host, name: str, data: dict) -> None:
@@ -2562,8 +2588,12 @@ def plan_step(host, name: str, step: dict) -> dict:
     data, place = story_place(assist_job_data(action, step.get("scene"), step.get("options")))
     estimate = host.call("POST", f"/api/projects/{name}/estimate", data)
     title = narrate_title(data, estimate) if action == "editor_narrate" else assist_title(action, data, place)
-    return {"action": action, "title": title, "data": data, "status": "todo",
-            "estimate": {k: estimate.get(k) for k in ("items", "usd", "elevenlabs_chars")},
+    cost = {k: estimate.get(k) for k in ("items", "usd", "elevenlabs_chars")}
+    if action == "editor_scene3d":   # (free: its time is its price, D12, and the card says it)
+        title = f"Render the 3D shot “{estimate['name']}”"
+        cost.update(seconds=estimate["seconds"],
+                    time=f"{estimate['time']} of rendering (free)" if estimate["frames"] else "rendered already (free)")
+    return {"action": action, "title": title, "data": data, "status": "todo", "estimate": cost,
             **({"place": place, "then": place_note(action, place)} if place else {})}
 
 
@@ -2603,10 +2633,12 @@ def tool_plan(host, slug, project, title, steps, storyboard="", part=0):
     state = host.call("GET", f"/api/projects/{name}")
     usd = round(sum(r["estimate"].get("usd") or 0 for r in rows), 2)
     chars = sum(r["estimate"].get("elevenlabs_chars") or 0 for r in rows)
+    renders = sum(r["estimate"].get("seconds") or 0 for r in rows)
     raise CardNeeded({"id": "k" + uuid.uuid4().hex[:10], "kind": "plan", "project": name, "action": "plan",
                       "title": " ".join(str(title or "").split())[:120] or "A plan", "steps": rows,
                       "estimate": {"usd": usd, "elevenlabs_chars": chars,
-                                   "items": [i for r in rows for i in r["estimate"].get("items") or []]},
+                                   "items": [i for r in rows for i in r["estimate"].get("items") or []],
+                                   **({"render": scene3d.minutes_text(renders)} if renders else {})},
                       "checkpoint": steps[-1].get("action") in PLAN_CHECKPOINTS,
                       "spent": (state.get("costs") or {}).get("usd"), "video": state.get("title")})
 
@@ -2664,6 +2696,7 @@ def run_plan(host, slug: str | None, tid: str, cid: str, card: dict) -> tuple[st
                     put = place_result(host, name, out["job"], step["place"])
                     step.update({k: v for k, v in put.items() if k in ("placed", "not_placed")})
                     placed = placed or bool(put.get("editor_changed"))
+                placed = placed or out["status"] == "done" and step["action"] == "editor_scene3d"   # (its clip)
         except AssistantError as e:   # the button's own refusal (a step not set up, another job running)
             step.update(status="failed", error=str(e))
         if step["status"] != "done":
@@ -2674,7 +2707,10 @@ def run_plan(host, slug: str | None, tid: str, cid: str, card: dict) -> tuple[st
                       if s.get(k)} for s in steps]}
     if placed:
         out["editor_changed"] = name
-    if failed is not None:
+    if failed is not None and steps[failed]["status"] == "stopped":
+        out["stopped"] = (f"The creator stopped step {failed + 1} ({steps[failed]['title']}), so the steps after it "
+                          "did not run: the frames it rendered are kept. Do not start it again unless they ask.")
+    elif failed is not None:
         out["stopped"] = (f"Step {failed + 1} ({steps[failed]['title']}) failed, so the steps after it did not run: "
                           "say what failed and what would fix it, and offer to run it again.")
     elif card.get("checkpoint"):
@@ -2830,9 +2866,10 @@ def story_ref(what: str, ref, doc: dict, library: dict, prompt_ok: bool) -> dict
         return {"asset": str(ref["asset"])}
     if ref.get("library"):
         item = library.get(str(ref["library"]))
-        if not item or item.get("kind") == "template" or prompt_ok and item.get("kind") == "rig":
+        if not item or item.get("kind") in ("template", "model") or prompt_ok and item.get("kind") == "rig":
             raise AssistantError(f"{what}: there is no library item {ref['library']!r} to place there "
-                                 "(library_items lists them; a rig goes on Characters only)")
+                                 "(library_items lists them; a rig goes on Characters only, and a 3D character is "
+                                 "cast in a beat's scene3d)")
         return {"library": str(ref["library"])}
     if ref.get("prompt") and prompt_ok:
         out = {"prompt": " ".join(str(ref["prompt"]).split())[:1000]}
@@ -2847,6 +2884,79 @@ def story_number(what: str, value, default: float, low: float, high: float) -> f
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
         raise AssistantError(f"{what} is a number from {low:g} to {high:g}")
     return float(value)
+
+
+def story_models(folder: Path, doc: dict, items: dict) -> tuple[dict, dict]:
+    """The 3D characters a storyboard's shots may cast, by id as scene3d.clean_shot takes them: the edit's, and the
+    library's by their library ids. One already copied into the edit stands for its library item (the second
+    answer: library id to asset), so a storyboard laid out again copies nothing twice."""
+    from . import library
+    models = scene3d.project_models(folder, doc)
+    had = {a["prov"]["library"]: aid for aid, a in doc["assets"].items() if aid in models and (a.get("prov") or {}).get("library")}
+    for item in items.values():
+        if item.get("kind") != "model":
+            continue
+        if item["id"] in had:
+            models[item["id"]] = models[had[item["id"]]]
+            continue
+        try:
+            models[item["id"]] = scene3d.model_details(common.load_json(library.library_item_path(item, "details")),
+                                                       library.library_item_path(item), item.get("name") or item["id"])
+        except (OSError, ValueError, KeyError, TypeError):   # (its file is gone: a shot that casts it is refused by name)
+            continue
+    return models, had
+
+
+STORY_SHOT = ("name", "stage", "cast", "camera", "acts", "look")   # what a beat's scene3d holds (its length is the beat's)
+
+
+def story_shot(k: int, beat: dict, seconds: float, stages: dict, models: dict, size: tuple) -> tuple[dict, list[str]]:
+    """A 3D beat's shot (TASK-120), checked as scene3d checks one and before anything changes: the beat's scene3d
+    with its set (one of the storyboard's stages by its key, or its own) and the beat's length. The shot as kept,
+    and what the app's arithmetic warns about, in words."""
+    given = beat["scene3d"]
+    if not isinstance(given, dict) or set(given) - set(STORY_SHOT):
+        raise AssistantError(f"Beat {k}'s scene3d is an object with {', '.join(STORY_SHOT)}: the shot lasts the "
+                             "beat's seconds")
+    extra = [f for f in ("background", "characters", "transition", "camera") if beat.get(f)]
+    if extra:
+        raise AssistantError(f"Beat {k} is a 3D beat, and its shot is its whole picture: leave out {', '.join(extra)} "
+                             "(the camera is scene3d.camera; a transition into the shot is set in the Editor once "
+                             "it is rendered)")
+    stage = given.get("stage") or {}
+    if isinstance(stage, str):
+        if stage not in stages:
+            raise AssistantError(f"Beat {k}'s scene3d: there is no set {stage!r} in stages "
+                                 f"({', '.join(stages) or 'stages is empty'})")
+        stage = stages[stage]
+    called = " ".join(str(given.get("name") or beat.get("title") or f"Beat {k}").split())[:80]
+    try:
+        shot = scene3d.clean_shot({"name": called, "stage": stage, "cast": given.get("cast") or [], "seconds": seconds,
+                                   "camera": given.get("camera") or {}, "acts": given.get("acts") or [],
+                                   "look": given.get("look") or ""}, models)
+        report = scene3d.shot_report(scene3d.plan_shot(shot, models, size))
+    except ValueError as e:
+        raise AssistantError(f"Beat {k}: {e}") from None
+    return shot, [f"Beat {k}: {w}" for w in report["warnings"]]
+
+
+def story_jumps(plan: list[dict]) -> list[str]:
+    """A character that ends one 3D beat on a mark and starts the next on another, on the same set: it would jump."""
+    out = []
+    for k in range(1, len(plan)):
+        last, this = plan[k - 1]["shot"], plan[k]["shot"]
+        if not last or not this or last["stage"] != this["stage"]:
+            continue   # (another place, or a 2D beat between: nothing to keep up)
+        for m in this["cast"]:
+            was = next((x for x in last["cast"] if x["name"].lower() == m["name"].lower()), None)
+            if not was:
+                continue
+            walks = sorted((a for a in last["acts"] if a["who"] == was["name"] and a.get("to")), key=lambda a: a["at"])
+            end = walks[-1]["to"] if walks else was["at"]
+            if end != m["at"]:
+                out.append(f"{m['name']} ends beat {k} at {' '.join(end)} and starts beat {k + 1} at {' '.join(m['at'])} "
+                           f"on the same set, so it jumps: start it where it stood, or walk it there in beat {k}.")
+    return out
 
 
 STORY_STYLE = {"type": "string", "enum": ["cartoon", "anime", "realistic", "custom", ""],
@@ -2896,25 +3006,44 @@ STORY_VOICES = {"type": "array", "items": {"type": "object"}, "description": "Vo
                                 "name without its extension) or empty for the narrator, and pause: seconds of silence "
                                 "before it (0 to 10)"},
                       "narration": {"type": "string", "description": "The narrator's words in the beat (said before "
-                                                                     "its lines), or empty"}},
+                                                                     "its lines), or empty"},
+                      "scene3d": {"type": "object", "description": "A 3D beat: one 3D shot in place of background, "
+                                  "characters, transition and camera, as the scene3d tool takes it, {name, stage, "
+                                  "cast, camera, acts, look}; its length is the beat's seconds (up to "
+                                  f"{scene3d.MAX_SECONDS:g}), and stage may be a key of stages. A line's speaker "
+                                  "may be one of its cast, by name. Nothing is rendered: to_make lists its render "
+                                  "after its lines. Leave it out of a 2D beat"}},
                   "required": ["seconds"]}},
               "music": {"type": "string", "description": "A track's name from library_items, or empty"},
               "style": STORY_STYLE,
               "start": {"type": "number", "description": "Where the first beat starts (seconds); omit to start "
                                                          "after what the edit has"},
-              "voices": STORY_VOICES},
+              "voices": STORY_VOICES,
+              "stages": {"type": "object", "description": "The sets of 3D beats by a key of your choosing, each as "
+                         "scene3d's stage ({kit, seed, items, ground, sky}): beats that name the same key are shots "
+                         "of one place. {} without 3D beats"}},
              kind="edit", says=lambda a: f"Laying out {len(a.get('beats') or [])} beat(s) in the Editor")
-def tool_storyboard(host, slug, project, beats, music="", style="", start=None, voices=None):
+def tool_storyboard(host, slug, project, beats, music="", style="", start=None, voices=None, stages=None):
     from . import render, editor, voice
     name = tool_project(host, slug, project)
     edit_guard(name, editor=True)
     if not isinstance(beats, list) or not 1 <= len(beats) <= STORY_BEATS:
         raise AssistantError(f"A storyboard has 1 to {STORY_BEATS} beats")
-    doc = host.call("GET", f"/api/projects/{name}/editor").get("doc")
+    ed = host.call("GET", f"/api/projects/{name}/editor")
+    doc = ed.get("doc")
     if not doc:
         raise AssistantError(f"{name} has no edit yet: import_to_editor or the Editor tab starts one")
     before = json.loads(json.dumps(doc))
     library = {it["id"]: it for it in host.call("GET", "/api/library").get("items") or []}
+    in_3d = [k for k, b in enumerate(beats, start=1) if isinstance(b, dict) and b.get("scene3d")]
+    if in_3d and not config.SCENES_3D:
+        raise AssistantError(f"Beat {in_3d[0]} is a 3D beat, and 3D scenes are switched off: the creator switches "
+                             "them on in Settings → 3D scenes (they need Blender on this computer). Say so, or lay "
+                             "the beat out in 2D.")
+    stages = stages or {}
+    if not isinstance(stages, dict) or not all(isinstance(v, dict) for v in stages.values()):
+        raise AssistantError('stages holds the sets of 3D beats by key: {"park": {"kit": "park", "seed": 3}}')
+    models, had = story_models(config.PROJECTS_DIR / name, doc, library) if in_3d else ({}, {})
     music = str(music or "").strip()
     track = render.music_library() / music if music else None
     if music and (Path(music).name != music or not track.is_file()):
@@ -2934,11 +3063,15 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None, 
                                  "characters")
         chosen[key] = story_voice(f"{v['speaker']}'s voice", v.get("voice"))
     # First every beat is checked, so a mistake changes nothing
-    plan, chorus = [], 0
+    plan, chorus, shot_warnings = [], 0, []
     for k, b in enumerate(beats, start=1):
         if not isinstance(b, dict):
             raise AssistantError(f"Beat {k} must be an object with seconds, title, background, characters, narration")
         seconds = story_number(f"Beat {k}'s seconds", b.get("seconds"), 0, *STORY_SECONDS)
+        shot = None
+        if b.get("scene3d"):   # a 3D beat: one shot in place of a background and 2D characters
+            shot, said = story_shot(k, b, seconds, stages, models, editor.canvas_size(doc))
+            shot_warnings += said
         cast = b.get("characters") or []
         if not isinstance(cast, list) or len(cast) > 6:
             raise AssistantError(f"Beat {k}: characters is a list of up to 6")
@@ -3008,11 +3141,16 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None, 
                 carry = 0.0
         plan.append({"seconds": seconds, "title": " ".join(str(b.get("title") or "").split())[:120],
                      "background": story_ref(f"Beat {k}'s background", b.get("background"), doc, library, True),
-                     "transition": transition, "camera": camera, "characters": people, "lines": lines})
+                     "transition": transition, "camera": camera, "characters": people, "lines": lines, "shot": shot})
     # Who says each line, by name (a picture's without its extension) or asset id: a character of the beat, else one
     # placed in another beat (off screen here), else one of the edit's
     placed = [(k, speaker_key(c["name"]), {r: c[r] for r in ("asset", "library") if c.get(r)})
               for k, p in enumerate(plan, start=1) for c in p["characters"]]
+    for k, p in enumerate(plan, start=1):   # (a 3D beat's cast, by the names it gives them)
+        for m in (p["shot"] or {}).get("cast") or []:
+            model = had.get(m["model"], m["model"])
+            placed.append((k, speaker_key(m["name"]), {"asset" if model in doc["assets"] else "library": model,
+                                                       "called": m["name"]}))
     in_edit = {}
     for aid in editor.edit_characters(doc) + story_pictures(doc):
         in_edit.setdefault(speaker_key(doc["assets"][aid].get("name") or aid), {"asset": aid})
@@ -3044,9 +3182,34 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None, 
         if said > p["seconds"] + 0.5:
             warnings.append(f"Beat {k}'s lines take about {said:.0f} s to say, longer than its {p['seconds']:g} s: "
                             "the next beat's lines start after them. Lengthen the beat, or shorten its lines.")
+    warnings += shot_warnings + story_jumps(plan)
+    one_voice = {}   # a 3D character cast under several names: the names that speak
+    for p in plan:
+        for line in p["lines"]:
+            if (line.get("ref") or {}).get("called"):
+                model = line["ref"].get("asset") or line["ref"]["library"]
+                one_voice.setdefault(model, {})[speaker_key(line["speaker"])] = line["ref"]["called"]
+    for model, names in one_voice.items():
+        if len(names) > 1:
+            who = models[model]["name"]
+            warnings.append(f"{' and '.join(names.values())} are one 3D character ({who}), which has one voice, so "
+                            "they sound alike. For a voice each, the creator adds that character to the edit once "
+                            "more (each copy has its own name and voice), and each is cast from its own.")
     # Then the library items and the music join the edit (each its own revision; Undo goes back past them)
-    used = sorted({r["library"] for p in plan for r in [p["background"], *p["characters"]] if r.get("library")})
+    used = sorted({r["library"] for p in plan for r in [p["background"], *p["characters"]] if r.get("library")}
+                  | {m["model"] for p in plan for m in (p["shot"] or {}).get("cast") or []
+                     if m["model"] in library and m["model"] not in had})
     copied = {item: host.call("POST", f"/api/projects/{name}/editor/library", {"item": item})["asset"] for item in used}
+    scenes = {}   # a 3D beat's number: its scene, kept beside the document (the layout's Undo takes it out again)
+    for k, p in enumerate(plan, start=1):
+        if p["shot"]:
+            cast = [dict(m, model=copied.get(m["model"]) or had.get(m["model"], m["model"])) for m in p["shot"]["cast"]]
+            try:
+                scenes[k] = host.call("POST", f"/api/projects/{name}/editor/scene3d",
+                                      {"shot": dict(p["shot"], cast=cast)})["asset"]
+            except AssistantError:
+                drop_scenes(host, name, scenes.values())
+                raise
     music_asset = None
     if track:
         music_asset = host.call("POST", f"/api/projects/{name}/editor/media", {"name": music, "via": "assistant"},
@@ -3098,7 +3261,8 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None, 
 
         for k, p in enumerate(plan, start=1):
             n = round(p["seconds"] * fps)
-            spans.append({"beat": k, "start": assist_seconds(at), "end": assist_seconds(at + n)})
+            spans.append({"beat": k, "start": assist_seconds(at), "end": assist_seconds(at + n),
+                          **({"scene3d": scenes[k]} if k in scenes else {})})
             bg = p["background"]
             if bg.get("prompt") and bg.get("key") in shared:   # a place made once: placed here too
                 also = {"at": assist_seconds(at), "len": p["seconds"], **({"camera": p["camera"]} if p["camera"] else {})}
@@ -3148,8 +3312,12 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None, 
                     options["place_pause"] = line["pause"]
                 if line.get("ref"):
                     aid = edit_id(line["ref"])
-                    options.update(name=f"Beat {k} · {story_name(doc['assets'][aid], aid)}", speaker=aid)
+                    who = line["ref"].get("called") or story_name(doc["assets"][aid], aid)   # (a 3D cast's name)
+                    options.update(name=f"Beat {k} · {who}", speaker=aid)
                 to_make.append({"action": "editor_narrate", "scene": 0, "options": options})
+            if k in scenes:   # (after its lines: a mouth needs their timings, D7)
+                to_make.append({"action": "editor_scene3d", "scene": 0, "options": {
+                    "asset": scenes[k], "quality": "final", "place_at": assist_seconds(at)}})
             at += n
         plays = 0
         if music_asset:   # (played again, crossfading, while the layout is longer than the track: TASK-095)
@@ -3162,13 +3330,16 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None, 
         except AssistantError as e:
             if getattr(e, "status", None) == 409 and attempt == 1:
                 continue   # the Editor saved meanwhile: the layout on its document
+            drop_scenes(host, name, scenes.values())   # (the layout was not saved, so its 3D scenes go too)
             raise
         break
     what = (f"the edit: {len(plan)} beat(s) laid out from {assist_seconds(first)} to {assist_seconds(at)} s ("
-            f"{len(clips)} clips" + (f", {len(copied)} from the library" if copied else "") +
+            f"{len(clips)} clips" + (f", {len(scenes)} 3D shot{'' if len(scenes) == 1 else 's'} written" if scenes else "") +
+            (f", {len(copied)} from the library" if copied else "") +
             (f", music “{music}”" if music_asset else "") +
             (f" played {plays} times to fill it" if plays > 1 else "") + ")")
     cid = record_change(name, "editor", what, before=before, after_rev=saved["doc"]["rev"],
+                        **({"scenes3d": list(scenes.values())} if scenes else {}),
                         **({"to_make": to_make} if to_make else {}))   # (plan takes the paid steps by this id)
     voices = {"narrator": voice.voice_label(narrator)}
     for aid in speaking:   # who reads which lines
@@ -3193,11 +3364,21 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None, 
     if to_make:
         parts = math.ceil(len(to_make) / PLAN_STEPS)
         out["to_make"] = to_make
-        out["next"] = (f"These are paid: propose them with plan, storyboard \"{cid}\" (and steps []), so they are "
-                       "exactly these" +
+        out["next"] = (("Look at each 3D shot first (look_at_scene3d with its beat's scene3d id) and fix what is "
+                        "wrong (scene3d with that id as asset). Then propose these with plan (lines and pictures "
+                        "are paid; a render is free and takes time)" if scenes else "These are paid: propose them with plan")
+                       + f", storyboard \"{cid}\" (and steps []), so they are exactly these" +
                        (f"; they are {len(to_make)} steps, so {parts} plans of up to {PLAN_STEPS}: part 1, then part 2 "
                         "once it has run, and so on" if parts > 1 else "") +
                        ". Each result is placed at its beat when its job finishes.")
+    problems = (ed.get("setup") or {}).get("scene3d") or []
+    if scenes and problems:
+        out["cannot_render_yet"] = " ".join(problems)
+    elif scenes:
+        takes = sum(host.call("POST", f"/api/projects/{name}/estimate", {"action": "editor_scene3d", "asset": sid})["seconds"]
+                    for sid in scenes.values())
+        out["renders"] = (f"{len(scenes)} 3D shot{'' if len(scenes) == 1 else 's'} to render, {scene3d.minutes_text(takes)} "
+                          "on this computer in all (free): say so before the plan")
     return out
 
 

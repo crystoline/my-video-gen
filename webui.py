@@ -3051,12 +3051,6 @@ def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
                    slug=slug, layout=layout, first=first, last=last, captions=captions)
 
 
-def minutes_text(seconds: float) -> str:
-    """A render's time as a card says it: "under a minute", "about 3 minutes"."""
-    minutes = round(seconds / 60)
-    return "under a minute" if seconds < 50 else f"about {_count(max(minutes, 1), 'minute')}"
-
-
 def scene3d_card(p: Path, data: dict) -> dict:
     """What rendering a 3D scene takes (time is its price, D12): the words a card says, the minutes, and whether
     it waits for Confirm (longer than SCENE3D_CARD_MINUTES; with 0, every render that renders anything)."""
@@ -3068,8 +3062,8 @@ def scene3d_card(p: Path, data: dict) -> dict:
     else:
         text = (f"• {pl.LOCAL_SERVICE}: render {_count(est['frames'], 'frame')} of “{est['name']}” with Blender at {size}"
                 + (f" (the other {est['of'] - est['frames']} are kept from before)" if est["frames"] < est["of"] else "")
-                + f", {minutes_text(est['seconds'])} (free)")
-    return {"text": text, "time": minutes_text(est["seconds"]), "seconds": est["seconds"],
+                + f", {pl.minutes_text(est['seconds'])} (free)")
+    return {"text": text, "name": est["name"], "time": pl.minutes_text(est["seconds"]), "seconds": est["seconds"],
             "minutes": round(est["seconds"] / 60, 1), "frames": est["frames"],
             "of": est["of"], "quality": quality,
             "confirm": est["seconds"] / 60 > pl.SCENE3D_CARD_MINUTES}

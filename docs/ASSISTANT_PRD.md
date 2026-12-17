@@ -311,6 +311,17 @@ FR-A1 to FR-A41 are new.
   - **What it reads:** `editor_summary` lists each 3D character with its clips and expressions and each 3D scene with its state (not rendered yet, rendered, or out of date and why); `library_items` lists the library's 3D characters with theirs.
   - **Only while 3D scenes are on:** with `SCENES_3D` off the Assistant has neither the tools nor their instructions, and makes nothing in 3D.
 
+- **FR-A65** A cartoon in 3D is a storyboard whose beats are 3D shots (TASK-120; while 3D scenes are on).
+  - **A beat's shot:** `storyboard` takes `scene3d` in a beat (a set, a cast, a camera and acts, as the `scene3d` tool takes them) in place of its background, characters, transition and camera; the shot lasts the beat. `stages` holds sets by key, so beats that name one key are shots of one place.
+  - **Checked first, one change:** every shot is checked before anything changes, and a mistake is refused with its beat. The layout and its shots are one change, and its Undo takes the shots out again.
+  - **Lines:** a line's speaker may be one of the shot's cast, by name, and reads in its 3D character's voice. Two cast names on one 3D character share its voice, and the result says so.
+  - **Warnings:** the app's own about each shot, by beat; and a character that ends one beat on a mark and starts the next on another, on the same set.
+  - **The plan:** `to_make` lists a beat's lines, then its render, placed at the beat. The plan card says each render's time and the renders' total beside what is paid; a render the creator stops ends the plan, and the Assistant is told who stopped it.
+  - **It looks before it plans:** the result gives each 3D beat's scene id; the Assistant looks at each shot and corrects it, says how long the renders take, and then proposes the plan.
+  - **With 3D scenes off** a 3D beat is refused with the reason, and the storyboard is offered without its 3D inputs.
+
+  *Added on 2026-12-17. Tried with a fake Claude only; no cartoon was confirmed (a plan's Confirm is the creator's).*
+
 ## Non-functional requirements
 
 - **Safety of spend.** No tool makes a paid call directly. Paid work is started only through `start_job` after a confirmed card. The chat's own Claude calls are the only spend a turn makes on its own, and they are recorded.

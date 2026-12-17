@@ -166,7 +166,7 @@ def test_a_render_runs_beside_a_narration_of_the_same_video_and_both_join_the_ed
     running = client.get(f"/api/jobs/{render}?since=0").get_json()
     assert running["status"] == "running" and running["stops"] is True
     assert running["label"] == "Render the 3D scene “Pip waves” as a draft"
-    assert running["stage"] == {"name": "frame 10 of 30", "step": 10, "of": 30}
+    assert running["stage"] == {"name": "Rendering", "step": 10, "of": 30}
     # The video is free meanwhile: its page shows no job, the edit is saved, a narration is made
     assert project(client, slug)["job"] is None
     payload = shown(client, slug)

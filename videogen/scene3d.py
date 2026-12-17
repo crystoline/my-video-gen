@@ -126,6 +126,15 @@ class Stopped(RuntimeError):
     """A run of Blender that the creator stopped; what it had finished is kept."""
 
 
+def keep_awake(pid: int) -> None:
+    """While the program `pid` runs, a Mac and its display stay awake (macOS's caffeinate, which ends with it).
+    Asleep, a render stops; with only the display asleep, the same draft took 177 s instead of 34 s on the
+    creator's Mac (TASK-119), so the time a card says would not hold."""
+    # shortcut: macOS only, the one system a render has run on; Windows with TASK-129 (SetThreadExecutionState)
+    if sys.platform == "darwin" and shutil.which("caffeinate"):
+        subprocess.Popen(["caffeinate", "-d", "-i", "-w", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def run_blender(script: str, args: list, timeout: float | None = 120, on_line=None, stop: threading.Event | None = None,
                 stall: float | None = None) -> str:
     """Run one of the app's own scripts (videogen/blender/) inside Blender, without its window and without the
@@ -138,6 +147,7 @@ def run_blender(script: str, args: list, timeout: float | None = 120, on_line=No
         raise RuntimeError(status["problem"])
     cmd = [status["path"], *BLENDER_FLAGS, "--python", str(BLENDER_SCRIPTS / script), "--", *[str(a) for a in args]]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    keep_awake(proc.pid)
     lines: queue.Queue = queue.Queue()
 
     def read() -> None:
@@ -945,7 +955,7 @@ def render_frames(plan: dict, folder: Path, quality: dict, which: list[int], wha
         if m and on_progress:
             on_progress(int(m.group(1)), int(m.group(2)))
 
-    began = time.time()
+    began = time.monotonic()   # (not the clock: a computer that slept meanwhile did not render then)
     try:
         said = run_blender("build_scene.py", [job], timeout=None, on_line=line, stop=stop,
                            stall=config.SCENE3D_STALL * 60)
@@ -953,7 +963,7 @@ def render_frames(plan: dict, folder: Path, quality: dict, which: list[int], wha
         out["renderer"] = m.group(1).strip() if m else ""
     finally:
         job.unlink(missing_ok=True)
-        out["rendered"], out["seconds"] = sum(f.exists() for f in files) - had, round(time.time() - began, 1)
+        out["rendered"], out["seconds"] = sum(f.exists() for f in files) - had, round(time.monotonic() - began, 1)
         if out["rendered"]:
             costs.record_cost(costs.LOCAL_SERVICE, COST_TASK, what, 0.0, frames=out["rendered"], seconds=out["seconds"],
                               size=list(quality["size"]), samples=quality["samples"])
@@ -1236,6 +1246,35 @@ def scene3d_estimate(project: Path, doc: dict | None, aid: str, kind: str = "fin
             "seconds": round(8 + left * frame_seconds(quality["size"], quality["samples"])) if left else 0}
 
 
+LOOK_FRAMES = 3   # how many frames of a scene one look shows
+
+
+def scene3d_look(project: Path, doc: dict | None, aid: str, seconds: list | None = None) -> tuple[dict, list]:
+    """A kept scene as it is now, to look at before a render: what it will show (shot_report) and a few of its
+    frames as small rough pictures (a draft's quality), each as (its time in seconds, its file). Without `seconds`:
+    the start, the middle and the end. Frames looked at before are kept, so asking again renders nothing."""
+    _kept, _shot, plan, quality = _scene3d_plan(project, doc, aid, "draft")
+    frames, fps = plan["frames"], plan["fps"]
+    which = sorted({min(max(frame_at(float(s), fps), 1), frames) for s in seconds or []}) or \
+        sorted({1, (frames + 1) // 2, frames})
+    if len(which) > LOOK_FRAMES:
+        raise ValueError(f"One look shows up to {LOOK_FRAMES} moments of a 3D scene")
+    files = render_stills(plan, scene3d_work(project), quality, which)
+    return shot_report(plan), [(round((n - 1) / fps, 2), f) for n, f in zip(which, files)]
+
+
+def remove_scene3d(project: Path, aid: str) -> None:
+    """Take a 3D scene's data out again (the Undo of a new one). Refused once it was rendered: its clip is then in
+    the edit's media, and goes as any clip does."""
+    project = Path(project)
+    with editor.editor_lock(project):
+        if not read_scene3d(project, aid):
+            raise ValueError("That is not a 3D scene of this edit")
+        if aid in ((editor.load_document(project) or {}).get("assets") or {}):
+            raise ValueError("This 3D scene was rendered since: its clip is in the edit's media, and is removed there")
+        scene3d_path(project, aid).unlink()
+
+
 def render_scene3d(project: Path, aid: str, kind: str = "final", on_progress=None, stop: threading.Event | None = None,
                  background: bool = True) -> tuple[dict, dict]:
     """Render the 3D scene `aid` of the project's edit ("final", or a small rough "draft") and put its clip in the
@@ -1249,11 +1288,11 @@ def render_scene3d(project: Path, aid: str, kind: str = "final", on_progress=Non
     for earlier in kept.get("took") or {}:   # the frames of an earlier, other render of this scene are of no use now
         if earlier != key:
             shutil.rmtree(work / earlier / "frames", ignore_errors=True)
-    began = time.time()
+    began = time.monotonic()
     try:
         made = render_shot(dict(plan, name=name), work, quality, on_progress, stop)
     finally:   # (stopped or failed too: the time this render has taken so far, for when it goes on)
-        took = round((kept.get("took") or {}).get(key, 0) + time.time() - began, 1)
+        took = round((kept.get("took") or {}).get(key, 0) + time.monotonic() - began, 1)
         with editor.editor_lock(project):
             common.save_json(scene3d_path(project, aid), dict(read_scene3d(project, aid) or kept, took={key: took}))
     dest = project / editor.EDITOR_DIR / "media" / f"{aid}_{key[:8]}.mp4"

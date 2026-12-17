@@ -237,6 +237,19 @@ Switch it on in Settings → **Assistant**. An **Assistant** button appears at t
 - **Notes:** ask it to "remember" something (a preference, a decision) and it keeps it in Notes, for that video or, in a general thread, for all of them; it reads them in every conversation, and you can edit them from **Notes** in the dock.
 - It never changes Settings: asked to, it says what the setting does and links its section (`#/settings/sound` opens Settings at Sound). It never starts paid work or publishes without your Confirm on its card.
 
+### 3D scenes
+
+Shots with 3D characters that [Blender](https://www.blender.org/download/) renders on your own computer: free, but they take time. They are off until you switch them on, and nothing else in the app needs Blender. The plan and what is built so far are in [docs/SCENES_3D_PLAN.md](docs/SCENES_3D_PLAN.md).
+
+- **Switch on:** install Blender (see Install), then Settings → **3D scenes** → tick **Offer 3D scenes in the Editor and to the Assistant**. The section shows the Blender it found, or what to install (**Check again** looks anew).
+- **A 3D character:** in the Editor's bin, **3D character** adds the sample robot or your own `.glb` file (up to 50 MB; you say how it may be used, and a credit line reaches the description of a video that shows it). Blender reads its movement clips and expressions. It has a voice like any character and can be saved to the library.
+- **A shot:** ask the Assistant, with 3D scenes and the Assistant both on: "make a 3D shot: Pip walks in from the left and waves at Mo, on the beach". It writes the shot as data (a set, the characters on marks such as left or centre, a camera framing, and what happens when), and the app works out by itself where everyone is in the frame and warns about a character that is cut off, hidden or too small. The Assistant then looks at three rough frames and corrects the shot before it tells you about it. Writing and looking are free, and a shot can be undone.
+- **Rendering:** a render's price is time, and the app says it first: about a second a frame at 1920×1080 on a 2018 MacBook Pro, so about 5 minutes for 10 seconds; a **draft** (small and rough) takes well under a minute. A render longer than `SCENE3D_CARD_MINUTES` (2) waits for your **Confirm**, in the Assistant's card or the Editor's dialog; shorter ones start at once. The video stays free meanwhile: you can go on editing, narrating and exporting.
+- **In the Editor:** the rendered shot is an ordinary clip, in Project media and on Background. Its Inspector says how it was rendered and whether it is out of date (and why), with **Draft**, **Render again** (in place: its clips stay where they are) and, while it renders, the frames counted and **Stop**. A stopped render keeps its finished frames and goes on from them.
+- **While it renders,** the app keeps a Mac and its display awake: a sleeping Mac stops a render, and with the display asleep it takes about five times as long. Leave the lid open.
+- **Settings:** `SCENES_3D`, `BLENDER_PATH`, `SCENE3D_SAMPLES` (passes per frame, 16), `SCENE3D_STEP`, `SCENE3D_STALL` and `SCENE3D_CARD_MINUTES`, all in Settings → 3D scenes and `.env.example`.
+- **Not yet:** mouths that move with a character's lines, storyboards with 3D beats, more sets and looks, and characters made from a picture (TASK-120 onwards in the plan).
+
 ## 5. Automate
 
 Put topics in `topics.txt`, one per line. Each run takes the top topic, builds and uploads it, then moves it to `topics_done.txt`. The `--yes` flag skips the review pause and auto-applies the fact-checker's fixes.

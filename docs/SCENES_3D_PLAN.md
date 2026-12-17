@@ -1,6 +1,6 @@
 # 3D scenes implementation plan
 
-Last updated: 2026-12-16 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-118 are done, TASK-119 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-119 are done, TASK-120 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
 
 3D scenes let the Assistant make a shot in 3D: a set, ready-made characters with skeletons that walk, wave and speak, and a camera. The Assistant writes the shot as data, Blender renders it on this computer, and the clip lands on the Editor's Background track at its beat, under the lines, captions and music the Editor already handles. This plan works as the Editor's and the Assistant's did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md (and its requirements into [ASSISTANT_PRD.md](ASSISTANT_PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)) when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -118,7 +118,7 @@ What `scene3d` takes, and what a storyboard beat's `scene3d` holds with its stag
 
 | Tool | Kind | What it does |
 | --- | --- | --- |
-| `library_items`, `editor_summary` (more in each) | read | list the 3D characters with their clips, expressions and whether a mouth moves; list the 3D scenes with their state (data only, rendered, stale and why) |
+| `library_items`, `editor_summary` (more in each) | read | list the 3D characters with their clips and expressions (whether a mouth moves: with TASK-121, where one first does); list the 3D scenes with their state (data only, rendered, stale and why) |
 | `scene3d(project, asset, name, stage, cast, seconds, camera, acts, look)` | edit | saves a shot's data, new or by its id, runs the builder's report and answers with its warnings; free, with Undo; nothing is rendered |
 | `look_at_scene3d(project, asset, seconds)` | read | up to 3 draft frames of a shot at 400 px, as `look_at_edit` shows frames; allowed by `ASSISTANT_LOOK` |
 | `run_action editor_scene3d` (`asset`, `place_at`, `quality`) | job | the estimate in minutes, a card when it is long, the render, and the clip placed on Background |
@@ -183,11 +183,13 @@ Verification: on the creator's Mac a 10-second shot is rendered, stopped halfway
 
 ### TASK-119: Assistant: a shot written, looked at and rendered (5 points)
 
-- [ ] `scene3d`, `look_at_scene3d` and `run_action editor_scene3d` with `place_at` (the table above; `scene3d.save_scene3d`, `scene3d_state` and the job are there since TASK-118); `library_items` and `editor_summary` extended.
-- [ ] The system prompt: when to make a shot in 3D (the creator asks for 3D), marks and framings, look at the draft before rendering and fix what the report warns of, say a render's time before it, and never render again a shot that did not change.
-- [ ] Tests with `FakeAnthropic`: a shot saved and undone; each refusal answered with what is wrong; the look's request carrying the frames; a long render stopping at its card and a short one starting at once; the result placed at its time.
+- [x] `scene3d`, `look_at_scene3d` and `run_action editor_scene3d` with `place_at` (the table above; `scene3d.save_scene3d`, `scene3d_state` and the job are there since TASK-118); `library_items` and `editor_summary` extended.
+- [x] The system prompt: when to make a shot in 3D (the creator asks for 3D), marks and framings, look at the draft before rendering and fix what the report warns of, say a render's time before it, and never render again a shot that did not change.
+- [x] Tests with `FakeAnthropic`: a shot saved and undone; each refusal answered with what is wrong; the look's request carrying the frames; a long render stopping at its card and a short one starting at once; the result placed at its time.
 
-Verification: a browser walkthrough against the fake Claude endpoint writes a shot, shows its draft frames and its card; **Not now** only.
+Verification: a browser walkthrough against the fake Claude endpoint writes a shot, shows its draft frames and its card; **Not now** only. Done: see BACKLOG.md.
+
+*Changed in TASK-119:* the tools and their instructions are sent only while `SCENES_3D` is on. A render's stage is "Rendering" with its step and total, so a turn that waits logs it once. The Editor's page follows a render it did not start. Found on the creator's Mac, which sleeps after a minute without input: Blender's runs keep the Mac and its display awake (`scene3d.keep_awake`; the same draft took 177 s with the display asleep and 34 s awake), and a render's seconds are counted without the time the computer slept (D12).
 
 ### TASK-120: Storyboards with 3D beats (5 points)
 

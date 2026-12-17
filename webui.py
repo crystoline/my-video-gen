@@ -77,8 +77,8 @@ class Job:
             d["waiting"] = self.waiting
         if self.live is not None:
             d["live"] = self.live
-        if self.aside:
-            d["stops"] = True
+        if self.aside:   # (a 3D render: it can be stopped, and the Editor follows it by its scene)
+            d.update(stops=True, asset=self.params.get("asset"))
         if since is not None:
             d["lines"] = self.lines[since:]
         return d
@@ -2899,6 +2899,25 @@ def api_editor_chart(slug):
     return jsonify(dict(editor_payload(slug, p, doc), asset=aid))
 
 
+@app.post("/api/projects/<slug>/editor/scene3d")
+def api_editor_scene3d(slug):
+    """A 3D shot's data kept for the edit (the Assistant's scene3d): `shot`, new or in place of the scene `asset`,
+    answered with its state and what it will show (shot_report). Nothing is rendered and the document is not
+    touched. With `remove`, a scene that was never rendered is taken out again (the Undo of a new one)."""
+    p = project_dir(slug)
+    if not pl.SCENES_3D:
+        abort(409, "Switch 3D scenes on in Settings → 3D scenes.")
+    data = body()
+    aid = str(data.get("asset") or "") or None
+    if data.get("remove"):
+        if scene3d_rendering(slug, aid):
+            abort(409, "This 3D scene is being rendered. Stop that render first, or wait for it.")
+        pl.remove_scene3d(p, aid)
+        return jsonify({"removed": aid})
+    aid, plan = pl.save_scene3d(p, data.get("shot"), aid)
+    return jsonify({"asset": aid, "scene": pl.scene3d_state(p, pl.load_document(p), aid), "report": pl.shot_report(plan)})
+
+
 @app.post("/api/projects/<slug>/editor/flip")
 def api_editor_flip(slug):
     """A flip-book made from pictures of the edit, in the order given (the bin's Make a flip-book)."""
@@ -3056,13 +3075,17 @@ def scene3d_card(p: Path, data: dict) -> dict:
             "confirm": est["seconds"] / 60 > pl.SCENE3D_CARD_MINUTES}
 
 
+def scene3d_rendering(slug: str, aid: str | None) -> bool:
+    return any(j.aside and j.project == slug and j.params.get("asset") == aid and j.status in ("queued", "running")
+               for j in all_jobs())
+
+
 def start_editor_scene3d(p: Path, slug: str, doc: dict, data: dict, retry: dict) -> Job:
     """Queue the render of a 3D scene of the edit ("asset": its id; "quality": final, or draft). It joins the
     renders' own queue, so the video stays free; a scene is rendered by one job at a time."""
     aid, quality = str(data.get("asset") or ""), str(data.get("quality") or "final")
     est = pl.scene3d_estimate(p, doc, aid, quality)   # (refuses what cannot be rendered, with why, before it is queued)
-    if any(j.aside and j.project == slug and j.params.get("asset") == aid and j.status in ("queued", "running")
-           for j in all_jobs()):
+    if scene3d_rendering(slug, aid):
         abort(409, "This 3D scene is being rendered already. Stop that render first, or wait for it.")
     return enqueue_render(slug, "editor_scene3d", f"Render the 3D scene “{est['name']}”" + (" as a draft" if quality == "draft" else ""),
                           job_editor_scene3d, retry=retry, slug=slug, asset=aid, quality=quality)
@@ -3073,7 +3096,7 @@ def job_editor_scene3d(slug: str, asset: str, quality: str) -> None:
 
     def progress(done: int, of: int) -> None:
         if job is not None:   # (every frame: kept in memory only, jobs.json is not rewritten for each)
-            job.stage = {"name": f"frame {done} of {of}", "step": done, "of": of}
+            job.stage = {"name": "Rendering", "step": done, "of": of}
 
     pl.render_scene3d(pl.PROJECTS_DIR / slug, asset, quality, on_progress=progress, stop=job.stop if job else None)
 

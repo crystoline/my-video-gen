@@ -3131,7 +3131,10 @@ class Editor {
   }
 
   async followRender(aid, job) {
+    if (this.renders[aid]) return;   // (followed already: the page's activity check may name a render this page started)
     this.renders[aid] = job;
+    const c = this.sel ? this.clip(this.sel) : null;
+    if (c && c.asset === aid) this.update(["inspector"]);   // its bar and Stop, for a render started elsewhere too
     let j = job, misses = 0;
     while (!this.unmounted && (j.status === "queued" || j.status === "running")) {
       await new Promise(r => setTimeout(r, 1000));
@@ -3155,7 +3158,7 @@ class Editor {
     const c = this.sel ? this.clip(this.sel) : null, j = this.renders[aid];
     if (!c || c.asset !== aid) return;
     const bar = this.root.querySelector(".ed-scene3d-bar"), line = this.root.querySelector(".ed-scene3d-progress");
-    if (j.stage && bar && line) { bar.max = j.stage.of; bar.value = j.stage.step; line.textContent = `Rendering: ${j.stage.name}`; }
+    if (j.stage && bar && line) { bar.max = j.stage.of; bar.value = j.stage.step; line.textContent = `Rendering: frame ${j.stage.step} of ${j.stage.of}`; }
     else if (was.status !== j.status || !was.stage !== !j.stage) this.update(["inspector"]);
   }
 
@@ -3199,7 +3202,6 @@ class Editor {
       const job = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`, { action: "editor_scene3d", asset: aid, quality });
       this.followRender(aid, job);
     } catch (e) { this.ctx.toast(e.message, true); }
-    this.update(["inspector"]);
   }
 
   async stopRender(aid) {
@@ -3233,7 +3235,7 @@ class Editor {
         + (s.quality === "draft" ? " A draft is small and rough: Render again makes the final." : "")),
       s.state === "stale" ? h("p", { class: "ed-state bad ed-scene3d-stale" }, `Out of date: ${s.why}. Render again to show the shot as it is now.`) : null,
       job ? [
-        h("p", { class: "small ed-scene3d-progress", role: "status" }, job.status === "queued" ? "Waiting for another render to finish…" : stage ? `Rendering: ${stage.name}` : "Starting Blender…"),
+        h("p", { class: "small ed-scene3d-progress", role: "status" }, job.status === "queued" ? "Waiting for another render to finish…" : stage ? `Rendering: frame ${stage.step} of ${stage.of}` : "Starting Blender…"),
         stage ? h("progress", { class: "ed-scene3d-bar", max: stage.of, value: stage.step, "aria-label": "Render progress" }) : null,
         h("button", { class: "small ed-scene3d-stop", title: "End the render; the frames it finished are kept, and Render again goes on from them", onclick: () => this.stopRender(c.asset) }, "Stop"),
       ] : h("div", { class: "row" },

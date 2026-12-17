@@ -171,7 +171,7 @@ def test_with_yes_each_service_is_called_once_and_the_spend_is_recorded(monkeypa
     assert "✓ Blender: Blender 4.5.18 LTS rendered a frame on Test Graphics" in out
     request = calls.requests[0]   # a turn's request: its instructions, every tool, none to be used
     assert request["model"] == "claude-opus-5-5" and request["tool_choice"] == {"type": "none"}
-    assert len(request["tools"]) == len(pl.ASSIST_TOOLS) and request["system"][0]["text"] == pl.assistant.system_text()
+    assert request["tools"] == pl.assist_definitions() and request["system"][0]["text"] == pl.assistant.system_text()
     assert request["messages"][0]["content"].startswith("This is a connection check")
     assert "✓ Assistant: claude-opus-5-5 took the request with" in out and "streamed its answer “ok”" in out
     assert "✓ Claude: claude-sonnet-5-5 answered" in out

@@ -30,7 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import config, common, claude, channels, drawing, chart
+from . import config, common, claude, channels, drawing, chart, scene3d
 
 ASSIST_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 ASSIST_COMPACT_BETA = "compact-2026-01-12"
@@ -195,6 +195,25 @@ and a video's tabs \
 - After each of the creator's messages, a system note says which page they are looking at and the time; "this \
 video", "this scene" and "here" refer to it.
 - When this thread belongs to a video, the tools' `project` argument may be left empty for that video."""
+
+# What is added while 3D scenes are on (SCENES_3D), with the tools scene3d and look_at_scene3d
+ASSIST_SYSTEM_3D = """
+- 3D scenes (Blender on the creator's computer, in the Editor). Make a shot in 3D only when the creator asks for 3D \
+(or for a 3D character of theirs to act); everything else stays as it is made today. A shot is data you write with \
+scene3d: a set (a kit, and items at marks), a cast of the edit's 3D characters (editor_summary lists them with their \
+clips and expressions; one from library_items is cast by its library id), a camera, and acts in time. Places are \
+marks, never coordinates: [across, depth], across from far_left to far_right as the camera sees it (off_left and \
+off_right are outside the frame, for entrances and exits), depth front, middle or back. The camera frames wide (the \
+whole body), medium (from the waist up) or close (head and shoulders) on the characters named in camera.on, so name the ones \
+the shot is about; the app works out where it stands. A character walks to a mark at its own pace: give it the \
+time. scene3d renders nothing: it answers with what the shot will show (each character's box in the frame at the \
+start, the middle and the end, the walks with their times) and warnings in words. Fix every warning, or say why you \
+leave it. Then look_at_scene3d (a few rough frames, in seconds) before any render, and fix what you see. A render \
+takes time on this computer, not money: say how long it will take before you start it (scene3d's result says), \
+render a draft first when the creator has not seen the shot, and the final when they like it; a long one waits on \
+a card for their Confirm. run_action editor_scene3d renders it, with options.place_at the first time, to put its \
+clip on Background. Never render again a shot that did not change (its state says rendered); one whose data changed \
+says stale, with why, and is rendered again in place."""
 
 _assist_locks: dict[str, threading.Lock] = {}
 _assist_locks_guard = threading.Lock()
@@ -403,8 +422,11 @@ def tool_project(host, slug: str | None, project: str) -> str:
     return name
 
 
+ASSIST_3D = ("scene3d", "look_at_scene3d")   # the tools given only while 3D scenes are on (SCENES_3D)
+
+
 def assist_definitions() -> list[dict]:
-    return [t.definition() for t in ASSIST_TOOLS.values()]
+    return [t.definition() for t in ASSIST_TOOLS.values() if config.SCENES_3D or t.name not in ASSIST_3D]
 
 
 def run_tool(host, slug: str | None, name: str, args) -> tuple[str | list, bool]:
@@ -696,7 +718,8 @@ def assist_seconds(frames) -> float:
 
 @assist_tool("editor_summary", "A video's or animation's edit in the Editor: canvas, length, revision, each track's "
              "clips in time order (id, name, start and end in seconds, asset, effects), the characters with their "
-             "poses, the charts made for it, and the exports with their publishing.",
+             "poses (a 3D character with its clips and expressions), the charts made for it, the 3D scenes with their "
+             "state (data: not rendered yet; rendered; stale, with why), and the exports with their publishing.",
              {"project": PROJECT_PROP}, says=lambda a: f"Reading the edit of {a.get('project') or 'this video'}")
 def tool_editor_summary(host, slug, project):
     name = tool_project(host, slug, project)
@@ -739,8 +762,10 @@ def tool_editor_summary(host, slug, project):
         tracks.setdefault(f"{labels.get(c['track'], c['track'])} ({c['track']})", []).append(row)
     voices = ed.get("voices") or {}
     cast = voices.get("characters") or {}
+    models = ed.get("models") or {}
     characters = [{"id": aid, "name": a.get("name") or aid, "kind": a.get("kind"),
                    **({"parts": len(a.get("parts") or []), "poses": sorted(a.get("poses") or {})} if a.get("kind") == "rig" else {}),
+                   **({k: models[aid][k] for k in ("clips", "expressions", "roles")} if aid in models else {}),
                    "voice": (cast.get(aid) or {}).get("label") or "none yet (given one of its own when it first speaks)"}
                   for aid, a in assets.items() if aid in cast]
     kinds: dict[str, int] = {}
@@ -758,10 +783,15 @@ def tool_editor_summary(host, slug, project):
         if kept and aid in assets:
             charts.append({"id": aid, "name": assets[aid].get("name") or aid, "chart": chart.chart_words(kept["chart"]),
                            **({"seconds": kept["length"]} if assets[aid].get("kind") == "video" else {"picture": True})})
+    placed = {c.get("asset") for c in doc.get("clips") or []}
+    scenes = [{k: v for k, v in dict(s, on_timeline=sid in placed, rendering=bool(s.get("job"))).items()
+               if k in ("id", "name", "seconds", "cast", "state", "why", "quality", "took", "on_timeline", "rendering")
+               and v not in ("", None)} for sid, s in (ed.get("scenes3d") or {}).items()]
     return {"canvas": doc.get("canvas"), "size": ed.get("size"), "seconds": assist_seconds(ed.get("frames")),
             "rev": doc.get("rev"), "saved": doc.get("saved"), "style": doc.get("style"),
             "music_dips_db": doc.get("duck"), "muted": [t for t, m in (doc.get("muted") or {}).items() if m],
             "tracks": tracks, "assets": kinds, "characters": characters, "charts": charts,
+            **({"scenes3d": scenes} if scenes else {}),
             "narrator_voice": (voices.get("narrator") or {}).get("label"), "exports": exports}
 
 
@@ -1570,6 +1600,15 @@ def undo_editor(host, name: str, data: dict) -> None:
     host.call("PUT", f"/api/projects/{name}/editor", {"doc": data["before"], "rev": data["after_rev"], "keep": "assistant"})
 
 
+def undo_scene3d(host, name: str, data: dict) -> None:
+    kept = scene3d.read_scene3d(config.PROJECTS_DIR / name, data["asset"])
+    if not kept or kept["shot"] != data.get("after"):
+        raise AssistantError("That 3D scene has changed since that change, so undoing it would lose those changes: "
+                             "ask for the shot you want instead.")
+    host.call("POST", f"/api/projects/{name}/editor/scene3d",
+              {"asset": data["asset"], "shot": data["before"]} if data.get("before") else {"asset": data["asset"], "remove": True})
+
+
 def undo_change(host, name: str, cid: str, context=None) -> dict:
     """Revert one of the Assistant's changes through the same save path (so it is checked and logged too). `context`
     is the page's, when the dock's Undo asks (a turn's own is already known)."""
@@ -1581,8 +1620,9 @@ def undo_change(host, name: str, cid: str, context=None) -> dict:
         raise AssistantError(f"“{data['what']}” was already undone")
     token = _assist_turn.set(dict(_assist_turn.get() or {}, context=context)) if context is not None else None
     try:
-        edit_guard(name, editor=data["kind"] == "editor")
-        (undo_editor if data["kind"] == "editor" else undo_script)(host, name, data)
+        if data["kind"] != "scene3d":   # (a 3D shot's data is neither in the document nor in the script)
+            edit_guard(name, editor=data["kind"] == "editor")
+        {"editor": undo_editor, "scene3d": undo_scene3d}.get(data["kind"], undo_script)(host, name, data)
     finally:
         if token is not None:
             _assist_turn.reset(token)
@@ -1590,7 +1630,7 @@ def undo_change(host, name: str, cid: str, context=None) -> dict:
     common.save_json(path, data)
     assist_activity(name, f"undid “{data['what']}”")
     return {"undone": cid, "done": f"undid “{data['what']}”", "kind": data["kind"],
-            ("editor_changed" if data["kind"] == "editor" else "project_changed"): name}
+            ("project_changed" if data["kind"] == "script" else "editor_changed"): name}
 
 
 def mark_undone(slug: str | None, tid: str, cid: str, what: str | None = None) -> None:
@@ -2113,6 +2153,11 @@ ASSIST_ACTIONS = {
     "editor_narrate": ("Narrate a text in the Editor", "the narrator's voice, or with options.speaker (a character's "
                        "asset id) that character's own; options.text, options.name, options.speaker"),
     "editor_align": ("Time the captions to a narration", "ElevenLabs; options.source (an audio asset), options.captions"),
+    "editor_scene3d": ("Render a 3D scene", "Blender on this computer: free, but it takes time, and a render longer "
+                       "than the creator's limit waits on a card that says how long; options.asset (the 3D scene's id, "
+                       "from scene3d or editor_summary), options.quality (final, or draft: small and rough, in well "
+                       "under a minute), options.place_at (seconds: where its clip goes on Background, as long as "
+                       "the shot; a scene already on the timeline is rendered again in place, so leave it out)"),
     "editor_describe": ("Write the description of an export", "Claude; options.export (a finished export's id): the "
                         "description as YouTube shows one, written from what the export says and shows, and kept "
                         "with it for its Publish screen"),
@@ -2268,10 +2313,10 @@ def assist_wait(host, name: str, job: dict) -> dict:
             got = j.get("lines") or []
             since += len(got)
             lines = (lines + got)[-ASSIST_JOB_LINES:]
-            if j.get("stage") and j["stage"] != stage:
-                stage = j["stage"]
-                common.log(f"Waiting for: {job['label']} · {stage['name']}")
-            if j.get("status") in ("done", "failed"):
+            if j.get("stage") and j["stage"].get("name") != stage:   # (a render's frames are one step, said once)
+                stage = j["stage"].get("name")
+                common.log(f"Waiting for: {job['label']} · {stage}")
+            if j.get("status") in ("done", "failed", "stopped"):
                 break
             if stopped():
                 return {"job": job["id"], "label": job["label"], "status": "running", "project_changed": name,
@@ -2283,6 +2328,19 @@ def assist_wait(host, name: str, job: dict) -> dict:
            "log": [re.sub(r"^\[\d\d:\d\d:\d\d\] ", "", line) for line in lines]}
     if j.get("error"):
         out["error"] = j["error"]
+    if j["status"] == "stopped":
+        out["note"] = ("The creator stopped this render: the frames it finished are kept, and rendering it again goes "
+                       "on from them. Do not start it again unless they ask.")
+    return out
+
+
+def job_outcome(host, name: str, action: str, job: dict, place: dict | None) -> dict:
+    """A started job waited for, and its result put where it was to go."""
+    out = assist_wait(host, name, job)
+    if out["status"] == "done" and action == "editor_scene3d":
+        out["editor_changed"] = name   # (the render put its clip in the edit)
+    if out["status"] == "done" and place:
+        out.update(place_result(host, name, out["job"], place))
     return out
 
 
@@ -2290,7 +2348,8 @@ def assist_wait(host, name: str, job: dict) -> dict:
              "runs one job at a time). Paid work (Claude, ElevenLabs, fal.ai) and publishing are not started by "
              "this call: the creator sees a card with the estimate (and for publishing the channel, privacy and "
              "disclosure) and decides; you then get the job's outcome, or that they declined. A free action starts "
-             "at once. Either way you get the outcome when the job finishes. Actions: "
+             "at once (a long 3D render also waits on a card, for its time). Either way you get the outcome when "
+             "the job finishes. Actions: "
              + "; ".join(f"{a} ({help_})" for a, (_, help_) in ASSIST_ACTIONS.items()) + ".",
              {"project": PROJECT_PROP, "action": {"type": "string", "enum": list(ASSIST_ACTIONS)},
               "scene": {"type": "integer", "description": "The scene's number from 1, for a scene's action; else 0"},
@@ -2303,7 +2362,7 @@ def tool_run_action(host, slug, project, action, scene=0, options=None):
         edit_guard(name, editor=True)
     estimate = host.call("POST", f"/api/projects/{name}/estimate", data)
     title = narrate_title(data, estimate) if action == "editor_narrate" else assist_title(action, data, place)
-    if estimate.get("items") or action in ASSIST_PUBLISH:
+    if estimate.get("items") or action in ASSIST_PUBLISH or estimate.get("confirm"):
         state = host.call("GET", f"/api/projects/{name}")
         card = {"id": "k" + uuid.uuid4().hex[:10], "project": name, "action": action, "title": title, "data": data,
                 "estimate": {k: estimate.get(k) for k in ("items", "usd", "elevenlabs_chars", "text")},
@@ -2315,11 +2374,13 @@ def tool_run_action(host, slug, project, action, scene=0, options=None):
             card.update(place=place, then=place_note(action, place))
         elif placed_note(action, data):
             card["then"] = placed_note(action, data, estimate.get("placement"))
+        if estimate.get("confirm"):   # (a long render: its time is its price, and the card says it)
+            card["then"] = ". ".join(filter(None, [estimate["text"].lstrip("• "), card.get("then")]))
         raise CardNeeded(card)
     job = host.call("POST", f"/api/projects/{name}/jobs", data)
-    out = assist_wait(host, name, job)
-    if place and out["status"] == "done":
-        out.update(place_result(host, name, out["job"], place))
+    out = job_outcome(host, name, action, job, place)
+    if estimate.get("time") and estimate.get("frames"):
+        out["estimated"] = estimate["time"]
     return out
 
 
@@ -2345,9 +2406,7 @@ def card_outcome(host, card: dict, decision: dict, cid: str = "") -> tuple[str, 
                 "options (each paid one shows its own card), and stop at a step that fails."), False
     if status == "confirmed":
         name = decision.get("project") or card["project"]
-        out = assist_wait(host, name, decision["job"])
-        if card.get("place") and out["status"] == "done":
-            out.update(place_result(host, name, out["job"], card["place"]))
+        out = job_outcome(host, name, card.get("action"), decision["job"], card.get("place"))
         if card.get("action") == "create":
             out["created"] = name
         return json.dumps(dict(out, confirmed=True), ensure_ascii=False, separators=(",", ":")), out["status"] == "failed"
@@ -2634,7 +2693,7 @@ STORY_PAUSE = (0, 10)        # seconds of silence a line may wait after the one 
 STORY_PAUSE_MARK = 2.0       # seconds a pause mark waits when it says no number ("[Pause]")
 STORY_PLACE = ("place_at", "place_len", "captions", "place_pause", "place_also", "place_camera")   # where a job's
 #                                                                                                 result goes
-STORY_PLACED = ("editor_narrate", "editor_generate")  # the jobs whose result can be placed
+STORY_PLACED = ("editor_narrate", "editor_generate", "editor_scene3d")  # the jobs whose result can be placed
 SPEAKER_NARRATOR = ("", "narrator", "the narrator", "voice over", "voice-over", "voiceover", "vo", "v.o.")
 SPEAKER_CHORUS = ("all", "everyone", "everybody", "together", "all together", "both", "chorus")   # (the narrator reads)
 PAUSE_MARK = re.compile(r"[\[(]\s*(?:a\s+|long\s+|short\s+)?pause\b[^\])\d]*(\d+(?:\.\d+)?)?[^\])]*[\])]", re.I)
@@ -2665,12 +2724,14 @@ STORY_SAID = ("narration", "voiceover", "voice_over", "vo", "dialogue", "dialog"
 STORY_SKIP = ("scene", "beat", "shot", "no", "number", "id", "index")   # (a row's number: the file's order is the order)
 
 
-@assist_tool("library_items", "The shared library: characters (pictures, rigs with their poses), rendered clips and "
-             "templates, each with the id storyboard takes, and the music library's tracks by name.", {},
+@assist_tool("library_items", "The shared library: characters (pictures, rigs with their poses, 3D characters with "
+             "their clips and expressions), rendered clips and templates, each with the id storyboard takes (and "
+             "scene3d, for a 3D character), and the music library's tracks by name.", {},
              kind="read", says="Reading the library")
 def tool_library_items(host, slug):
     items = host.call("GET", "/api/library").get("items") or []
-    return {"items": [{k: it.get(k) for k in ("id", "kind", "name", "meta", "poses", "voice") if it.get(k) not in (None, "", [])}
+    return {"items": [{k: it.get(k) for k in ("id", "kind", "name", "meta", "poses", "voice", "clips", "expressions")
+                       if it.get(k) not in (None, "", [])}
                       for it in items],
             "music": [t["name"] for t in host.call("GET", "/api/music").get("tracks") or []]}
 
@@ -3521,13 +3582,17 @@ def story_place(data: dict) -> tuple[dict, dict | None]:
     if not place:
         return data, None
     if data.get("action") not in STORY_PLACED:
-        raise AssistantError("place_at is for editor_narrate and editor_generate")
+        raise AssistantError("place_at is for editor_narrate, editor_generate and editor_scene3d")
     if data.get("kind") == "character":
         raise AssistantError("A character made with AI is not placed by its job: once it is made, storyboard or "
                              "storyboard_file places it by its name")
     at = place.get("place_at")
     if isinstance(at, bool) or not isinstance(at, (int, float)) or at < 0:
         raise AssistantError("place_at is the time in seconds where the result goes on the timeline")
+    if data["action"] == "editor_scene3d":   # (its clip, whole: the scene's own asset, as long as the shot)
+        if set(place) != {"place_at"}:
+            raise AssistantError("A 3D scene's render takes place_at only: its clip goes on Background, as long as the shot")
+        return data, {"place_at": float(at), "asset": str(data.get("asset") or "")}
     if place.get("place_len") is not None:
         place["place_len"] = story_number("place_len", place["place_len"], 5, *STORY_SECONDS)
     narrate = data["action"] == "editor_narrate"
@@ -3597,11 +3662,13 @@ def place_result(host, name: str, job_id: str, place: dict) -> dict:
     try:
         for attempt in (1, 2):
             doc = host.call("GET", f"/api/projects/{name}/editor").get("doc") or {}
-            aid = next((k for k, a in (doc.get("assets") or {}).items()
-                        if ((a.get("prov") or {}).get("ai") or {}).get("job") == job_id), None)
-            if not aid:
+            aid = place.get("asset") or next((k for k, a in (doc.get("assets") or {}).items()
+                                              if ((a.get("prov") or {}).get("ai") or {}).get("job") == job_id), None)
+            if not aid or aid not in (doc.get("assets") or {}):
                 raise AssistantError("its result is not in the Editor's media")
             a, fps = doc["assets"][aid], config.FPS
+            if place.get("asset") and any(c.get("asset") == aid for c in doc["clips"]):   # (a 3D scene rendered again)
+                return {"placed": f"“{a.get('name') or aid}” is on the timeline already: its clip there shows this render"}
             at = round(float(place.get("place_at") or 0) * fps)
             clips, captions = [], []
             if a.get("kind") == "audio":   # after the last line already said in its beat (a pause kept free)
@@ -3629,7 +3696,8 @@ def place_result(host, name: str, job_id: str, place: dict) -> dict:
                             captions.append({"id": f"as{uuid.uuid4().hex[:8]}", "track": "cap", "text": text,
                                              "start": first, "len": last - first, "link": clip["id"]})
             else:
-                spans = [(at, float(place.get("place_len") or 5), place.get("place_camera") or "")] + \
+                whole = int(a.get("frames") or 0) / fps if place.get("asset") else 0   # (a 3D scene: all of its clip)
+                spans = [(at, float(place.get("place_len") or whole or 5), place.get("place_camera") or "")] + \
                     [(round(float(s["at"]) * fps), float(s["len"]), s.get("camera") or "") for s in place.get("place_also") or []]
                 for start, seconds, move in spans:
                     want = round(seconds * fps)   # (a clip no longer than its source)
@@ -4118,6 +4186,146 @@ def tool_editor_apply(host, slug, project, ops):
     raise AssistantError("The edit kept changing while it was being saved: try again in a moment")
 
 
+MARK_PROP = {"type": "array", "items": {"type": "string"},
+             "description": "A mark: [across, depth]. across: " + ", ".join(scene3d.ACROSS) + "; depth: " + ", ".join(scene3d.DEPTHS)}
+MARK_OFF = dict(MARK_PROP, description=MARK_PROP["description"] + ". Also across " + " or ".join(scene3d.OFF)
+                + ": outside the frame, to enter from or leave to")
+
+
+@assist_tool("scene3d", "Write a 3D shot for the edit in the Editor as data: its set, its cast, its camera and what "
+             "happens in time. Free and undoable, and nothing is rendered: the app checks it (an unknown character, "
+             "clip, expression or mark is refused with what is wrong, and nothing is kept), works out where everything "
+             "is and answers with what the shot will show: each character at the start, the middle and the end (its "
+             "box in the frame as [left, top, right, bottom] from 0 to 1, and how much of it is inside), its walks "
+             "with their times, warnings in words, and how long a draft and the final would take to render. With "
+             "asset, the scene is written again in place (every field again: what is left out goes back to its "
+             "default); once rendered it then says stale until it is rendered again.",
+             {"project": PROJECT_PROP,
+              "asset": {"type": "string", "description": "The 3D scene to write again (its id, from editor_summary), or '' for a new one"},
+              "name": {"type": "string", "description": "The shot's name, as the media list shows it"},
+              "stage": {"type": "object", "description": "The set", "properties": {
+                  "kit": {"type": "string", "description": "One of " + ", ".join(scene3d.KITS) + " (plain: a floor and a backdrop)"},
+                  "seed": {"type": "integer", "description": "0 to 9999: the same seed places the kit's own pieces the same way, so shots of one place share it"},
+                  "items": {"type": "array", "description": f"Up to {scene3d.MAX_ITEMS} things that stand at marks",
+                            "items": {"type": "object", "properties": {
+                                "kind": {"type": "string", "description": "One of " + ", ".join(scene3d.ITEMS)},
+                                "at": MARK_PROP}}},
+                  "ground": {"type": "string", "description": "The ground's colour as #rrggbb, or '' for the kit's"},
+                  "sky": {"type": "string", "description": "The sky's or backdrop's colour as #rrggbb, or '' for the kit's"}}},
+              "cast": {"type": "array", "description": f"Up to {scene3d.MAX_CAST} characters",
+                       "items": {"type": "object", "properties": {
+                           "name": {"type": "string", "description": "Its name in this shot (acts and camera.on use it)"},
+                           "model": {"type": "string", "description": "A 3D character: its asset id in this edit "
+                                     "(editor_summary), or a library 3D character's id (library_items; it is copied "
+                                     "into the edit). One model may be cast more than once, under different names"},
+                           "colour": {"type": "string", "description": "#rrggbb to tint it, or '' for its own colours"},
+                           "at": dict(MARK_OFF, description="Where it starts. " + MARK_OFF["description"]),
+                           "faces": {"type": "string", "description": "Which way it faces at the start: camera "
+                                     "(default), left, right, away, or another character's name"}}}},
+              "seconds": {"type": "number", "description": f"The shot's length, {scene3d.MIN_SECONDS:g} to {scene3d.MAX_SECONDS:g}"},
+              "camera": {"type": "object", "properties": {
+                  "frame": {"type": "string", "description": "wide (the whole body), medium (from the waist up) or close (head and shoulders)"},
+                  "on": {"type": "array", "items": {"type": "string"},
+                         "description": "The characters it frames, by name; [] for the whole stage"},
+                  "angle": {"type": "string", "description": "One of " + ", ".join(scene3d.ANGLES)},
+                  "move": {"type": "string", "description": "One of " + ", ".join(scene3d.MOVES) + " (follow keeps on the first character of on)"}}},
+              "acts": {"type": "array", "description": f"Up to {scene3d.MAX_ACTS} things that happen: each has who and at, "
+                       "and one or more of clip, to, faces and feels",
+                       "items": {"type": "object", "properties": {
+                           "who": {"type": "string", "description": "The character's name in the cast"},
+                           "at": {"type": "number", "description": "When it starts, in seconds from the shot's start"},
+                           "clip": {"type": "string", "description": "One of its model's clips, by its exact name, or ''"},
+                           "to": dict(MARK_OFF, description="The mark it walks to, or []. " + MARK_OFF["description"]),
+                           "faces": {"type": "string", "description": "camera, left, right, away or a character's name, or ''"},
+                           "feels": {"type": "string", "description": "One of its model's expressions, by its exact "
+                                     "name; none ends one; '' for no change"},
+                           "for": {"type": "number", "description": "Seconds the clip or the feeling lasts; 0 for its own length"}}}},
+              "look": {"type": "string", "description": "One of " + ", ".join(scene3d.LOOKS) + "; '' for the default"}},
+             kind="edit", says=lambda a: f"Writing the 3D shot “{' '.join(str(a.get('name') or '').split())[:40]}”")
+def tool_scene3d(host, slug, project, asset, name, stage, cast, seconds, camera, acts, look=""):
+    video = tool_project(host, slug, project)
+    ed = host.call("GET", f"/api/projects/{video}/editor")
+    doc = ed.get("doc")
+    if not doc:
+        raise AssistantError(f"{video} has no edit yet: import_to_editor or the Editor tab starts one")
+    folder, asset = config.PROJECTS_DIR / video, str(asset or "").strip()
+    kept = scene3d.read_scene3d(folder, asset) if asset else None
+    if asset and not kept:
+        raise AssistantError(f"{asset!r} is not a 3D scene of this edit (editor_summary lists them under scenes3d)")
+    cast, copied = [dict(m) if isinstance(m, dict) else m for m in cast or []], {}
+    wanted = {str(m.get("model") or "") for m in cast if isinstance(m, dict)} - set(ed.get("models") or {}) - {""}
+    if wanted:   # a library 3D character joins the edit once (a new revision), and is found there the next time
+        library = {it["id"]: it for it in host.call("GET", "/api/library").get("items") or [] if it.get("kind") == "model"}
+        for ref in sorted(wanted & set(library)):
+            had = next((aid for aid, a in doc["assets"].items()
+                        if a.get("kind") == "model" and (a.get("prov") or {}).get("library") == ref), None)
+            if not had:
+                edit_guard(video, editor=True)
+                had = host.call("POST", f"/api/projects/{video}/editor/library", {"item": ref})["asset"]
+                copied[had] = library[ref].get("name") or ref
+            for m in cast:
+                if isinstance(m, dict) and m.get("model") == ref:
+                    m["model"] = had
+    shot = {"name": name, "stage": stage, "cast": cast, "seconds": seconds, "camera": camera, "acts": acts, "look": look}
+    out = host.call("POST", f"/api/projects/{video}/editor/scene3d", {"shot": shot, "asset": asset or None})
+    sid, scene, report = out["asset"], out["scene"], out["report"]
+    what = (f"the edit: 3D shot “{scene['name'] or sid}” {'written again' if asset else 'written'} "
+            f"({scene['seconds']:g} s, with {', '.join(scene['cast']) or 'no one'})")
+    cid = record_change(video, "scene3d", what, asset=sid, before=kept["shot"] if kept else None,
+                        after=scene3d.read_scene3d(folder, sid)["shot"])
+    res = {"change": cid, "done": what, "editor_changed": video, "asset": sid, "state": scene["state"],
+           **({"why": scene["why"]} if scene.get("why") else {}), "characters": report["characters"],
+           "warnings": report["warnings"]}
+    if copied:
+        res["added_to_the_edit"] = [f"{called} (3D character {aid}, from the library)" for aid, called in copied.items()]
+    problems = (ed.get("setup") or {}).get("scene3d") or []
+    if problems:
+        res["cannot_render_yet"] = " ".join(problems)
+    else:
+        res["render_takes"] = {}
+        for quality in ("draft", "final"):
+            est = host.call("POST", f"/api/projects/{video}/estimate", {"action": "editor_scene3d", "asset": sid, "quality": quality})
+            res["render_takes"][quality] = "nothing: it is rendered already" if not est["frames"] else \
+                est["time"] + (", and waits on a card for the creator's Confirm" if est.get("confirm") else "")
+    res["next"] = ("look_at_scene3d shows frames of it before a render; run_action editor_scene3d renders it "
+                   "(options.asset, options.quality, and options.place_at when it is not on the timeline yet).")
+    return res
+
+
+@assist_tool("look_at_scene3d", "See a 3D shot before it is rendered, for your own judgement; free, and nothing "
+             f"changes: up to {scene3d.LOOK_FRAMES} moments of it as small rough frames (Blender draws them in some "
+             "seconds: fewer passes than a render, the same placing and framing), with what the app worked out the "
+             "shot shows. Look after scene3d and before a render, and fix what is wrong (a character cut off, hidden, "
+             "too small, facing the wrong way) instead of asking the creator to check what you can see.",
+             {"project": PROJECT_PROP,
+              "asset": {"type": "string", "description": "The 3D scene's id (from scene3d or editor_summary)"},
+              "seconds": {"type": "array", "items": {"type": "number"},
+                          "description": f"Up to {scene3d.LOOK_FRAMES} times in the shot, in seconds from its start; "
+                          "[] for its start, middle and end"}},
+             says="Looking at the 3D shot")
+def tool_look_at_scene3d(host, slug, project, asset, seconds=None):
+    video = tool_project(host, slug, project)
+    if not config.ASSISTANT_LOOK:
+        raise AssistantError("Settings → Assistant does not allow pictures to be sent to Claude (ASSISTANT_LOOK): go by "
+                             "what scene3d answered, say what you could not check, and offer the creator a draft to "
+                             "look at.")
+    ed = host.call("GET", f"/api/projects/{video}/editor")
+    problems = (ed.get("setup") or {}).get("scene3d") or []
+    if problems:
+        raise AssistantError("A 3D shot cannot be drawn yet: " + " ".join(problems))
+    if any(isinstance(s, bool) or not isinstance(s, (int, float)) or s < 0 for s in seconds or []):
+        raise AssistantError("seconds are times in the shot, from 0")
+    try:
+        asset = str(asset or "").strip()
+        report, frames = scene3d.scene3d_look(config.PROJECTS_DIR / video, ed.get("doc"), asset, seconds)
+    except (ValueError, RuntimeError) as e:   # (not a scene of this edit; Blender failed or was ended)
+        raise AssistantError(str(e)) from None
+    called = ((ed.get("scenes3d") or {}).get(asset) or {}).get("name") or "The 3D shot"
+    return ToolImages(dict(report, asset=asset, frames=[t for t, _ in frames]),
+                      [(f"{called} at {t:g} s of {report['seconds']:g} s (a rough draft frame)", small_jpeg(f, ASSIST_LOOK_EDIT))
+                       for t, f in frames])
+
+
 @assist_tool("undo", "Undo one of your changes (by the change id its result gave), through the same save. Refused "
              "when the script or the edit changed since.",
              {"project": PROJECT_PROP, "change": {"type": "string", "description": "The change's id"}},
@@ -4475,7 +4683,7 @@ def bound_elsewhere(error) -> bool:
 
 def system_text() -> str:
     """The instructions, with the numbers Settings give them."""
-    return ASSIST_SYSTEM.replace("{max_chips}", str(config.ASSISTANT_MAX_CHIPS))
+    return ASSIST_SYSTEM.replace("{max_chips}", str(config.ASSISTANT_MAX_CHIPS)) + (ASSIST_SYSTEM_3D if config.SCENES_3D else "")
 
 
 def system_blocks(slug: str | None, host) -> list[dict]:

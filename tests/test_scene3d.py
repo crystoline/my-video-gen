@@ -123,6 +123,18 @@ def test_settings_are_saved_with_blender_missing_and_a_typed_path_is_checked(cli
     assert r.status_code == 200 and pl.BLENDER_PATH == ""
 
 
+def test_a_mac_and_its_display_stay_awake_while_blender_runs(monkeypatch):
+    started = []
+    monkeypatch.setattr(scene3d.subprocess, "Popen", lambda cmd, **kw: started.append(cmd))
+    monkeypatch.setattr(scene3d.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(scene3d.sys, "platform", "darwin")
+    scene3d.keep_awake(4321)
+    assert started == [["caffeinate", "-d", "-i", "-w", "4321"]], "until that program ends, and no longer"
+    monkeypatch.setattr(scene3d.sys, "platform", "linux")
+    scene3d.keep_awake(4321)
+    assert len(started) == 1
+
+
 def test_running_a_script_needs_a_ready_blender(monkeypatch, tmp_path):
     try:
         pl.run_blender("test_frame.py", [tmp_path / "x.png"])

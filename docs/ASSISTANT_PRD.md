@@ -301,6 +301,16 @@ FR-A1 to FR-A41 are new.
 
   *Added on 2026-12-11: the creator: "in the assistant. Some task are listed but already completed automaically. I had to manually mark them as done. That is not a problem, except they are like amuch". Tried with a fake Claude only.*
 
+- **FR-A64** The Assistant writes a 3D shot, looks at it, and renders it (TASK-119; while 3D scenes are on, EDITOR_PRD FR-E68 to FR-E70).
+  - **A shot is data it writes:** `scene3d(project, asset, name, stage, cast, seconds, camera, acts, look)` saves a set, a cast of the edit's 3D characters on marks, a camera as a framing, and acts in time; new, or in place of a scene by its id. It is free, renders nothing and has its Undo. A character from the library is cast by its library id and copied into the edit once.
+  - **The app answers with what the shot will show,** by arithmetic: each character's box in the frame at the start, the middle and the end and how much of it is inside, its walks with their times, and warnings in words (out of the frame, too small, hidden behind another, walking through another). It also says how long a draft and the final would take on this computer. What cannot be built is refused with what is wrong and where, and nothing is kept.
+  - **It looks before a render:** `look_at_scene3d(project, asset, seconds)` shows it up to three moments of the shot as small rough frames, free, kept so that asking again draws nothing. It follows `ASSISTANT_LOOK`, as the other looks do.
+  - **Time is a render's price, and the creator decides on a long one:** `run_action editor_scene3d` starts a render under `SCENE3D_CARD_MINUTES` at once; a longer one waits on a card that says "Nothing is paid for", how many frames, at what size and about how long, with **Confirm** and **Not now**. It tells the creator a render's time before starting it, renders a draft first when they have not seen the shot, and never renders again a shot that did not change.
+  - **The clip is placed:** with `options.place_at` the finished clip goes on Background at that second, as long as the shot. A scene already on the timeline is rendered again in place.
+  - **A render the creator stops** is told to it as stopped, with its frames kept; it does not start it again unless asked.
+  - **What it reads:** `editor_summary` lists each 3D character with its clips and expressions and each 3D scene with its state (not rendered yet, rendered, or out of date and why); `library_items` lists the library's 3D characters with theirs.
+  - **Only while 3D scenes are on:** with `SCENES_3D` off the Assistant has neither the tools nor their instructions, and makes nothing in 3D.
+
 ## Non-functional requirements
 
 - **Safety of spend.** No tool makes a paid call directly. Paid work is started only through `start_job` after a confirmed card. The chat's own Claude calls are the only spend a turn makes on its own, and they are recorded.

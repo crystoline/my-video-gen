@@ -1,6 +1,6 @@
 # 3D scenes implementation plan
 
-Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 are done (TASK-125 without a real request to fal.ai: it is paid, and waits for the creator; TASK-129 written and tested with a stand-in, and not tried on a Windows computer: there was none) · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 are done (TASK-125 with one real request to fal.ai, confirmed by the creator, which worked and showed two defects, both fixed; TASK-129 written and tested with a stand-in, and not tried on a Windows computer: there was none) · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
 
 3D scenes let the Assistant make a shot in 3D: a set, ready-made characters with skeletons that walk, wave and speak, and a camera. The Assistant writes the shot as data, Blender renders it on this computer, and the clip lands on the Editor's Background track at its beat, under the lines, captions and music the Editor already handles. This plan works as the Editor's and the Assistant's did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md (and its requirements into [ASSISTANT_PRD.md](ASSISTANT_PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)) when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -276,9 +276,9 @@ Verification: a character is built through the Assistant's tool, and a shot with
 - [x] What was paid for is not lost: when a step after fal.ai's answer fails, the downloaded files stay in the video's folder and the error says where.
 - [x] Tests: what each family is asked and what is read from its answer; the job with stand-ins for fal.ai and Blender; the Assistant's card; the settings; with the real Blender, two files joined into one character.
 
-Verification: it is paid, so a real character needs the creator's word. Everything else is tried without it.
+Verification: it is paid, so a real character needs the creator's word. Everything else is tried without it. The creator confirmed one on 2026-12-17.
 
-*Done on 2026-12-17, without a real request:* the request and the reading of the answer follow fal.ai's published description of each model; the job, the card and the dialog were run against stand-ins, and the joining of clips with the real Blender on files the app made itself. No picture has been sent to fal.ai, so what Meshy really answers (how its walk looks on the stage, whether its hands and head are found, how a drawn character turns out) is not known. The first real one costs about 1.40 USD ([BACKLOG.md](BACKLOG.md), TASK-125).
+*Done on 2026-12-17, first without a real request, then with one (1.40 USD, confirmed by the creator):* the request and the reading of the answer follow fal.ai's published description of each model, and the real answer matched it. A drawn cartoon character came back in 3 minutes as a rounded 3D character with a skeleton, a walk and a run; its head and hands were found, its walk steps on the spot, and it walks, runs and turns in a shot (frames looked at, not watched). It has no clip to stand about in, so it stands in the pose it stopped in. Two defects showed and are fixed: a render that failed for a character that stops between two clips, and a joined file that held its first clip twice ([BACKLOG.md](BACKLOG.md), TASK-125).
 
 ### TASK-126: 3D characters over 2D backgrounds (8 points)
 

@@ -282,7 +282,9 @@ def lay(track, action, start: int, length: float, rate: float = 1.0, once: bool 
         span = min(whole, max(0.05, length / 900))   # (a strip is stretched a thousand times at most)
         low = min(max(first, hold - span), last - span)
         strip.action_frame_start, strip.action_frame_end = low, low + span
-        strip.scale = max(length, 1) / span
+        # By the sliver as Blender keeps it (32-bit), and a hair short: stretched, its end must not reach into the
+        # frames of the strip that follows it on this track, which Blender then refuses to add
+        strip.scale = max(length, 1) / (strip.action_frame_end - strip.action_frame_start) * (1 - 1e-6)
         return strip, low + span
     played = length * rate
     if once or 0 < played < whole:   # the clip's start only (a repeat cannot go below a tenth of a clip)

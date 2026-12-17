@@ -34,6 +34,8 @@ for clip in clips:
     action.name = name
     if rig is None:
         rig = moved
+        for own in list(rig.animation_data.nla_tracks):   # (the importer's own track of this clip: with it the clip is written twice)
+            rig.animation_data.nla_tracks.remove(own)
     else:   # only its movement is taken: its skeleton and skin go
         for o in new:
             bpy.data.objects.remove(o, do_unlink=True)

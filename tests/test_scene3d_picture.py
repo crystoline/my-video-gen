@@ -6,6 +6,7 @@ the real Blender, a walk and a run that came as two files joined into one charac
 from __future__ import annotations
 
 import json
+import struct
 from pathlib import Path
 
 import pytest
@@ -214,6 +215,24 @@ def test_the_real_blender_joins_a_walk_and_a_run_that_came_as_two_files(monkeypa
         alone["triangles"], alone["bones"], alone["hands"], alone["expressions"]), "one character, not two"
     model = pl.model_details(read, tmp_path / "joined.glb", "Joined")
     assert model["roles"]["walk"] == "Walking" and model["roles"]["run"] == "Running"
+    # No clip is written twice (the importer leaves a track of its own on the skeleton that is kept): a file like
+    # that breaks glTF's rule of one channel for one target, and every program that opens it complains
+    raw = (tmp_path / "joined.glb").read_bytes()
+    for a in json.loads(raw[20:20 + struct.unpack("<I", raw[12:16])[0]])["animations"]:
+        targets = [(c["target"]["node"], c["target"]["path"]) for c in a["channels"]]
+        assert len(targets) == len(set(targets)), f"{a['name']} moves a bone twice"
+    # It has no clip to stand about in, so it keeps the pose it stopped in until its next clip eases in. Each kept
+    # pose ends where that clip begins on its track: Blender refused the strip (and the render failed) when a
+    # stretched pose ended a hair past its frames, as it did for one in two
+    marks = ("left", "centre", "right", "centre", "left", "centre", "right", "centre")
+    acts = [{"who": "Jo", "at": 0.2 + 2.3 * k, "for": 1.3 + 0.1 * (k % 3), "to": [mark, "front"]} | ({"clip": "Running"} if k % 2 else {})
+            for k, mark in enumerate(marks)]
+    models = {"joined": model}
+    plan = pl.plan_shot(pl.clean_shot({"cast": [{"name": "Jo", "model": "joined", "at": ["far_left", "front"]}], "seconds": 19,
+                                       "acts": acts}, models), models, (1920, 1080), 30)
+    assert sum(1 for s in plan["cast"][0]["strips"] if s.get("hold")) >= len(marks) - 1, plan["cast"][0]["strips"]
+    [still] = pl.render_stills(plan, tmp_path / "work", pl.render_quality("draft", (1920, 1080)), [300])
+    assert Path(still).is_file()
     # A file that is not there fails the join (the job then keeps the character without its clips), and writes nothing
     with pytest.raises(RuntimeError):
         pl.run_blender("join_clips.py", [tmp_path / "bad.glb", f"Walking={files['Walking']}", f"Running={tmp_path / 'nothing.glb'}"], timeout=120)

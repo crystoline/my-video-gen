@@ -196,12 +196,16 @@ and a video's tabs \
 video", "this scene" and "here" refer to it.
 - When this thread belongs to a video, the tools' `project` argument may be left empty for that video."""
 
-# What is added while 3D scenes are on (SCENES_3D), with the tools scene3d and look_at_scene3d
+# What is added while 3D scenes are on (SCENES_3D), with the tools scene3d, look_at_scene3d and build_character
 ASSIST_SYSTEM_3D = """
 - 3D scenes (Blender on the creator's computer, in the Editor). Make a shot in 3D only when the creator asks for 3D \
 (or for a 3D character of theirs to act); everything else stays as it is made today. A shot is data you write with \
 scene3d: a set (a kit, and items at marks), a cast of the edit's 3D characters (editor_summary lists them with their \
-clips and expressions; one from library_items is cast by its library id), a camera, and acts in time. Places are \
+clips and expressions; one from library_items is cast by its library id), a camera, and acts in time. A 3D \
+character of your own is build_character: simple shapes, free, with clips the app makes (its result lists them). \
+Build one when the creator describes a character for 3D, or wants a 3D cartoon with its own characters and the edit \
+has none that fit; look at the picture it gives back, and when it is wrong undo it and build it again before you \
+cast it. Places are \
 marks, never coordinates: [across, depth], across from far_left to far_right as the camera sees it (off_left and \
 off_right are outside the frame, for entrances and exits), depth front, middle or back. The camera frames wide (the \
 whole body), medium (from the waist up) or close (head and shoulders) on the characters named in camera.on, so name the ones \
@@ -439,7 +443,7 @@ def tool_project(host, slug: str | None, project: str) -> str:
     return name
 
 
-ASSIST_3D = ("scene3d", "look_at_scene3d")   # the tools given only while 3D scenes are on (SCENES_3D)
+ASSIST_3D = ("scene3d", "look_at_scene3d", "build_character")   # the tools given only while 3D scenes are on (SCENES_3D)
 
 
 def assist_definitions() -> list[dict]:
@@ -4553,6 +4557,60 @@ def tool_look_at_scene3d(host, slug, project, asset, seconds=None):
                        for t, f in frames])
 
 
+SOLID_HELP = ("Each shape is {shape, at, size, colour}: shape is ball, box, tube (it stands along y) or cone (its "
+              "point up); at is [x, y, z], its middle; size is [across, tall, deep] before it is turned; colour is "
+              "#rrggbb; turn is [x, y, z], degrees about each axis in turn ([90, 0, 0] points a cone to the front, "
+              "[0, 0, 90] lays a tube across); mouth: true marks the mouth, a flat dark ball on the front of the face, "
+              "which opens with its lines.")
+
+
+@assist_tool("build_character", "Build a 3D character yourself out of basic shapes, into the video's Editor as a 3D "
+             "character to cast in 3D shots (free; Blender on the creator's computer makes it in some seconds, and "
+             "you get its picture back). Write it standing and facing you, its arms hanging at its sides: x is to "
+             "the right of the picture (its own left), y is up from the ground at 0, z is towards you (its front). "
+             "It has a body, and may have a head, an arm, a hand, a leg and a foot: write each of those four for one "
+             "side only, and the app makes the other side as its mirror. Each part is a few shapes that turn "
+             "together about its joint (the neck, a shoulder, a wrist, a hip, an ankle). Eyes, a nose, ears, hair, a "
+             "hat and the mouth are shapes of the head; a tail or a pocket, of the body. The app makes its clips: "
+             "Idle, Walking (its legs step; without legs its feet do; without either it rocks), Talk, Yes (a nod) "
+             "and, with an arm, Wave. It stands on the stage as tall as you build it: a grown character is about 2 "
+             "units tall, a small one less (0.5 to 4). " + SOLID_HELP,
+             {"project": PROJECT_PROP,
+              "name": {"type": "string", "description": "The character's name"},
+              "parts": {"type": "object", "description": "Its parts by name: body (needed), head, arm, hand, leg, foot",
+                        "properties": {part: {"type": "object", "properties": {
+                            "shapes": {"type": "array", "items": {"type": "object"},
+                                       "description": f"1 to {scene3d.MAX_SOLIDS} shapes. " + SOLID_HELP},
+                            "joint": {"type": "array", "items": {"type": "number"},
+                                      "description": "[x, y, z] it turns about; leave it out for the middle of its top "
+                                      "(a head: of its bottom; a body: where its legs begin)"}},
+                            "required": ["shapes"]} for part in scene3d.SHAPED_PARTS},
+                        "required": ["body"]}},
+             kind="edit", says=lambda a: f"Building {' '.join(str(a.get('name') or 'a character').split())[:40]} in 3D")
+def tool_build_character(host, slug, project, name, parts):
+    video = tool_project(host, slug, project)
+    edit_guard(video, editor=True)
+    doc = host.call("GET", f"/api/projects/{video}/editor").get("doc")
+    if not doc:
+        raise AssistantError(f"{video} has no edit yet: import_to_editor or the Editor tab starts one")
+    before = json.loads(json.dumps(doc))
+    out = host.call("POST", f"/api/projects/{video}/editor/build", {"character": {"name": name, "parts": parts}})
+    aid = out["asset"]
+    made, asset = out["models"][aid], out["doc"]["assets"][aid]
+    clips = [c["name"] for c in made["clips"]]
+    what = f"the edit: {asset['name']} built in 3D ({len(clips)} clips: {', '.join(clips)})"
+    cid = record_change(video, "editor", what, before=before, after_rev=out["doc"]["rev"])
+    res = {"change": cid, "done": what, "editor_changed": video, "asset": aid, "clips": clips, "speaks": made["speaks"],
+           "holds_in": made["hands"] or "nothing: it has no arms",
+           "next": "Cast it in scene3d or a storyboard's 3D beat by its asset id (model). Not as you meant it? undo "
+                   "this change, then build it again."}
+    portrait = scene3d.model_files(config.PROJECTS_DIR / video, asset)[2]
+    if config.ASSISTANT_LOOK and portrait.is_file():
+        return ToolImages(res, [(f"{asset['name']} as built, from the front, a little above and to its left",
+                                 small_jpeg(portrait, ASSIST_LOOK_EDIT))])
+    return res
+
+
 @assist_tool("undo", "Undo one of your changes (by the change id its result gave), through the same save. Refused "
              "when the script or the edit changed since.",
              {"project": PROJECT_PROP, "change": {"type": "string", "description": "The change's id"}},
@@ -5533,8 +5591,8 @@ def thread_view(t: dict, running: str | None = None) -> dict:
             for b in m["content"]:
                 if b.get("type") == "tool_result":
                     content = b.get("content")
-                    if isinstance(content, list):
-                        content = " ".join(c.get("text", "") for c in content if isinstance(c, dict))
+                    if isinstance(content, list):   # (with pictures: its data comes first, then each picture after its caption)
+                        content = next((c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"), "")
                     results[b.get("tool_use_id")] = (str(content or ""), bool(b.get("is_error")))
     undone = set(t.get("undone") or [])
     cards, picks = t.get("cards") or {}, t.get("picks") or {}

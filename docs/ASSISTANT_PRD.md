@@ -336,6 +336,13 @@ FR-A1 to FR-A41 are new.
   - **The instructions** say that a walk goes at its clip's pace, that a clip eases into the next by itself, that a character stays sat until its stand clip, and that a cast member may hold one thing when its model has hands.
 
   *Added on 2026-12-17. Tried with pytest's stand-ins and through the tool itself; no request went to Claude.*
+- **FR-A69** `build_character(project, name, parts)` builds a 3D character out of basic shapes into the open edit (TASK-124; while 3D scenes are on).
+  - **`parts`:** `body` (needed), `head`, `arm`, `hand`, `leg`, `foot`. Each is `{shapes, joint}`: 1 to 24 shapes, and the point the part turns about (by default the middle of its top; a head, of its bottom; the body, where its legs begin). A limb is written for one side and made for both.
+  - **A shape:** `{shape, at, size, colour, turn, mouth}`: ball, box, tube or cone; its middle; across, tall and deep; `#rrggbb`; degrees about x, y and z; `mouth: true` for the mouth. The character is written standing and facing the viewer, its arms down: x to the right, y up from the ground, z to the front.
+  - **The app makes** the skeleton, the other side of each limb and the clips (Idle, Walking, Talk, Yes, and Wave with an arm). Claude writes no movement.
+  - **The answer:** the change's id, the character's asset id, its clips, how it speaks, the hands it can hold a thing in, and its picture (when pictures may be sent to Claude). It is an edit with Undo, and its card shows in the dock.
+  - **Refused with what is wrong and where:** a character without a body, an unknown part or shape, a size of nothing, a colour that is not `#rrggbb`, more than 24 shapes in a part; and Blender missing or failing. Nothing is added then.
+  - **The instructions:** build one when the creator describes a character for 3D, or wants a 3D cartoon with its own characters and the edit has none that fit; look at the picture; when it is wrong, undo it and build it again before casting it.
 - **FR-A68** The Assistant chooses a 3D scene's place, time of day and look (TASK-123; while 3D scenes are on).
   - **`scene3d`** takes four more kits and seven more items, `stage.time` (day, sunset, night), `stage.backdrop` (a still picture of the edit, by its id) and `look` (soft or toon). A storyboard's set takes the same.
   - **`editor_summary`** lists the edit's still pictures with their ids (`pictures`), placed or not, and says each 3D scene's set in words ("street at night, toon look").

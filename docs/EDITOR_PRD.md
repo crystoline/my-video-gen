@@ -296,6 +296,12 @@ Shots in 3D that Blender renders on the creator's computer and the Editor places
   - **Its dialog** says which clips sit it down and get it up, and which hands can hold a thing. A character added before this task says nothing of hands, and holds nothing until it is added again.
 
   *Added on 2026-12-17. Measured in Blender and looked at as frames of a rendered shot; nobody watched one play. Tried with the sample robot only.*
+- **FR-E74** A 3D character can be built from basic shapes (the Assistant's `build_character`, [ASSISTANT_PRD.md](ASSISTANT_PRD.md) FR-A69; TASK-124).
+  - **What it is:** a body, a head, and an arm, a hand, a leg and a foot on each side, each a few balls, boxes, tubes and cones in plain colours, on a skeleton the app lays through its joints. Blender on this computer writes it as a `.glb` in some seconds; it costs nothing.
+  - **In the Editor** it is a 3D character like any other: in Project media with its picture, with its clips, its voice and **Save to library** in its dialog, cast in 3D scenes and never placed on a track.
+  - **Its clips** are made by the app: Idle, Walking, Talk, Yes and, with an arm, Wave. Its feet do not slide as it walks. A mouth it was given opens with its own lines.
+  - **Its size:** it stands on the stage as tall as it was built (0.5 to 4 units; a grown character is 2). Any other model stands 2 units tall.
+  - **Its provenance** says "3D character · built from shapes by Claude · AI-generated". A rendered 3D scene that casts it is AI media, so an export that shows it is labelled.
 - **FR-E73** A 3D scene has a place, a time of day and a look (TASK-123).
   - **Places:** nine kits (park, beach, snow, room, plain, forest, desert, street, space) and fifteen items that stand at marks.
   - **The time of day:** day, sunset or night, which sets the light, the sky's colour and the stars.

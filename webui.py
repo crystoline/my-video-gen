@@ -2853,6 +2853,19 @@ def api_editor_draw(slug):
     return jsonify(dict(editor_payload(slug, p, doc), asset=aid, library=item["id"] if item else None))
 
 
+@app.post("/api/projects/<slug>/editor/build")
+def api_editor_build(slug):
+    """A 3D character Claude built from basic shapes (the Assistant's build_character): Blender writes it as a
+    .glb and reads it back, and it joins the edit as a 3D character. Free: Blender on this computer, some seconds."""
+    p = project_dir(slug)
+    problems = setup_problems(p, "editor_model")
+    if problems:
+        abort(409, " ".join(problems))
+    require_idle(slug)
+    aid, doc = pl.build_model(p, body().get("character"))
+    return jsonify(dict(editor_payload(slug, p, doc), asset=aid))
+
+
 @app.get("/api/projects/<slug>/editor/drawn/<aid>")
 def api_editor_drawn_one(slug, aid):
     """The drawing behind a picture or a character that was drawn in the app, for the drawing tool to open."""

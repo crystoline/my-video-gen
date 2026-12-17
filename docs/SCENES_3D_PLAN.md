@@ -1,6 +1,6 @@
 # 3D scenes implementation plan
 
-Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release), TASK-122 and TASK-123 are done, TASK-124 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-124 are done, TASK-125 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
 
 3D scenes let the Assistant make a shot in 3D: a set, ready-made characters with skeletons that walk, wave and speak, and a camera. The Assistant writes the shot as data, Blender renders it on this computer, and the clip lands on the Editor's Background track at its beat, under the lines, captions and music the Editor already handles. This plan works as the Editor's and the Assistant's did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md (and its requirements into [ASSISTANT_PRD.md](ASSISTANT_PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)) when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -118,6 +118,7 @@ What `scene3d` takes, and what a storyboard beat's `scene3d` holds with its stag
 - **Sets in the first release:** the kits `park`, `beach`, `snow`, `room` and `plain` (a floor and a backdrop in two colours), each built from basic shapes with a `seed` and a `palette`, and the items tree, bush, rock, cloud, house, fence, bench and lamp at marks. More come with TASK-123.
 - **Refused before anything is rendered:** an unknown model, clip, expression, mark, kit or item; two characters starting on one mark; an act after the shot's end; a character named twice.
 - **More sets and looks (TASK-123):** the kits `forest`, `desert`, `street` and `space`; the items cactus, flowers, table, chair, sign, car and mountain; `"time": "sunset"` or `"night"` in the stage; `"backdrop": "<a picture's asset id>"` in the stage, for a still picture of the edit that stands behind it; and `"look": "toon"`.
+- **A character built from shapes (TASK-124):** the Assistant writes a character as parts, each a few basic shapes about a joint, and the app makes it a 3D character with its own clips (see TASK-124 below). It is cast like any other.
 - **A thing in a hand (TASK-122):** a cast member may hold one small thing for the whole shot: `"holds": {"thing": "balloon", "hand": "left", "colour": "#e23c3c"}`. The things are ball, balloon, flower, flag and cup; the hand is left or right (right when not said). It is refused when the model has no such hand.
 
 ## Tools
@@ -245,11 +246,25 @@ Verification: every kit, time of day and look is rendered and looked at, and a s
 
 *Done on 2026-12-17:* 37 frames of sets were rendered and looked at as pictures, and two shots were rendered as drafts through the app's own job; nobody watched one play. Blender's own line drawing (Freestyle) was tried first and left out: it took most of a second more for every frame, whatever its size, which makes a draft eight times as slow ([BACKLOG.md](BACKLOG.md), TASK-123).
 
+### TASK-124: Characters Claude builds in 3D (8 points)
+
+- [x] A character as data: a body, a head, and one arm, hand, leg and foot, each a few basic shapes (ball, box, tube, cone) with a colour, a place, a size and a turn. The app makes each limb for both sides.
+- [x] Joints: each part turns about its joint (the neck, a shoulder, a wrist, a hip, an ankle). A joint that is not given is the middle of the part's top (a head: of its bottom). The app lays a skeleton from joint to joint.
+- [x] Clips made by the app: Idle, Walking, Talk, Yes (a nod) and, with an arm, Wave. A walking foot stays where it is on the ground, so the walk has a pace of its own. Without legs the feet step; without either the character rocks.
+- [x] A mouth: a shape marked as the mouth opens and rounds with the character's own lines.
+- [x] Blender writes the character as a `.glb` (`videogen/blender/make_model.py`), and from there it is a 3D character like any other: read back, given a picture, cast, voiced, saved to the library. It stands as tall as it was built.
+- [x] The Assistant's `build_character`, an edit with Undo, which answers with the character's clips and its picture. The instructions say when to build one.
+- [x] It is AI-generated: the character says so, and so does a shot that casts it.
+- [x] Tests: the data's refusals; the skeleton, both sides and the walk as arithmetic; the app's flow with a stand-in Blender; with the real Blender, one built, read back, walked, waved, spoken and holding a thing.
+
+Verification: a character is built through the Assistant's tool, and a shot with it is rendered and looked at.
+
+*Done on 2026-12-17:* two characters were built through the Assistant's own tool (7 to 8 s each) and a shot with both was rendered as a draft through the app's job; its frames were looked at, and nobody watched it play. The real Claude has not written a character yet. Left out: knees and elbows, four legs, a limb that differs from its mirror, clips beyond the five, and changing a character in place ([BACKLOG.md](BACKLOG.md), TASK-124).
+
 ### Later (milestone 3)
 
 | Task | Points | What |
 | --- | --- | --- |
-| TASK-124: Characters Claude builds in 3D | 8 | a character in parts made of basic shapes with joints, and its walk, wave, nod and talk made by the app, as `draw_character` does in 2D |
 | TASK-125: A character from a picture with AI | 5 | fal.ai's picture-to-3D models behind a card and a price; a skeleton where the service gives one |
 | TASK-126: 3D characters over 2D backgrounds | 8 | a shot rendered with a transparent background as a layer of the edit; the Editor has no transparent video today, so the document, the compositor and the preview change |
 | TASK-127: A scene opened in Blender | 3 | a shot saved as a `.blend` beside its clip, opened in Blender, and a hand-changed one rendered as the scene's clip |

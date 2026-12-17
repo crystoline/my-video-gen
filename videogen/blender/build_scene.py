@@ -302,6 +302,9 @@ def character(member: dict) -> None:
     for action in (a for a in bpy.data.actions if a not in had_actions):
         base = re.sub(r"\.\d{3}$", "", action.name)   # (a second copy of a model gets "Walking.001")
         clips[base if base in member["clips"] else action.name] = action
+    named = bpy.data.objects.get(member["name"])
+    if named:   # (an object of a model has this member's name, and a member's root is found by it)
+        named.name = member["name"] + " (model)"
     root = empty(member["name"])
     lo, hi = member["box"]["min"], member["box"]["max"]
     grow = member["height"] / (hi[2] - lo[2])

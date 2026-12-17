@@ -18,11 +18,12 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -356,7 +357,8 @@ def model_details(inspected: dict, file: Path, name: str = "") -> dict:
     plain = [m["name"] for m in inspected.get("materials") or [] if not m.get("textured")]
     return {"name": name or Path(file).stem, "file": str(file), "clips": clips, "roles": roles,
             "expressions": list(inspected.get("expressions") or []), "box": inspected.get("box"),
-            "height": 2.0, "tint": plain[:1], "triangles": inspected.get("triangles", 0),
+            "height": float(inspected.get("height") or 2.0),   # (a character built from shapes stands as tall as it was built)
+            "tint": plain[:1], "triangles": inspected.get("triangles", 0),
             "head": inspected.get("head", ""), "jaw": inspected.get("jaw", ""),
             "hands": inspected.get("hands"),   # (None: a model added before hands were read, TASK-122)
             "mouth": {shape: next((e for e in inspected.get("expressions") or []
@@ -1304,11 +1306,13 @@ def model_files(project: Path, asset: dict) -> tuple[Path, Path, Path]:
     return glb, glb.with_suffix(".json"), glb.with_suffix(".png")
 
 
-def add_model(project: Path, src: Path | None, name: str = "", licence: str = "own", credit: str = "") -> tuple[str, dict]:
+def add_model(project: Path, src: Path | None, name: str = "", licence: str = "own", credit: str = "",
+              built: bool = False) -> tuple[str, dict]:
     """A .glb file added to the project's edit as a 3D character (a new revision): copied into editor/models/,
     read by Blender (its clips, expressions and size) and given a portrait. Without `src`, the sample robot that
-    comes with the app, which needs no reading. Returns the asset id and the saved document; ValueError says what
-    is wrong with the file."""
+    comes with the app, which needs no reading. `built`: the file is one Claude built from shapes (build_model),
+    so it is AI-generated. Returns the asset id and the saved document; ValueError says what is wrong with the
+    file."""
     project = Path(project)
     sample = src is None
     licence, credit = ("cc0", "") if sample else clean_licence(licence, credit)
@@ -1336,17 +1340,25 @@ def add_model(project: Path, src: Path | None, name: str = "", licence: str = "o
             inspected = inspect_model(glb, details, portrait)
         if not inspected.get("triangles") or not inspected.get("box"):
             raise ValueError("there is no shape in it")
+        if built:   # it stands as tall as it was built, so a small character is small beside a grown one
+            tall = inspected["box"]["max"][2] - inspected["box"]["min"][2]
+            inspected["height"] = round(min(SHAPED_TALL[1], max(SHAPED_TALL[0], tall)), 3)
+            common.save_json(details, inspected)
         with editor.editor_lock(project):
             doc = editor.load_document(project)
             if doc is None:
                 raise ValueError("this video has no edit yet; open the editor first")
-            text = ("Sample character · " + SAMPLE_CREDIT if sample else "Your own 3D model" if licence == "own"
+            text = ("Sample character · " + SAMPLE_CREDIT if sample
+                    else f"3D character · built from shapes by {SHAPED_BY} · AI-generated" if built
+                    else "Your own 3D model" if licence == "own"
                     else "3D model · free to use, no credit needed (CC0)" if licence == "cc0" else f"3D model · {credit}")
             doc["assets"][aid] = {
                 "kind": "model", "added": editor.now_stamp(), "file": glb.relative_to(project).as_posix(), "name": shown,
                 "meta": model_meta(inspected),
-                "prov": {"provider": "MyVideoGen" if sample else "Your file", "chosen": "sample" if sample else "upload",
-                         "license": LICENCES[licence], "credit": credit, "text": text}}
+                "prov": {"provider": "MyVideoGen" if sample else SHAPED_BY if built else "Your file",
+                         "chosen": "sample" if sample else "ai" if built else "upload",
+                         "license": LICENCES[licence], "credit": credit, "text": text}
+                | ({"ai": {"model": SHAPED_BY, "built": True}} if built else {})}
             doc = editor.save_document(project, doc, None)
     except Exception as e:
         for path in (glb, details, portrait):
@@ -1356,6 +1368,214 @@ def add_model(project: Path, src: Path | None, name: str = "", licence: str = "o
     common.log(f"3D character {shown} added: {len(clips)} clips ({', '.join(clips) or 'none, it stands still'})"
                + (f"; expressions {', '.join(inspected['expressions'])}" if inspected.get("expressions") else ""))
     return aid, doc
+
+
+# ----------------------------------------------------------------------------
+# Characters made of basic shapes (TASK-124). Claude writes one as parts: a body, a head, and one arm, hand, leg
+# and foot, which the app makes for both sides. Each part is a few shapes and turns about its joint. The app lays
+# the bones from joint to joint and makes the clips (plan_shaped), Blender writes the .glb
+# (videogen/blender/make_model.py), and from there it is a 3D character like any other (add_model). It is written
+# as its picture is seen, standing with its arms down: x to the right (its own left), y up, z to the front.
+# ----------------------------------------------------------------------------
+SOLIDS = ("ball", "box", "tube", "cone")
+LIMBS = ("arm", "hand", "leg", "foot")   # given for one side, made for both
+SHAPED_PARTS = ("body", "head") + LIMBS
+SHAPED_BY = "Claude"                     # what the provenance names as the maker (as drawing.DRAW_MODEL)
+MAX_SOLIDS = 24                          # shapes in one part
+SHAPED_TALL = (0.5, 4.0)                 # how tall a built character may stand on the stage, in its units (a grown one is 2)
+STEP_ANGLE, STEP_SECONDS, STEP_LIFT = 24.0, 0.8, 0.06   # a walking leg swings this far each way from under its hip; two steps' seconds; how high a foot is lifted, of the leg
+_Place = Annotated[float, Field(ge=-20, le=20)]
+_Size = Annotated[float, Field(ge=0.005, le=20)]
+_Turn = Annotated[float, Field(ge=-360, le=360)]
+
+
+class Solid(_Part):
+    shape: Literal[SOLIDS]
+    at: tuple[_Place, _Place, _Place]                # its middle
+    size: tuple[_Size, _Size, _Size]                 # across, tall and deep, before it is turned
+    colour: str = Field(pattern=COLOUR)
+    turn: tuple[_Turn, _Turn, _Turn] = (0, 0, 0)     # degrees about x, then y, then z
+    mouth: bool = False
+
+
+class ShapedPart(_Part):
+    shapes: list[Solid] = Field(min_length=1, max_length=MAX_SOLIDS)
+    joint: tuple[_Place, _Place, _Place] | None = None
+
+
+class Shaped(_Part):
+    name: str = Field(min_length=1, max_length=80)
+    parts: dict[Literal[SHAPED_PARTS], ShapedPart]
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _name(cls, v):
+        return " ".join(v.split()) if isinstance(v, str) else v
+
+
+def clean_shaped(data) -> dict:
+    """A character made of shapes as it is built, every default filled in, or ValueError naming what is wrong and
+    where."""
+    if not isinstance(data, dict):
+        raise ValueError("A character to build is an object with name and parts")
+    try:
+        made = Shaped.model_validate(_unset(data))
+    except ValidationError as e:
+        problems = [f"{'.'.join(str(p) for p in err['loc']) or 'character'}: {err['msg'].removeprefix('Value error, ')}"
+                    for err in e.errors()[:6]]
+        raise ValueError("The character was not built: " + "; ".join(problems)) from None
+    if "body" not in made.parts:
+        raise ValueError("The character was not built: parts.body: a character needs a body (its other parts follow it)")
+    return made.model_dump()
+
+
+def solid_box(s: dict) -> tuple[list, list]:
+    """The box a shape fills, its turn counted (a turned ball's is taken as its box's: a little large)."""
+    (ca, sa), (cb, sb), (cc, sc) = ((math.cos(math.radians(t)), math.sin(math.radians(t))) for t in s["turn"])
+    rows = ((cb * cc, sa * sb * cc - ca * sc, ca * sb * cc + sa * sc),
+            (cb * sc, sa * sb * sc + ca * cc, ca * sb * sc - sa * cc), (-sb, sa * cb, ca * cb))
+    half = [sum(abs(rows[k][i]) * s["size"][i] / 2 for i in range(3)) for k in range(3)]
+    return [s["at"][k] - half[k] for k in range(3)], [s["at"][k] + half[k] for k in range(3)]
+
+
+def plan_shaped(d: dict, fps: int | None = None) -> dict:
+    """What make_model.py builds for a character made of shapes (clean_shaped), in Blender's axes (x to the
+    character's left, y behind it, z up): every shape with the bone it follows, a limb's on both sides; the bones,
+    from joint to joint; and the clips, each a pose for every frame: {bone: [its turn about x, y and z in degrees,
+    its move along x, y and z]}, about the bone's joint. A walking foot is on the ground for half of its step and
+    goes back evenly under the hip meanwhile, so the walk has a pace and the feet do not slide at it."""
+    fps, parts = fps or config.FPS, d["parts"]
+    boxes = {}
+    for part, p in parts.items():
+        reach = [solid_box(s) for s in p["shapes"]]
+        boxes[part] = ([min(lo[k] for lo, _ in reach) for k in range(3)], [max(hi[k] for _, hi in reach) for k in range(3)])
+    tall = max(hi[1] for _, hi in boxes.values()) - min(lo[1] for lo, _ in boxes.values())
+
+    def end(part: str, top: bool) -> list:   # the middle of a part's top or bottom
+        lo, hi = boxes[part]
+        return [(lo[0] + hi[0]) / 2, hi[1] if top else lo[1], (lo[2] + hi[2]) / 2]
+
+    def as_built(place: list, flip: int = 1) -> list:   # a place as written, in Blender's axes; `flip` -1 for the other side
+        return [round(flip * place[0], 4), round(-place[2], 4), round(place[1], 4)]
+
+    # Where each part turns: as given, else a head about its bottom and any other part about its top
+    joint = {part: list(p["joint"] or end(part, part != "head")) for part, p in parts.items()}
+    if not parts["body"]["joint"]:   # a body turns about its hips: as high as its legs begin
+        joint["body"] = end("body", False)[:1] + [joint["leg"][1] if "leg" in parts else boxes["body"][0][1]] + end("body", False)[2:]
+    if "foot" in parts and "leg" in parts and not parts["foot"]["joint"]:   # an ankle is under its leg
+        joint["foot"] = [end("leg", False)[0], boxes["foot"][1][1], end("leg", False)[2]]
+    given = {part: 1 if joint[part][0] >= 0 else -1 for part in LIMBS if part in parts}   # the side a limb was written on
+    bones = {}
+
+    def bone(name: str, head: list, tail: list, parent: str | None, flip: int = 1) -> None:
+        if math.dist(head, tail) < 0.02 * tall:   # (a part as flat as its joint: a short bone the way it would point)
+            tail = [head[0], head[1] + (0.05 if name in ("Hips", "Body", "Head") else -0.05) * tall, head[2]]
+        bones[name] = {"head": as_built(head, flip), "tail": as_built(tail, flip), "parent": parent}
+
+    hips = joint["body"]
+    bone("Hips", hips, [hips[0], hips[1] + 0.08 * tall, hips[2]], None)
+    bone("Body", hips, joint["head"] if "head" in parts else end("body", True), "Hips")
+    if "head" in parts:
+        bone("Head", joint["head"], [joint["head"][0], boxes["head"][1][1], joint["head"][2]], "Body")
+    for side, m in (("L", 1), ("R", -1)):
+        for upper, lower, parent in (("arm", "hand", "Body"), ("leg", "foot", "Hips")):
+            limb = f"{upper.capitalize()}.{side}"
+            if upper in parts:
+                bone(limb, joint[upper], end(upper, False), parent, m * given[upper])
+            flip = m * given[lower if lower in parts else upper] if lower in parts or upper in parts else 1
+            if lower in parts:   # (a thing is held at a hand's middle; a foot points to its toes)
+                lo, hi = boxes[lower]
+                tail = [joint[lower][0], lo[1], hi[2]] if lower == "foot" else [(lo[k] + hi[k]) / 2 for k in range(3)]
+                bone(f"{lower.capitalize()}.{side}", joint[lower], tail, limb if upper in parts else parent, flip)
+            elif upper in parts:   # the limb's end: a hand to hold a thing with, a foot to measure a step by
+                tail = end(upper, False)
+                bone(f"{lower.capitalize()}.{side}", [tail[k] + 0.2 * (joint[upper][k] - tail[k]) for k in range(3)], tail, limb, flip)
+            if lower == "hand" and f"Hand.{side}" in bones:
+                # (a .glb keeps where a bone begins, not where it ends: Blender ends a hand at the joint after it,
+                # and a thing is held at a hand's end)
+                bone(f"Grip.{side}", tail, [tail[0], tail[1] - 0.05 * tall, tail[2]], f"Hand.{side}", flip)
+
+    shapes = []
+    for part, p in parts.items():
+        for side, m in (("L", 1), ("R", -1)) if part in LIMBS else (("", 1),):
+            flip = m * given[part] if part in LIMBS else 1
+            for s in p["shapes"]:
+                (w, h, deep), (about_x, about_y, about_z) = s["size"], s["turn"]
+                made = {"shape": s["shape"], "bone": part.capitalize() + (f".{side}" if side else ""),
+                        "colour": s["colour"].lower(), "at": as_built(s["at"], flip), "size": [w / 2, deep / 2, h / 2],
+                        "turn": [about_x, -flip * about_z, flip * about_y]}   # (Blender's XZY order: about x, then up, then the front)
+                if s["mouth"]:   # how its own shape grows: open is tall, round is narrow and tall
+                    made["mouth"] = {"open": [1, 1, round(max(1.0, 0.7 * w / h), 3)],
+                                     "round": [0.55, 1, round(max(1.0, 0.55 * w / h), 3)]}
+                shapes.append(made)
+
+    clips = []
+
+    def clip(name: str, seconds: float, pose) -> None:
+        frames = round(seconds * fps)
+        clips.append({"name": name, "frames": frames, "poses": [
+            {b: [round(x, 3) for x in (list(v) + [0, 0, 0])[:6]] for b, v in pose(i / frames).items() if b in bones}
+            for i in range(frames + 1)]})
+
+    def swing(t: float) -> float:
+        return math.sin(2 * math.pi * t)
+
+    nods = "Head" if "head" in parts else "Body"
+    clip("Idle", 2.0, lambda t: {"Body": [1.5 * swing(t), 0, 0], "Head": [-1.5 * swing(t), 0, 0],
+                                 "Arm.L": [0, -3 - 2 * swing(t), 0], "Arm.R": [0, 3 + 2 * swing(t), 0]})
+    clip("Talk", 1.0, lambda t: {nods: [3 * swing(2 * t), 0, 3 * swing(t)],
+                                 "Arm.L": [-7 * swing(t), -5, 0], "Arm.R": [7 * swing(t), 5, 0]})
+    clip("Yes", 1.2, lambda t: {nods: [(14 if nods == "Head" else 8) * abs(swing(t)), 0, 0]})
+    if "arm" in parts:
+        def wave(t: float) -> dict:   # its right arm up and out, then to and fro
+            up = min(1.0, t / 0.2, (1 - t) / 0.2)
+            up = up * up * (3 - 2 * up)
+            return {"Arm.R": [0, (150 + 18 * math.sin(6 * math.pi * t)) * up, 0], "Body": [0, -2 * up, 0]}
+        clip("Wave", 1.6, wave)
+
+    # A leg from its hip to its ankle: how long, and how far forwards it leans as it stands
+    ankle = joint["foot"] if "foot" in parts else end("leg", False) if "leg" in parts else None
+    leg = math.hypot(joint["leg"][1] - ankle[1], ankle[2] - joint["leg"][2]) if "leg" in parts else 0.0
+    stands = math.atan2(ankle[2] - joint["leg"][2], joint["leg"][1] - ankle[1]) if leg else 0.0
+    steps = "leg" if leg >= 0.05 * tall else "foot" if "foot" in parts else ""
+    stride = leg * math.sin(math.radians(STEP_ANGLE)) if steps == "leg" else \
+        (boxes["foot"][1][2] - boxes["foot"][0][2]) / 2 if steps else 0.0   # half a step: what a foot goes forwards and back of its hip
+
+    def walk(t: float) -> dict:
+        pose = {"Arm.L": [20 * math.cos(2 * math.pi * t), 0, 0], "Arm.R": [-20 * math.cos(2 * math.pi * t), 0, 0]}
+        if not steps:   # nothing to step with: it rocks from side to side
+            return pose | {"Body": [0, 6 * swing(t), 0]}
+        pose["Body"] = [0, 0, 4 * math.cos(2 * math.pi * t)]
+        for side, p in (("L", t % 1), ("R", (t + 0.5) % 1)):
+            down = p < 0.5   # on the ground it goes back evenly; in the air it comes forwards
+            across, lift = (1 - 4 * p, 0.0) if down else (-math.cos(math.pi * (2 * p - 1)), math.sin(math.pi * (2 * p - 1)))
+            if steps == "leg":
+                lean = math.asin(across * stride / leg)   # the leg's angle forwards of straight down
+                pose[f"Leg.{side}"] = [-math.degrees(lean - stands), 0, 0, 0, 0, lift * STEP_LIFT * leg]
+                pose[f"Foot.{side}"] = [math.degrees(lean - stands), 0, 0]   # (its foot stays flat)
+                if down:   # the hips are as high as the leg on the ground holds them
+                    pose["Hips"] = [0, 0, 0, 0, 0, leg * (math.cos(lean) - math.cos(stands))]
+            else:
+                pose[f"Foot.{side}"] = [0, 0, 0, 0, -across * stride, lift * 0.3 * stride]
+        return pose
+
+    clip("Walking", STEP_SECONDS, walk)
+    return {"name": d["name"], "fps": fps, "shapes": shapes, "bones": bones, "clips": clips}
+
+
+def build_model(project: Path, spec) -> tuple[str, dict]:
+    """A character made of basic shapes (clean_shaped) built by Blender and added to the project's edit as a 3D
+    character (add_model: a new revision). Returns the asset id and the saved document; ValueError says what is
+    wrong with it."""
+    d = clean_shaped(spec)
+    with tempfile.TemporaryDirectory() as tmp:
+        plan, glb = Path(tmp) / "plan.json", Path(tmp) / "built.glb"
+        common.save_json(plan, plan_shaped(d))
+        try:
+            run_blender("make_model.py", [plan, glb], timeout=300)
+        except RuntimeError as e:
+            raise ValueError(f"Could not build {d['name']} ({str(e)[-300:]})") from None
+        return add_model(project, glb, d["name"], built=True)
 
 
 def project_pictures(project: Path, doc: dict | None) -> dict:
@@ -1645,10 +1865,11 @@ def render_scene3d(project: Path, aid: str, kind: str = "final", on_progress=Non
             raise
         asset["file"] = dest.relative_to(project).as_posix()
         asset["meta"] = f"3D scene · {'draft · ' if kind == 'draft' else ''}{editor.clock_text(asset['frames'])}"
-        credits = list(dict.fromkeys(c for c in ((doc["assets"].get(m["model"], {}).get("prov") or {}).get("credit")
-                                                 for m in shot["cast"]) if c))
+        cast = [doc["assets"].get(m["model"], {}).get("prov") or {} for m in shot["cast"]]
+        credits = list(dict.fromkeys(p["credit"] for p in cast if p.get("credit")))
+        ai = next((p["ai"] for p in cast if p.get("ai")), None)   # (a character Claude built: its clip is AI media, as a drawn character's is)
         asset["prov"] = {"provider": "Blender", "chosen": "scene3d", "credit": "; ".join(credits),
-                         "text": "3D scene · rendered on this computer with Blender"}
+                         "text": "3D scene · rendered on this computer with Blender"} | ({"ai": dict(ai)} if ai else {})
         if old:
             asset["added"] = old.get("added") or asset["added"]
             for c in doc["clips"]:

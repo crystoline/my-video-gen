@@ -39,6 +39,8 @@ class Renderer:
         plan = json.loads(Path(args[0]).read_text(encoding="utf-8"))["plans"][0]
         self.runs.append(len(plan["render"]))
         self.plans.append(plan)
+        if plan.get("save"):   # (the scene written as a Blender file: TASK-127)
+            Path(plan["save"]).write_bytes(b"BLENDER stand-in " + json.dumps(plan["camera"]).encode())
         for done, (frame, path) in enumerate(plan["render"], 1):
             if self.hold is not None and done > self.hold:
                 self.waiting.set()

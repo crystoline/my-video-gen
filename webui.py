@@ -2937,6 +2937,33 @@ def api_editor_scene3d(slug):
     return jsonify({"asset": aid, "scene": pl.scene3d_state(p, pl.load_document(p), aid), "report": pl.shot_report(plan)})
 
 
+@app.post("/api/projects/<slug>/editor/scene3d/<aid>/blend")
+def api_editor_scene3d_blend(slug, aid):
+    """A 3D scene opened in Blender (TASK-127). Its own Blender file is written when it has none, or with `again`
+    (which replaces the file, and what the creator changed in it by hand); then Blender's window opens on it, on
+    this computer, unless `open` is false. Answers with the scene's state."""
+    p = project_dir(slug)
+    problems = setup_problems(p, "editor_model")   # (3D scenes on, and a Blender that is ready)
+    if problems:
+        abort(409, " ".join(problems))
+    data, doc = body(), pl.load_document(p)
+    if not pl.read_scene3d(p, aid):
+        abort(404, "That is not a 3D scene of this edit")
+    if scene3d_rendering(slug, aid):
+        abort(409, "This 3D scene is being rendered. Stop that render first, or wait for it.")
+    wrote = bool(data.get("again")) or not pl.blend_path(p, aid).is_file()
+    try:
+        if wrote:
+            # shortcut: the file is written inside the request (some seconds for a shot of a few characters); make it a job when that grows
+            pl.save_blend(p, doc, aid)
+        if data.get("open", True):
+            pl.start_blender(pl.blend_path(p, aid))
+    except RuntimeError as e:   # (Blender failed, or could not start: its own words)
+        abort(502, str(e))
+    return jsonify({"asset": aid, "wrote": wrote, "opened": bool(data.get("open", True)),
+                    "scene": pl.scene3d_state(p, doc, aid)})
+
+
 @app.post("/api/projects/<slug>/editor/flip")
 def api_editor_flip(slug):
     """A flip-book made from pictures of the edit, in the order given (the bin's Make a flip-book)."""
@@ -3075,13 +3102,14 @@ def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
 def scene3d_card(p: Path, data: dict) -> dict:
     """What rendering a 3D scene takes (time is its price, D12): the words a card says, the minutes, and whether
     it waits for Confirm (longer than SCENE3D_CARD_MINUTES; with 0, every render that renders anything)."""
-    quality = str(data.get("quality") or "final")
-    est = pl.scene3d_estimate(p, pl.load_document(p), str(data.get("asset") or ""), quality, data.get("at"))
+    quality, source = str(data.get("quality") or "final"), str(data.get("source") or "")
+    est = pl.scene3d_estimate(p, pl.load_document(p), str(data.get("asset") or ""), quality, data.get("at"), source)
     size = f"{est['size'][0]}×{est['size'][1]}"
     if not est["frames"]:
         text = f"• {pl.LOCAL_SERVICE}: “{est['name']}” is rendered already at {size}; its clip is used (free, no wait)"
     else:
         text = (f"• {pl.LOCAL_SERVICE}: render {_count(est['frames'], 'frame')} of “{est['name']}” with Blender at {size}"
+                + (", from its Blender file" if source == "blend" else "")
                 + (f" (the other {est['of'] - est['frames']} are kept from before)" if est["frames"] < est["of"] else "")
                 + f", {pl.minutes_text(est['seconds'])} (free)")
     return {"text": text, "name": est["name"], "time": pl.minutes_text(est["seconds"]), "seconds": est["seconds"],
@@ -3100,21 +3128,24 @@ def start_editor_scene3d(p: Path, slug: str, doc: dict, data: dict, retry: dict)
     its clip will go at, for a scene not on the timeline yet, whose lines are read there). It joins the renders'
     own queue, so the video stays free; a scene is rendered by one job at a time."""
     aid, quality, at = str(data.get("asset") or ""), str(data.get("quality") or "final"), data.get("at")
-    est = pl.scene3d_estimate(p, doc, aid, quality, at)   # (refuses what cannot be rendered, with why, before it is queued)
+    source = str(data.get("source") or "")   # ("blend": from the scene's own Blender file, TASK-127)
+    est = pl.scene3d_estimate(p, doc, aid, quality, at, source)   # (refuses what cannot be rendered, with why, before it is queued)
     if scene3d_rendering(slug, aid):
         abort(409, "This 3D scene is being rendered already. Stop that render first, or wait for it.")
-    return enqueue_render(slug, "editor_scene3d", f"Render the 3D scene “{est['name']}”" + (" as a draft" if quality == "draft" else ""),
-                          job_editor_scene3d, retry=retry, slug=slug, asset=aid, quality=quality, at=at)
+    return enqueue_render(slug, "editor_scene3d", f"Render the 3D scene “{est['name']}”" + (" as a draft" if quality == "draft" else "")
+                          + (" from its Blender file" if source == "blend" else ""),
+                          job_editor_scene3d, retry=retry, slug=slug, asset=aid, quality=quality, at=at, source=source)
 
 
-def job_editor_scene3d(slug: str, asset: str, quality: str, at: float | None = None) -> None:
+def job_editor_scene3d(slug: str, asset: str, quality: str, at: float | None = None, source: str = "") -> None:
     job = getattr(_current, "job", None)
 
     def progress(done: int, of: int) -> None:
         if job is not None:   # (every frame: kept in memory only, jobs.json is not rewritten for each)
             job.stage = {"name": "Rendering", "step": done, "of": of}
 
-    pl.render_scene3d(pl.PROJECTS_DIR / slug, asset, quality, on_progress=progress, stop=job.stop if job else None, at=at)
+    pl.render_scene3d(pl.PROJECTS_DIR / slug, asset, quality, on_progress=progress, stop=job.stop if job else None, at=at,
+                      source=source)
 
 
 def job_editor_export(slug: str, layout: str, first: int, last: int, captions: bool) -> None:

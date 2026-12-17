@@ -507,6 +507,7 @@ class Editor {
     if (m.kind === "gen") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.genDialog(m, close));
     if (m.kind === "rembg") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && m.phase !== "busy") close(); } }, this.rembgDialog(m, close));
     if (m.kind === "render3d") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget) close(); } }, this.renderDialog(m, close));
+    if (m.kind === "blend3d") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget) close(); } }, this.blendDialog(m, close));
     if (m.kind === "brush") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.brushDialog(m, close));
     if (m.kind === "sheet") return h("div", { class: "ed-overlay", onmousedown: e => { if (e.target === e.currentTarget && !m.busy) close(); } }, this.sheetDialog(m, close));
     let body;
@@ -3232,18 +3233,48 @@ class Editor {
     this.update();
   }
 
+  // Where a scene's frames come from: its own Blender file when it has one (unless the creator unticks that), else its data
+  sceneSource(aid) { const s = (this.scenes || {})[aid]; return s && s.blend && !(this.fromData || {})[aid] ? "blend" : ""; }
+
   async renderScene(aid, quality) {
     if (this.dirty && !(await this.save("leave"))) { this.ctx.toast("The edit could not be saved, so nothing was rendered.", true); return; }
+    const source = this.sceneSource(aid);
     let est;
-    try { est = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/estimate`, { action: "editor_scene3d", asset: aid, quality }); }
+    try { est = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/estimate`, { action: "editor_scene3d", asset: aid, quality, source }); }
     catch (e) { this.ctx.toast(e.message, true); return; }
-    if (est.confirm) { this.modal = { kind: "render3d", asset: aid, quality, estimate: est }; this.update(["modal"]); return; }   // a long render waits for Confirm, as paid work does
-    await this.startRender(aid, quality);
+    if (est.confirm) { this.modal = { kind: "render3d", asset: aid, quality, source, estimate: est }; this.update(["modal"]); return; }   // a long render waits for Confirm, as paid work does
+    await this.startRender(aid, quality, source);
   }
 
-  async startRender(aid, quality) {
+  // A scene opened in Blender (TASK-127): its Blender file is written when it has none (or again), then Blender opens it
+  async openBlend(aid, again = false) {
+    if (this.dirty && !(await this.save("leave"))) { this.ctx.toast("The edit could not be saved, so nothing was opened.", true); return; }
+    this.blendBusy = aid;
+    this.update(["inspector"]);
     try {
-      const job = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`, { action: "editor_scene3d", asset: aid, quality });
+      const out = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/editor/scene3d/${encodeURIComponent(aid)}/blend`, { again });
+      this.scenes = { ...this.scenes, [aid]: out.scene };
+      this.ctx.toast(out.wrote ? "The shot was written as a Blender file. Blender is opening it: change it there, save, and render from the file here."
+        : "Blender is opening the scene's file. Save there, then render from the file here.");
+    } catch (e) { this.ctx.toast(e.message, true); }
+    this.blendBusy = null;
+    this.update(["inspector"]);
+  }
+
+  blendDialog(m, close) {
+    const h = this.h, s = this.scenes[m.asset] || {};
+    const heading = `Write the Blender file of ${s.name ? `“${s.name}”` : "the 3D scene"} again`;
+    return h("div", { class: "ed-dialog ed-dialog-narrow", role: "dialog", "aria-label": heading },
+      h("div", { class: "row between" }, h("h2", {}, heading), h("button", { class: "small", onclick: close }, "Close")),
+      h("p", {}, "The file is written again from the shot as it is now, and Blender opens it. What you changed in the file by hand is replaced; nothing brings it back."),
+      h("div", { class: "row" },
+        h("button", { class: "primary", onclick: () => { close(); this.openBlend(m.asset, true); } }, "Write it again"),
+        h("button", { onclick: close }, "Not now")));
+  }
+
+  async startRender(aid, quality, source = "") {
+    try {
+      const job = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`, { action: "editor_scene3d", asset: aid, quality, source });
       this.followRender(aid, job);
     } catch (e) { this.ctx.toast(e.message, true); }
   }
@@ -3262,7 +3293,7 @@ class Editor {
       h("p", {}, est.text.replace(/^• /, "")),
       h("p", { class: "muted small" }, "Rendering costs nothing, but it keeps this computer's graphics card busy for that long. It runs beside your work: you can go on editing, and stop it at any time. The frames it has finished are kept, so starting it again goes on from them."),
       h("div", { class: "row" },
-        h("button", { class: "primary", onclick: () => { close(); this.startRender(m.asset, m.quality); } }, `Confirm ${est.time} and render`),
+        h("button", { class: "primary", onclick: () => { close(); this.startRender(m.asset, m.quality, m.source); } }, `Confirm ${est.time} and render`),
         h("button", { onclick: close }, "Not now")));
   }
 
@@ -3271,11 +3302,15 @@ class Editor {
     if (!s) return null;
     const job = (this.renders || {})[c.asset], cannot = this.setupProblems("scene3d").length > 0;
     const took = !s.took ? "" : s.took < 90 ? ` · took ${Math.round(s.took)} s` : ` · took ${Math.round(s.took / 60)} min`;
-    const stage = job && job.stage;
+    const stage = job && job.stage, busy = this.blendBusy === c.asset, fromFile = this.sceneSource(c.asset) === "blend";
+    const file = !s.blend ? "" : s.blend.older ? "The shot was changed after its Blender file was written: the file shows it as it was. Write it again to bring it up to date."
+      : s.blend.changed ? (s.from === "blend" && s.state === "rendered" ? "Its Blender file was changed in Blender, and this render shows it."
+        : "Its Blender file was changed in Blender. Render from the file to show that.")
+        : "It has a Blender file: open it to change the shot by hand, save there, then render from the file.";
     return section("3D scene",
       h("p", { class: "muted small ed-scene3d-what" }, `${s.cast.join(", ") || "No characters"}${s.set ? ` · ${s.set}` : ""} · a shot rendered by Blender on this computer. Its lines, captions and music stay on their own tracks.`),
       s.state === "data" ? null : h("p", { class: "small ed-scene3d-made" },
-        `${s.quality === "draft" ? "Draft" : "Final"} render · ${s.size[0]}×${s.size[1]} · ${s.samples} passes${took}.`
+        `${s.quality === "draft" ? "Draft" : "Final"} render${s.from === "blend" ? " from its Blender file" : ""} · ${s.size[0]}×${s.size[1]} · ${s.samples} passes${took}.`
         + (s.quality === "draft" ? " A draft is small and rough: Render again makes the final." : "")),
       s.state === "stale" ? h("p", { class: "ed-state bad ed-scene3d-stale" }, `Out of date: ${s.why}. Render again to show the shot as it is now.`) : null,
       job ? [
@@ -3285,6 +3320,14 @@ class Editor {
       ] : h("div", { class: "row" },
         h("button", { class: "small ed-scene3d-draft", disabled: cannot, title: "A small, rough render in well under a minute, to see the shot move", onclick: () => this.renderScene(c.asset, "draft") }, "Draft"),
         h("button", { class: "small ed-scene3d-render" + (s.state === "stale" || s.quality === "draft" ? " primary" : ""), disabled: cannot, title: "Render the shot in the edit's own size; its clip stays where it is on the timeline", onclick: () => this.renderScene(c.asset, "final") }, "Render again")),
+      job ? null : h("div", { class: "row ed-scene3d-blend" },
+        h("button", { class: "small ed-scene3d-open", disabled: cannot || busy, title: s.blend ? "Open this scene's Blender file in Blender, on this computer" : "Write the shot as a Blender file and open it in Blender, to change by hand what the Assistant cannot",
+          onclick: () => this.openBlend(c.asset) }, busy ? "Opening…" : "Open in Blender"),
+        s.blend ? h("button", { class: "small ed-scene3d-rewrite", disabled: cannot || busy, title: "Write the file again from the shot as it is now; what you changed in Blender is replaced",
+          onclick: () => { this.modal = { kind: "blend3d", asset: c.asset }; this.update(["modal"]); } }, "Write it again") : null),
+      s.blend && !job ? h("label", { class: "row small ed-scene3d-source" }, h("input", { type: "checkbox", checked: fromFile,
+        onchange: e => { this.fromData = { ...(this.fromData || {}), [c.asset]: !e.target.checked }; this.update(["inspector"]); } }), "Render from the Blender file") : null,
+      file ? h("p", { class: "muted small ed-scene3d-file" }, file) : null,
       job ? null : this.setupNote("scene3d"),
       this.ctx.openAssistant ? h("button", { class: "small ed-ask", title: "Ask the Assistant to change the shot: its set, its cast, what they do, the camera", onclick: e => this.ctx.openAssistant(e.currentTarget) }, "Ask Assistant") : null);
   }

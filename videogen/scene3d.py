@@ -1181,7 +1181,8 @@ def shot_key(plan: dict, quality: dict) -> str:
         stage = dict(stage, backdrop={k: v for k, v in behind.items() if k != "file"} | {"picture": model_signature(behind["file"])})
     raw = json.dumps([model_signature(BLENDER_SCRIPTS / "build_scene.py"), stage, cast, plan["camera"], plan["frames"], plan["fps"], plan["look"],
                       quality["size"], quality["samples"], quality["step"],
-                      ".".join(blender_status()["version"].split(".")[:2])], sort_keys=True)
+                      ".".join(blender_status()["version"].split(".")[:2])]
+                     + ([model_signature(plan["blend"])] if plan.get("blend") else []), sort_keys=True)   # (from its own Blender file: what the file holds)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
 
 
@@ -1202,6 +1203,15 @@ def render_seconds(frames: int, quality: dict, entries: list[dict] | None = None
     return 8 + math.ceil(frames / quality["step"]) * frame_seconds(quality["size"], quality["samples"], entries)
 
 
+def builder_plan(plan: dict) -> dict:
+    """What the builder is given of a planned shot: all that it places and keys; or, for a shot rendered from its
+    own Blender file (plan["blend"], TASK-127), the file to open and what its frames must be."""
+    if plan.get("blend"):
+        return {"open": str(plan["blend"]), "fps": plan["fps"], "frames": plan["frames"],
+                "stage": {"clear": bool(plan["stage"].get("clear"))}}
+    return {k: plan[k] for k in ("fps", "frames", "stage", "cast", "camera", "look")}
+
+
 def render_frames(plan: dict, folder: Path, quality: dict, which: list[int], what: str, on_progress=None,
                   stop: threading.Event | None = None) -> dict:
     """Have Blender render the frames `which` of a planned shot into `folder` as f00001.png, f00002.png… in that
@@ -1215,7 +1225,7 @@ def render_frames(plan: dict, folder: Path, quality: dict, which: list[int], wha
     out = {"files": files, "rendered": 0, "seconds": 0.0, "renderer": ""}
     if had == len(files):
         return out
-    builder = {k: plan[k] for k in ("fps", "frames", "stage", "cast", "camera", "look")}
+    builder = builder_plan(plan)
     # (only the frames not yet there: a run that was stopped or failed goes on from them)
     builder.update(size=quality["size"], samples=quality["samples"], had=had,
                    render=[[n, str(f)] for n, f in zip(which, files) if not f.exists()])
@@ -1740,6 +1750,11 @@ def scene3d_work(project: Path) -> Path:
     return Path(project) / editor.EDITOR_DIR / SCENE_CACHE
 
 
+def blend_path(project: Path, aid: str) -> Path:
+    """A scene's own Blender file (TASK-127), beside its data: the app writes it, the creator changes it in Blender."""
+    return scene3d_path(project, aid).with_suffix(".blend")
+
+
 def read_scene3d(project: Path, aid: str) -> dict | None:
     """What is kept of a 3D scene: {"shot": its data, "render": how its clip was rendered or None, "took": the
     seconds of its latest render by key}. None when `aid` is not one (it is asked for by name: an id only)."""
@@ -1798,12 +1813,22 @@ def scene3d_state(project: Path, doc: dict | None, aid: str, models: dict | None
     asset = ((doc or {}).get("assets") or {}).get(aid)
     out = {"id": aid, "name": shot.get("name") or "", "seconds": shot["seconds"],
            "cast": [m["name"] for m in shot["cast"]], "set": set_words(shot, doc), "state": "data", "why": ""}
+    file, wrote = blend_path(project, aid), kept.get("blend") or {}
+    if file.is_file():   # its own Blender file: changed there by hand since the app wrote it, or older than the shot's data
+        out["blend"] = {"at": wrote.get("at") or "", "changed": model_signature(file) != wrote.get("key"),
+                        "older": wrote.get("shot") != shot}
     if not done or not asset or asset.get("kind") != "video":
         return out
     models = project_models(project, doc) if models is None else models
     gone = [m["name"] for m in shot["cast"] if m["model"] not in models]
     changed = [word for part, word in PARTS.items() if shot.get(part) != done["shot"].get(part)]
-    if gone:
+    if done.get("blend"):   # rendered from its Blender file: the file is what it shows
+        out["from"] = "blend"
+    if done.get("blend") and not file.is_file():
+        out["why"] = "its Blender file is gone"
+    elif done.get("blend") and model_signature(file) != done["blend"]:
+        out["why"] = "its Blender file was changed after it was rendered"
+    elif gone:
         out["why"] = f"its character {gone[0]} is no longer in the edit"
     elif shot["stage"].get("backdrop") and shot["stage"]["backdrop"] not in project_pictures(project, doc):
         out["why"] = "its backdrop picture is no longer in the edit"
@@ -1873,9 +1898,13 @@ def scene_lines(project: Path, doc: dict, aid: str, shot: dict, at: float | None
             "lines": hashlib.sha256(json.dumps([says, seconds], sort_keys=True).encode("utf-8")).hexdigest()[:16]}
 
 
-def _scene3d_plan(project: Path, doc: dict | None, aid: str, kind: str, at: float | None = None) -> tuple[dict, dict, dict, dict]:
+def _scene3d_plan(project: Path, doc: dict | None, aid: str, kind: str, at: float | None = None,
+                  source: str = "") -> tuple[dict, dict, dict, dict]:
     """A kept scene ready to render: what is kept, its shot, its plan in the edit's size (with the lines its cast
-    says now, which may make it longer than the shot asks), and the quality."""
+    says now, which may make it longer than the shot asks), and the quality. With the source "blend" the frames
+    come from the scene's own Blender file, as the creator left it (the plan says which: `blend`)."""
+    if source not in ("", "blend"):
+        raise ValueError("A 3D scene is rendered from its data, or from its Blender file (source: blend)")
     if doc is None:
         raise ValueError("This video has no edit yet; open the editor first")
     if kind not in QUALITIES:
@@ -1893,14 +1922,20 @@ def _scene3d_plan(project: Path, doc: dict | None, aid: str, kind: str, at: floa
         raise ValueError("at is the time in seconds where the scene's clip will go on the timeline")
     said = scene_lines(project, doc, aid, shot, at)
     plan = plan_shot(dict(shot, seconds=said["seconds"]), models, size, says=said["says"], pictures=pictures)
+    if source == "blend":
+        if not blend_path(project, aid).is_file():
+            raise ValueError("This 3D scene has no Blender file yet: Open in Blender, in its Inspector, writes one")
+        plan["blend"] = blend_path(project, aid)
     return kept, shot, dict(plan, lines=said["lines"]), render_quality(kind, size)
 
 
-def scene3d_estimate(project: Path, doc: dict | None, aid: str, kind: str = "final", at: float | None = None) -> dict:
+def scene3d_estimate(project: Path, doc: dict | None, aid: str, kind: str = "final", at: float | None = None,
+                     source: str = "") -> dict:
     """What rendering a 3D scene would take now: {"name", "frames" still to render, "of", "seconds", "size",
     "samples"}. Nothing is left when its clip is kept already, and the frames of a stopped render count as done.
-    `at`: where its clip will go, for a scene that is not on the timeline yet (its lines are read there)."""
-    _kept, shot, plan, quality = _scene3d_plan(project, doc, aid, kind, at)
+    `at`: where its clip will go, for a scene that is not on the timeline yet (its lines are read there).
+    `source` "blend": from its own Blender file."""
+    _kept, shot, plan, quality = _scene3d_plan(project, doc, aid, kind, at, source)
     folder = scene3d_work(project) / shot_key(plan, quality)
     of = len(range(1, plan["frames"] + 1, quality["step"]))
     left = 0 if (folder / clip_name(plan)).exists() else max(0, of - len(list((folder / "frames").glob("f*.png"))))
@@ -1942,17 +1977,55 @@ def remove_scene3d(project: Path, aid: str) -> None:
         if aid in ((editor.load_document(project) or {}).get("assets") or {}):
             raise ValueError("This 3D scene was rendered since: its clip is in the edit's media, and is removed there")
         scene3d_path(project, aid).unlink()
+        blend_path(project, aid).unlink(missing_ok=True)
+
+
+def save_blend(project: Path, doc: dict | None, aid: str) -> Path:
+    """Write the scene as a Blender file of its own (TASK-127): the shot as the app builds it now, in the edit's
+    size, with its pictures inside the file, so that it opens anywhere. An earlier file is replaced, and with it
+    what the creator changed there by hand. What is kept of the scene then says what the file was written from."""
+    project = Path(project)
+    _kept, shot, plan, quality = _scene3d_plan(project, doc, aid, "final")
+    file = blend_path(project, aid)
+    part, job = file.with_name(f"{aid}.part.blend"), scene3d_work(project) / f"{aid}.blend.json"
+    job.parent.mkdir(parents=True, exist_ok=True)
+    common.save_json(job, {"plans": [dict(builder_plan(plan), size=quality["size"], samples=quality["samples"], had=0,
+                                          render=[], save=str(part))]})
+    try:
+        run_blender("build_scene.py", [job], timeout=300)
+        if not part.is_file():
+            raise RuntimeError("Blender finished without writing the scene's file")
+        part.replace(file)
+    finally:
+        job.unlink(missing_ok=True)
+        part.unlink(missing_ok=True)
+    with editor.editor_lock(project):
+        common.save_json(scene3d_path(project, aid), dict(read_scene3d(project, aid) or _kept, blend={
+            "key": model_signature(file), "shot": shot, "at": editor.now_stamp()}))
+    common.log(f"The 3D scene “{shot.get('name') or '3D scene'}” was written as a Blender file: {file.name}")
+    return file
+
+
+def start_blender(file: Path) -> None:
+    """Open a Blender file in Blender's own window, with the creator's own set-up, on this computer. The app does
+    not wait for it: the creator works there, saves, and comes back."""
+    status = blender_status()
+    if not status["ready"]:
+        raise RuntimeError(status["problem"])
+    subprocess.Popen([status["path"], str(file)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def render_scene3d(project: Path, aid: str, kind: str = "final", on_progress=None, stop: threading.Event | None = None,
-                 background: bool = True, at: float | None = None) -> tuple[dict, dict]:
+                 background: bool = True, at: float | None = None, source: str = "") -> tuple[dict, dict]:
     """Render the 3D scene `aid` of the project's edit ("final", or a small rough "draft") and put its clip in the
     edit: a new video asset of that id, or, rendered before, the same asset with its new file, so the clips that
     show it stay where they are (one is cut short when the shot got shorter). Its provenance carries the credits
     its cast's models ask for. A render that was stopped or failed goes on from its frames. One new revision (none
-    when the edit shows this very render already). Returns the asset and the saved document."""
+    when the edit shows this very render already). With the source "blend" its frames come from the scene's own
+    Blender file, with what the creator changed there by hand. Returns the asset and the saved document."""
     project = Path(project)
-    kept, shot, plan, quality = _scene3d_plan(project, editor.load_document(project), aid, kind, at)
+    kept, shot, plan, quality = _scene3d_plan(project, editor.load_document(project), aid, kind, at, source)
     work, key, name = scene3d_work(project), shot_key(plan, quality), shot.get("name") or "3D scene"
     if plan["seconds"] > shot["seconds"]:
         common.log(f"The 3D scene “{name}” lasts {plan['seconds']:g} s, not {shot['seconds']:g}: until its last line is said")
@@ -2017,12 +2090,13 @@ def render_scene3d(project: Path, aid: str, kind: str = "final", on_progress=Non
             raise
         done = {"key": key, "quality": kind, "size": quality["size"], "samples": quality["samples"],
                 "step": quality["step"], "frames": asset["frames"], "seconds": took, "shot": shot,
-                "lines": plan["lines"], "at": editor.now_stamp(), "renderer": made["renderer"]}
+                "lines": plan["lines"], "at": editor.now_stamp(), "renderer": made["renderer"],
+                **({"blend": model_signature(plan["blend"])} if plan.get("blend") else {})}   # (the file as it was rendered)
         common.save_json(scene3d_path(project, aid), dict(read_scene3d(project, aid) or kept, render=done, took={key: took}))
     if old:
         editor.forget_proxy(project, aid)   # (the preview's small copy is of the scene as it was)
     editor.start_derived(project, aid, "video", background)
-    common.log(f"Rendered the {'draft' if kind == 'draft' else 'final'} of the 3D scene “{name}”: {plan['frames']} frames at "
+    common.log(f"Rendered the {'draft' if kind == 'draft' else 'final'} of the 3D scene “{name}”{' from its Blender file' if plan.get('blend') else ''}: {plan['frames']} frames at "
                f"{quality['size'][0]}×{quality['size'][1]}"
                + (", kept from an earlier render" if made["cached"] else f", {took:.0f} s on this computer"))
     return asset, doc

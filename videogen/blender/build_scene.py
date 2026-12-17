@@ -552,7 +552,9 @@ def check(plan: dict, cam) -> None:
     print("MVG check " + json.dumps(seen), flush=True)
 
 
-def build(plan: dict) -> None:
+def build(plan: dict):
+    """The scene of a planned shot, built from nothing: its set, its cast and what they do, its camera (which is
+    returned) and its look."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
     _materials.clear()
     scene = bpy.context.scene
@@ -574,15 +576,21 @@ def build(plan: dict) -> None:
             break
         except TypeError:
             continue
-    scene.eevee.taa_render_samples = plan["samples"]
     scene.view_settings.view_transform = "Standard"   # cartoon colours as given
-    r.resolution_x, r.resolution_y, r.resolution_percentage = plan["size"][0], plan["size"][1], 100
     r.film_transparent = clear
-    r.image_settings.file_format, r.image_settings.color_mode, r.image_settings.compression = "PNG", "RGBA" if clear else "RGB", 15
+    return cam
+
+
+def output(plan: dict) -> None:
+    """What the app sets on any scene it renders, one it built or one opened from a shot's own Blender file
+    (TASK-127): the frames' size, the passes over each, and how a frame is written. All else is the scene's own."""
+    scene = bpy.context.scene
+    r = scene.render
+    scene.eevee.taa_render_samples = plan["samples"]
+    r.resolution_x, r.resolution_y, r.resolution_percentage = plan["size"][0], plan["size"][1], 100
+    r.image_settings.file_format, r.image_settings.compression = "PNG", 15
+    r.image_settings.color_mode = "RGBA" if plan["stage"].get("clear") else "RGB"
     r.use_file_extension = False
-    if plan.get("check"):
-        check(plan, cam)
-    render_frames(plan)
 
 
 def runs(frames: list) -> list:
@@ -627,7 +635,19 @@ with open(sys.argv[sys.argv.index("--") + 1], encoding="utf-8") as f:
     job = json.load(f)
 for number, one in enumerate(job["plans"], 1):
     print(f"MVG plan {number} {len(job['plans'])}", flush=True)
-    build(one)
+    if one.get("open"):   # a shot's own Blender file, as the creator left it
+        bpy.ops.wm.open_mainfile(filepath=one["open"])
+        cam = None
+    else:
+        cam = build(one)
+    output(one)
+    if cam is not None and one.get("check"):
+        check(one, cam)
+    if one.get("save"):   # the scene as a file of its own, its pictures inside it, to open in Blender
+        bpy.ops.file.pack_all()
+        bpy.ops.wm.save_as_mainfile(filepath=one["save"], compress=True)
+        print("MVG saved", flush=True)
+    render_frames(one)
 try:
     import gpu
     print("MVG renderer:", f"{gpu.platform.vendor_get()} ({gpu.platform.renderer_get()})", flush=True)

@@ -242,7 +242,11 @@ are voiced first, then its shot is rendered and placed at the beat; the plan car
 the total. A 3D character shows that it speaks as its model allows (editor_summary says how: a mouth, a jaw, its \
 talk clip, or a nod), with its own lines only, read from the timeline when a render starts; a shot lasts until \
 half a second after the last line that starts in it. So a shot is rendered after its lines, and one whose lines \
-were voiced, moved or changed since says stale: render it again, once, when the lines are settled."""
+were voiced, moved or changed since says stale: render it again, once, when the lines are settled. The creator can \
+open a shot in Blender from its Inspector (Open in Blender) and change it there by hand: such a scene has a Blender \
+file, and editor_summary says so (blender_file). Render it with options.source blend, which shows the file as they \
+left it. A render from its data, and any change you make to its data, leaves their hand changes out of the \
+picture: say so and ask before you do either. You cannot open Blender or change the file yourself."""
 
 _assist_locks: dict[str, threading.Lock] = {}
 _assist_locks_guard = threading.Lock()
@@ -826,8 +830,10 @@ def tool_editor_summary(host, slug, project):
     placed = {c.get("asset") for c in doc.get("clips") or []}
     pictures = [{"id": aid, "name": a.get("name") or aid} for aid, a in assets.items()
                 if a.get("kind") == "image" and not a.get("pictures")][:40]
-    scenes = [{k: v for k, v in dict(s, on_timeline=sid in placed, rendering=bool(s.get("job"))).items()
-               if k in ("id", "name", "seconds", "cast", "set", "state", "why", "quality", "took", "on_timeline", "rendering")
+    scenes = [{k: v for k, v in dict(s, on_timeline=sid in placed, rendering=bool(s.get("job")),
+                                     blender_file=blend_words(s)).items()
+               if k in ("id", "name", "seconds", "cast", "set", "state", "why", "quality", "took", "on_timeline", "rendering",
+                        "blender_file")
                and v not in ("", None)} for sid, s in (ed.get("scenes3d") or {}).items()]
     return {"canvas": doc.get("canvas"), "size": ed.get("size"), "seconds": assist_seconds(ed.get("frames")),
             "rev": doc.get("rev"), "saved": doc.get("saved"), "style": doc.get("style"),
@@ -1107,7 +1113,9 @@ def health_findings(p: dict) -> list[dict]:
             ("open_page", {"route": f"#/p/{slug}/short", "label": "the Short tab"}, "Choose fewer scenes on the Short tab"))
     for s in p.get("scenes3d") or []:   # (FR-A66; tool_health_check adds them from the edit)
         add("scene3d_stale", f"The 3D scene “{s['name'] or s['id']}” in the edit is out of date: {s['why']}.", None,
-            ("run_action", {"action": "editor_scene3d", "options": {"asset": s["id"], "quality": s.get("quality") or "final"}},
+            ("run_action", {"action": "editor_scene3d", "options": {
+                "asset": s["id"], "quality": s.get("quality") or "final",
+                **({"source": "blend"} if s.get("from") == "blend" and s.get("blend") else {})}},
              f"Render “{s['name'] or s['id']}” again (free; it takes time, which its card or outcome says)"))
     yt = p.get("youtube") or {}
     if yt and p.get("uses_ai") and yt.get("synthetic") is False:
@@ -2218,7 +2226,9 @@ ASSIST_ACTIONS = {
                        "than the creator's limit waits on a card that says how long; options.asset (the 3D scene's id, "
                        "from scene3d or editor_summary), options.quality (final, or draft: small and rough, in well "
                        "under a minute), options.place_at (seconds: where its clip goes on Background, or a layer's "
-                       "on Characters, as long as the shot; a scene already on the timeline is rendered again in place, so leave it out)"),
+                       "on Characters, as long as the shot; a scene already on the timeline is rendered again in place, so leave it out), "
+                       "options.source (blend: from the scene's own Blender file, for a scene whose editor_summary "
+                       "says blender_file)"),
     "editor_model_ai": ("Make a 3D character from a picture", "fal.ai, and a few minutes; options.source (a still "
                         "picture's asset id, from editor_summary's pictures: the character alone, whole and facing "
                         "the viewer), options.name (the name its lines use). The outcome says its clips"),
@@ -2242,6 +2252,17 @@ class CardNeeded(Exception):
     def __init__(self, card: dict):
         super().__init__(card.get("title") or "a card")
         self.card = card
+
+
+def blend_words(scene: dict) -> str:
+    """What a 3D scene's own Blender file means for a render, as editor_summary says it ("" without one)."""
+    file = scene.get("blend")
+    if not file:
+        return ""
+    return ("the creator opened this shot in Blender" + (" and changed it there by hand" if file.get("changed") else "")
+            + ("; it was last rendered from that file" if scene.get("from") == "blend" else "")
+            + ("; the shot's data was changed after the file was written, so the file shows it as it was" if file.get("older") else "")
+            + ". Render it with options.source blend to keep what the file holds; a render from its data leaves that out")
 
 
 def assist_job_data(action: str, scene, options) -> dict:
@@ -4541,6 +4562,10 @@ def tool_scene3d(host, slug, project, asset, name, stage, cast, seconds, camera,
     res = {"change": cid, "done": what, "editor_changed": video, "asset": sid, "state": scene["state"],
            **({"why": scene["why"]} if scene.get("why") else {}), "characters": report["characters"],
            "warnings": report["warnings"], **({"layer": report["layer"]} if report.get("layer") else {})}
+    if scene.get("blend"):   # (TASK-127: the creator's hand changes are in the file, not in this data)
+        res["blender_file"] = ("This scene has a Blender file, which still shows the shot as it was. A render from "
+                               "this data leaves out what the creator changed there by hand; to carry the new data "
+                               "into the file they use Write it again in the Inspector, which replaces their changes.")
     if copied:
         res["added_to_the_edit"] = [f"{called} (3D character {aid}, from the library)" for aid, called in copied.items()]
     problems = (ed.get("setup") or {}).get("scene3d") or []

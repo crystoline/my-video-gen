@@ -1,6 +1,6 @@
 # 3D scenes implementation plan
 
-Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-126 are done (TASK-125 without a real request to fal.ai: it is paid, and waits for the creator), TASK-127 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-127 are done (TASK-125 without a real request to fal.ai: it is paid, and waits for the creator), TASK-128 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
 
 3D scenes let the Assistant make a shot in 3D: a set, ready-made characters with skeletons that walk, wave and speak, and a camera. The Assistant writes the shot as data, Blender renders it on this computer, and the clip lands on the Editor's Background track at its beat, under the lines, captions and music the Editor already handles. This plan works as the Editor's and the Assistant's did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md (and its requirements into [ASSISTANT_PRD.md](ASSISTANT_PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)) when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -295,17 +295,30 @@ Verification: a layer is rendered with the real Blender, placed over a picture i
 
 *Done on 2026-12-17:* a three-second layer (the robot walks in and waves) was rendered as a draft through the app's job (14 s), added from the bin over a drawn meadow in headless Chromium, and the preview showed the meadow around the robot; the export was looked at as frames, and nobody watched it play. Left out: a shade under the set's items (a bench on a layer has none), a layer beside 2D characters in one storyboard beat, and Safari's preview ([BACKLOG.md](BACKLOG.md), TASK-126).
 
+### TASK-127: A scene opened in Blender (3 points)
+
+- [x] A scene has a Blender file of its own, beside its data (`editor/scenes3d/<id>.blend`): the shot as the app builds it, at the edit's size, with its pictures inside the file. Writing it renders nothing and takes some seconds.
+- [x] **Open in Blender**, in the scene's Inspector, writes the file when there is none and opens it in Blender's own window, with the creator's own Blender set-up. The app does not wait: the creator works there, saves, and comes back.
+- [x] A scene with a file is rendered **from the file**, as the creator left it: Blender opens the file in place of building the shot. The app sets only the frames' size, the passes over each and how a frame is written; the rest is the file's own. Draft and final both.
+- [x] The scene says what it shows: "from its Blender file"; out of date when the file was changed after the render, or is gone. A render from the scene's data is still there (untick **Render from the Blender file**).
+- [x] **Write it again** replaces the file with the shot as its data is now, after asking: what was changed by hand is lost.
+- [x] The Assistant is told: `editor_summary` says a scene has a Blender file, whether it was changed by hand and whether its data is newer; `run_action editor_scene3d` takes `options.source: blend`; its health check renders such a scene from its file; it is told to ask before it changes or renders such a shot from its data. It cannot open Blender.
+- [x] Tests: the whole flow with a stand-in Blender; the Assistant's part; with the real Blender, a file written, changed there and rendered from.
+
+Verification: a file is written and opened in Blender's window, changed there, and rendered from through the app.
+
+*Done on 2026-12-17:* with the real Blender a file was written (5 s, 0.4 MB), a render from it matched a render from the shot's data pixel for pixel, and a ball added to the file showed in the next render, through the app's job and in the Editor's preview. Blender's window was opened on a scene's file by the app's own command, in a small window that took no focus and closed itself; nobody has changed a shot there by hand yet. Left out: a longer or shorter shot made in Blender (the clip keeps the shot's length), lines voiced after the file was written (its mouths show the lines as they were), and writing the file as a background job ([BACKLOG.md](BACKLOG.md), TASK-127).
+
 ### Later (milestone 3)
 
 | Task | Points | What |
 | --- | --- | --- |
-| TASK-127: A scene opened in Blender | 3 | a shot saved as a `.blend` beside its clip, opened in Blender, and a hand-changed one rendered as the scene's clip |
 | TASK-128: 3D in the scene workflow | 3 | a 3D shot as a scene's visual, from the Visuals tab and the Assistant |
 | TASK-129: Windows and WSL | 3 | Windows' Blender started from WSL with its paths translated, and tried there |
 
 ## What the first release does not do
 
-- Claude does not write Blender code, and the app never opens Blender's window.
+- Claude does not write Blender code. The app opens Blender's window only when the creator asks for it (Open in Blender, TASK-127).
 - There is no 3D editor in the browser: a shot is changed by asking the Assistant, or by rendering it again from the Inspector.
 - A 3D character stays inside its 3D shot. (Since TASK-126 a shot with no place is a layer over a 2D background; a 3D character still does not act beside a drawn one as one cast.)
 - Models are `.glb` only; no FBX and no `.blend`.

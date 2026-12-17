@@ -2135,6 +2135,8 @@ class Editor {
             : h("p", { class: "small" }, "It has no movement clips: it stands still, as a thing on a set."),
           d.expressions.length ? h("p", { class: "small" }, `Expressions: ${d.expressions.join(", ")}.`) : h("p", { class: "muted small" }, "It has no expressions."),
           d.speaks ? h("p", { class: "small ed-model-speaks" }, `In a 3D shot, ${d.speaks}.`) : null,
+          d.roles.sit ? h("p", { class: "small ed-model-sits" }, `It sits down with ${d.roles.sit}` + (d.roles.stand ? ` and gets up with ${d.roles.stand}.` : ", and has no clip for getting up.")) : null,
+          d.hands && d.hands.length ? h("p", { class: "small ed-model-hands" }, `It can hold a small thing in its ${d.hands.join(" or ")} hand.`) : null,
           d.clips.length ? h("p", { class: "muted small" }, `It walks with ${d.roles.walk || "no clip (it slides)"} and stands about with ${d.roles.idle || "no clip (it stands still)"}.`) : null),
       this.voiceSection({ asset: m.asset, name: a.name }, a, section),
       h("div", { class: "ed-actions-end" },

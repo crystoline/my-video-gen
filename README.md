@@ -250,7 +250,8 @@ Shots with 3D characters that [Blender](https://www.blender.org/download/) rende
 - **While it renders,** the app keeps a Mac and its display awake: a sleeping Mac stops a render, and with the display asleep it takes about five times as long. Leave the lid open.
 - **Settings:** `SCENES_3D`, `BLENDER_PATH`, `SCENE3D_SAMPLES` (passes per frame, 16), `SCENE3D_STEP`, `SCENE3D_STALL` and `SCENE3D_CARD_MINUTES`, all in Settings → 3D scenes and `.env.example`.
 - **Speaking:** a 3D character shows that it speaks its own lines, as its model allows: a mouth or a jaw that opens, its talk clip, or a nod (the sample robot has no mouth, so it nods). A shot lasts until its last line is said. Lines come first: when one is voiced again, moved or changed after the render, the scene says it is out of date, and **Render again** (or the Assistant's health check) brings it up to date.
-- **Not yet:** smoother acting, more sets and looks, and characters made from a picture (TASK-122 onwards in the plan).
+- **Acting:** a character walks at the pace of its clip's steps, and steps faster when it has less time. One clip eases into the next. Sat down, it stays sat until it gets up. It may hold a small thing in a hand for the whole shot: a ball, a balloon, a flower, a flag or a cup ("Pip walks in with a red balloon"). A 3D character's dialog says which clips sit it down and get it up, and which hands can hold a thing; one added before this was built holds nothing until you add it again.
+- **Not yet:** more sets and looks, and characters made from a picture (TASK-123 onwards in the plan).
 
 ## 5. Automate
 

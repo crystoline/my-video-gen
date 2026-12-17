@@ -86,7 +86,8 @@ def test_the_sample_robot_joins_an_edit_and_a_shot_casts_it(client, fakes, scene
     shown = payload["models"][aid]
     assert len(shown["clips"]) == 14 and shown["expressions"] == ["Angry", "Surprised", "Sad"]
     assert shown["speaks"] == "it has no mouth, so it nods while it speaks"   # (TASK-121: its dialog says so)
-    assert {"name": "Walking", "seconds": 0.958, "plays": "loop"} in shown["clips"] and shown["roles"]["walk"] == "Walking"
+    assert {"name": "Walking", "seconds": 0.958, "plays": "loop"} in shown["clips"] and shown["roles"]["walk"] == "Walking"   # (not its pace: the app's own)
+    assert shown["hands"] == ["left", "right"] and shown["roles"]["sit"] == "Sitting" and shown["roles"]["stand"] == "Standing"
     assert client.get(payload["urls"][aid]["thumb"]).status_code == 200
     # A shot casts it by its asset id, and no other
     mine = pl.project_models(p, pl.load_document(p))

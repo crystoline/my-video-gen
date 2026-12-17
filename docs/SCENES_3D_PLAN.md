@@ -1,6 +1,6 @@
 # 3D scenes implementation plan
 
-Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) are done, TASK-122 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) and TASK-122 are done, TASK-123 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
 
 3D scenes let the Assistant make a shot in 3D: a set, ready-made characters with skeletons that walk, wave and speak, and a camera. The Assistant writes the shot as data, Blender renders it on this computer, and the clip lands on the Editor's Background track at its beat, under the lines, captions and music the Editor already handles. This plan works as the Editor's and the Assistant's did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md (and its requirements into [ASSISTANT_PRD.md](ASSISTANT_PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)) when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -93,7 +93,7 @@ Decided on 2026-12-16: the creator took every answer as assumed ("all as assumed
 - The glTF importer (`bpy.ops.import_scene.gltf`) is on with `--factory-startup`. It brings each clip as an action stashed on a muted NLA track, and adds an object named `Icosphere` (its shape for showing bones) that must be hidden from the render.
 - The robot's clips were made at 24 frames a second, so an NLA strip is scaled by 30/24. From Blender 4.4 an action has slots, and a new strip may need its `action_slot` set from `action_suitable_slots`.
 - Blender writes H.264 itself in the background, and `gpu.platform` names the card it rendered on.
-- The clips do not move the character across the ground; the builder moves it, and its speed must match the walk or the feet slide (TASK-122).
+- The clips do not move the character across the ground; the builder moves it, and its speed must match the walk or the feet slide (TASK-122). *Done in TASK-122:* the pace is read from the clip's feet when a model is added.
 
 ## The shot's data
 
@@ -117,6 +117,7 @@ What `scene3d` takes, and what a storyboard beat's `scene3d` holds with its stag
 - **Limits:** up to 6 characters (a storyboard beat's limit), 1 to 20 seconds (a 20-second shot is about 9 minutes of rendering), up to 24 acts and 40 items. A value out of bounds is refused with what is wrong, never cut short.
 - **Sets in the first release:** the kits `park`, `beach`, `snow`, `room` and `plain` (a floor and a backdrop in two colours), each built from basic shapes with a `seed` and a `palette`, and the items tree, bush, rock, cloud, house, fence, bench and lamp at marks. More come with TASK-123.
 - **Refused before anything is rendered:** an unknown model, clip, expression, mark, kit or item; two characters starting on one mark; an act after the shot's end; a character named twice.
+- **A thing in a hand (TASK-122):** a cast member may hold one small thing for the whole shot: `"holds": {"thing": "balloon", "hand": "left", "colour": "#e23c3c"}`. The things are ball, balloon, flower, flag and cup; the hand is left or right (right when not said). It is refused when the model has no such hand.
 
 ## Tools
 
@@ -215,11 +216,25 @@ Verification: the creator watches a two-character 3D conversation with sound in 
 
 *Done on 2026-12-17 as far as is free:* two robots' lines (the Mac's `say` in place of the paid voice) rendered by the real Blender and exported with sound; each head nods over its own line and no other. The creator's own watch, with a real voice, is still to come ([BACKLOG.md](BACKLOG.md), TASK-121).
 
+### TASK-122: Acting (5 points)
+
+The first of the later tasks, detailed when it was reached.
+
+- [x] A walk at the pace of its clip's steps. The pace is read from the feet when a model is added (`inspect_model.py`). A walk with less time plays its clip faster, and one with more time slower, between half and twice; a hurry past 1.6 times is said, and past the limits the warning says the feet slide.
+- [x] A clip eases into the next over 0.2 seconds, and a gap after a clip keeps its last pose: sat down, a character stays sat.
+- [x] A turn takes as long as its angle (0.3 seconds a quarter turn), and starts and ends gently.
+- [x] Sitting down and getting up: the roles `sit` and `stand`, read from the clips' names, and a warning when a sitting character walks or plays another clip without getting up first.
+- [x] A thing held in a hand: `holds` on a cast member. The hands are read when a model is added.
+- [x] Tests: the arithmetic of paces, rates, eases, kept poses and turns; with the real Blender, a foot on the ground that stays where it is on average, a sit that stays sat, a wave that comes in gently and a thing that stays in the hand.
+
+Verification: a shot with a walk, a wave, a sit and a held thing is rendered by the app and looked at.
+
+*Done on 2026-12-17:* that shot was rendered as a draft through the app's own job and its frames looked at; nobody watched it play. Two older faults were found and fixed on the way: a sit that did not stay sat, and an arm held straight out before and after every wave ([BACKLOG.md](BACKLOG.md), TASK-122).
+
 ### Later (milestone 3)
 
 | Task | Points | What |
 | --- | --- | --- |
-| TASK-122: Acting | 5 | a clip easing into the next, walks at the speed of their steps so feet do not slide, turns, sitting down and standing up, a thing held in a hand |
 | TASK-123: Sets and looks | 5 | more kits and items, a picture of the edit as a backdrop, a toon look with outlines, times of day |
 | TASK-124: Characters Claude builds in 3D | 8 | a character in parts made of basic shapes with joints, and its walk, wave, nod and talk made by the app, as `draw_character` does in 2D |
 | TASK-125: A character from a picture with AI | 5 | fal.ai's picture-to-3D models behind a card and a price; a skeleton where the service gives one |

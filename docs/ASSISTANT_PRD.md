@@ -329,6 +329,13 @@ FR-A1 to FR-A41 are new.
   - **The instructions** say that a character speaks as its model allows, to say so when asked for a mouth it does not have, and to render a shot again once, when its lines are settled.
 
   *Added on 2026-12-17. Tried with pytest's stand-ins; no request went to Claude.*
+- **FR-A67** The Assistant directs a 3D character's acting (TASK-122; while 3D scenes are on).
+  - **`scene3d`** takes `holds` on a cast member: one small thing (ball, balloon, flower, flag, cup) in its left or right hand. A model without that hand is refused with what it has.
+  - **`editor_summary`** gives each 3D character its `hands`, and the clips that sit it down and get it up (`roles.sit`, `roles.stand`).
+  - **Warnings** in `scene3d`'s answer: a walk that must step much faster than its clip, or whose feet would slide, with what to change; a sitting character that walks or plays another clip without getting up first.
+  - **The instructions** say that a walk goes at its clip's pace, that a clip eases into the next by itself, that a character stays sat until its stand clip, and that a cast member may hold one thing when its model has hands.
+
+  *Added on 2026-12-17. Tried with pytest's stand-ins and through the tool itself; no request went to Claude.*
 
 ## Non-functional requirements
 

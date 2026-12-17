@@ -4,7 +4,7 @@
 
 The job is the app's own arithmetic carried out, never a model's code: {"plans": [plan, ...]}. A plan says where
 everything is and when (videogen/scene3d.plan_shot): the set's pieces, each character's model file, its places and
-turns as keyframes, its clips as strips, its expressions, the camera's places, and the frames to render as
+turns as keyframes, its clips as strips, its expressions, what it holds, the camera's places, and the frames to render as
 [frame, file] pairs. The app asks only for the frames it does not have yet, so a run that was stopped goes on
 where it was; each frame is written under another name and takes its file's name when it is whole. Progress is
 printed as lines starting with "MVG".
@@ -50,9 +50,10 @@ def material(colour: str, rough: float = 0.7, glow: float = 0.0):
     return _materials[key]
 
 
-def straight(owner) -> None:
+def straight(owner, soft: tuple = ()) -> None:
     """Make what was keyed on `owner` move in straight lines between its keys, as the app's arithmetic does (a new
-    key eases in and out, whatever the preferences say)."""
+    key eases in and out, whatever the preferences say). What is named in `soft` starts and ends gently instead (a
+    turn)."""
     action = owner.animation_data.action if owner.animation_data else None
     if not action:
         return
@@ -62,7 +63,7 @@ def straight(owner) -> None:
         curves = list(action.fcurves)
     for curve in curves:
         for key in curve.keyframe_points:
-            key.interpolation = "LINEAR"
+            key.interpolation, key.easing = ("SINE", "EASE_IN_OUT") if curve.data_path in soft else ("LINEAR", "AUTO")
 
 
 def empty(name: str, at=(0, 0, 0), parent=None):
@@ -169,17 +170,72 @@ def build_set(stage: dict) -> None:
     bpy.context.scene.collection.objects.link(sun)
 
 
+def thing(name: str, kind: str, colour: str | None):
+    """A small thing to hold, built from basic shapes about one unit in size, its grip at its root."""
+    root = empty(name)
+    if kind == "ball":
+        shape("ball", colour or "#e8463c", (0, 0, 0), (0.5, 0.5, 0.5), root, rough=0.4)
+    elif kind == "balloon":   # (on a string long enough to float over its holder's head)
+        shape("tube", "#f4efe6", (0, 0, 2.3), (0.03, 0.03, 2.3), root, sides=6)
+        shape("ball", colour or "#e8463c", (0, 0, 5.6), (1.0, 1.0, 1.25), root, rough=0.25)
+    elif kind == "flower":
+        shape("tube", "#3c9440", (0, 0, 0.7), (0.035, 0.035, 0.7), root, sides=8)
+        shape("ball", "#f2c230", (0, 0, 1.45), (0.16, 0.16, 0.16), root)
+        for k in range(5):
+            a = math.radians(72 * k)
+            shape("ball", colour or "#f06aa8", (0.26 * math.cos(a), 0, 1.45 + 0.26 * math.sin(a)), (0.17, 0.08, 0.17), root)
+    elif kind == "flag":
+        shape("tube", "#8d9199", (0, 0, 1.3), (0.03, 0.03, 1.3), root, sides=8)
+        shape("box", colour or "#e8463c", (0.48, 0, 2.25), (0.9, 0.03, 0.6), root)
+    elif kind == "cup":
+        shape("tube", colour or "#f4efe6", (0, 0, 0.3), (0.3, 0.3, 0.3), root, rough=0.3)
+        shape("box", colour or "#f4efe6", (0.36, 0, 0.3), (0.14, 0.06, 0.3), root, rough=0.3)
+    return root
+
+
 # ---------------------------------------------------------------------------- the characters
 def helper(obj) -> bool:
     """The glTF importer's own shape for showing bones (not part of a model)."""
     return obj.type == "MESH" and obj.name.startswith("Icosphere") and not obj.data.materials
 
 
+def lay(track, action, start: int, length: float, rate: float = 1.0, once: bool = False, hold: float | None = None):
+    """A strip of `length` frames from `start`: the clip played at `rate` (again and again, or `once` and no
+    further), or with `hold` its pose at that frame of the clip, kept. The strip, and the frame of the clip it
+    ends on."""
+    strip = track.strips.new(action.name, int(start), action)
+    if getattr(strip, "action_slot", True) is None and strip.action_suitable_slots:   # (Blender 4.4 on)
+        strip.action_slot = strip.action_suitable_slots[0]
+    strip.extrapolation = "NOTHING"   # (a pose held past its strip would stay in the bones the next clip does not move)
+    first, last = action.frame_range
+    whole = last - first
+    if hold is not None:   # a sliver of the clip that ends in that pose, stretched over the strip (a strip cannot stand still)
+        span = min(whole, max(0.05, length / 900))   # (a strip is stretched a thousand times at most)
+        low = min(max(first, hold - span), last - span)
+        strip.action_frame_start, strip.action_frame_end = low, low + span
+        strip.scale = max(length, 1) / span
+        return strip, low + span
+    played = length * rate
+    if once or 0 < played < whole:   # the clip's start only (a repeat cannot go below a tenth of a clip)
+        strip.action_frame_end = first + min(played, whole)
+        ends = strip.action_frame_end
+    else:
+        ends = first + (played % whole or whole) if whole > 0 else first
+    if rate != 1:
+        strip.scale = 1 / rate
+    if whole > 0 and not once and played >= whole:   # (a hair short: a 32-bit end must not reach into the next strip's frames)
+        strip.repeat = played / whole * (1 - 1e-6)
+    return strip, ends
+
+
 def character(member: dict) -> None:
     """One cast member: its model imported under a root that stands on the ground at its place, scaled to its
-    height and tinted; its clips laid out as strips; its places, turns and expressions keyed."""
+    height and tinted; its clips laid out as strips; its places, turns and expressions keyed; a thing in its
+    hand."""
     had_objects, had_actions = set(bpy.data.objects), set(bpy.data.actions)
-    bpy.ops.import_scene.gltf(filepath=member["file"])
+    # (its pose as the file gives it is the rest pose: Blender puts a bone no clip is moving back to its rest pose,
+    # and the importer's guess at one, from the skin, has the sample robot's arms straight out)
+    bpy.ops.import_scene.gltf(filepath=member["file"], guess_original_bind_pose=False)
     new = [o for o in bpy.data.objects if o not in had_objects]
     clips = {}
     for action in (a for a in bpy.data.actions if a not in had_actions):
@@ -217,19 +273,24 @@ def character(member: dict) -> None:
         ad.action = None
         for track in list(ad.nla_tracks):
             ad.nla_tracks.remove(track)
-        track = ad.nla_tracks.new()
+        # The clips in turn on two tracks, so that each eases into the next: the pose the one before ended in is
+        # kept for the strip's "ease" frames, and the upper of the two fades (in when it is the new clip, out when
+        # it is the kept pose)
+        tracks, before, k = (ad.nla_tracks.new(), ad.nla_tracks.new()), None, 0
         for s in member["strips"]:
             action = clips.get(s["clip"])
             if not action:
                 continue
-            strip = track.strips.new(s["clip"], int(s["start"]), action)
-            if getattr(strip, "action_slot", True) is None and strip.action_suitable_slots:   # (Blender 4.4 on)
-                strip.action_slot = strip.action_suitable_slots[0]
-            once, length = action.frame_range[1] - action.frame_range[0], s["end"] - s["start"]
-            if 0 < length < once:   # the clip's start only (a repeat cannot go below a tenth of a clip)
-                strip.action_frame_end = action.frame_range[0] + length
-            elif once > 0:   # (a hair short: a 32-bit end must not reach into the next strip, which then has no room)
-                strip.repeat = length / once * (1 - 1e-6)
+            length, ease = s["end"] - s["start"], s.get("ease", 0)
+            strip, ends = lay(tracks[k % 2], action, s["start"], length, s.get("rate", 1), bool(s.get("once")),
+                              before[1] if s.get("hold") and before else None)
+            if ease and before:
+                kept, _ = lay(tracks[(k + 1) % 2], before[0], s["start"], ease, hold=before[1])
+                if k % 2:
+                    strip.blend_in = ease
+                else:
+                    kept.blend_out = ease
+            before, k = (action, ends), k + 1
     turned = member.get("bone") or {}
     bone = rig.pose.bones.get(turned.get("name", "")) if rig and rig.type == "ARMATURE" and rig.animation_data else None
     if bone:   # a jaw that opens or a head that nods while it speaks: keyed in an action of its own, over the clips
@@ -248,13 +309,21 @@ def character(member: dict) -> None:
             strip.action_slot = strip.action_suitable_slots[0]
         strip.blend_type = "COMBINE"
         bone.rotation_quaternion, bone.rotation_euler = Quaternion(), (0, 0, 0)
+    holds = member.get("holds") or {}
+    hand = rig.pose.bones.get(holds.get("bone", "")) if rig and rig.type == "ARMATURE" else None
+    if hand:   # a thing in its hand: it goes where the hand goes and turns with its holder, and stays upright
+        # shortcut: it never tips with the hand (fixed to the hand, a flag pointed at the ground when the arm went up); a thing that must tip (a sword, a wand) needs the hand's turn too, with the first such thing
+        held = thing(member["name"] + " holds", holds["thing"], holds.get("colour"))
+        held.parent, held.scale = root, (holds["size"] / grow,) * 3
+        follow = held.constraints.new("COPY_LOCATION")
+        follow.target, follow.subtarget, follow.head_tail = rig, hand.name, 1.0
     for frame, x, y in member["pos"]:
         root.location = (x, y, 0)
         root.keyframe_insert("location", frame=frame)
     for frame, degrees in member["yaw"]:
         root.rotation_euler = (0, 0, math.radians(degrees))
         root.keyframe_insert("rotation_euler", frame=frame)
-    straight(root)
+    straight(root, soft=("rotation_euler",))
 
 
 # ---------------------------------------------------------------------------- the camera and the render
@@ -301,6 +370,18 @@ def check(plan: dict, cam) -> None:
             if bone:   # (how far its speaking bone is turned from where it was at the first frame checked)
                 q = (rig.matrix_world @ bone.matrix).to_quaternion()
                 seen[-1]["turned"] = round(math.degrees(first.setdefault(member["name"], q).rotation_difference(q).angle), 2)
+            if rig and plan.get("watch"):   # (where some of its bones are, for a test to follow a foot or a hand)
+                seen[-1]["bones"] = {name: [round(v, 4) for v in rig.matrix_world @ rig.pose.bones[name].head]
+                                     for name in plan["watch"] if name in rig.pose.bones}
+                if frame == plan["check"][0]:   # (and its strips as Blender has them: track, frames, the clip's frames)
+                    seen[-1]["laid"] = [[t, s.action.name, round(s.frame_start, 2), round(s.frame_end, 2),
+                                         round(s.action_frame_start, 2), round(s.action_frame_end, 2), s.extrapolation,
+                                         s.blend_in, s.blend_out]
+                                        for t, track in enumerate(rig.animation_data.nla_tracks) for s in track.strips]
+            held = bpy.data.objects.get(member["name"] + " holds")
+            if rig and held:   # (how far the thing it holds is from its hand, and how high the hand is)
+                hand = rig.matrix_world @ rig.pose.bones[member["holds"]["bone"]].tail
+                seen[-1]["held"] = [round((held.matrix_world.translation - hand).length, 4), round(hand.z, 3)]
     print("MVG check " + json.dumps(seen), flush=True)
 
 

@@ -74,6 +74,11 @@ def test_the_assistant_writes_a_shot_reads_what_it_will_show_and_undo_takes_it_b
     assert cast["id"] == robot and cast["kind"] == "model" and cast["expressions"] == ["Angry", "Surprised", "Sad"]
     assert {"name": "Wave", "plays": "once"}.items() <= next(c for c in cast["clips"] if c["name"] == "Wave").items()
     assert cast["roles"]["walk"] == "Walking"
+    # What acting needs (TASK-122): the clips that sit it down and get it up, and the hands it can hold a thing in
+    assert cast["roles"]["sit"] == "Sitting" and cast["roles"]["stand"] == "Standing" and cast["hands"] == ["left", "right"]
+    holds = next(t for t in first["tools"] if t["name"] == "scene3d")["input_schema"]["properties"]["cast"]["items"]["properties"]["holds"]
+    assert set(holds["properties"]) == {"thing", "hand", "colour"} and "ball, balloon, flower, flag, cup" in holds["properties"]["thing"]["description"]
+    assert "To sit, an act with the model's sit clip" in first["system"][0]["text"] and "may hold one small thing" in first["system"][0]["text"]
     # Written again in place; a change is undone only while the shot is as that change left it
     again = write(slug, robot, sid, camera={"frame": "close", "on": ["Pip"]})
     assert again["asset"] == sid and again["done"] == "the edit: 3D shot “Pip waves” written again (1 s, with Pip)"
@@ -109,6 +114,8 @@ def test_a_shot_that_cannot_be_built_is_refused_with_what_is_wrong_and_a_poor_on
             ({"cast": [pip, dict(pip, name="Mo")]}, "cast.1.at: Mo and Pip both start at centre front"),
             ({"cast": [pip, dict(pip, at=["left", "front"])]}, "cast.1.name: Pip is cast twice"),
             ({"stage": {"kit": "moon"}}, "stage.kit: Input should be 'park', 'beach', 'snow', 'room' or 'plain'"),
+            ({"cast": [dict(pip, holds={"thing": "sword", "hand": "right", "colour": ""})]},
+             "cast.0.holds.thing: Input should be 'ball', 'balloon', 'flower', 'flag' or 'cup'"),
             ({"seconds": 45}, "seconds: Input should be less than or equal to 20"),
             ({"camera": {"frame": "wide", "on": [], "move": "follow"}}, "camera.move: follow needs the character to follow"),
             ({"asset": "0badc0de"}, "'0badc0de' is not a 3D scene of this edit"),
@@ -117,10 +124,11 @@ def test_a_shot_that_cannot_be_built_is_refused_with_what_is_wrong_and_a_poor_on
         assert why in said, said
     assert shown(client, slug)["scenes3d"] == {} and not list((p / "editor").glob("scenes3d/*.json")), "nothing is kept"
     # What the numbers show is answered in words, and the shot is kept: the judgement is Claude's
-    out = write(slug, robot, cast=[pip, dict(pip, name="Mo", at=["centre", "back"])],
+    out = write(slug, robot, cast=[dict(pip, holds={"thing": "flag", "hand": "", "colour": ""}), dict(pip, name="Mo", at=["centre", "back"])],
                 camera={"frame": "wide", "on": ["Pip", "Mo"]})
     assert out["state"] == "data" and any(w.startswith("Mo is mostly hidden behind Pip at the start") for w in out["warnings"])
-    assert pl.read_scene3d(p, out["asset"])["shot"]["cast"][1]["name"] == "Mo"
+    kept = pl.read_scene3d(p, out["asset"])["shot"]["cast"]
+    assert kept[1]["name"] == "Mo" and kept[0]["holds"] == {"thing": "flag", "hand": "right"} and "holds" not in kept[1]
 
 
 def test_the_look_sends_claude_rough_frames_of_the_shot_and_draws_them_once(client, fakes, on, blender, monkeypatch):

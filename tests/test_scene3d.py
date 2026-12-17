@@ -193,7 +193,7 @@ def refusal(data) -> str:
 def test_the_sample_robot_is_read_as_a_character_with_clips():
     robot = ROBOT["robot"]
     assert Path(robot["file"]).is_file() and len(robot["clips"]) == 14 and robot["expressions"] == ["Angry", "Surprised", "Sad"]
-    assert robot["roles"] == {"idle": "Idle", "walk": "Walking", "run": "Running", "talk": ""}
+    assert robot["roles"] == {"idle": "Idle", "walk": "Walking", "run": "Running", "talk": "", "sit": "Sitting", "stand": "Standing"}
     assert robot["clips"]["Walking"]["plays"] == "loop" and robot["clips"]["Wave"]["plays"] == "once"
     assert robot["clips"]["Sitting"]["plays"] == "hold" and robot["clips"]["Dance"]["seconds"] == pytest.approx(3.333, abs=0.01)
     assert robot["tint"] == ["Main"] and robot["height"] == 2.0
@@ -304,7 +304,7 @@ def test_the_report_says_what_is_worth_fixing_before_a_render():
     # A walk with too little time before the next act, and one the shot ends on
     said = warnings(cast=[a], seconds=4, acts=[{"who": "Ann", "at": 0, "to": ["far_right", "front"]},
                                                 {"who": "Ann", "at": 1, "clip": "Wave"}])
-    assert len(said) == 1 and said[0].startswith("Ann hurries to far_right front: it has 1.0 s and its usual pace takes 5.9 s")
+    assert len(said) == 1 and said[0].startswith("Ann hurries to far_right front: it has 1.0 s and its usual pace takes 4.7 s")
     said = warnings(cast=[a], seconds=2, acts=[{"who": "Ann", "at": 0, "to": ["far_right", "front"], "for": 6}])
     assert len(said) == 1 and "Ann is still on the way to far_right front when the shot ends" in said[0]
     # Two that swap places walk through each other

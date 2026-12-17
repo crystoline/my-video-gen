@@ -205,8 +205,12 @@ clips and expressions; one from library_items is cast by its library id), a came
 marks, never coordinates: [across, depth], across from far_left to far_right as the camera sees it (off_left and \
 off_right are outside the frame, for entrances and exits), depth front, middle or back. The camera frames wide (the \
 whole body), medium (from the waist up) or close (head and shoulders) on the characters named in camera.on, so name the ones \
-the shot is about; the app works out where it stands. A character walks to a mark at its own pace: give it the \
-time. scene3d renders nothing: it answers with what the shot will show (each character's box in the frame at the \
+the shot is about; the app works out where it stands. A character walks to a mark at its walking clip's own pace, \
+so its feet do not slide: give it the time (with less it steps faster, and a warning says when it would slide). A \
+clip eases into the next by itself. To sit, an act with the model's sit clip (roles.sit in editor_summary): it stays \
+sat until an act with its stand clip (roles.stand), which comes before it walks or plays anything else. A cast \
+member may hold one small thing for the whole shot (holds: the thing and the hand) when its model has hands \
+(editor_summary says which). scene3d renders nothing: it answers with what the shot will show (each character's box in the frame at the \
 start, the middle and the end, the walks with their times) and warnings in words. Fix every warning, or say why you \
 leave it. Then look_at_scene3d (a few rough frames, in seconds) before any render, and fix what you see. A render \
 takes time on this computer, not money: say how long it will take before you start it (scene3d's result says), \
@@ -784,7 +788,7 @@ def tool_editor_summary(host, slug, project):
     models = ed.get("models") or {}
     characters = [{"id": aid, "name": a.get("name") or aid, "kind": a.get("kind"),
                    **({"parts": len(a.get("parts") or []), "poses": sorted(a.get("poses") or {})} if a.get("kind") == "rig" else {}),
-                   **({k: models[aid][k] for k in ("clips", "expressions", "roles", "speaks")} if aid in models else {}),
+                   **({k: models[aid][k] for k in ("clips", "expressions", "roles", "speaks", "hands")} if aid in models else {}),
                    "voice": (cast.get(aid) or {}).get("label") or "none yet (given one of its own when it first speaks)"}
                   for aid, a in assets.items() if aid in cast]
     kinds: dict[str, int] = {}
@@ -4421,7 +4425,14 @@ MARK_OFF = dict(MARK_PROP, description=MARK_PROP["description"] + ". Also across
                            "colour": {"type": "string", "description": "#rrggbb to tint it, or '' for its own colours"},
                            "at": dict(MARK_OFF, description="Where it starts. " + MARK_OFF["description"]),
                            "faces": {"type": "string", "description": "Which way it faces at the start: camera "
-                                     "(default), left, right, away, or another character's name"}}}},
+                                     "(default), left, right, away, or another character's name"},
+                           "holds": {"type": "object", "description": "A small thing in its hand for the whole shot "
+                                     "(it stays upright and goes where the hand goes), or {} for none; its model "
+                                     "needs that hand (editor_summary: hands)",
+                                     "properties": {
+                                         "thing": {"type": "string", "description": "One of " + ", ".join(scene3d.THINGS)},
+                                         "hand": {"type": "string", "description": "left or right (default right)"},
+                                         "colour": {"type": "string", "description": "#rrggbb, or '' for its own"}}}}}},
               "seconds": {"type": "number", "description": f"The shot's length, {scene3d.MIN_SECONDS:g} to {scene3d.MAX_SECONDS:g}"},
               "camera": {"type": "object", "properties": {
                   "frame": {"type": "string", "description": "wide (the whole body), medium (from the waist up) or close (head and shoulders)"},

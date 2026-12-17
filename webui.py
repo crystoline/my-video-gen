@@ -2613,7 +2613,8 @@ def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
             "drawn": pl.drawn_ids(p, doc),   # what was drawn in the app: the drawing tool can open it again
             "charts": pl.chart_ids(p, doc),   # the charts made for the edit: the chart's dialog can open them again
             # The 3D characters as their dialog shows them: each clip with its seconds and how it plays, the expressions
-            "models": {aid: {"clips": [dict(c, name=name) for name, c in m["clips"].items()], "expressions": m["expressions"], "speaks": pl.MOUTH_WAYS[pl.mouth_way(m)],
+            "models": {aid: {"clips": [{"name": name, "seconds": c["seconds"], "plays": c["plays"]} for name, c in m["clips"].items()], "expressions": m["expressions"], "speaks": pl.MOUTH_WAYS[pl.mouth_way(m)],
+                             "hands": [h for h in pl.HANDS if (m.get("hands") or {}).get(h)],   # (the ones it can hold a thing in)
                              "roles": m["roles"], "triangles": m["triangles"]}
                        for aid, m in pl.project_models(p, doc).items()},
             "scenes3d": scenes3d_shown(slug, p, doc),

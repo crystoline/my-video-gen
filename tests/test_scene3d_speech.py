@@ -66,8 +66,9 @@ def test_a_mouth_as_the_model_allows_from_its_letters():
     assert pl.mouth_way(talker["robot"]) == "clip" and pl.mouth_way(dict(robot, head="")) == ""
     shot = pl.clean_shot({"cast": cast(("Mo", "robot", "right")), "seconds": 3, "acts": [{"who": "Mo", "at": 1.2, "clip": "Wave"}]}, talker)
     plan = pl.plan_shot(shot, talker, (640, 360), says={"Mo": letters})
-    assert plan["cast"][0]["strips"] == [{"clip": "Idle", "start": 1, "end": 31}, {"clip": "Yes", "start": 31, "end": 37},
-                                         {"clip": "Wave", "start": 37, "end": 91}], "it talks until its act's clip, which is not cut into"
+    assert plan["cast"][0]["strips"] == [{"clip": "Idle", "start": 1, "end": 31}, {"clip": "Yes", "start": 31, "end": 37, "ease": 3},
+                                         {"clip": "Wave", "start": 37, "end": 91, "once": True, "ease": 3}], \
+        "it talks until its act's clip, which is not cut into (each eases into the next, TASK-122)"
     assert plan["cast"][0]["bone"] is None and plan["cast"][0]["says"] == letters
     quiet = pl.plan_shot(shot, talker, (640, 360))
     assert [s["clip"] for s in quiet["cast"][0]["strips"]] == ["Idle", "Wave"] and quiet["cast"][0]["says"] == ""

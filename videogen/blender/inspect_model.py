@@ -3,12 +3,14 @@
     blender --background --factory-startup --python inspect_model.py -- <model.glb> <details.json> [<portrait.png>]
 
 The details: its movement clips with their seconds, its expressions (shape keys), its size, its triangles and
-bones, its materials, and the bones a head or a jaw could be. With a third path, a picture of the model on a
+bones, its materials, the bones a head, a jaw and each hand could be, and how fast its walking and running clips
+step. With a third path, a picture of the model on a
 transparent background (its thumbnail). Only Blender's own Python is used here.
 """
 
 import json
 import math
+import re
 import sys
 
 import bpy
@@ -21,17 +23,18 @@ portrait = (sys.argv[sys.argv.index("--") + 1:] + [""])[2]
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
 scene.render.fps = FPS
-bpy.ops.import_scene.gltf(filepath=model)
+bpy.ops.import_scene.gltf(filepath=model, guess_original_bind_pose=False)   # (as build_scene.py imports it)
 dg = bpy.context.evaluated_depsgraph_get()
 
 lo, hi = Vector((1e9,) * 3), Vector((-1e9,) * 3)
-triangles, materials, expressions, bones = 0, {}, [], []
+triangles, materials, expressions, bones, rig = 0, {}, [], [], None
 for o in scene.objects:
     if o.name.startswith("Icosphere") and o.type == "MESH" and not o.data.materials:
         o.hide_render = True   # the importer's shape for showing bones, not part of the model
         continue
     if o.type == "ARMATURE":
         bones += [b.name for b in o.data.bones]
+        rig = rig or o
     if o.type != "MESH":
         continue
     e = o.evaluated_get(dg)
@@ -57,12 +60,70 @@ def named(words: tuple) -> str:
     return next((b for w in words for b in bones if w in b.lower()), "")
 
 
+def side(name: str) -> str:
+    """"left" or "right" for a bone named for one side ("Hand.L", "LeftHand", "hand_r"), else ""."""
+    low = name.lower()
+    return next((word for word, letter in (("left", "l"), ("right", "r"))
+                 if word in low or re.search(rf"(^|[._\- ]){letter}($|[._\- ])", low)), "")
+
+
+MOVING = ("walk", "run", "jog", "sprint")   # the clips a character goes somewhere with (scene3d.ROLES: walk and run)
+
+
+def paces() -> dict:
+    """How fast each walking or running clip steps, in the model's own units a second: the speed at which a foot
+    goes backwards while it is on the ground (its lowest tenth says which way that is). A model without feet, or a
+    clip whose feet stay where they are, has none."""
+    feet = [b for b in bones if "foot" in b.lower() or "ankle" in b.lower()]
+    ad = rig.animation_data if rig else None
+    if not feet or not ad:
+        return {}
+    had, muted, frame, out = ad.action, [t.mute for t in ad.nla_tracks], scene.frame_current, {}
+    for t in ad.nla_tracks:
+        t.mute = True
+    for action in bpy.data.actions:
+        if not any(w in action.name.lower() for w in MOVING) or action.frame_range[1] <= action.frame_range[0]:
+            continue
+        ad.action = action
+        if getattr(ad, "action_slot", True) is None and ad.action_suitable_slots:   # (Blender 4.4 on)
+            ad.action_slot = ad.action_suitable_slots[0]
+        places = {name: [] for name in feet}
+        for f in range(int(action.frame_range[0]), int(action.frame_range[1]) + 1):
+            scene.frame_set(f)
+            for name in feet:
+                places[name].append(rig.matrix_world @ rig.pose.bones[name].head)
+        speeds = []
+        for ps in places.values():
+            zs = [p.z for p in ps]
+            low, tall = min(zs), max(zs) - min(zs)
+            steps = [(zs[i], (ps[i + 1] - ps[i]).to_2d()) for i in range(len(ps) - 1)]
+            back = sum((v for z, v in steps if z <= low + 0.1 * tall), Vector((0, 0)))
+            if back.length < 1e-6:
+                continue
+            back.normalize()
+            # (a foot swinging forwards close to the ground is not on it)
+            down = [v.dot(back) * FPS for z, v in steps if z <= low + 0.2 * tall and v.dot(back) > 0]
+            if down:
+                speeds.append(sum(down) / len(down))
+        if speeds:
+            out[action.name] = round(sum(speeds) / len(speeds), 3)
+    ad.action = had
+    for t, was in zip(ad.nla_tracks, muted):
+        t.mute = was
+    scene.frame_set(frame)
+    return out
+
+
+pace = paces()
 clips = [{"name": a.name, "seconds": round((a.frame_range[1] - a.frame_range[0]) / FPS, 3)}
+         | ({"pace": pace[a.name]} if a.name in pace else {})
          for a in bpy.data.actions if a.frame_range[1] > a.frame_range[0]]
 details = {
     "clips": sorted(clips, key=lambda c: c["name"].lower()), "expressions": expressions,
     "box": {"min": [round(v, 4) for v in lo], "max": [round(v, 4) for v in hi]} if triangles else None,
     "triangles": triangles, "bones": len(bones), "head": named(("head",)), "jaw": named(("jaw", "chin")),
+    "hands": {s: next((b for w in ("hand", "palm", "wrist", "lowerarm", "forearm") for b in bones
+                       if w in b.lower() and side(b) == s), "") for s in ("left", "right")},
     "materials": sorted(materials.values(), key=lambda m: -m["triangles"]),
 }
 

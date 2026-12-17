@@ -26,7 +26,8 @@
   },
   {
    "name": "Running",
-   "seconds": 0.958
+   "seconds": 0.958,
+   "pace": 6.982
   },
   {
    "name": "Sitting",
@@ -42,11 +43,13 @@
   },
   {
    "name": "Walking",
-   "seconds": 0.958
+   "seconds": 0.958,
+   "pace": 3.761
   },
   {
    "name": "WalkJump",
-   "seconds": 0.833
+   "seconds": 0.833,
+   "pace": 5.946
   },
   {
    "name": "Wave",
@@ -78,6 +81,10 @@
  "bones": 43,
  "head": "Head",
  "jaw": "",
+ "hands": {
+  "left": "Palm2.L",
+  "right": "Palm2.R"
+ },
  "materials": [
   {
    "name": "Main",

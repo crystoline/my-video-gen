@@ -288,6 +288,14 @@ Shots in 3D that Blender renders on the creator's computer and the Editor places
   - **Out of date by its lines:** a line voiced again, moved, trimmed or removed after the render makes the scene out of date, and the Inspector says why. **Render again** brings it up to date in place.
 
   *Added on 2026-12-17. Seen with the sample robot's nod only: a mouth, a jaw and a talk clip are tested as data, without a model that has one.*
+- **FR-E72** A 3D character acts smoothly, and may hold a thing (TASK-122).
+  - **Walking:** a character walks at the pace of its clip's steps, read when it is added. With less time it steps faster, up to twice; past that the shot's warning says its feet slide.
+  - **From one clip to the next:** a clip eases into the next over 0.2 seconds. After a clip that plays once, its last pose is kept: sat down, a character stays sat until it gets up.
+  - **A turn** takes as long as its angle, 0.3 seconds a quarter turn.
+  - **A thing in a hand:** a ball, a balloon, a flower, a flag or a cup, in the left or right hand, for the whole shot. It stays upright and goes where the hand goes.
+  - **Its dialog** says which clips sit it down and get it up, and which hands can hold a thing. A character added before this task says nothing of hands, and holds nothing until it is added again.
+
+  *Added on 2026-12-17. Measured in Blender and looked at as frames of a rendered shot; nobody watched one play. Tried with the sample robot only.*
 
 ## Non-functional requirements
 

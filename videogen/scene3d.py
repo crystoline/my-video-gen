@@ -214,6 +214,8 @@ OFF = ("off_left", "off_right")                                  # outside the f
 DEPTHS = ("front", "middle", "back")
 KITS = ("park", "beach", "snow", "room", "plain")
 ITEMS = ("tree", "bush", "rock", "cloud", "house", "fence", "bench", "lamp")
+THINGS = ("ball", "balloon", "flower", "flag", "cup")   # small things a character holds in a hand (TASK-122)
+HANDS = ("left", "right")
 LOOKS = ("soft",)
 FRAMINGS = ("wide", "medium", "close")
 ANGLES = ("front", "left", "right", "high", "low")
@@ -257,12 +259,19 @@ class Stage(_Part):
     sky: str | None = Field(None, pattern=COLOUR)
 
 
+class Holds(_Part):
+    thing: Literal[THINGS]
+    hand: Literal[HANDS] = "right"
+    colour: str | None = Field(None, pattern=COLOUR)
+
+
 class Member(_Part):
     name: str = Field(min_length=1, max_length=40)
     model: str = Field(min_length=1, max_length=40)
     colour: str | None = Field(None, pattern=COLOUR)
     at: list
     faces: str = "camera"
+    holds: Holds | None = None
 
     @field_validator("at")
     @classmethod
@@ -307,7 +316,8 @@ def _unset(data):
     of 0), so the defaults apply."""
     if isinstance(data, dict):
         return {k: _unset(v) for k, v in data.items()
-                if v is not None and v != "" and not (k in ("to", "for") and v in ([], 0))}
+                if v is not None and v != "" and not (k in ("to", "for") and v in ([], 0))
+                and not (k == "holds" and isinstance(v, dict) and not _unset(v))}
     return [_unset(v) for v in data] if isinstance(data, list) else data
 
 
@@ -315,7 +325,8 @@ def _unset(data):
 # once and then held (sitting down stays sat), or once and then back to standing about
 LOOPING = ("idle", "walk", "run", "jog", "danc", "fly", "swim", "talk", "crawl", "breath", "loop")
 HOLDING = ("sit", "death", "die", "dead", "sleep", "lie", "lying", "fall", "kneel")
-ROLES = {"idle": ("idle", "breath", "stand"), "walk": ("walk",), "run": ("run", "jog", "sprint"), "talk": ("talk", "speak")}
+ROLES = {"idle": ("idle", "breath", "stand"), "walk": ("walk",), "run": ("run", "jog", "sprint"), "talk": ("talk", "speak"),
+         "sit": ("sit",), "stand": ("standing", "standup", "stand_up", "stand up", "getup", "get_up", "get up", "rise")}
 
 
 def clip_kind(name: str) -> str:
@@ -329,17 +340,20 @@ def model_details(inspected: dict, file: Path, name: str = "") -> dict:
     """A model as a shot needs it, from what Blender read in it (videogen/blender/inspect_model.py): its clips by
     name with their seconds and how each plays, its expressions, its box, and the guesses a creator may change (its
     height on the stage; which clips are its idle, walk, run and talk; the material a cast's colour tints)."""
-    clips = {c["name"]: {"seconds": float(c["seconds"]), "plays": clip_kind(c["name"])} for c in inspected.get("clips") or []}
+    clips = {c["name"]: {"seconds": float(c["seconds"]), "plays": clip_kind(c["name"])}
+             | ({"pace": float(c["pace"])} if c.get("pace") else {}) for c in inspected.get("clips") or []}
     roles = {}
     for role, words in ROLES.items():   # the shortest name that has the word ("Walking" before "WalkJump")
         named = sorted((c for c in clips if any(w in c.lower() for w in words)
-                        and (role != "idle" or clip_kind(c) == "loop" or "idle" in c.lower())), key=len)
+                        and (role != "idle" or (clip_kind(c) == "loop" or "idle" in c.lower()) and "sit" not in c.lower())
+                        and (role != "stand" or clip_kind(c) == "once")), key=len)   # (getting up, not standing about)
         roles[role] = named[0] if named else ""
     plain = [m["name"] for m in inspected.get("materials") or [] if not m.get("textured")]
     return {"name": name or Path(file).stem, "file": str(file), "clips": clips, "roles": roles,
             "expressions": list(inspected.get("expressions") or []), "box": inspected.get("box"),
             "height": 2.0, "tint": plain[:1], "triangles": inspected.get("triangles", 0),
             "head": inspected.get("head", ""), "jaw": inspected.get("jaw", ""),
+            "hands": inspected.get("hands"),   # (None: a model added before hands were read, TASK-122)
             "mouth": {shape: next((e for e in inspected.get("expressions") or []
                                    if re.sub(r"[^a-z]", "", e.lower()) in names), "") for shape, names in MOUTH_KEYS.items()}}
 
@@ -392,6 +406,14 @@ def clean_shot(data: dict, models: dict) -> dict:
                             f"{'is' if len(models) == 1 else 'are'}: {', '.join(sorted(models)) or 'none'})")
         if tuple(m.at) in starts and m.at[0] not in OFF:
             problems.append(f"cast.{i}.at: {m.name} and {starts[tuple(m.at)]} both start at {m.at[0]} {m.at[1]}")
+        hands = models[m.model].get("hands") if m.model in models else {}
+        if m.holds and hands is None:
+            problems.append(f"cast.{i}.holds: {m.name}'s hands were not read when its 3D character was added: add the "
+                            "character to the edit again (3D character in the Editor), then cast that one")
+        elif m.holds and m.model in models and not hands.get(m.holds.hand):
+            other = next((h for h in HANDS if hands.get(h)), "")
+            problems.append(f"cast.{i}.holds: {m.name}'s model has no {m.holds.hand} hand to hold a thing in"
+                            + (f" (it has a {other} one)" if other else " (it has no hands)"))
         starts.setdefault(tuple(m.at), m.name)
 
     def facing(value: str, where: str, who: str) -> str:
@@ -452,8 +474,11 @@ SPACING = {False: 2.2, True: 1.25}            # between marks across, for a wide
 DEPTH_Y = {"front": 0.0, "middle": 2.2, "back": 4.4}
 OFF_BEYOND = 1.0                              # an off mark is at least this far past the far mark, then clears the frame
 HURRY = 1.6                                   # a walk this many times faster than its pace is said to hurry
-WALK_SPEED, RUN_SPEED = 1.5, 3.6              # a character two units tall, in units a second
-TURN, EASE = 0.3, 0.2                         # seconds a turn takes, and an expression to come or go
+WALK_SPEED, RUN_SPEED = 1.5, 3.6              # a character two units tall, in units a second, when its clip's pace is not known
+RATES = (0.5, 2.0)                            # how much slower or faster than it is a walking clip may be played; past that its feet slide
+TURN, EASE = 0.3, 0.2                         # seconds a quarter turn takes, and an expression to come or go
+BLEND = 0.2                                   # seconds a clip takes to ease into the next
+HELD = 0.16                                   # a held thing's size, as a share of its holder's height
 LENS = {"wide": 35.0, "medium": 50.0, "close": 70.0}
 VIEW = {"front": (0, 6), "left": (-28, 8), "right": (28, 8), "high": (0, 28), "low": (0, -5)}   # sideways and up, degrees
 MARGIN = {"wide": 0.08, "medium": 0.06, "close": 0.05}   # of the frame kept free around what a shot frames
@@ -541,8 +566,18 @@ def nearest_turn(target: float, now: float) -> float:
     return now + (target - now + 180) % 360 - 180
 
 
+def pace_of(model: dict, clip: str) -> float:
+    """How fast a character goes with a clip, in the stage's units a second: as fast as the clip's feet step (read
+    by Blender in the model's own size, TASK-122), so they do not slide; a usual pace when that is not known."""
+    box, read = model.get("box") or {}, (model["clips"].get(clip) or {}).get("pace") or 0
+    tall = box["max"][2] - box["min"][2] if box else 0
+    pace = read * model["height"] / tall if tall > 0 else 0
+    return pace if pace >= 0.3 else RUN_SPEED if clip and clip == model["roles"]["run"] else WALK_SPEED
+
+
 def moves(shot: dict, models: dict, upright: bool, fps: int, off: dict) -> tuple[dict, list[str]]:
-    """Each character's places over the shot as keys [frame, x, y], its walks, and what to warn of."""
+    """Each character's places over the shot as keys [frame, x, y], its walks (each with the rate its clip is
+    played at, so its steps keep up with it), and what to warn of."""
     frames, out, warnings = frame_at(shot["seconds"], fps) - 1, {}, []
     for m in shot["cast"]:
         model = models[m["model"]]
@@ -555,7 +590,7 @@ def moves(shot: dict, models: dict, upright: bool, fps: int, off: dict) -> tuple
             if far < 0.05:
                 continue
             clip = act.get("clip") or model["roles"]["walk"]
-            pace = RUN_SPEED if clip and clip == model["roles"]["run"] else WALK_SPEED
+            pace = pace_of(model, clip)
             usual = max(0.3, far / pace)
             # It is there before its next act (a wave, a turn, another walk), hurrying if it must
             until = min((a["at"] - act["at"] for a in mine if a["at"] > act["at"] and (a.get("clip") or a.get("to") or a.get("faces"))),
@@ -563,12 +598,21 @@ def moves(shot: dict, models: dict, upright: bool, fps: int, off: dict) -> tuple
             takes = act.get("for") or max(0.3, min(usual, until))
             end = max(start + 1, frame_at(act["at"] + takes, fps))
             pos = [k for k in pos if k[0] < start] + [[start, *here], [end, *there]]
+            rate = far / takes / pace   # (how many times as fast as its clip steps)
             walks.append({"start": start, "end": end, "clip": clip, "turn": turn_to((there[0] - here[0], there[1] - here[1])),
-                          "faces": act.get("faces") or "camera", "to": act["to"]})
-            if usual / takes > HURRY:
+                          "faces": act.get("faces") or "camera", "to": act["to"],
+                          "rate": round(min(max(rate, RATES[0]), RATES[1]), 3)})
+            if rate > HURRY:
+                run = model["roles"]["run"]
                 warnings.append(f"{m['name']} hurries to {act['to'][0]} {act['to'][1]}: it has {takes:.1f} s and its usual pace "
-                                f"takes {usual:.1f} s, so its feet slide (start the walk sooner, put its next act later, or "
-                                "start it from a nearer mark)")
+                                f"takes {usual:.1f} s, so "
+                                + ("its feet slide" if rate > RATES[1] or not clip else f"it steps {rate:.1f} times as fast as its clip")
+                                + " (start the walk sooner, put its next act later, "
+                                + (f"give the act its {run} clip, " if run and clip != run else "")
+                                + "or start it from a nearer mark)")
+            elif rate < RATES[0] and clip:
+                warnings.append(f"{m['name']} takes {takes:.1f} s to {act['to'][0]} {act['to'][1]} and its usual pace takes "
+                                f"{usual:.1f} s, so its feet slide (give the act a shorter \"for\", or start the walk later)")
             if end > frames + 1 and act["to"][0] not in OFF:
                 warnings.append(f"{m['name']} is still on the way to {act['to'][0]} {act['to'][1]} when the shot ends: the "
                                 f"walk takes {takes:.1f} s from {act['at']:g} s and the shot is {shot['seconds']:g} s long "
@@ -588,7 +632,7 @@ def turns(shot: dict, member: dict, moved: dict, fps: int) -> list:
         me, them = at_frame(moved[member["name"]]["pos"], frame), at_frame(moved[way]["pos"], frame)
         return turn_to((them[0] - me[0], them[1] - me[1])) if math.hypot(them[0] - me[0], them[1] - me[1]) > 0.05 else 0.0
 
-    took = max(1, round(TURN * fps))
+    quarter = max(1, round(TURN * fps))   # (a turn takes as long as its angle asks: a quarter turn TURN, half a turn twice that)
     events = []   # (frame, order, the way to face or the turn itself)
     for walk in moved[member["name"]]["walks"]:
         events += [(walk["start"], 0, walk["turn"]), (walk["end"], 1, walk["faces"])]
@@ -598,45 +642,48 @@ def turns(shot: dict, member: dict, moved: dict, fps: int) -> list:
     yaw = [[1, facing(member["faces"], 1)]]
     for frame, _order, way in sorted(events, key=lambda e: e[:2]):
         now = at_frame(yaw, frame)[0]
-        target = way if isinstance(way, float) else facing(way, frame + took)
+        target = way if isinstance(way, float) else facing(way, frame + quarter)
         if frame <= 1:   # (a walk or a turn that starts with the shot: it starts that way)
             yaw = [[1, target]]
             continue
-        yaw = [k for k in yaw if k[0] < frame] + [[frame, now], [frame + took, nearest_turn(target, now)]]
+        to = nearest_turn(target, now)
+        took = max(quarter, round(quarter * abs(to - now) / 90))
+        yaw = [k for k in yaw if k[0] < frame] + [[frame, now], [frame + took, to]]
     return [[f, round(d, 2)] for f, d in yaw]
 
 
 def strips(shot: dict, member: dict, model: dict, walks: list, fps: int, talks: list | None = None) -> list[dict]:
     """A character's clips over the shot, one after another: {"clip", "start", "end"} in frames (a clip shorter
-    than its strip plays again). It stands about in its idle clip; a walk plays its walking clip; an act's clip
-    plays for the act's "for", else as its name suggests (clip_kind). Between strips the last pose is held. With
-    `talks` (the spans it speaks in) and a talk clip, it talks where it would stand about."""
+    than its strip plays again, unless it is played "once": then its last pose stays). It stands about in its idle
+    clip; a walk plays its walking clip at the walk's "rate"; an act's clip plays for the act's "for", else as its
+    name suggests (clip_kind). With `talks` (the spans it speaks in) and a talk clip, it talks where it would stand
+    about. What the builder is given is this, eased."""
     last = frame_at(shot["seconds"], fps)   # (one past the shot's last frame)
     idle, out = model["roles"]["idle"], []
 
-    def put(start: int, end: int, clip: str, then_idle: bool) -> None:
+    def put(start: int, end: int, clip: str, then_idle: bool, **how) -> None:
         nonlocal out
         out = [dict(s, end=min(s["end"], start)) for s in out if s["start"] < start]
         if clip and end > start:
-            out.append({"clip": clip, "start": start, "end": end})
+            out.append({"clip": clip, "start": start, "end": end, **how})
         if then_idle and idle and end < last:
             out.append({"clip": idle, "start": max(start, end), "end": last})
 
     put(1, 1, "", True)
-    events = [(w["start"], w["end"], w["clip"], True) for w in walks]
+    events = [(w["start"], w["end"], w["clip"], True, {"rate": w["rate"]} if w.get("rate", 1) != 1 else {}) for w in walks]
     clip_acts = sorted((a for a in shot["acts"] if a["who"] == member["name"] and a.get("clip") and not a.get("to")),
                        key=lambda a: a["at"])
     for act in clip_acts:
         start = frame_at(act["at"], fps)
         plays, once = model["clips"][act["clip"]]["plays"], max(1, round(model["clips"][act["clip"]]["seconds"] * fps))
         if act.get("for"):
-            events.append((start, frame_at(act["at"] + act["for"], fps), act["clip"], True))
+            events.append((start, frame_at(act["at"] + act["for"], fps), act["clip"], True, {}))
         elif plays == "loop":
-            events.append((start, last, act["clip"], False))   # (until the next act cuts it)
-        else:
-            events.append((start, start + once, act["clip"], plays == "once"))
-    for start, end, clip, then_idle in sorted(events, key=lambda e: e[0]):
-        put(start, min(end, last), clip, then_idle)
+            events.append((start, last, act["clip"], False, {}))   # (until the next act cuts it)
+        else:   # (once, never again from its start: sitting down stays sat)
+            events.append((start, start + once, act["clip"], plays == "once", {"once": True}))
+    for start, end, clip, then_idle, how in sorted(events, key=lambda e: e[0]):
+        put(start, min(end, last), clip, then_idle, **how)
     out = [s for s in out if s["end"] > s["start"]]
     talk = model["roles"].get("talk")
     if not talks or not talk:
@@ -651,6 +698,39 @@ def strips(shot: dict, member: dict, model: dict, walks: list, fps: int, talks: 
                 at = b
         spoken.append(dict(s, start=at))
     return [s for s in spoken if s["end"] > s["start"]]
+
+
+def eased(laid: list[dict], last: int, fps: int) -> list[dict]:
+    """A character's strips as the builder lays them (TASK-122): a gap after a strip is filled with that strip's
+    last pose ({"hold": True}; sat down, it stays sat until its next act), and each strip that follows another
+    says over how many frames it eases in ("ease": for that long from its start, the pose before is kept under it)."""
+    out, most = [], max(0, round(BLEND * fps))
+    for s in laid + [None]:
+        until = s["start"] if s else last
+        if out and until > out[-1]["end"]:
+            out.append({"clip": out[-1]["clip"], "start": out[-1]["end"], "end": until, "hold": True})
+        if s:
+            ease = min(most, (s["end"] - s["start"]) // 2, (out[-1]["end"] - out[-1]["start"]) // 2) if out else 0
+            out.append(dict(s, **({"ease": ease} if ease else {})))
+    return out
+
+
+def sitting(shot: dict, models: dict) -> list[str]:
+    """What to warn of when a character that sat down (its model's sit clip) walks or plays another clip without
+    getting up first (its stand clip)."""
+    out = []
+    for m in shot["cast"]:
+        model = models[m["model"]]
+        sit, stand, sat = model["roles"].get("sit"), model["roles"].get("stand"), False
+        for act in sorted((a for a in shot["acts"] if a["who"] == m["name"] and (a.get("clip") or a.get("to"))), key=lambda a: a["at"]):
+            clip = None if act.get("to") else act.get("clip")
+            if sat and clip not in (sit, stand):
+                does = f"walks to {act['to'][0]} {act['to'][1]}" if act.get("to") else f"plays {clip}"
+                out.append(f"{m['name']} is sitting when it {does} at {act['at']:g} s, so it is on its feet at once: "
+                           + (f"give it its {stand} clip first ({model['clips'][stand]['seconds']:.1f} s), then this act"
+                              if stand else "its model has no clip for getting up"))
+            sat = bool(sit) and clip == sit
+    return out
 
 
 def speaking(letters: str, fps: int) -> list[tuple[int, int]]:
@@ -864,16 +944,20 @@ def plan_shot(shot: dict, models: dict, size: tuple[int, int], fps: int | None =
         if shot["camera"]["move"] == "follow":
             break   # (a camera that follows a character sees it wherever it waits)
         off = clear_of_frame(shot, camera, sizes, upright, size)
-    cast = []
+    cast, warnings = [], warnings + sitting(shot, models)
     for m in shot["cast"]:
         model = models[m["model"]]
         letters = (says or {}).get(m["name"]) or ""
         keys, bone = mouth_keys(model, letters, fps)
         talks = speaking(letters, fps) if mouth_way(model) == "clip" else None
+        holds = m.get("holds") and {"thing": m["holds"]["thing"], "bone": model["hands"][m["holds"]["hand"]],
+                                    "colour": m["holds"].get("colour"), "size": round(HELD * model["height"], 3)}
         cast.append({"name": m["name"], "file": model["file"], "height": model["height"], "box": model["box"],
                      "size": sizes[m["name"]], "clips": list(model["clips"]), "tint": model["tint"],
                      "colour": m.get("colour"), "pos": [[k[0], round(k[1], 3), round(k[2], 3)] for k in moved[m["name"]]["pos"]],
-                     "yaw": turns(shot, m, moved, fps), "strips": strips(shot, m, model, moved[m["name"]]["walks"], fps, talks),
+                     "yaw": turns(shot, m, moved, fps),
+                     "strips": eased(strips(shot, m, model, moved[m["name"]]["walks"], fps, talks), frame_at(shot["seconds"], fps), fps),
+                     "holds": holds or None,
                      "walks": [{"to": " ".join(w["to"]), "from": round((w["start"] - 1) / fps, 2),
                                 "until": round((w["end"] - 1) / fps, 2)} for w in moved[m["name"]]["walks"]],
                      "feels": feelings(shot, m, fps) + keys, "says": letters, "bone": bone})

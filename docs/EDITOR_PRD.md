@@ -296,6 +296,14 @@ Shots in 3D that Blender renders on the creator's computer and the Editor places
   - **Its dialog** says which clips sit it down and get it up, and which hands can hold a thing. A character added before this task says nothing of hands, and holds nothing until it is added again.
 
   *Added on 2026-12-17. Measured in Blender and looked at as frames of a rendered shot; nobody watched one play. Tried with the sample robot only.*
+- **FR-E73** A 3D scene has a place, a time of day and a look (TASK-123).
+  - **Places:** nine kits (park, beach, snow, room, plain, forest, desert, street, space) and fifteen items that stand at marks.
+  - **The time of day:** day, sunset or night, which sets the light, the sky's colour and the stars.
+  - **A backdrop:** a still picture of the edit stands behind the stage in place of the kit's scenery, and fills the view for the whole shot in its own shape. When the picture is taken out of the edit, the scene says it is out of date.
+  - **Looks:** soft, or toon: flat colours with a dark line around each shape. The toon look takes no longer to render.
+  - **The Inspector** says a scene's set after its cast: "Pip, Mo · street at night, toon look".
+
+  *Added on 2026-12-17. Every kit, time and look was rendered and looked at as pictures; nobody watched a shot play.*
 
 ## Non-functional requirements
 

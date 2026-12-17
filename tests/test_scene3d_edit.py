@@ -144,7 +144,7 @@ def test_a_shot_is_kept_for_the_edit_checked_first_and_shown_as_not_rendered(cli
     assert kept["render"] is None and kept["shot"]["cast"][0]["model"] == robot and kept["shot"]["look"] == "soft"
     assert pl.clean_shot(kept["shot"], pl.project_models(p, pl.load_document(p))) == kept["shot"], "kept as cleaned"
     assert shown(client, slug)["scenes3d"] == {sid: {"id": sid, "name": "Pip waves", "seconds": 1.0, "cast": ["Pip"],
-                                                    "state": "data", "why": ""}}
+                                                    "set": "park", "state": "data", "why": ""}}
     assert sid not in pl.load_document(p)["assets"], "data only: nothing joins the edit until it is rendered"
     with pytest.raises(ValueError, match=r"The 3D shot was not saved: acts.0.clip: 'Fly' is not a clip of Pip's model"):
         pl.save_scene3d(p, shot(robot, acts=[{"who": "Pip", "at": 0, "clip": "Fly"}]), sid)

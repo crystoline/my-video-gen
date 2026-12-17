@@ -24,6 +24,7 @@ from collections import deque
 from pathlib import Path
 from typing import Literal
 
+from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from . import common, config, costs, editor, render
@@ -212,11 +213,13 @@ def blender_test_frame(folder: Path) -> dict:
 ACROSS = ("far_left", "left", "centre", "right", "far_right")   # marks across the stage, as the camera sees them
 OFF = ("off_left", "off_right")                                  # outside the frame, for entrances and exits
 DEPTHS = ("front", "middle", "back")
-KITS = ("park", "beach", "snow", "room", "plain")
-ITEMS = ("tree", "bush", "rock", "cloud", "house", "fence", "bench", "lamp")
+KITS = ("park", "beach", "snow", "room", "plain", "forest", "desert", "street", "space")   # (new ones at the end: a seed's layout is by a kit's place here)
+ITEMS = ("tree", "bush", "rock", "cloud", "house", "fence", "bench", "lamp",
+         "cactus", "flowers", "table", "chair", "sign", "car", "mountain")
+TIMES = ("day", "sunset", "night")
 THINGS = ("ball", "balloon", "flower", "flag", "cup")   # small things a character holds in a hand (TASK-122)
 HANDS = ("left", "right")
-LOOKS = ("soft",)
+LOOKS = ("soft", "toon")   # toon: every surface in two flat tones of its colour, with a dark line around each shape
 FRAMINGS = ("wide", "medium", "close")
 ANGLES = ("front", "left", "right", "high", "low")
 MOVES = ("none", "push_in", "pull_back", "pan_left", "pan_right", "follow")
@@ -257,6 +260,8 @@ class Stage(_Part):
     items: list[Item] = Field(default_factory=list, max_length=MAX_ITEMS)
     ground: str | None = Field(None, pattern=COLOUR)
     sky: str | None = Field(None, pattern=COLOUR)
+    time: Literal[TIMES] | None = None                       # (none: day)
+    backdrop: str | None = Field(None, max_length=40)        # a picture of the edit that stands behind the stage
 
 
 class Holds(_Part):
@@ -383,7 +388,7 @@ def sample_model() -> dict:
     return model_details(common.load_json(ASSETS / "RobotExpressive.json"), ASSETS / "RobotExpressive.glb", "Robot")
 
 
-def clean_shot(data: dict, models: dict) -> dict:
+def clean_shot(data: dict, models: dict, pictures: dict | None = None) -> dict:
     """The shot as kept and built, every default filled in, or ValueError naming what is wrong and where. `models`
     are the 3D characters it may cast, by id (model_details)."""
     if not isinstance(data, dict):
@@ -395,6 +400,9 @@ def clean_shot(data: dict, models: dict) -> dict:
                     for err in e.errors()[:6]]
         raise ValueError("The 3D shot was not saved: " + "; ".join(problems)) from None
     problems, names, starts = [], {}, {}
+    if shot.stage.backdrop and shot.stage.backdrop not in (pictures or {}):
+        problems.append(f"stage.backdrop: {shot.stage.backdrop!r} is not a picture of this edit (a backdrop is a still "
+                        "picture in the edit's media, by its id from editor_summary)")
     for i, m in enumerate(shot.cast):
         key = m.name.strip().lower()
         if key in names:
@@ -487,10 +495,28 @@ KIT_LOOKS = {
     "park": {"ground": "#4c9a3a", "sky": "#7dbcff", "hills": "#3f8a34", "scatter": {"tree": 9, "bush": 8, "rock": 3, "cloud": 4}},
     "beach": {"ground": "#efd9a3", "sky": "#86d3ff", "sea": "#2f8fd0", "scatter": {"rock": 4, "bush": 2, "cloud": 4}},
     "snow": {"ground": "#f3f7fc", "sky": "#c6defa", "hills": "#e6eef8", "scatter": {"tree": 8, "rock": 4, "cloud": 3}},
-    "room": {"ground": "#c9a276", "sky": "#f3ead8", "walls": "#efe3cc", "scatter": {}},
-    "plain": {"ground": "#dfe3ea", "sky": "#c9d6f2", "scatter": {}},
+    "room": {"ground": "#c9a276", "sky": "#f3ead8", "walls": "#efe3cc", "scatter": {}, "inside": True},
+    "plain": {"ground": "#dfe3ea", "sky": "#c9d6f2", "scatter": {}, "inside": True},
+    "forest": {"ground": "#3f7f34", "sky": "#9fd0ff", "hills": "#2f6d2c",
+               "scatter": {"tree": 24, "bush": 10, "rock": 4, "flowers": 6, "cloud": 2}},
+    "desert": {"ground": "#e3bd7c", "sky": "#8fd0ff", "hills": "#d6a862", "scatter": {"cactus": 7, "rock": 7, "mountain": 3, "cloud": 2}},
+    # a street: a road behind the acting area, a row of houses on its far side
+    "street": {"ground": "#b9bcc2", "sky": "#8cc8ff", "road": "#5b5e66", "row": 7, "from": 12.6,
+               "scatter": {"tree": 6, "bush": 4, "cloud": 3}},
+    "space": {"ground": "#a3a6b0", "sky": "#060914", "hills": "#8f929c", "scatter": {"rock": 10, "star": 80}, "ambient": "#5d6480"},
 }
-BEHIND = {"tree": 1.4, "bush": 0.9, "rock": 0.9, "house": 2.6, "fence": 1.0, "bench": 0.9, "lamp": 0.9}   # an item stands this far behind its mark
+BEHIND = {"tree": 1.4, "bush": 0.9, "rock": 0.9, "house": 2.6, "fence": 1.0, "bench": 0.9, "lamp": 0.9,   # an item stands this far behind its mark
+          "cactus": 1.0, "flowers": 0.7, "table": 1.0, "chair": 0.8, "sign": 0.9, "car": 1.7}
+BUILT = ("house", "fence", "bench", "lamp", "table", "chair", "sign", "car")   # what a kit does not turn at random
+# The light at each time of day: the sun's strength (the moon's at night), how far it leans from overhead and which
+# way it stands (degrees), its colour, how much the sky lights the set, the sky's colour when the shot gives none,
+# the colour that lights the set in the sky's place when the sky is too dark to, and how many stars are out
+LIGHTS = {
+    "day": {"sun": 3.4, "lean": 50, "turn": 35, "colour": "#ffffff", "fill": 0.4},
+    "sunset": {"sun": 2.8, "lean": 76, "turn": 62, "colour": "#ffc494", "fill": 0.5, "sky": "#f7a56c"},
+    "night": {"sun": 1.0, "lean": 42, "turn": -40, "colour": "#c9d4ff", "fill": 0.6, "sky": "#0f1838", "ambient": "#46558c", "stars": 60},
+}
+BACKDROP_Y = 9.0   # a backdrop picture stands this far back: behind the back marks and what stands at them
 
 
 def frame_at(seconds: float, fps: int) -> int:
@@ -510,32 +536,85 @@ def at_frame(keys: list, frame: float) -> list:
 
 
 def set_pieces(stage: dict, upright: bool) -> dict:
-    """The set as built: the kit's colours, its scenery scattered behind the acting area by the seed, and the
-    shot's own items standing just behind their marks."""
-    look = KIT_LOOKS[stage["kit"]]
+    """The set as built: the kit's colours, its scenery scattered behind the acting area by the seed, the shot's
+    own items standing just behind their marks, and the light of its time of day. With a backdrop picture the
+    kit's own scenery is left out: the picture is the scenery (plan_shot puts it up)."""
+    look, light = KIT_LOOKS[stage["kit"]], LIGHTS[stage.get("time") or "day"]
     rng = random.Random(stage["seed"] * 31 + KITS.index(stage["kit"]))
-    items, placed = [], []
-    for kind, count in look["scatter"].items():
+    painted = bool(stage.get("backdrop"))
+    items, placed = [], []   # placed: where a piece stands, and the room it takes
+    for k in range(0 if painted else look.get("row", 0)):
+        x = (k - (look["row"] - 1) / 2) * 5.6 + rng.uniform(-0.4, 0.4)
+        placed.append((x, 10.4, 2.6))
+        items.append({"kind": "house", "x": round(x, 2), "y": 10.4, "size": round(rng.uniform(0.95, 1.12), 2), "turn": 0})
+        if k % 2:   # (and a lamp at the kerb before every other one)
+            items.append({"kind": "lamp", "x": round(x + 2.8, 2), "y": 9.2, "size": 1.0, "turn": 0})
+    stars = {} if painted or look.get("inside") or "star" in look["scatter"] else {"star": light.get("stars", 0)}
+    for kind, count in ({} if painted else look["scatter"] | stars).items():
         for _ in range(count):
             if kind == "cloud":
                 items.append({"kind": kind, "x": round(rng.uniform(-22, 22), 2), "y": round(rng.uniform(20, 34), 2),
                               "z": round(rng.uniform(7, 11), 2), "size": round(rng.uniform(0.9, 1.6), 2)})
                 continue
+            if kind == "star":
+                items.append({"kind": kind, "x": round(rng.uniform(-75, 75), 2), "y": round(rng.uniform(55, 80), 2),
+                              "z": round(rng.uniform(6, 60), 2), "size": round(rng.uniform(0.6, 1.5), 2)})
+                continue
+            if kind == "mountain":
+                items.append({"kind": kind, "x": round(rng.uniform(-36, 36), 2), "y": round(rng.uniform(40, 50), 2),
+                              "size": round(rng.uniform(0.8, 1.5), 2), "turn": round(rng.uniform(0, 360))})
+                continue
             for _try in range(20):   # (not on top of another piece)
-                x, y = rng.uniform(-17, 17), rng.uniform(6.6, 19)
-                if all(math.hypot(x - px, y - py) > 1.7 for px, py in placed):
+                x, y = rng.uniform(-17, 17), rng.uniform(look.get("from", 6.6), 19)
+                if all(math.hypot(x - px, y - py) > room + 0.85 for px, py, room in placed):
                     break
-            placed.append((x, y))
+            placed.append((x, y, 0.85))
             items.append({"kind": kind, "x": round(x, 2), "y": round(y, 2), "size": round(rng.uniform(0.85, 1.25), 2),
-                          "turn": round(rng.uniform(0, 360))})
+                          "turn": 0 if kind in BUILT else round(rng.uniform(0, 360))})
     for item in stage["items"]:
         x, y = mark_xy(item["at"], upright, {})
         if item["kind"] == "cloud":
             items.append({"kind": "cloud", "x": x, "y": y + 12, "z": 7.5, "size": 1.2})
+        elif item["kind"] == "mountain":   # (far behind its mark, as a mountain is)
+            items.append({"kind": "mountain", "x": x * 3, "y": y + 36, "size": 1.0, "turn": 0})
         else:
             items.append({"kind": item["kind"], "x": x, "y": y + BEHIND[item["kind"]], "size": 1.0, "turn": 0})
-    return {"kit": stage["kit"], "ground": stage.get("ground") or look["ground"], "sky": stage.get("sky") or look["sky"],
-            "hills": look.get("hills"), "sea": look.get("sea"), "walls": look.get("walls"), "items": items}
+    scenery = {} if painted else look
+    return {"kit": stage["kit"], "ground": stage.get("ground") or look["ground"],
+            "sky": stage.get("sky") or light.get("sky") or look["sky"],
+            "hills": scenery.get("hills"), "sea": scenery.get("sea"), "walls": scenery.get("walls"),
+            "road": scenery.get("road"), "items": items,
+            "light": {k: light[k] for k in ("sun", "lean", "turn", "colour", "fill")}
+            | {"ambient": light.get("ambient") or look.get("ambient")}}   # (none: the sky's own colour lights the set)
+
+
+def backdrop_place(camera: dict, size: tuple[int, int], picture: tuple[int, int]) -> dict:
+    """Where a backdrop picture stands so that it fills what the camera sees behind the stage at every moment of
+    the shot: upright at BACKDROP_Y, as wide and tall as the view there needs and then grown to the picture's own
+    shape (never stretched), its middle at the middle of what is seen above the ground (what is too much of it
+    is under the ground and above the frame, so the picture's middle shows): {"x", "y", "z" its middle, "w", "h"}."""
+    across, up = view_angles(camera["lens"], size)
+    xs, top = [], 0.0
+    for _frame, place, aim in camera["keys"]:
+        f = [a - c for a, c in zip(aim, place)]
+        n = math.sqrt(sum(v * v for v in f)) or 1.0
+        f = [v / n for v in f]
+        flat = math.hypot(f[0], f[1]) or 1.0
+        r = (f[1] / flat, -f[0] / flat, 0.0)                                           # to the camera's right
+        u = (r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0])   # and up
+        for sx in (-across, across):
+            for sy in (-up, up):
+                d = [f[k] + sx * r[k] + sy * u[k] for k in range(3)]
+                if d[1] <= 1e-6:
+                    continue   # (a corner of the view that never reaches the backdrop)
+                t = (BACKDROP_Y - place[1]) / d[1]
+                xs.append(place[0] + t * d[0])
+                top = max(top, place[2] + t * d[2])
+    left, right = (min(xs), max(xs)) if xs else (-10.0, 10.0)
+    wide, tall = (right - left) * 1.06, max(top, 2.0) * 1.04   # (a little spare all round)
+    shape = picture[0] / picture[1]
+    w = max(wide, tall * shape)
+    return {"x": round((left + right) / 2, 3), "y": BACKDROP_Y, "z": round(tall / 2, 3), "w": round(w, 3), "h": round(w / shape, 3)}
 
 
 def mark_xy(mark: list, upright: bool, off: dict) -> tuple[float, float]:
@@ -930,10 +1009,12 @@ def clear_of_frame(shot: dict, camera: dict, sizes: dict, upright: bool, size: t
     return out
 
 
-def plan_shot(shot: dict, models: dict, size: tuple[int, int], fps: int | None = None, says: dict | None = None) -> dict:
+def plan_shot(shot: dict, models: dict, size: tuple[int, int], fps: int | None = None, says: dict | None = None,
+              pictures: dict | None = None) -> dict:
     """A checked shot (clean_shot) worked out for a frame of `size`: everything the builder places and keys, and
-    what shot_report reads. Nothing of a computer's own is in it but each model's file. `says` is what its cast
-    says (scene_lines): a mouth track by name, one letter per frame, which moves that character's mouth (D8)."""
+    what shot_report reads. Nothing of a computer's own is in it but each model's file and its backdrop picture's
+    (`pictures`: the edit's pictures by id, project_pictures). `says` is what its cast says (scene_lines): a mouth
+    track by name, one letter per frame, which moves that character's mouth (D8)."""
     fps = fps or config.FPS
     upright = size[1] > size[0]
     sizes = {m["name"]: member_size(m, models[m["model"]]) for m in shot["cast"]}
@@ -961,9 +1042,14 @@ def plan_shot(shot: dict, models: dict, size: tuple[int, int], fps: int | None =
                      "walks": [{"to": " ".join(w["to"]), "from": round((w["start"] - 1) / fps, 2),
                                 "until": round((w["end"] - 1) / fps, 2)} for w in moved[m["name"]]["walks"]],
                      "feels": feelings(shot, m, fps) + keys, "says": letters, "bone": bone})
+    stage = set_pieces(shot["stage"], upright)
+    if shot["stage"].get("backdrop"):
+        file = Path(pictures[shot["stage"]["backdrop"]])
+        with Image.open(file) as img:
+            stage["backdrop"] = dict(backdrop_place(camera, size, img.size), file=str(file))
     return {"name": shot.get("name", ""), "size": list(size), "fps": fps,
             "frames": frame_at(shot["seconds"], fps) - 1, "seconds": shot["seconds"], "look": shot["look"],
-            "stage": set_pieces(shot["stage"], upright), "cast": cast, "camera": camera,
+            "stage": stage, "cast": cast, "camera": camera,
             "on": shot["camera"]["on"], "reach": 2 * SPACING[upright], "warnings": warnings}
 
 
@@ -1067,7 +1153,10 @@ def shot_key(plan: dict, quality: dict) -> str:
     same key means the same clip."""
     cast = [{k: v for k, v in m.items() if k not in ("file", "walks")} | {"model": model_signature(m["file"])}
             for m in plan["cast"]]
-    raw = json.dumps([model_signature(BLENDER_SCRIPTS / "build_scene.py"), plan["stage"], cast, plan["camera"], plan["frames"], plan["fps"], plan["look"],
+    stage, behind = plan["stage"], plan["stage"].get("backdrop")
+    if behind:
+        stage = dict(stage, backdrop={k: v for k, v in behind.items() if k != "file"} | {"picture": model_signature(behind["file"])})
+    raw = json.dumps([model_signature(BLENDER_SCRIPTS / "build_scene.py"), stage, cast, plan["camera"], plan["frames"], plan["fps"], plan["look"],
                       quality["size"], quality["samples"], quality["step"],
                       ".".join(blender_status()["version"].split(".")[:2])], sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
@@ -1269,6 +1358,15 @@ def add_model(project: Path, src: Path | None, name: str = "", licence: str = "o
     return aid, doc
 
 
+def project_pictures(project: Path, doc: dict | None) -> dict:
+    """The edit's still pictures by asset id, each with its file: what a 3D set may stand in front of."""
+    out = {}
+    for aid, a in ((doc or {}).get("assets") or {}).items():
+        if a.get("kind") == "image" and not a.get("pictures") and a.get("file") and (Path(project) / a["file"]).is_file():
+            out[aid] = Path(project) / a["file"]
+    return out
+
+
 def project_models(project: Path, doc: dict | None) -> dict:
     """The edit's 3D characters as a shot casts them, by asset id (model_details). One whose file or details are
     missing or unreadable is left out, so a shot that casts it is refused by name."""
@@ -1330,14 +1428,25 @@ def save_scene3d(project: Path, shot: dict, aid: str | None = None) -> tuple[str
         kept = read_scene3d(project, aid) if aid else None
         if aid and not kept:
             raise ValueError("That is not a 3D scene of this edit")
-        models = project_models(project, doc)
-        shot = clean_shot(shot, models)
-        plan = plan_shot(shot, models, editor.canvas_size(doc))
+        models, pictures = project_models(project, doc), project_pictures(project, doc)
+        shot = clean_shot(shot, models, pictures)
+        plan = plan_shot(shot, models, editor.canvas_size(doc), pictures=pictures)
         aid = aid or editor.new_id()
         path = scene3d_path(project, aid)
         path.parent.mkdir(parents=True, exist_ok=True)
         common.save_json(path, dict(kept or {"render": None, "took": {}}, shot=shot))
     return aid, plan
+
+
+def set_words(shot: dict, doc: dict | None = None) -> str:
+    """A shot's set in a few words, as the Inspector and the Assistant's summary say it: "park at night, in front
+    of the picture Castle, toon look"."""
+    stage = shot["stage"]
+    words = stage["kit"] + (f" at {stage['time']}" if stage.get("time") not in (None, "day") else "")
+    if stage.get("backdrop"):
+        named = (((doc or {}).get("assets") or {}).get(stage["backdrop"]) or {}).get("name")
+        words += f", in front of the picture {named or stage['backdrop']}"
+    return words + (", toon look" if shot.get("look") == "toon" else "")
 
 
 def scene3d_state(project: Path, doc: dict | None, aid: str, models: dict | None = None) -> dict | None:
@@ -1350,7 +1459,7 @@ def scene3d_state(project: Path, doc: dict | None, aid: str, models: dict | None
     shot, done = kept["shot"], kept.get("render")
     asset = ((doc or {}).get("assets") or {}).get(aid)
     out = {"id": aid, "name": shot.get("name") or "", "seconds": shot["seconds"],
-           "cast": [m["name"] for m in shot["cast"]], "state": "data", "why": ""}
+           "cast": [m["name"] for m in shot["cast"]], "set": set_words(shot, doc), "state": "data", "why": ""}
     if not done or not asset or asset.get("kind") != "video":
         return out
     models = project_models(project, doc) if models is None else models
@@ -1358,6 +1467,8 @@ def scene3d_state(project: Path, doc: dict | None, aid: str, models: dict | None
     changed = [word for part, word in PARTS.items() if shot.get(part) != done["shot"].get(part)]
     if gone:
         out["why"] = f"its character {gone[0]} is no longer in the edit"
+    elif shot["stage"].get("backdrop") and shot["stage"]["backdrop"] not in project_pictures(project, doc):
+        out["why"] = "its backdrop picture is no longer in the edit"
     elif changed:
         listed = changed[0] if len(changed) == 1 else f"{', '.join(changed[:-1])} and {changed[-1]}"
         out["why"] = f"its {listed} {'were' if len(changed) > 1 or changed[0] == 'acts' else 'was'} changed after it was rendered"
@@ -1433,16 +1544,16 @@ def _scene3d_plan(project: Path, doc: dict | None, aid: str, kind: str, at: floa
     kept = read_scene3d(project, aid)
     if not kept:
         raise ValueError("That is not a 3D scene of this edit")
-    models = project_models(project, doc)
+    models, pictures = project_models(project, doc), project_pictures(project, doc)
     try:
-        shot = clean_shot(kept["shot"], models)
-    except ValueError as e:   # (a character taken out of the edit since the shot was written)
+        shot = clean_shot(kept["shot"], models, pictures)
+    except ValueError as e:   # (a character or a backdrop picture taken out of the edit since the shot was written)
         raise ValueError(str(e).replace("The 3D shot was not saved", "This 3D scene cannot be rendered")) from None
     size = editor.canvas_size(doc)
     if at is not None and (isinstance(at, bool) or not isinstance(at, (int, float)) or at < 0):
         raise ValueError("at is the time in seconds where the scene's clip will go on the timeline")
     said = scene_lines(project, doc, aid, shot, at)
-    plan = plan_shot(dict(shot, seconds=said["seconds"]), models, size, says=said["says"])
+    plan = plan_shot(dict(shot, seconds=said["seconds"]), models, size, says=said["says"], pictures=pictures)
     return kept, shot, dict(plan, lines=said["lines"]), render_quality(kind, size)
 
 

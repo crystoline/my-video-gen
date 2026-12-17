@@ -237,7 +237,7 @@ def test_a_shot_is_kept_with_its_defaults_and_each_mistake_is_refused_with_its_p
             (shot_with(stage={"items": [{"kind": "tree", "at": ["off_left", "back"]}]}), "stage.items.0.at", "a place is"),
             (shot_with(seconds=21), "seconds", ""),
             (shot_with(seconds=0.5), "seconds", ""),
-            (shot_with(look="toon"), "look", ""),
+            (shot_with(look="clay"), "look", ""),
             (shot_with(camera={"on": ["Zed"]}), "camera.on.0", "'Zed' is not in the cast"),
             (shot_with(camera={"move": "follow"}), "camera.move", "follow needs the character to follow"),
             (shot_with(camera={"frame": "wide", "position": [0, -9, 2]}), "camera.position", ""),

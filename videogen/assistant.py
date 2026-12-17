@@ -210,7 +210,10 @@ so its feet do not slide: give it the time (with less it steps faster, and a war
 clip eases into the next by itself. To sit, an act with the model's sit clip (roles.sit in editor_summary): it stays \
 sat until an act with its stand clip (roles.stand), which comes before it walks or plays anything else. A cast \
 member may hold one small thing for the whole shot (holds: the thing and the hand) when its model has hands \
-(editor_summary says which). scene3d renders nothing: it answers with what the shot will show (each character's box in the frame at the \
+(editor_summary says which). A set has a time of day (stage.time: day, sunset or night), and may stand in front of \
+a still picture of the edit in place of the kit's own scenery (stage.backdrop: the picture's id, from \
+editor_summary's pictures; the kit's ground stays). look is soft, or toon for flat colours with dark outlines: \
+keep one look through a cartoon, and one time of day in one place unless the story changes it. scene3d renders nothing: it answers with what the shot will show (each character's box in the frame at the \
 start, the middle and the end, the walks with their times) and warnings in words. Fix every warning, or say why you \
 leave it. Then look_at_scene3d (a few rough frames, in seconds) before any render, and fix what you see. A render \
 takes time on this computer, not money: say how long it will take before you start it (scene3d's result says), \
@@ -742,7 +745,8 @@ def assist_seconds(frames) -> float:
 @assist_tool("editor_summary", "A video's or animation's edit in the Editor: canvas, length, revision, each track's "
              "clips in time order (id, name, start and end in seconds, asset, effects), the characters with their "
              "poses (a 3D character with its clips and expressions), the charts made for it, the 3D scenes with their "
-             "state (data: not rendered yet; rendered; stale, with why), and the exports with their publishing.",
+             "state (data: not rendered yet; rendered; stale, with why) and the still pictures a 3D set may stand in "
+             "front of, and the exports with their publishing.",
              {"project": PROJECT_PROP}, says=lambda a: f"Reading the edit of {a.get('project') or 'this video'}")
 def tool_editor_summary(host, slug, project):
     name = tool_project(host, slug, project)
@@ -807,14 +811,18 @@ def tool_editor_summary(host, slug, project):
             charts.append({"id": aid, "name": assets[aid].get("name") or aid, "chart": chart.chart_words(kept["chart"]),
                            **({"seconds": kept["length"]} if assets[aid].get("kind") == "video" else {"picture": True})})
     placed = {c.get("asset") for c in doc.get("clips") or []}
+    pictures = [{"id": aid, "name": a.get("name") or aid} for aid, a in assets.items()
+                if a.get("kind") == "image" and not a.get("pictures")][:40]
     scenes = [{k: v for k, v in dict(s, on_timeline=sid in placed, rendering=bool(s.get("job"))).items()
-               if k in ("id", "name", "seconds", "cast", "state", "why", "quality", "took", "on_timeline", "rendering")
+               if k in ("id", "name", "seconds", "cast", "set", "state", "why", "quality", "took", "on_timeline", "rendering")
                and v not in ("", None)} for sid, s in (ed.get("scenes3d") or {}).items()]
     return {"canvas": doc.get("canvas"), "size": ed.get("size"), "seconds": assist_seconds(ed.get("frames")),
             "rev": doc.get("rev"), "saved": doc.get("saved"), "style": doc.get("style"),
             "music_dips_db": doc.get("duck"), "muted": [t for t, m in (doc.get("muted") or {}).items() if m],
             "tracks": tracks, "assets": kinds, "characters": characters, "charts": charts,
             **({"scenes3d": scenes} if scenes else {}),
+            # (while 3D scenes are on: the edit's still pictures, placed or not, each a backdrop a set may stand in front of)
+            **({"pictures": pictures} if config.SCENES_3D and pictures else {}),
             "narrator_voice": (voices.get("narrator") or {}).get("label"), "exports": exports}
 
 
@@ -2924,7 +2932,8 @@ def story_models(folder: Path, doc: dict, items: dict) -> tuple[dict, dict]:
 STORY_SHOT = ("name", "stage", "cast", "camera", "acts", "look")   # what a beat's scene3d holds (its length is the beat's)
 
 
-def story_shot(k: int, beat: dict, seconds: float, stages: dict, models: dict, size: tuple) -> tuple[dict, list[str]]:
+def story_shot(k: int, beat: dict, seconds: float, stages: dict, models: dict, size: tuple,
+               pictures: dict | None = None) -> tuple[dict, list[str]]:
     """A 3D beat's shot (TASK-120), checked as scene3d checks one and before anything changes: the beat's scene3d
     with its set (one of the storyboard's stages by its key, or its own) and the beat's length. The shot as kept,
     and what the app's arithmetic warns about, in words."""
@@ -2947,8 +2956,8 @@ def story_shot(k: int, beat: dict, seconds: float, stages: dict, models: dict, s
     try:
         shot = scene3d.clean_shot({"name": called, "stage": stage, "cast": given.get("cast") or [], "seconds": seconds,
                                    "camera": given.get("camera") or {}, "acts": given.get("acts") or [],
-                                   "look": given.get("look") or ""}, models)
-        report = scene3d.shot_report(scene3d.plan_shot(shot, models, size))
+                                   "look": given.get("look") or ""}, models, pictures)
+        report = scene3d.shot_report(scene3d.plan_shot(shot, models, size, pictures=pictures))
     except ValueError as e:
         raise AssistantError(f"Beat {k}: {e}") from None
     return shot, [f"Beat {k}: {w}" for w in report["warnings"]]
@@ -3034,7 +3043,7 @@ STORY_VOICES = {"type": "array", "items": {"type": "object"}, "description": "Vo
                                                          "after what the edit has"},
               "voices": STORY_VOICES,
               "stages": {"type": "object", "description": "The sets of 3D beats by a key of your choosing, each as "
-                         "scene3d's stage ({kit, seed, items, ground, sky}): beats that name the same key are shots "
+                         "scene3d's stage ({kit, seed, items, ground, sky, time, backdrop}): beats that name the same key are shots "
                          "of one place. {} without 3D beats"}},
              kind="edit", says=lambda a: f"Laying out {len(a.get('beats') or [])} beat(s) in the Editor")
 def tool_storyboard(host, slug, project, beats, music="", style="", start=None, voices=None, stages=None):
@@ -3058,6 +3067,7 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None, 
     if not isinstance(stages, dict) or not all(isinstance(v, dict) for v in stages.values()):
         raise AssistantError('stages holds the sets of 3D beats by key: {"park": {"kit": "park", "seed": 3}}')
     models, had = story_models(config.PROJECTS_DIR / name, doc, library) if in_3d else ({}, {})
+    pictures = scene3d.project_pictures(config.PROJECTS_DIR / name, doc) if in_3d else {}   # (what a set may stand in front of)
     music = str(music or "").strip()
     track = render.music_library() / music if music else None
     if music and (Path(music).name != music or not track.is_file()):
@@ -3084,7 +3094,7 @@ def tool_storyboard(host, slug, project, beats, music="", style="", start=None, 
         seconds = story_number(f"Beat {k}'s seconds", b.get("seconds"), 0, *STORY_SECONDS)
         shot = None
         if b.get("scene3d"):   # a 3D beat: one shot in place of a background and 2D characters
-            shot, said = story_shot(k, b, seconds, stages, models, editor.canvas_size(doc))
+            shot, said = story_shot(k, b, seconds, stages, models, editor.canvas_size(doc), pictures)
             shot_warnings += said
         cast = b.get("characters") or []
         if not isinstance(cast, list) or len(cast) > 6:
@@ -4415,7 +4425,12 @@ MARK_OFF = dict(MARK_PROP, description=MARK_PROP["description"] + ". Also across
                                 "kind": {"type": "string", "description": "One of " + ", ".join(scene3d.ITEMS)},
                                 "at": MARK_PROP}}},
                   "ground": {"type": "string", "description": "The ground's colour as #rrggbb, or '' for the kit's"},
-                  "sky": {"type": "string", "description": "The sky's or backdrop's colour as #rrggbb, or '' for the kit's"}}},
+                  "sky": {"type": "string", "description": "The sky's or backdrop's colour as #rrggbb, or '' for the kit's"},
+                  "time": {"type": "string", "description": "One of " + ", ".join(scene3d.TIMES) + " ('' = day): the light, "
+                           "the sky's colour and, at night, stars"},
+                  "backdrop": {"type": "string", "description": "A still picture of the edit that stands behind the "
+                               "stage in place of the kit's own scenery, filling the view (its id, from "
+                               "editor_summary's pictures), or '' for none"}}},
               "cast": {"type": "array", "description": f"Up to {scene3d.MAX_CAST} characters",
                        "items": {"type": "object", "properties": {
                            "name": {"type": "string", "description": "Its name in this shot (acts and camera.on use it)"},
@@ -4451,7 +4466,8 @@ MARK_OFF = dict(MARK_PROP, description=MARK_PROP["description"] + ". Also across
                            "feels": {"type": "string", "description": "One of its model's expressions, by its exact "
                                      "name; none ends one; '' for no change"},
                            "for": {"type": "number", "description": "Seconds the clip or the feeling lasts; 0 for its own length"}}}},
-              "look": {"type": "string", "description": "One of " + ", ".join(scene3d.LOOKS) + "; '' for the default"}},
+              "look": {"type": "string", "description": "One of " + ", ".join(scene3d.LOOKS) + " (toon: flat colours "
+                       "with dark outlines); '' for soft"}},
              kind="edit", says=lambda a: f"Writing the 3D shot “{' '.join(str(a.get('name') or '').split())[:40]}”")
 def tool_scene3d(host, slug, project, asset, name, stage, cast, seconds, camera, acts, look=""):
     video = tool_project(host, slug, project)

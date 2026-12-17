@@ -3232,7 +3232,7 @@ class Editor {
     const took = !s.took ? "" : s.took < 90 ? ` · took ${Math.round(s.took)} s` : ` · took ${Math.round(s.took / 60)} min`;
     const stage = job && job.stage;
     return section("3D scene",
-      h("p", { class: "muted small ed-scene3d-what" }, `${s.cast.join(", ") || "No characters"} · a shot rendered by Blender on this computer. Its lines, captions and music stay on their own tracks.`),
+      h("p", { class: "muted small ed-scene3d-what" }, `${s.cast.join(", ") || "No characters"}${s.set ? ` · ${s.set}` : ""} · a shot rendered by Blender on this computer. Its lines, captions and music stay on their own tracks.`),
       s.state === "data" ? null : h("p", { class: "small ed-scene3d-made" },
         `${s.quality === "draft" ? "Draft" : "Final"} render · ${s.size[0]}×${s.size[1]} · ${s.samples} passes${took}.`
         + (s.quality === "draft" ? " A draft is small and rough: Render again makes the final." : "")),

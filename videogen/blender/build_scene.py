@@ -20,7 +20,7 @@ import sys
 import time
 
 import bpy
-from mathutils import Quaternion, Vector
+from mathutils import Matrix, Quaternion, Vector
 
 
 def linear(hex_colour: str) -> tuple:
@@ -76,7 +76,8 @@ def empty(name: str, at=(0, 0, 0), parent=None):
 
 def shape(kind: str, colour: str, at, scale=(1, 1, 1), parent=None, turn=(0, 0, 0), rough=0.7, glow=0.0, smooth=True,
           **more):
-    """One basic shape of a set's piece: a ball, tube, cone, box, flat or stone."""
+    """One basic shape of a set's piece: a ball, tube, cone, box, flat or stone. Its size is in its mesh, so that a
+    line drawn around it (the toon look) is as thick all round."""
     add = {"ball": lambda: bpy.ops.mesh.primitive_uv_sphere_add(segments=24, ring_count=12),
            "tube": lambda: bpy.ops.mesh.primitive_cylinder_add(vertices=more.get("sides", 16)),
            "cone": lambda: bpy.ops.mesh.primitive_cone_add(vertices=more.get("sides", 20)),
@@ -85,7 +86,9 @@ def shape(kind: str, colour: str, at, scale=(1, 1, 1), parent=None, turn=(0, 0, 
            "stone": lambda: bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1)}[kind]
     add()
     obj = bpy.context.object
-    obj.location, obj.scale, obj.rotation_euler = at, scale, turn
+    obj.data.transform(Matrix.Diagonal((*scale, 1)))
+    obj.location, obj.rotation_euler = at, turn
+    obj["plain"] = kind == "flat" or bool(more.get("plain"))   # (no line around the ground, the sea or a star)
     obj.data.materials.append(material(colour, rough, glow))
     if smooth and kind in ("ball", "tube", "cone"):
         obj.data.polygons.foreach_set("use_smooth", [True] * len(obj.data.polygons))
@@ -94,12 +97,12 @@ def shape(kind: str, colour: str, at, scale=(1, 1, 1), parent=None, turn=(0, 0, 
 
 
 # ---------------------------------------------------------------------------- the set
-def piece(item: dict, kit: str) -> None:
+def piece(item: dict, kit: str, dim: float = 1.0) -> None:
     """One piece of the set, built from basic shapes under a root that places, turns and sizes it."""
     root = empty(item["kind"], (item["x"], item["y"], item.get("z", 0)))
     root.rotation_euler = (0, 0, math.radians(item.get("turn", 0)))
     root.scale = (item.get("size", 1),) * 3
-    snowy = kit == "snow"
+    snowy, sandy = kit == "snow", kit == "desert"
     kind = item["kind"]
     if kind == "tree":
         shape("tube", "#6b4423", (0, 0, 0.7), (0.17, 0.17, 0.7), root)
@@ -113,7 +116,7 @@ def piece(item: dict, kit: str) -> None:
         shape("stone", "#7b8088", (0.5, 0.15, 0.17), (0.32, 0.3, 0.22), root, smooth=False)
     elif kind == "cloud":
         for dx, s in ((-1.0, 0.8), (0.0, 1.15), (1.05, 0.75)):
-            shape("ball", "#ffffff", (dx, 0, 0), (s * 1.25, s * 0.8, s * 0.6), root, rough=1.0, glow=0.35)
+            shape("ball", "#ffffff", (dx, 0, 0), (s * 1.25, s * 0.8, s * 0.6), root, rough=1.0, glow=round(0.35 * dim, 3))   # (dim at night)
     elif kind == "house":
         shape("box", "#f1e2c4", (0, 0, 1.2), (3.2, 2.6, 2.4), root)
         shape("cone", "#b5482f", (0, 0, 3.2), (2.6, 2.2, 0.8), root, turn=(0, 0, math.radians(45)), sides=4, smooth=False)
@@ -133,6 +136,43 @@ def piece(item: dict, kit: str) -> None:
     elif kind == "lamp":
         shape("tube", "#3a3d45", (0, 0, 1.5), (0.06, 0.06, 1.5), root)
         shape("ball", "#ffe9a6", (0, 0, 3.15), (0.24, 0.24, 0.24), root, glow=2.5)
+    elif kind == "cactus":
+        green = "#e4efe6" if snowy else "#3f9b46"
+        shape("tube", green, (0, 0, 0.9), (0.22, 0.22, 0.9), root)
+        shape("ball", green, (0, 0, 1.8), (0.22, 0.22, 0.22), root)
+        for side, low, high in ((-1, 0.85, 1.5), (1, 1.15, 1.75)):   # an arm each side: out, then up
+            shape("tube", green, (side * 0.3, 0, low), (0.11, 0.11, 0.3), root, turn=(0, math.radians(90), 0))
+            shape("tube", green, (side * 0.5, 0, (low + high) / 2), (0.11, 0.11, (high - low) / 2), root)
+            shape("ball", green, (side * 0.5, 0, high), (0.11, 0.11, 0.11), root)
+    elif kind == "flowers":
+        for k, (dx, dy) in enumerate(((-0.4, 0.1), (-0.15, -0.2), (0.1, 0.15), (0.35, -0.1), (0.5, 0.2))):
+            shape("tube", "#3c9440", (dx, dy, 0.2), (0.02, 0.02, 0.2), root, sides=6)
+            shape("ball", ("#f06aa8", "#f2c230", "#ffffff", "#e8463c", "#b07cf0")[k], (dx, dy, 0.43), (0.1, 0.1, 0.07), root)
+    elif kind == "table":
+        shape("box", "#a8703a", (0, 0, 0.78), (1.5, 0.85, 0.08), root)
+        for dx in (-0.65, 0.65):
+            for dy in (-0.32, 0.32):
+                shape("box", "#8a5a2b", (dx, dy, 0.37), (0.08, 0.08, 0.74), root)
+    elif kind == "chair":
+        shape("box", "#a8703a", (0, 0, 0.46), (0.5, 0.5, 0.06), root)
+        shape("box", "#a8703a", (0, 0.22, 0.85), (0.5, 0.06, 0.7), root)
+        for dx in (-0.2, 0.2):
+            for dy in (-0.2, 0.2):
+                shape("box", "#8a5a2b", (dx, dy, 0.22), (0.05, 0.05, 0.44), root)
+    elif kind == "sign":   # (a blank board: the app writes no words in 3D)
+        shape("tube", "#8a5a2b", (0, 0, 0.8), (0.05, 0.05, 0.8), root, sides=8)
+        shape("box", "#f4efe6", (0, -0.03, 1.55), (1.2, 0.06, 0.65), root)
+    elif kind == "car":
+        shape("box", "#e8463c", (0, 0, 0.55), (2.5, 1.15, 0.5), root)
+        shape("box", "#bfe3ff", (-0.15, 0, 1.02), (1.35, 1.05, 0.45), root, rough=0.2)
+        for dx in (-0.8, 0.8):
+            for dy in (-0.58, 0.58):
+                shape("tube", "#2a2a2e", (dx, dy, 0.3), (0.3, 0.3, 0.1), root, turn=(math.radians(90), 0, 0))
+    elif kind == "mountain":
+        shape("cone", "#c48a56" if sandy else "#8d93a3", (0, 0, 5.0), (8.0, 6.0, 5.0), root, sides=7, smooth=False)
+        shape("cone", "#e3b784" if sandy else "#ffffff", (0, 0, 8.4), (2.62, 1.97, 1.6), root, sides=7, smooth=False)
+    elif kind == "star":
+        shape("stone", "#fff6d8", (0, 0, 0), (0.18, 0.18, 0.18), root, glow=4.0, plain=True)
 
 
 def build_set(stage: dict) -> None:
@@ -148,16 +188,37 @@ def build_set(stage: dict) -> None:
         shape("box", "#8a6a48", (0, 7.48, 0.12), (44, 0.06, 0.24))
         for side in (-1, 1):
             shape("box", stage["walls"], (side * 15, -2.4, 3.5), (0.2, 20, 7))
+    if stage.get("road"):   # a street's road behind the acting area, with its middle line
+        shape("flat", stage["road"], (0, 7.3, 0.02), (400, 3.4, 1), rough=0.8)
+        for k in range(-14, 15):
+            shape("flat", "#f4efe6", (k * 3.0, 7.3, 0.03), (1.4, 0.14, 1), rough=0.8)
+    behind = stage.get("backdrop")
+    if behind:   # a picture of the edit standing behind the stage: seen as it is, whatever the light, and casting no shadow
+        bpy.ops.mesh.primitive_plane_add(size=1)
+        flat = bpy.context.object
+        flat.data.transform(Matrix.Diagonal((behind["w"], behind["h"], 1, 1)))
+        flat.location, flat.rotation_euler = (behind["x"], behind["y"], behind["z"]), (math.radians(90), 0, 0)
+        flat["plain"], flat.visible_shadow = True, False
+        m = bpy.data.materials.new("backdrop")
+        m.use_nodes = True
+        m.node_tree.nodes.clear()
+        picture, seen, out = (m.node_tree.nodes.new(n) for n in ("ShaderNodeTexImage", "ShaderNodeEmission", "ShaderNodeOutputMaterial"))
+        picture.image = bpy.data.images.load(behind["file"])
+        m.node_tree.links.new(picture.outputs["Color"], seen.inputs["Color"])
+        m.node_tree.links.new(seen.outputs[0], out.inputs["Surface"])
+        flat.data.materials.append(m)
+    light = stage["light"]   # (its time of day: scene3d.LIGHTS)
     for item in stage["items"]:
-        piece(item, kit)
+        piece(item, kit, min(1.0, light["sun"] / 3.4))
     # The sky is seen as its colour is written, and lights the set with less of it; with the sun, a lit surface
     # then comes out about as its own colour is written, and a shadow darker
     world = bpy.data.worlds.new("sky")
     world.use_nodes = True
     nodes, links = world.node_tree.nodes, world.node_tree.links
     seen, lights = nodes["Background"], nodes.new("ShaderNodeBackground")
-    seen.inputs[0].default_value = lights.inputs[0].default_value = linear(stage["sky"])
-    lights.inputs[1].default_value = 0.4
+    seen.inputs[0].default_value = linear(stage["sky"])
+    lights.inputs[0].default_value = linear(light.get("ambient") or stage["sky"])
+    lights.inputs[1].default_value = light["fill"]
     path, mix = nodes.new("ShaderNodeLightPath"), nodes.new("ShaderNodeMixShader")
     links.new(path.outputs["Is Camera Ray"], mix.inputs[0])
     links.new(lights.outputs[0], mix.inputs[1])
@@ -165,8 +226,8 @@ def build_set(stage: dict) -> None:
     links.new(mix.outputs[0], nodes["World Output"].inputs["Surface"])
     bpy.context.scene.world = world
     sun = bpy.data.objects.new("sun", bpy.data.lights.new("sun", "SUN"))
-    sun.data.energy, sun.data.angle = 3.4, math.radians(8)   # (a wide sun: soft shadows)
-    sun.rotation_euler = (math.radians(50), 0, math.radians(35))
+    sun.data.energy, sun.data.angle, sun.data.color = light["sun"], math.radians(8), linear(light["colour"])[:3]   # (a wide sun: soft shadows)
+    sun.rotation_euler = (math.radians(light["lean"]), 0, math.radians(light["turn"]))
     bpy.context.scene.collection.objects.link(sun)
 
 
@@ -326,6 +387,70 @@ def character(member: dict) -> None:
     straight(root, soft=("rotation_euler",))
 
 
+# ---------------------------------------------------------------------------- the toon look
+INK = 0.022   # how thick the line around a shape is, in the stage's units (a character is two tall)
+
+
+def toon(light: dict) -> None:
+    """The toon look: every surface in two flat tones of its own colour, the brighter where the sun reaches it, and
+    a dark line around each shape. The line is a shell around the shape, turned inside out and seen only from
+    within (the graphics card draws it for nothing, where Blender's own line drawing took a second a frame)."""
+    scene = bpy.context.scene
+    sun = linear(light["colour"])
+    level = min(1.0, max(0.45, light["sun"] / 3.4))   # (a night's picture is darker, a day's as its colours are written)
+    bright = [(1 + c) / 2 * level for c in sun[:3]]   # (half the light's own tint: a blue robot stays blue at sunset)
+    for mat in list(bpy.data.materials):
+        nodes, links = (mat.node_tree.nodes, mat.node_tree.links) if mat.use_nodes else ([], None)
+        out = next((n for n in nodes if n.type == "OUTPUT_MATERIAL"), None)
+        bsdf = next((n for n in nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if not out or not bsdf or bsdf.inputs["Emission Strength"].default_value > 0:
+            continue   # (a lamp, a cloud and a star glow as they did; a backdrop is a picture already)
+        lit, seen, ramp = nodes.new("ShaderNodeBsdfDiffuse"), nodes.new("ShaderNodeShaderToRGB"), nodes.new("ShaderNodeValToRGB")
+        ramp.color_ramp.interpolation = "CONSTANT"
+        shade, sunny = ramp.color_ramp.elements
+        shade.position, shade.color = 0.0, (bright[0] * 0.6, bright[1] * 0.6, bright[2] * 0.68, 1)
+        # (lit where the sun meets the surface at more than a glancing angle: what a white surface gives back there)
+        sunny.position = min(0.95, 0.132 * light["sun"] * (0.2126 * sun[0] + 0.7152 * sun[1] + 0.0722 * sun[2]))
+        sunny.color = (*bright, 1)
+        mix, flat = nodes.new("ShaderNodeMixRGB"), nodes.new("ShaderNodeEmission")
+        mix.blend_type, mix.inputs["Fac"].default_value = "MULTIPLY", 1.0
+        base = bsdf.inputs["Base Color"]
+        # shortcut: a texture's see-through parts are drawn solid (its alpha is not carried into the flat tones); carry it with the first model that has one
+        if base.is_linked:
+            links.new(base.links[0].from_socket, mix.inputs["Color1"])
+        else:
+            mix.inputs["Color1"].default_value = base.default_value
+        links.new(lit.outputs[0], seen.inputs[0])
+        links.new(seen.outputs["Color"], ramp.inputs["Fac"])
+        links.new(ramp.outputs["Color"], mix.inputs["Color2"])
+        links.new(mix.outputs["Color"], flat.inputs["Color"])
+        links.new(flat.outputs[0], out.inputs["Surface"])
+    ink = bpy.data.materials.new("ink")
+    ink.use_nodes = True
+    nodes, links = ink.node_tree.nodes, ink.node_tree.links
+    nodes.clear()
+    out, dark, path, clear, mix = (nodes.new(n) for n in ("ShaderNodeOutputMaterial", "ShaderNodeEmission", "ShaderNodeLightPath",
+                                                          "ShaderNodeBsdfTransparent", "ShaderNodeMixShader"))
+    dark.inputs["Color"].default_value = (0.004, 0.004, 0.008, 1)
+    links.new(path.outputs["Is Shadow Ray"], mix.inputs[0])   # (the shell casts no shadow on the shape inside it)
+    links.new(dark.outputs[0], mix.inputs[1])
+    links.new(clear.outputs[0], mix.inputs[2])
+    links.new(mix.outputs[0], out.inputs["Surface"])
+    ink.use_backface_culling = True
+    for setting in ("use_transparent_shadow", "use_backface_culling_shadow"):
+        if hasattr(ink, setting):
+            setattr(ink, setting, True)
+    bpy.context.view_layer.update()
+    for obj in list(scene.objects):
+        if obj.type != "MESH" or obj.get("plain") or obj.hide_render or not obj.data.polygons:
+            continue
+        grown = sum(abs(v) for v in obj.matrix_world.to_scale()) / 3 or 1.0
+        obj.data.materials.append(ink)
+        shell = obj.modifiers.new("ink", "SOLIDIFY")
+        shell.thickness, shell.offset, shell.use_flip_normals, shell.use_rim = INK / grown, 1.0, True, False
+        shell.material_offset = len(obj.data.materials) - 1   # (every face of the shell takes the last material)
+
+
 # ---------------------------------------------------------------------------- the camera and the render
 def camera(cam: dict):
     aim = empty("aim")
@@ -396,6 +521,8 @@ def build(plan: dict) -> None:
     for member in plan["cast"]:
         character(member)
     cam = camera(plan["camera"])
+    if plan.get("look") == "toon":
+        toon(plan["stage"]["light"])
     for engine in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"):   # (its name in Blender 4.2 to 4.5, then from 5.0)
         try:
             r.engine = engine

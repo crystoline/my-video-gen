@@ -336,6 +336,13 @@ FR-A1 to FR-A41 are new.
   - **The instructions** say that a walk goes at its clip's pace, that a clip eases into the next by itself, that a character stays sat until its stand clip, and that a cast member may hold one thing when its model has hands.
 
   *Added on 2026-12-17. Tried with pytest's stand-ins and through the tool itself; no request went to Claude.*
+- **FR-A68** The Assistant chooses a 3D scene's place, time of day and look (TASK-123; while 3D scenes are on).
+  - **`scene3d`** takes four more kits and seven more items, `stage.time` (day, sunset, night), `stage.backdrop` (a still picture of the edit, by its id) and `look` (soft or toon). A storyboard's set takes the same.
+  - **`editor_summary`** lists the edit's still pictures with their ids (`pictures`), placed or not, and says each 3D scene's set in words ("street at night, toon look").
+  - **Refused with what is wrong:** an unknown kit, item, time or look, and a backdrop that is not a still picture of the edit.
+  - **The instructions** say what each is, and to keep one look through a cartoon and one time of day in one place unless the story changes it.
+
+  *Added on 2026-12-17. Tried with pytest's stand-ins and through the tool itself; no request went to Claude.*
 
 ## Non-functional requirements
 

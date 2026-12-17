@@ -1,6 +1,6 @@
 # 3D scenes implementation plan
 
-Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) and TASK-122 are done, TASK-123 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release), TASK-122 and TASK-123 are done, TASK-124 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
 
 3D scenes let the Assistant make a shot in 3D: a set, ready-made characters with skeletons that walk, wave and speak, and a camera. The Assistant writes the shot as data, Blender renders it on this computer, and the clip lands on the Editor's Background track at its beat, under the lines, captions and music the Editor already handles. This plan works as the Editor's and the Assistant's did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md (and its requirements into [ASSISTANT_PRD.md](ASSISTANT_PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)) when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -117,6 +117,7 @@ What `scene3d` takes, and what a storyboard beat's `scene3d` holds with its stag
 - **Limits:** up to 6 characters (a storyboard beat's limit), 1 to 20 seconds (a 20-second shot is about 9 minutes of rendering), up to 24 acts and 40 items. A value out of bounds is refused with what is wrong, never cut short.
 - **Sets in the first release:** the kits `park`, `beach`, `snow`, `room` and `plain` (a floor and a backdrop in two colours), each built from basic shapes with a `seed` and a `palette`, and the items tree, bush, rock, cloud, house, fence, bench and lamp at marks. More come with TASK-123.
 - **Refused before anything is rendered:** an unknown model, clip, expression, mark, kit or item; two characters starting on one mark; an act after the shot's end; a character named twice.
+- **More sets and looks (TASK-123):** the kits `forest`, `desert`, `street` and `space`; the items cactus, flowers, table, chair, sign, car and mountain; `"time": "sunset"` or `"night"` in the stage; `"backdrop": "<a picture's asset id>"` in the stage, for a still picture of the edit that stands behind it; and `"look": "toon"`.
 - **A thing in a hand (TASK-122):** a cast member may hold one small thing for the whole shot: `"holds": {"thing": "balloon", "hand": "left", "colour": "#e23c3c"}`. The things are ball, balloon, flower, flag and cup; the hand is left or right (right when not said). It is refused when the model has no such hand.
 
 ## Tools
@@ -231,11 +232,23 @@ Verification: a shot with a walk, a wave, a sit and a held thing is rendered by 
 
 *Done on 2026-12-17:* that shot was rendered as a draft through the app's own job and its frames looked at; nobody watched it play. Two older faults were found and fixed on the way: a sit that did not stay sat, and an arm held straight out before and after every wave ([BACKLOG.md](BACKLOG.md), TASK-122).
 
+### TASK-123: Sets and looks (5 points)
+
+- [x] More kits: forest, desert, street (a road and a row of houses) and space. The five older kits lay out as before for every seed.
+- [x] More items at marks: cactus, flowers, table, chair, sign, car and mountain.
+- [x] The time of day (`stage.time`): day, sunset or night. It sets the sun, the sky's colour and, at night, the stars.
+- [x] A picture of the edit as a backdrop (`stage.backdrop`): it stands behind the stage in place of the kit's scenery and fills the view at every moment of the shot, in its own shape.
+- [x] A toon look (`look: "toon"`): every surface in two flat tones of its own colour, with a dark line around each shape. It renders as fast as the soft look.
+- [x] Tests: the sets and the light as arithmetic; no edge of a backdrop inside the frame for nine cameras; the app's flow with a stand-in Blender; with the real Blender, the sky's colour by time of day, a backdrop seen as it is, the toon look's flat ground and its lines.
+
+Verification: every kit, time of day and look is rendered and looked at, and a shot with a backdrop.
+
+*Done on 2026-12-17:* 37 frames of sets were rendered and looked at as pictures, and two shots were rendered as drafts through the app's own job; nobody watched one play. Blender's own line drawing (Freestyle) was tried first and left out: it took most of a second more for every frame, whatever its size, which makes a draft eight times as slow ([BACKLOG.md](BACKLOG.md), TASK-123).
+
 ### Later (milestone 3)
 
 | Task | Points | What |
 | --- | --- | --- |
-| TASK-123: Sets and looks | 5 | more kits and items, a picture of the edit as a backdrop, a toon look with outlines, times of day |
 | TASK-124: Characters Claude builds in 3D | 8 | a character in parts made of basic shapes with joints, and its walk, wave, nod and talk made by the app, as `draw_character` does in 2D |
 | TASK-125: A character from a picture with AI | 5 | fal.ai's picture-to-3D models behind a card and a price; a skeleton where the service gives one |
 | TASK-126: 3D characters over 2D backgrounds | 8 | a shot rendered with a transparent background as a layer of the edit; the Editor has no transparent video today, so the document, the compositor and the preview change |

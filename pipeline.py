@@ -112,8 +112,8 @@ def settings_problems() -> list[str]:
         problems.append(f"LIBRARY_DIR points to {config.LIBRARY_DIR}, which is a file, not a folder")
     if not 1 <= config.AI_TAKES <= visuals.MAX_AI_TAKES:
         problems.append(f"AI_TAKES is {config.AI_TAKES}; use 1 (one image, no pick) to {visuals.MAX_AI_TAKES} takes per AI scene")
-    if config.AI_IMAGE_COST < 0 or config.AI_VIDEO_COST < 0 or config.AI_ANIMATE_COST < 0 or config.AI_REMOVE_BG_COST < 0:
-        problems.append("AI_IMAGE_COST, AI_VIDEO_COST, AI_ANIMATE_COST and AI_REMOVE_BG_COST cannot be negative")
+    if min(config.AI_IMAGE_COST, config.AI_VIDEO_COST, config.AI_ANIMATE_COST, config.AI_REMOVE_BG_COST, config.AI_MODEL3D_COST) < 0:
+        problems.append("AI_IMAGE_COST, AI_VIDEO_COST, AI_ANIMATE_COST, AI_REMOVE_BG_COST and AI_MODEL3D_COST cannot be negative")
     if not 256 <= config.CHARACTER_SIZE <= 2048:
         problems.append(f"CHARACTER_SIZE is {config.CHARACTER_SIZE}; use 256 to 2048 pixels (the longer side of a drawn character)")
     if config.VOICE_TIMINGS not in ("exact", "even"):
@@ -138,6 +138,7 @@ def settings_problems() -> list[str]:
                         "in USD (e.g. 0.22), or 0 to count characters only")
     for name, model in (("AI_IMAGE_MODEL", config.AI_IMAGE_MODEL), ("AI_VIDEO_MODEL", config.AI_VIDEO_MODEL),
                         ("AI_ANIMATE_MODEL", config.AI_ANIMATE_MODEL), ("AI_REMOVE_BG_MODEL", config.AI_REMOVE_BG_MODEL),
+                        ("AI_MODEL3D_MODEL", config.AI_MODEL3D_MODEL),
                         ("MINIMAX_MODEL", config.MINIMAX_MODEL), ("FAL_STT_MODEL", config.FAL_STT_MODEL)):
         if not re.fullmatch(r"[a-z0-9][a-z0-9._/-]{2,120}", model):
             problems.append(f"{name} '{model}' does not look like a fal.ai model id (e.g. fal-ai/flux/dev)")

@@ -223,9 +223,11 @@ STAGES = {
     "editor_publish": ("Publish", "editor"), "editor_remove_bg": ("Background removal", "editor"),
     "editor_instagram": ("Instagram", "editor"), "editor_cut_sheet": ("Background removal", "editor"),
     "editor_model": ("3D character", "editor"), "editor_scene3d": ("3D scene", "editor"),
+    "editor_model_ai": ("3D character", "editor"),
 }
 EDITOR_ACTIONS = {"editor_export", "editor_generate", "editor_publish", "editor_remove_bg", "editor_instagram",
-                  "editor_cut_sheet", "editor_narrate", "editor_align", "editor_describe", "editor_scene3d"}   # jobs of the Editor: they need its document, not a script
+                  "editor_cut_sheet", "editor_narrate", "editor_align", "editor_describe", "editor_scene3d",
+                  "editor_model_ai"}   # jobs of the Editor: they need its document, not a script
 SCENE_VISUAL_ACTIONS = {"find_visual", "pick_visual", "generate_visual", "use_chart", "write_prompt", "animate_visual",
                         "use_drawing", "draw_scene"}
 # A job that succeeds also settles earlier failures of these actions (a render fetches missing visuals and needs
@@ -1609,6 +1611,7 @@ NEEDS = {
     "editor_publish": ("youtube",), "editor_remove_bg": ("fal",), "editor_instagram": ("instagram",),
     "editor_cut_sheet": ("fal",), "editor_narrate": ("voice",), "editor_align": ("elevenlabs",),
     "editor_scene3d": ("blender", "ffmpeg"), "editor_model": ("blender",),   # (3D scenes, docs/SCENES_3D_PLAN.md)
+    "editor_model_ai": ("fal", "blender"),
 }
 
 
@@ -2115,6 +2118,7 @@ def api_estimate(slug):
         speaks = narrate_voice(p, data) if action == "editor_narrate" else None
         items = (editor_generate_costs(data) if action == "editor_generate"
                  else [_cost("fal.ai", "remove the background of 1 picture", pl.AI_REMOVE_BG_COST)] if action == "editor_remove_bg"
+                 else [_cost("fal.ai", "make a 3D character from 1 picture", pl.AI_MODEL3D_COST)] if action == "editor_model_ai"
                  else editor_cut_sheet_costs(data) if action == "editor_cut_sheet"
                  else editor_narrate_costs(p, data, speaks) if action == "editor_narrate"
                  else editor_align_costs(p, data) if action == "editor_align"
@@ -2626,7 +2630,8 @@ def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
                       "publish": setup_problems(p, "editor_publish"),
                       "instagram": setup_problems(p, "editor_instagram"),
                       "narrate": setup_problems(p, "editor_narrate"), "align": setup_problems(p, "editor_align"),
-                      "model": setup_problems(p, "editor_model"), "scene3d": setup_problems(p, "editor_scene3d")}}
+                      "model": setup_problems(p, "editor_model"), "scene3d": setup_problems(p, "editor_scene3d"),
+                      "model_ai": setup_problems(p, "editor_model_ai")}}
 
 
 def scenes3d_shown(slug: str, p: Path, doc: dict | None) -> dict:
@@ -3054,6 +3059,8 @@ def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
         return start_editor_describe(p, slug, data, retry)
     if action == "editor_scene3d":
         return start_editor_scene3d(p, slug, doc, data, retry)
+    if action == "editor_model_ai":
+        return start_editor_model_ai(p, slug, doc, data, retry)
     layout = str(data.get("layout") or doc["canvas"])
     if layout not in pl.CANVASES:
         raise ValueError("Choose the 9:16 or the 16:9 layout")
@@ -3220,6 +3227,24 @@ def job_editor_remove_bg(slug: str, source: str, clip: str | None) -> None:
     job = getattr(_current, "job", None)
     pl.editor_remove_bg(pl.PROJECTS_DIR / slug, source, clip, job_id=job.id if job else None,
                         progress=lambda name, n, of: set_stage(name, n, of))
+
+
+def start_editor_model_ai(p: Path, slug: str, doc: dict, data: dict, retry: dict) -> Job:
+    """Queue a 3D character made from a picture of the edit (`source`) by fal.ai, called `name`. The estimate was
+    shown first; the job records the spend."""
+    source = str(data.get("source") or "")
+    picture = doc["assets"].get(source)
+    if not picture or picture["kind"] != "image":
+        raise ValueError("Choose a picture of the edit: the character alone, whole and facing the viewer")
+    name = " ".join(str(data.get("name") or "").split())[:80]
+    return enqueue(slug, "editor_model_ai", f"Make a 3D character from {picture.get('name') or 'a picture'}",
+                   job_editor_model_ai, retry=retry, slug=slug, source=source, name=name)
+
+
+def job_editor_model_ai(slug: str, source: str, name: str) -> None:
+    job = getattr(_current, "job", None)
+    pl.picture_model(pl.PROJECTS_DIR / slug, source, name, job_id=job.id if job else None,
+                     progress=lambda what, n, of: set_stage(what, n, of))
 
 
 def start_editor_cut_sheet(p: Path, slug: str, doc: dict, data: dict, retry: dict) -> Job:
@@ -3972,6 +3997,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "AI_VIDEO_COST": "float", "AI_ANIMATE_MODEL": "text", "AI_ANIMATE_COST": "float", "CLAUDE_IMAGE_PROMPTS": "bool",
     "CLAUDE_MOTION_CHECK": "bool",
     "AI_REMOVE_BG_MODEL": "text", "AI_REMOVE_BG_COST": "float", "AI_TAKES": "float",
+    "AI_MODEL3D_MODEL": "text", "AI_MODEL3D_COST": "float",
     "CLAUDE_DIRECTION": "bool", "AUTO_AI_IMAGES": "float", "AUTO_AI_CLIPS": "float", "AUTO_APPLY_FIXES": "bool",
     "ELEVENLABS_COST_PER_1K": "float", "ELEVENLABS_STT_COST_PER_HOUR": "float", "EDITOR_REVISIONS": "float", "EDITOR_PROXY_HEIGHT": "float",
     "MINIMAX_MODEL": "text", "MINIMAX_COST_PER_1K": "float", "KOKORO_COST_PER_1K": "float", "VOICE_TIMINGS": "choice",
@@ -4029,6 +4055,7 @@ def current_settings() -> dict:
             "AI_IMAGE_COST": pl.AI_IMAGE_COST, "AI_VIDEO_COST": pl.AI_VIDEO_COST,
             "AI_ANIMATE_MODEL": pl.AI_ANIMATE_MODEL, "AI_ANIMATE_COST": pl.AI_ANIMATE_COST,
             "AI_REMOVE_BG_MODEL": pl.AI_REMOVE_BG_MODEL, "AI_REMOVE_BG_COST": pl.AI_REMOVE_BG_COST, "AI_TAKES": pl.AI_TAKES,
+            "AI_MODEL3D_MODEL": pl.AI_MODEL3D_MODEL, "AI_MODEL3D_COST": pl.AI_MODEL3D_COST,
             "CLAUDE_IMAGE_PROMPTS": pl.CLAUDE_IMAGE_PROMPTS, "CLAUDE_MOTION_CHECK": pl.CLAUDE_MOTION_CHECK,
             "CLAUDE_DIRECTION": pl.CLAUDE_DIRECTION,
             "AUTO_AI_IMAGES": pl.AUTO_AI_IMAGES, "AUTO_AI_CLIPS": pl.AUTO_AI_CLIPS, "AUTO_APPLY_FIXES": pl.AUTO_APPLY_FIXES,

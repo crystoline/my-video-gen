@@ -205,7 +205,11 @@ clips and expressions; one from library_items is cast by its library id), a came
 character of your own is build_character: simple shapes, free, with clips the app makes (its result lists them). \
 Build one when the creator describes a character for 3D, or wants a 3D cartoon with its own characters and the edit \
 has none that fit; look at the picture it gives back, and when it is wrong undo it and build it again before you \
-cast it. Places are \
+cast it. A 3D character made from a picture of the edit is run_action editor_model_ai: paid (its card says the \
+price) and a few minutes long, for a character the creator wants to look like its picture (drawn alone, whole, \
+facing the viewer). Its outcome says its clips: a walk and a run when the service gave it a skeleton, none when it \
+did not (it then stands, and slides when it moves). Offer it when they ask for it; build_character is the free way. \
+Places are \
 marks, never coordinates: [across, depth], across from far_left to far_right as the camera sees it (off_left and \
 off_right are outside the frame, for entrances and exits), depth front, middle or back. The camera frames wide (the \
 whole body), medium (from the waist up) or close (head and shoulders) on the characters named in camera.on, so name the ones \
@@ -683,7 +687,8 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
     ("sources", "Visual sources", ("VISUAL_PROVIDERS", "AUTO_PICK", "ALLOW_SHARE_ALIKE", "KEEP_UPLOADS")),
     ("ai", "AI-generated visuals (fal.ai)", ("AI_VISUALS", "AI_IMAGE_MODEL", "AI_IMAGE_COST", "AI_VIDEO_MODEL",
                                             "AI_VIDEO_COST", "AI_ANIMATE_MODEL", "AI_ANIMATE_COST", "AI_REMOVE_BG_MODEL",
-                                            "AI_REMOVE_BG_COST", "AI_TAKES", "CLAUDE_IMAGE_PROMPTS",
+                                            "AI_REMOVE_BG_COST", "AI_MODEL3D_MODEL", "AI_MODEL3D_COST", "AI_TAKES",
+                                            "CLAUDE_IMAGE_PROMPTS",
                                             "CLAUDE_MOTION_CHECK")),
     ("drawings", "Drawings", ("DRAWING_MODEL", "DRAWING_STYLE", "DRAWING_SECONDS", "DRAW_COLOURS", "DRAW_STEADY",
                               "DRAW_STARTER_POSES")),
@@ -2210,6 +2215,9 @@ ASSIST_ACTIONS = {
                        "from scene3d or editor_summary), options.quality (final, or draft: small and rough, in well "
                        "under a minute), options.place_at (seconds: where its clip goes on Background, as long as "
                        "the shot; a scene already on the timeline is rendered again in place, so leave it out)"),
+    "editor_model_ai": ("Make a 3D character from a picture", "fal.ai, and a few minutes; options.source (a still "
+                        "picture's asset id, from editor_summary's pictures: the character alone, whole and facing "
+                        "the viewer), options.name (the name its lines use). The outcome says its clips"),
     "editor_describe": ("Write the description of an export", "Claude; options.export (a finished export's id): the "
                         "description as YouTube shows one, written from what the export says and shows, and kept "
                         "with it for its Publish screen"),
@@ -2260,6 +2268,8 @@ def assist_title(action: str, data: dict, place: dict | None = None) -> str:
         called = " ".join(str(data.get("name") or "").split())[:60]   # (TASK-095)
         what = "the background" if place else "the picture"
         return f"Make {what} “{called}” with AI" if called else "Make a background with AI"
+    if action == "editor_model_ai" and " ".join(str(data.get("name") or "").split()):
+        return f"Make the 3D character {' '.join(str(data['name']).split())[:40]} from a picture"
     if action == "generate_visual":
         count = made_count(data)
         what = "Animate an AI image into a clip" if data.get("source") else \
@@ -2391,6 +2401,16 @@ def job_outcome(host, name: str, action: str, job: dict, place: dict | None) -> 
     out = assist_wait(host, name, job)
     if out["status"] == "done" and action == "editor_scene3d":
         out["editor_changed"] = name   # (the render put its clip in the edit)
+    if out["status"] == "done" and action == "editor_model_ai":   # (which character joined the edit, and what it can do)
+        shown = host.call("GET", f"/api/projects/{name}/editor")
+        aid = next((k for k, a in shown["doc"]["assets"].items()
+                    if ((a.get("prov") or {}).get("ai") or {}).get("job") == out["job"]), None)
+        made = (shown.get("models") or {}).get(aid)
+        if made:
+            out.update(editor_changed=name, asset=aid, speaks=made["speaks"],
+                       clips=[c["name"] for c in made["clips"]] or "none: it stands, and slides when it moves",
+                       holds_in=made["hands"] or "nothing: no hands were found in it",
+                       next="Cast it in scene3d or a storyboard's 3D beat by its asset id (model).")
     if out["status"] == "done" and place:
         out.update(place_result(host, name, out["job"], place))
     return out

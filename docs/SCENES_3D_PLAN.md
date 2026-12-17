@@ -1,6 +1,6 @@
 # 3D scenes implementation plan
 
-Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-124 are done, TASK-125 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-125 are done (TASK-125 without a real request to fal.ai: it is paid, and waits for the creator), TASK-126 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
 
 3D scenes let the Assistant make a shot in 3D: a set, ready-made characters with skeletons that walk, wave and speak, and a camera. The Assistant writes the shot as data, Blender renders it on this computer, and the clip lands on the Editor's Background track at its beat, under the lines, captions and music the Editor already handles. This plan works as the Editor's and the Assistant's did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md (and its requirements into [ASSISTANT_PRD.md](ASSISTANT_PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)) when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -119,6 +119,7 @@ What `scene3d` takes, and what a storyboard beat's `scene3d` holds with its stag
 - **Refused before anything is rendered:** an unknown model, clip, expression, mark, kit or item; two characters starting on one mark; an act after the shot's end; a character named twice.
 - **More sets and looks (TASK-123):** the kits `forest`, `desert`, `street` and `space`; the items cactus, flowers, table, chair, sign, car and mountain; `"time": "sunset"` or `"night"` in the stage; `"backdrop": "<a picture's asset id>"` in the stage, for a still picture of the edit that stands behind it; and `"look": "toon"`.
 - **A character built from shapes (TASK-124):** the Assistant writes a character as parts, each a few basic shapes about a joint, and the app makes it a 3D character with its own clips (see TASK-124 below). It is cast like any other.
+- **A character from a picture (TASK-125):** a picture of the edit goes to fal.ai's picture-to-3D model, behind its price, and the answer joins the edit as a 3D character (see TASK-125 below). It is the one paid thing in 3D.
 - **A thing in a hand (TASK-122):** a cast member may hold one small thing for the whole shot: `"holds": {"thing": "balloon", "hand": "left", "colour": "#e23c3c"}`. The things are ball, balloon, flower, flag and cup; the hand is left or right (right when not said). It is refused when the model has no such hand.
 
 ## Tools
@@ -142,6 +143,8 @@ What `scene3d` takes, and what a storyboard beat's `scene3d` holds with its stag
 | `SCENE3D_LOOK` | choice | `soft` | the look of a shot that names none (with TASK-123, when there is a second look) |
 | `SCENE3D_CARD_MINUTES` | float | 2 | a render estimated longer waits for Confirm, 0 to 120; 0 makes every render wait (TASK-118) |
 | `SCENE3D_STALL` | float | 5 | minutes without a new frame before a render is ended, 1 to 60 (TASK-116) |
+| `AI_MODEL3D_MODEL` | text | `meshy/v7.1/image-to-3d` | the fal.ai model that makes a 3D character from a picture (TASK-125); in Settings → AI-generated visuals |
+| `AI_MODEL3D_COST` | float | 1.40 | what one such character costs in USD, shown before it is made (TASK-125) |
 
 Settings gets a **3D scenes** section (`#/settings/scenes3d`) with Blender's status (the version found, or what to install and from where; 4.5 LTS on an Intel Mac), and Settings → Setup gets a Blender row beside FFmpeg's.
 
@@ -261,11 +264,25 @@ Verification: a character is built through the Assistant's tool, and a shot with
 
 *Done on 2026-12-17:* two characters were built through the Assistant's own tool (7 to 8 s each) and a shot with both was rendered as a draft through the app's job; its frames were looked at, and nobody watched it play. The real Claude has not written a character yet. Left out: knees and elbows, four legs, a limb that differs from its mirror, clips beyond the five, and changing a character in place ([BACKLOG.md](BACKLOG.md), TASK-124).
 
+### TASK-125: A character from a picture with AI (5 points)
+
+- [x] A picture of the edit (a character alone, whole, facing the viewer) is sent to fal.ai's picture-to-3D model, and its answer joins Project media as a 3D character. The model and its price are settings: `AI_MODEL3D_MODEL` (Meshy 7.1, the one that gives a skeleton) and `AI_MODEL3D_COST` (1.40 USD: 1.20 with textures and 0.20 for the skeleton).
+- [x] Each model family is asked in its own words: Meshy for a picture, an A-pose and a skeleton; Hunyuan3D by its own name for the picture; any other for a picture.
+- [x] A skeleton where the service gives one. Meshy answers with the character and, in files of their own, the same character walking and running; Blender joins them into one `.glb` with the clips Walking and Running (`videogen/blender/join_clips.py`). A model without a skeleton stands, and slides when it moves.
+- [x] The Editor: **From a picture, with AI** in Add a 3D character, with the picture, the name, the provider, the model and the price on the Confirm button.
+- [x] The Assistant: `run_action editor_model_ai` on a card with its price, in a plan too. The outcome says the character's id and its clips.
+- [x] It is AI-generated: the character says so, and so does a shot that casts it. The spend is recorded.
+- [x] What was paid for is not lost: when a step after fal.ai's answer fails, the downloaded files stay in the video's folder and the error says where.
+- [x] Tests: what each family is asked and what is read from its answer; the job with stand-ins for fal.ai and Blender; the Assistant's card; the settings; with the real Blender, two files joined into one character.
+
+Verification: it is paid, so a real character needs the creator's word. Everything else is tried without it.
+
+*Done on 2026-12-17, without a real request:* the request and the reading of the answer follow fal.ai's published description of each model; the job, the card and the dialog were run against stand-ins, and the joining of clips with the real Blender on files the app made itself. No picture has been sent to fal.ai, so what Meshy really answers (how its walk looks on the stage, whether its hands and head are found, how a drawn character turns out) is not known. The first real one costs about 1.40 USD ([BACKLOG.md](BACKLOG.md), TASK-125).
+
 ### Later (milestone 3)
 
 | Task | Points | What |
 | --- | --- | --- |
-| TASK-125: A character from a picture with AI | 5 | fal.ai's picture-to-3D models behind a card and a price; a skeleton where the service gives one |
 | TASK-126: 3D characters over 2D backgrounds | 8 | a shot rendered with a transparent background as a layer of the edit; the Editor has no transparent video today, so the document, the compositor and the preview change |
 | TASK-127: A scene opened in Blender | 3 | a shot saved as a `.blend` beside its clip, opened in Blender, and a hand-changed one rendered as the scene's clip |
 | TASK-128: 3D in the scene workflow | 3 | a 3D shot as a scene's visual, from the Visuals tab and the Assistant |

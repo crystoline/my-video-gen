@@ -2045,26 +2045,63 @@ class Editor {
 
   // ---------------------------------------------------------------- 3D characters (TASK-117): a .glb, or the sample robot
   // A 3D character joins Project media through a job (Blender reads its clips and draws its portrait). It is asked
-  // how it may be used first; it is then cast in 3D scenes, and has a voice like any character.
+  // how it may be used first; it is then cast in 3D scenes, and has a voice like any character. A third way
+  // (TASK-125): fal.ai makes one from a picture of the edit, paid, with its estimate first like every generation.
   openModelImport(file = null) {
-    this.modal = { kind: "model-import", file, sample: !file, name: file ? file.name.replace(/\.glb$/i, "") : "", licence: "", credit: "", busy: false, error: null, stage: null };
+    this.modal = { kind: "model-import", file, sample: !file, ai: false, picture: "", estimate: null, name: file ? file.name.replace(/\.glb$/i, "") : "", licence: "", credit: "", busy: false, error: null, stage: null };
     this.update(["modal"]);
   }
+  async modelFromPicture() {
+    const m = this.modal;
+    if (!m || m.kind !== "model-import") return;
+    m.ai = true; m.sample = false; m.file = null; m.name = "";
+    this.update(["modal"]);
+    try {
+      const est = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/estimate`, { action: "editor_model_ai" });
+      if (this.modal === m) m.estimate = est;
+    } catch (e) { if (this.modal === m) m.estimate = { error: e.message }; }
+    if (this.modal === m) this.update(["modal"]);
+  }
+  modelFromPicturePane(m) {
+    const h = this.h, settings = (this.ctx.status && this.ctx.status.settings) || {}, est = m.estimate;
+    const pictures = Object.entries(this.doc.assets).filter(([, a]) => a.kind === "image");
+    const cost = est && !est.error ? `$${(est.usd || 0).toFixed(2)}` : "…";
+    const fact = (x, y) => h("div", { class: "ed-fact" }, h("span", { class: "muted" }, x), h("span", {}, y));
+    return { cost, ready: !!m.picture && !!est && !est.error && !this.setupProblems("model_ai").length, pane: h("div", { class: "stack" },
+      h("p", { class: "muted small" }, "The picture is sent to fal.ai, which answers with a 3D model of what it shows. It works best with one character alone, whole and facing the viewer, on a plain background. It takes a few minutes."),
+      h("label", { class: "muted small", for: "ed-model-picture" }, "Picture"),
+      pictures.length ? h("select", { id: "ed-model-picture", disabled: m.busy, onchange: e => { m.picture = e.target.value; this.update(["modal"]); } },
+        h("option", { value: "", selected: !m.picture ? true : null }, "Choose a picture of the edit…"),
+        pictures.map(([aid, a]) => h("option", { value: aid, selected: m.picture === aid ? true : null }, a.name || "picture")))
+        : h("p", { class: "small", id: "ed-model-picture" }, "The edit has no picture yet: import one, or generate a character first."),
+      h("label", { class: "muted small", for: "ed-model-name" }, "Name"),
+      h("input", { id: "ed-model-name", value: m.name, maxlength: 80, placeholder: "The name its lines use", disabled: m.busy, oninput: e => { m.name = e.target.value; } }),
+      h("div", { class: "ed-facts ed-gen-facts" },
+        fact("Provider", `fal.ai · ${settings.AI_MODEL3D_MODEL || "the model set in Settings"}`),
+        fact("Expected output", "1 3D character · it walks and runs when the model gives it a skeleton; without one it stands, and slides when it moves"),
+        h("div", { class: "ed-fact" }, h("span", { class: "muted" }, "Estimated cost"), h("strong", { class: "ed-cost" }, cost),
+          h("span", { class: "muted small" }, est && !est.error && est.spent != null ? `Spent in this project: $${est.spent.toFixed(2)}` : ""))),
+      est && est.error ? h("p", { class: "ed-state bad" }, `The estimate could not load (${est.error}).`) : null,
+      h("p", { class: "muted small" }, "It is AI-generated, and a video that shows it is marked so.")) };
+  }
   modelImportDialog(m, close) {
-    const h = this.h, missing = this.setupProblems("model");
+    const h = this.h, missing = this.setupProblems(m.ai ? "model_ai" : "model"), settings = (this.ctx.status && this.ctx.status.settings) || {};
+    const ai = m.ai ? this.modelFromPicturePane(m) : null;
     const pick = h("input", { type: "file", hidden: true, accept: ".glb", onchange: () => {
-      if (pick.files.length) { m.file = pick.files[0]; m.sample = false; m.name = m.name || m.file.name.replace(/\.glb$/i, ""); this.update(["modal"]); } } });
+      if (pick.files.length) { m.file = pick.files[0]; m.sample = false; m.ai = false; m.name = m.name || m.file.name.replace(/\.glb$/i, ""); this.update(["modal"]); } } });
     const radio = (value, label) => h("label", { class: "row" }, h("input", { type: "radio", name: "ed-model-licence", checked: m.licence === value,
       onchange: () => { m.licence = value; this.update(["modal"]); } }), h("span", {}, label));
-    const ready = !missing.length && (m.sample || (m.file && m.licence && (m.licence !== "credit" || m.credit.trim())));
+    const ready = ai ? ai.ready : !missing.length && (m.sample || (m.file && m.licence && (m.licence !== "credit" || m.credit.trim())));
     return h("div", { class: "ed-dialog ed-dialog-narrow", role: "dialog", "aria-label": "Add a 3D character" },
       h("h2", {}, "Add a 3D character"),
       h("p", { class: "muted small" }, "A 3D character is a .glb file with a body, a skeleton and movement clips (a walk, a wave), as most free character packs offer. It is cast in 3D scenes, which Blender renders on this computer."),
       missing.length ? h("p", { class: "ed-state bad" }, missing.join(" ")) : null,
-      h("div", { class: "row" },
-        h("button", { class: m.sample ? "active" : "", "aria-pressed": String(m.sample), disabled: m.busy, onclick: () => { m.sample = true; m.file = null; this.update(["modal"]); } }, "The sample robot"),
-        h("button", { class: !m.sample ? "active" : "", "aria-pressed": String(!m.sample), disabled: m.busy, onclick: () => pick.click() }, m.file ? "Another .glb file…" : "A .glb file…"), pick),
-      m.sample ? h("p", { class: "small" }, "A robot that walks, runs, waves, dances, nods and sits, with three expressions. It is free to use and needs no credit (CC0).")
+      h("div", { class: "row ed-ways" },
+        h("button", { class: m.sample ? "active" : "", "aria-pressed": String(m.sample), disabled: m.busy, onclick: () => { m.sample = true; m.ai = false; m.file = null; this.update(["modal"]); } }, "The sample robot"),
+        h("button", { class: !m.sample && !m.ai ? "active" : "", "aria-pressed": String(!m.sample && !m.ai), disabled: m.busy, onclick: () => pick.click() }, m.file ? "Another .glb file…" : "A .glb file…"), pick,
+        settings.AI_MODEL3D_MODEL ? h("button", { class: m.ai ? "active" : "", "aria-pressed": String(m.ai), disabled: m.busy, title: "fal.ai makes a 3D model of what a picture of the edit shows (paid)",
+          onclick: () => this.modelFromPicture() }, "From a picture, with AI") : null),
+      ai ? ai.pane : m.sample ? h("p", { class: "small" }, "A robot that walks, runs, waves, dances, nods and sits, with three expressions. It is free to use and needs no credit (CC0).")
         : h("div", { class: "stack" },
           h("p", { class: "small" }, m.file ? `${m.file.name} · ${(m.file.size / 1e6).toFixed(1)} MB (up to 50 MB)` : "Choose a .glb file."),
           h("label", { class: "muted small", for: "ed-model-name" }, "Name"),
@@ -2077,10 +2114,10 @@ class Editor {
             oninput: e => { m.credit = e.target.value; this.update(["modal"]); } }) : null,
           m.licence === "credit" ? h("p", { class: "muted small" }, "The line goes into the description of a video that shows the character.") : null),
       m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
-      m.busy ? h("p", { class: "muted small" }, m.stage || "Blender is reading the model and drawing its portrait…") : null,
+      m.busy ? h("p", { class: "muted small" }, m.stage ? `${m.stage}…` : ai ? "Sending the picture to fal.ai…" : "Blender is reading the model and drawing its portrait…") : null,
       h("div", { class: "ed-actions-end" },
         h("button", { onclick: close, disabled: m.busy }, "Cancel"),
-        h("button", { class: "primary", disabled: m.busy || !ready, onclick: () => this.addModel() }, m.busy ? "Adding…" : m.sample ? "Add the sample robot" : "Add to Project media")));
+        h("button", { class: "primary", disabled: m.busy || !ready, onclick: () => this.addModel() }, m.busy ? (ai ? "Making…" : "Adding…") : ai ? `Confirm ${ai.cost} and make the character` : m.sample ? "Add the sample robot" : "Add to Project media")));
   }
   async addModel() {
     const m = this.modal;
@@ -2088,15 +2125,17 @@ class Editor {
     if (this.dirty && !(await this.save("leave"))) { m.error = "The edit could not be saved first."; this.update(["modal"]); return; }
     const form = new FormData();
     if (m.sample) form.append("sample", "1");
-    else { form.append("file", m.file, m.file.name); form.append("name", m.name.trim()); form.append("licence", m.licence); form.append("credit", m.credit.trim()); }
+    else if (!m.ai) { form.append("file", m.file, m.file.name); form.append("name", m.name.trim()); form.append("licence", m.licence); form.append("credit", m.credit.trim()); }
     m.busy = true; m.error = null;
     this.update(["modal"]);
     try {
       const before = new Set(Object.keys(this.doc.assets));
-      const job = await this.ctx.api("POST", `${this.base}/model`, form, true);
+      const job = m.ai ? await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`, { action: "editor_model_ai", source: m.picture, name: m.name.trim() })
+        : await this.ctx.api("POST", `${this.base}/model`, form, true);
       for (;;) {
         await new Promise(r => setTimeout(r, 700));
         const j = await this.ctx.api("GET", `/api/jobs/${job.id}?since=0`);
+        if (m.ai && j.stage && j.stage.name && j.stage.name !== m.stage) { m.stage = j.stage.name; if (this.modal === m) this.update(["modal"]); }
         if (j.status === "failed") throw new Error(j.error || "The model could not be added; the Log tab says why");
         if (j.status === "done") break;
       }

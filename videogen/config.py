@@ -72,7 +72,7 @@ def configure() -> None:
     global VOICE_TONE, PEXELS_API_KEY, PIXABAY_API_KEY, MUSIC_PATH, MUSIC_VOLUME, MUSIC_DUCKING, CROSSFADE, TRANSITION
     global UNSPLASH_ACCESS_KEY, SMITHSONIAN_API_KEY, VISUAL_PROVIDERS, ALLOW_SHARE_ALIKE, AUTO_PICK, VISION_MODEL
     global FAL_KEY, AI_VISUALS, AI_IMAGE_MODEL, AI_VIDEO_MODEL, AI_IMAGE_COST, AI_VIDEO_COST, AI_ANIMATE_MODEL, AI_ANIMATE_COST
-    global AI_REMOVE_BG_MODEL, AI_REMOVE_BG_COST, AI_TAKES
+    global AI_REMOVE_BG_MODEL, AI_REMOVE_BG_COST, AI_TAKES, AI_MODEL3D_MODEL, AI_MODEL3D_COST
     global INSTAGRAM_ACCESS_TOKEN, INSTAGRAM_USER_ID, INSTAGRAM_API, INSTAGRAM_UPLOAD, INSTAGRAM_API_VERSION
     global CLAUDE_IMAGE_PROMPTS, CLAUDE_MOTION_CHECK, CLAUDE_DIRECTION, AUTO_AI_IMAGES, AUTO_AI_CLIPS, AUTO_APPLY_FIXES
     global SCENE_PAUSE, END_PAUSE, EDITOR_REVISIONS, EDITOR_PROXY_HEIGHT, EDITOR_CHUNK_SECONDS, EDITOR_DUCK_DB, LIBRARY_DIR
@@ -160,6 +160,10 @@ def configure() -> None:
     # Background removal in the Editor (a matting model that takes image_url and answers image.url)
     AI_REMOVE_BG_MODEL = (os.getenv("AI_REMOVE_BG_MODEL") or "fal-ai/birefnet").strip()
     AI_REMOVE_BG_COST = float(os.getenv("AI_REMOVE_BG_COST") or 0.01)   # USD per picture
+    # A 3D character from a picture (TASK-125): a picture-to-3D model, and what one character costs (Meshy with
+    # textures and a skeleton: 1.20 + 0.20 USD)
+    AI_MODEL3D_MODEL = (os.getenv("AI_MODEL3D_MODEL") or "meshy/v7.1/image-to-3d").strip()
+    AI_MODEL3D_COST = float(os.getenv("AI_MODEL3D_COST") or 1.40)
     # Claude writes each AI-generated scene's image prompt from the narration (about a cent per video); off = the
     # scene's visual search words are the prompt
     CLAUDE_IMAGE_PROMPTS = _flag("CLAUDE_IMAGE_PROMPTS", True)

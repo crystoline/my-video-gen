@@ -343,6 +343,11 @@ FR-A1 to FR-A41 are new.
   - **The answer:** the change's id, the character's asset id, its clips, how it speaks, the hands it can hold a thing in, and its picture (when pictures may be sent to Claude). It is an edit with Undo, and its card shows in the dock.
   - **Refused with what is wrong and where:** a character without a body, an unknown part or shape, a size of nothing, a colour that is not `#rrggbb`, more than 24 shapes in a part; and Blender missing or failing. Nothing is added then.
   - **The instructions:** build one when the creator describes a character for 3D, or wants a 3D cartoon with its own characters and the edit has none that fit; look at the picture; when it is wrong, undo it and build it again before casting it.
+- **FR-A70** `run_action editor_model_ai` makes a 3D character from a picture of the edit through fal.ai (TASK-125).
+  - **Options:** `source` (a still picture's asset id: the character alone, whole and facing the viewer) and `name`.
+  - **Paid:** it waits on a card with the price (`AI_MODEL3D_COST`), and can be a step of a plan. Nothing is sent before Confirm.
+  - **The outcome:** the character's asset id, its clips (a walk and a run when the model gave a skeleton; none when it did not), how it speaks and the hands it can hold a thing in.
+  - **The instructions:** it is paid and takes a few minutes; offer it when the creator asks for a character that looks like a picture; `build_character` is the free way.
 - **FR-A68** The Assistant chooses a 3D scene's place, time of day and look (TASK-123; while 3D scenes are on).
   - **`scene3d`** takes four more kits and seven more items, `stage.time` (day, sunset, night), `stage.backdrop` (a still picture of the edit, by its id) and `look` (soft or toon). A storyboard's set takes the same.
   - **`editor_summary`** lists the edit's still pictures with their ids (`pictures`), placed or not, and says each 3D scene's set in words ("street at night, toon look").

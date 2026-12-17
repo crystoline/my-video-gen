@@ -164,6 +164,7 @@
 .ed-export-actions { display: flex; flex-direction: column; gap: .5rem; }
 .ed-export-actions .btn, .ed-export-actions button { text-align: center; }
 .ed-dialog-narrow { width: min(440px, 100%); }
+.ed-ways > button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }   /* the chosen one of a few ways (Add a 3D character) */
 .ed-save-row { display: flex; gap: .9rem; }
 .ed-save-thumb { width: 96px; height: 96px; flex: none; border-radius: 10px; overflow: hidden; display: grid; place-items: center; background: repeating-linear-gradient(135deg, var(--chip) 0 6px, var(--code) 6px 12px); }
 .ed-save-thumb img { max-width: 100%; max-height: 100%; display: block; }

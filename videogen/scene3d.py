@@ -28,7 +28,7 @@ from typing import Annotated, Literal
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from . import common, config, costs, editor, render
+from . import common, config, costs, editor, render, visuals
 
 
 BLENDER_MIN = (4, 2)        # the first Blender with the renderer the builder uses (EEVEE Next)
@@ -1307,11 +1307,12 @@ def model_files(project: Path, asset: dict) -> tuple[Path, Path, Path]:
 
 
 def add_model(project: Path, src: Path | None, name: str = "", licence: str = "own", credit: str = "",
-              built: bool = False) -> tuple[str, dict]:
+              built: bool = False, prov: dict | None = None) -> tuple[str, dict]:
     """A .glb file added to the project's edit as a 3D character (a new revision): copied into editor/models/,
     read by Blender (its clips, expressions and size) and given a portrait. Without `src`, the sample robot that
     comes with the app, which needs no reading. `built`: the file is one Claude built from shapes (build_model),
-    so it is AI-generated. Returns the asset id and the saved document; ValueError says what is wrong with the
+    so it is AI-generated. `prov`: what its provenance says in place of "your file" (a character made from a
+    picture, picture_model). Returns the asset id and the saved document; ValueError says what is wrong with the
     file."""
     project = Path(project)
     sample = src is None
@@ -1358,7 +1359,7 @@ def add_model(project: Path, src: Path | None, name: str = "", licence: str = "o
                 "prov": {"provider": "MyVideoGen" if sample else SHAPED_BY if built else "Your file",
                          "chosen": "sample" if sample else "ai" if built else "upload",
                          "license": LICENCES[licence], "credit": credit, "text": text}
-                | ({"ai": {"model": SHAPED_BY, "built": True}} if built else {})}
+                | ({"ai": {"model": SHAPED_BY, "built": True}} if built else {}) | (prov or {})}
             doc = editor.save_document(project, doc, None)
     except Exception as e:
         for path in (glb, details, portrait):
@@ -1576,6 +1577,96 @@ def build_model(project: Path, spec) -> tuple[str, dict]:
         except RuntimeError as e:
             raise ValueError(f"Could not build {d['name']} ({str(e)[-300:]})") from None
         return add_model(project, glb, d["name"], built=True)
+
+
+# ----------------------------------------------------------------------------
+# A 3D character from a picture (TASK-125): a picture of the edit goes to one of fal.ai's picture-to-3D models
+# (config.AI_MODEL3D_MODEL, priced at AI_MODEL3D_COST) and its answer joins the edit as a 3D character. Only some
+# models give a skeleton (Meshy), and then its walk and its run come as files of their own, which Blender joins to
+# the character (videogen/blender/join_clips.py). A model without a skeleton stands and slides.
+# ----------------------------------------------------------------------------
+MODEL3D_CLIPS = (("Walking", "walking_glb"), ("Running", "running_glb"))   # a clip's name here, and where Meshy's answer has it
+MODEL3D_MINUTES = 30   # how long the service is waited for (a textured character with a skeleton takes a few minutes)
+
+
+def model3d_request(model: str, url: str) -> dict:
+    """What a picture-to-3D model is asked for the picture at `url`: the families name the picture differently,
+    and Meshy is asked for a skeleton too (it stands with its arms a little out, as a skeleton is fitted best)."""
+    if "meshy" in model:
+        return {"image_url": url, "pose_mode": "a-pose", "enable_rigging": True}
+    if "hunyuan" in model:
+        return {"input_image_url": url} | ({"textured_mesh": True} if model.endswith("hunyuan3d/v2") else {})
+    return {"image_url": url}
+
+
+def model3d_files(answer: dict) -> tuple[str, dict]:
+    """Where a picture-to-3D model's answer has the character as a .glb (the one with a skeleton when there is
+    one; "" when it has none), and its clips that came as files of their own, by the name each gets here."""
+    def link(file) -> str:
+        return str(file.get("url") or "") if isinstance(file, dict) else ""
+
+    character = next((u for u in map(link, (answer.get("rigged_character_glb"), answer.get("model_glb"),
+                                            (answer.get("model_urls") or {}).get("glb"), answer.get("model_mesh"))) if u), "")
+    moves = answer.get("basic_animations") or {}
+    return character, {name: link(moves.get(key)) for name, key in MODEL3D_CLIPS if link(moves.get(key))}
+
+
+def picture_model(project: Path, source: str, name: str = "", job_id: str | None = None, progress=None) -> str:
+    """A picture of the edit made into a 3D character by fal.ai (config.AI_MODEL3D_MODEL): the picture is
+    uploaded, the answer's files are downloaded, its clips are joined to it, and it joins the edit like any 3D
+    character (add_model: one revision), marked AI-generated. The spend is recorded as soon as the service has
+    answered. What was paid for is not lost: when a later step fails, the downloaded files stay in the video's
+    uploads folder and the error says where. Returns the new asset id."""
+    project = Path(project)
+    doc = editor.load_document(project)
+    if doc is None:
+        raise RuntimeError("This video has no edit yet")
+    picture = doc["assets"].get(source or "")
+    if not picture or picture["kind"] != "image":
+        raise RuntimeError("Only a picture of the edit can be made into a 3D character")
+    of = picture.get("name") or "a picture"
+    shown = " ".join(str(name or "").split())[:80] or f"{Path(of).stem[:70]} in 3D"
+    model = config.AI_MODEL3D_MODEL
+
+    def step(what: str, n: int) -> None:
+        if progress:
+            progress(what, n, 4)
+
+    step("Uploading the picture", 1)
+    url = visuals.fal_picture_url(project / picture["file"], None, f"{source}.jpg")
+    step("Making the 3D character (a few minutes)", 2)
+    answer = visuals.fal_run(model, model3d_request(model, url), timeout=MODEL3D_MINUTES * 60)
+    costs.record_cost("fal.ai", "model3d", f"3D character from {of}", usd=config.AI_MODEL3D_COST, project=project,
+                      model=model, count=1)
+    character, clips = model3d_files(answer)
+    if not character:
+        raise RuntimeError(f"{model} answered without a model ({str(answer)[:200]})")
+    kept = project / "uploads" / f"model3d_{source}_{int(time.time())}"
+    kept.mkdir(parents=True)
+    step("Downloading the character", 3)
+    try:
+        files = {what: kept / f"{what.lower()}.glb" for what in ("character", *clips)}
+        for what, link in (("character", character), *clips.items()):
+            common.download(link, files[what])
+        step("Reading it in Blender", 4)
+        glb = files["character"]
+        if clips:   # (the walking file is the character too, with its skin: the clips are joined to that one)
+            try:
+                run_blender("join_clips.py", [kept / "joined.glb", *(f"{c}={files[c]}" for c in clips)], timeout=300)
+                glb = kept / "joined.glb"
+            except RuntimeError as e:   # it still stands, without its clips
+                common.log(f"  The character's clips could not be joined to it, so it has none ({str(e)[-200:]})")
+        aid, _ = add_model(project, glb, shown, prov={
+            "provider": "fal.ai", "chosen": "ai", "text": f"3D character · AI-generated · fal.ai · from {of}",
+            "ai": {"model": model, "from": source, **({"job": job_id} if job_id else {})}})
+    except Exception as e:
+        raise RuntimeError(f"{e}. fal.ai has made the character and it is paid for: what was downloaded is kept in "
+                           f"{kept.relative_to(project).as_posix()} in the video's folder (a .glb there can be added "
+                           "with Add a 3D character), and fal.ai keeps its files for a while under your requests"
+                           ) from None
+    shutil.rmtree(kept, ignore_errors=True)
+    common.log(f"{shown} was made from {of} and joined the edit as a 3D character")
+    return aid
 
 
 def project_pictures(project: Path, doc: dict | None) -> dict:

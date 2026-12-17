@@ -22,6 +22,13 @@ import time
 import bpy
 from mathutils import Matrix, Quaternion, Vector
 
+if os.name == "nt":   # Windows and its display stay awake while this renders, as a Mac does with caffeinate (TASK-129)
+    try:
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001 | 0x00000002)   # continuous, system, display
+    except Exception:   # (a render without it is only slower when Windows dozes)
+        pass
+
 
 def linear(hex_colour: str) -> tuple:
     """A "#rrggbb" colour as Blender's materials take one (linear light), so it comes out as written."""

@@ -1,6 +1,6 @@
 # 3D scenes implementation plan
 
-Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-128 are done (TASK-125 without a real request to fal.ai: it is paid, and waits for the creator), TASK-129 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 are done (TASK-125 without a real request to fal.ai: it is paid, and waits for the creator; TASK-129 written and tested with a stand-in, and not tried on a Windows computer: there was none) · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
 
 3D scenes let the Assistant make a shot in 3D: a set, ready-made characters with skeletons that walk, wave and speak, and a camera. The Assistant writes the shot as data, Blender renders it on this computer, and the clip lands on the Editor's Background track at its beat, under the lines, captions and music the Editor already handles. This plan works as the Editor's and the Assistant's did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md (and its requirements into [ASSISTANT_PRD.md](ASSISTANT_PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)) when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -324,11 +324,22 @@ Verification: a scene's 3D shot is written, rendered from the Visuals tab and sh
 
 *Done on 2026-12-17:* a video from a typed script got a two-second shot on its second scene (the robot waves in the park at sunset, toon look). From the Visuals tab in a browser, with the real Blender: the page asked first with the render's time, the bar counted the frames, Stop kept 7 of 60, the next render made the other 53 in 57 s, and the scene's card then played the clip at 1920×1080. Left out: writing a shot by hand on the Visuals tab (the Assistant writes it), mouths that move with the narration, and a queue of its own for the render ([BACKLOG.md](BACKLOG.md), TASK-128).
 
-### Later (milestone 3)
+### TASK-129: Windows and WSL (3 points)
 
-| Task | Points | What |
-| --- | --- | --- |
-| TASK-129: Windows and WSL | 3 | Windows' Blender started from WSL with its paths translated, and tried there |
+The app has run in WSL (Linux inside Windows) with a Windows browser. Blender for Windows is the one such a creator has; a Linux Blender inside WSL needs its own graphics set-up. WSL can start a Windows program, but that program reads Windows' paths, not Linux's.
+
+- [x] In WSL, Blender is looked for as on Linux first (`blender` on the PATH, the usual places), then Windows' own: `/mnt/c/Program Files/Blender Foundation/Blender*/blender.exe`, the newest version's folder first.
+- [x] `BLENDER_PATH` may be written as Windows writes it (`C:\Program Files\...\blender.exe`, copied from the Explorer) or as WSL does (`/mnt/c/...`).
+- [x] Windows' Blender is given every path as Windows reads it (`scene3d.for_blender`): the script it runs, each file it is told about, and each path inside a job (the models, a backdrop picture, the frames to write, a scene's Blender file). WSL's own `wslpath -w` translates; a file that is not there yet (a frame) is translated by its folder. The plan itself keeps this computer's paths, so a shot's render key does not change. Any other Blender gets its paths as before.
+- [x] Open in Blender starts Windows' Blender on the scene's file, with its path translated.
+- [x] Windows' Blender keeps Windows and its display awake while it renders (as `caffeinate` does on a Mac).
+- [x] Settings → 3D scenes says, in WSL, that Blender for Windows is enough and where it is looked for.
+- [x] Tests with a stand-in for WSL, its `wslpath` and a `blender.exe`: found, a Windows path understood, a job's paths translated and nothing else in it, the program started with translated paths, a shot rendered through it and its frames found.
+- [ ] Tried on a Windows computer with WSL. Not done: this was written on a Mac.
+
+Verification: on a Windows computer with WSL, `python pipeline.py --smoke --only blender --yes` renders a frame with Windows' Blender, and a draft of a 3D scene renders from the Editor.
+
+*Written on 2026-12-17, not tried where it is meant to run.* The tests pass with a stand-in for WSL, and every 3D test passes on the Mac as before (its Blender gets the same paths as before). What is not known until it runs on Windows: whether Blender reads and writes WSL's files through `\\wsl.localhost` at a usable speed, whether Stop ends Windows' Blender (the app ends the program it started, which in WSL is a go-between), and whether Blender's window opens from the app (Open in Blender). A project kept on a Windows drive (`/mnt/c/...`) gives Blender plain `C:\` paths ([BACKLOG.md](BACKLOG.md), TASK-129).
 
 ## What the first release does not do
 
@@ -337,7 +348,7 @@ Verification: a scene's 3D shot is written, rendered from the Visuals tab and sh
 - A 3D character stays inside its 3D shot. (Since TASK-126 a shot with no place is a layer over a 2D background; a 3D character still does not act beside a drawn one as one cast.)
 - Models are `.glb` only; no FBX and no `.blend`.
 - No realistic renderer (Cycles), no rendering on another computer, no physics, hair, cloth or particles.
-- No WSL (TASK-129). (3D in the scene workflow came later, with TASK-128.)
+- (3D in the scene workflow came later, with TASK-128; Windows' Blender from WSL with TASK-129, which is not yet tried on Windows.)
 
 ## Risks
 

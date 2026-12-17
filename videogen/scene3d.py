@@ -7,6 +7,7 @@ never refuses a Settings save or stops the command line.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import math
@@ -35,6 +36,7 @@ BLENDER_MIN = (4, 2)        # the first Blender with the renderer the builder us
 BLENDER_FLAGS = ["--background", "--factory-startup", "--offline-mode", "-noaudio", "--python-exit-code", "1"]
 BLENDER_SCRIPTS = Path(__file__).resolve().parent / "blender"   # the scripts that run inside Blender
 MAC_APP = "Contents/MacOS/Blender"   # where the program is inside Blender.app
+WSL_DRIVES = Path("/mnt")   # where WSL shows Windows' drives (/mnt/c), unless its wsl.conf says otherwise
 _versions: dict = {}        # (path, modified, size) -> what `blender --version` answered
 
 
@@ -42,8 +44,14 @@ def intel_mac() -> bool:
     return sys.platform == "darwin" and platform.machine() == "x86_64"
 
 
+def in_wsl() -> bool:
+    """Whether the app runs in WSL: Linux inside Windows, where Windows' own programs can be started too."""
+    return sys.platform == "linux" and ("microsoft" in platform.release().lower() or bool(os.environ.get("WSL_DISTRO_NAME")))
+
+
 def blender_places() -> list[Path]:
-    """Where Blender usually is on this kind of computer, the likeliest first."""
+    """Where Blender usually is on this kind of computer, the likeliest first. In WSL: a Linux Blender first, then
+    Windows' own in its Program Files (TASK-129), the newest version's folder first."""
     if sys.platform == "darwin":
         return [Path("/Applications/Blender.app") / MAC_APP, Path.home() / "Applications/Blender.app" / MAC_APP]
     if os.name == "nt":
@@ -52,12 +60,18 @@ def blender_places() -> list[Path]:
             if base:   # (the newest version's folder first)
                 found += sorted(Path(base).glob("Blender Foundation/Blender*/blender.exe"), reverse=True)
         return list(dict.fromkeys(found))
-    return [Path(p) for p in ("/usr/bin/blender", "/usr/local/bin/blender", "/snap/bin/blender", "/opt/blender/blender")]
+    places = [Path(p) for p in ("/usr/bin/blender", "/usr/local/bin/blender", "/snap/bin/blender", "/opt/blender/blender")]
+    if in_wsl():
+        places += sorted((WSL_DRIVES / "c/Program Files/Blender Foundation").glob("Blender*/blender.exe"), reverse=True)
+    return places
 
 
 def blender_program(value: str) -> Path | None:
     """The program a typed path means (a Mac's Blender.app stands for the Blender inside it), or None when there is
     no file there."""
+    drive = re.match(r"([A-Za-z]):[\\/](.*)", value.strip()) if in_wsl() else None
+    if drive:   # (a path as Windows writes it, copied from its Explorer: C:\Program Files\... is /mnt/c/Program Files/...)
+        value = str(WSL_DRIVES / drive.group(1).lower() / drive.group(2).replace("\\", "/"))
     path = Path(value).expanduser()
     if path.is_dir() and (path / MAC_APP).is_file():
         path = path / MAC_APP
@@ -101,6 +115,10 @@ def blender_status(refresh: bool = False) -> dict:
     install = [f"Install Blender {BLENDER_MIN[0]}.{BLENDER_MIN[1]} or later ({newest}) from "
                f"https://www.blender.org/download/{'lts/4-5/' if intel_mac() else ''}",
                "If it is installed somewhere unusual, say where in Settings → 3D scenes (BLENDER_PATH in .env)."]
+    if in_wsl():   # (TASK-129)
+        install.insert(1, "The app runs in WSL here: Blender for Windows is enough. Installed in Windows, it is found "
+                          "in C:\\Program Files\\Blender Foundation; elsewhere, give the path of its blender.exe, as "
+                          "Windows writes it or as WSL does.")
     status = {"on": config.SCENES_3D, "found": False, "path": "", "version": "", "name": "", "ready": False,
               "problem": "", "steps": install}
     path = find_blender()
@@ -124,6 +142,47 @@ def blender_status(refresh: bool = False) -> dict:
     return status
 
 
+@functools.lru_cache(maxsize=512)
+def _wslpath(folder: str) -> str:
+    """WSL's own answer to where a folder of its is for Windows (wslpath -w)."""
+    out = subprocess.run(["wslpath", "-w", folder], capture_output=True, text=True, timeout=30)
+    if out.returncode != 0 or not out.stdout.strip():
+        raise RuntimeError(f"WSL could not say where {folder} is for Windows (wslpath -w): "
+                           f"{(out.stderr or out.stdout).strip()[:200] or 'it printed nothing'}")
+    return out.stdout.strip()
+
+
+def windows_path(path) -> str:
+    """A path of WSL as a Windows program reads it: C:\\... on one of Windows' drives, \\\\wsl.localhost\\<distro>\\...
+    for WSL's own files. wslpath refuses a file that is not there yet (a frame to render), so the nearest folder
+    that is there is asked for, and the rest is added."""
+    p, rest = Path(path), []
+    while not p.exists() and p != p.parent:
+        rest.insert(0, p.name)
+        p = p.parent
+    return "\\".join([_wslpath(str(p)).rstrip("\\"), *rest])
+
+
+def for_blender(value):
+    """`value` as the Blender in use reads it: a path, or a job with paths in it. It is the same everywhere but in
+    WSL with Windows' own Blender (TASK-129), a Windows program that cannot read a Linux path: there every path
+    goes in Windows' form, and Blender reads and writes WSL's files through \\\\wsl.localhost."""
+    program = find_blender() if in_wsl() else None
+    if not (program and program.suffix.lower() == ".exe"):
+        return value
+
+    def turn(v):
+        if isinstance(v, dict):
+            return {k: turn(x) for k, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [turn(x) for x in v]
+        # (a text is a path when it is a file in a folder that is there: no name, colour or clip starts like one)
+        if isinstance(v, Path) or (isinstance(v, str) and v.startswith("/") and len(Path(v).parts) > 2 and Path(v).parent.is_dir()):
+            return windows_path(v)
+        return v
+    return turn(value)
+
+
 class Stopped(RuntimeError):
     """A run of Blender that the creator stopped; what it had finished is kept."""
 
@@ -132,7 +191,8 @@ def keep_awake(pid: int) -> None:
     """While the program `pid` runs, a Mac and its display stay awake (macOS's caffeinate, which ends with it).
     Asleep, a render stops; with only the display asleep, the same draft took 177 s instead of 34 s on the
     creator's Mac (TASK-119), so the time a card says would not hold."""
-    # shortcut: macOS only, the one system a render has run on; Windows with TASK-129 (SetThreadExecutionState)
+    # (Windows' own Blender keeps Windows awake itself: build_scene.py asks for that when it starts there, TASK-129)
+    # shortcut: macOS and Windows only; a Linux desktop may still sleep in a long render (systemd-inhibit) when one is used
     if sys.platform == "darwin" and shutil.which("caffeinate"):
         subprocess.Popen(["caffeinate", "-d", "-i", "-w", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -147,7 +207,8 @@ def run_blender(script: str, args: list, timeout: float | None = 120, on_line=No
     status = blender_status()
     if not status["ready"]:
         raise RuntimeError(status["problem"])
-    cmd = [status["path"], *BLENDER_FLAGS, "--python", str(BLENDER_SCRIPTS / script), "--", *[str(a) for a in args]]
+    cmd = [status["path"], *BLENDER_FLAGS, "--python", str(for_blender(BLENDER_SCRIPTS / script)), "--",
+           *[str(for_blender(a)) for a in args]]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     keep_awake(proc.pid)
     lines: queue.Queue = queue.Queue()
@@ -1230,7 +1291,7 @@ def render_frames(plan: dict, folder: Path, quality: dict, which: list[int], wha
     builder.update(size=quality["size"], samples=quality["samples"], had=had,
                    render=[[n, str(f)] for n, f in zip(which, files) if not f.exists()])
     job = folder / "job.json"
-    common.save_json(job, {"plans": [builder]})
+    common.save_json(job, for_blender({"plans": [builder]}))
 
     def line(text: str) -> None:
         m = re.match(r"MVG frame (\d+) (\d+)", text)
@@ -1688,7 +1749,7 @@ def picture_model(project: Path, source: str, name: str = "", job_id: str | None
         glb = files["character"]
         if clips:   # (the walking file is the character too, with its skin: the clips are joined to that one)
             try:
-                run_blender("join_clips.py", [kept / "joined.glb", *(f"{c}={files[c]}" for c in clips)], timeout=300)
+                run_blender("join_clips.py", [kept / "joined.glb", *(f"{c}={for_blender(files[c])}" for c in clips)], timeout=300)
                 glb = kept / "joined.glb"
             except RuntimeError as e:   # it still stands, without its clips
                 common.log(f"  The character's clips could not be joined to it, so it has none ({str(e)[-200:]})")
@@ -1994,8 +2055,8 @@ def save_blend(project: Path, doc: dict | None, aid: str) -> Path:
     file = blend_path(project, aid)
     part, job = file.with_name(f"{aid}.part.blend"), scene3d_work(project) / f"{aid}.blend.json"
     job.parent.mkdir(parents=True, exist_ok=True)
-    common.save_json(job, {"plans": [dict(builder_plan(plan), size=quality["size"], samples=quality["samples"], had=0,
-                                          render=[], save=str(part))]})
+    common.save_json(job, for_blender({"plans": [dict(builder_plan(plan), size=quality["size"], samples=quality["samples"],
+                                                      had=0, render=[], save=str(part))]}))
     try:
         run_blender("build_scene.py", [job], timeout=300)
         if not part.is_file():
@@ -2017,7 +2078,7 @@ def start_blender(file: Path) -> None:
     status = blender_status()
     if not status["ready"]:
         raise RuntimeError(status["problem"])
-    subprocess.Popen([status["path"], str(file)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    subprocess.Popen([status["path"], str(for_blender(Path(file)))], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True)
 
 

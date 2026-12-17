@@ -132,6 +132,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-126 | 3D scenes: 3D characters over 2D backgrounds. A shot with no place (`kit: none`) is a layer: its frames are clear around its cast, its clip keeps that transparency (VP9 in a `.webm`) and goes on Characters at the size of the canvas, over what the edit has on Background. The export and the preview draw it; the Assistant writes, places and storyboards it | Editor, Assistant (3D scenes) | P2 | 8 | DONE |
 | TASK-127 | 3D scenes: a scene opened in Blender. A scene is written as a Blender file of its own and opened in Blender's window from its Inspector; changed there by hand and saved, it is rendered from the file. The scene says when it shows its file and when the file changed since; Write it again replaces the file from the shot's data. The Assistant is told and can render from the file | Editor, Assistant (3D scenes) | P2 | 3 | DONE |
 | TASK-128 | 3D scenes: 3D in the scene workflow. A scene of the script keeps a 3D shot, cast from the library's 3D characters and the built-in robot; Blender renders it in the video's size and its clip becomes the scene's visual. The Visuals tab shows it on the scene's card, asks before a long render and can stop one; the Assistant writes it, looks at it and renders it | Visuals, Assistant (3D scenes) | P2 | 3 | DONE |
+| TASK-129 | 3D scenes: Windows and WSL. When the app runs in WSL it finds Windows' own Blender, takes its path as Windows or as WSL writes it, and gives it every path as Windows reads it (the script, the files, and each path inside a job). Tested with a stand-in for WSL. Not yet tried on a Windows computer | Editor (3D scenes) | P2 | 3 | DONE |
 | TASK-130 | An export's sound mix is made exactly as long as the export: with FFmpeg 9.1 it could be padded without end and fill the disk | Editor export | P0 | 1 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
@@ -2143,6 +2144,34 @@ Verification (2026-12-17, on the creator's Mac; everything here is free):
   - A shot kept in a script whose library character was since removed stays in the script; rendering it says which character is missing.
   - The render runs in the video's own queue: the video's other jobs wait for it. (An Editor's render has a queue of its own.)
   - The clips of earlier versions of a shot stay in the video's `scenes3d/` folder; nothing clears them.
+
+## TASK-129: Windows and WSL
+
+The app runs in WSL too (Linux inside Windows, with a Windows browser), and there the Blender a creator has is Windows' own. WSL can start a Windows program, but that program cannot read a Linux path such as `/home/me/projects/x/model.glb`. This task finds Windows' Blender from WSL and gives it its paths in Windows' form ([SCENES_3D_PLAN.md](SCENES_3D_PLAN.md), TASK-129; [EDITOR_PRD.md](EDITOR_PRD.md) FR-E67).
+
+- [x] **WSL is known** (`scene3d.in_wsl`): Linux whose kernel names Microsoft, or with `WSL_DISTRO_NAME` set.
+- [x] **Found** (`blender_places`): in WSL, after the Linux places, `blender.exe` in `/mnt/c/Program Files/Blender Foundation/Blender*/`, the newest version's folder first. `blender_program` reads a path written as Windows writes it (`C:\...`, or with forward slashes) as the same file under `/mnt/<drive>/`.
+- [x] **Paths in Windows' form** (`for_blender`, `windows_path`): when the Blender in use is a `.exe` and the app is in WSL, a path goes through WSL's `wslpath -w` (`C:\...` on a Windows drive, `\\wsl.localhost\<distro>\...` for WSL's own files). `wslpath` refuses a file that is not there yet, so the nearest folder that is there is asked for (once per folder) and the rest is added. In a job, a text is taken for a path when it starts with `/`, has a folder that is there, and is deeper than the root: no name, colour or clip is.
+- [x] **Where it is applied:** `run_blender` (the script and what it is given), the builder's two jobs (`render_frames`, `save_blend`), the clips joined to a character made with AI (`join_clips.py`), and `start_blender` (Open in Blender). The plan a job is made from is not changed, so the render's key and what Python reads stay as they are.
+- [x] **Awake:** `build_scene.py`, started by Windows' Blender, asks Windows to stay awake with its display on while it runs (`SetThreadExecutionState`), as `caffeinate` does for a Mac.
+- [x] **Said:** in WSL the set-up steps of Settings → 3D scenes add that Blender for Windows is enough, where it is looked for, and that its path may be written either way; `.env.example` and the README say the same.
+- [ ] **Tried on Windows.** Not done: this was written on a Mac, and no Windows computer was at hand.
+
+Verification (2026-12-17, on the creator's Mac; nothing here ran on Windows):
+
+- `tests/test_scene3d_wsl.py` (3 tests), with stand-ins for WSL, for `wslpath` (it answers as WSL's does, and refuses what is not there) and for `blender.exe`.
+  - Found from WSL: nothing at first, and the steps say Blender for Windows is enough; then the newest of two versions in Program Files, ready with its version. A path typed as `D:\Tools\Blender\blender.exe`, with forward slashes, or as WSL writes it means the same program. Outside WSL none of this applies.
+  - Paths: with a Linux Blender or none, a job and a path are unchanged and `wslpath` is never asked. With Windows' Blender, a model's file, a frame to write and a scene's file to save go in Windows' form, a file on a Windows drive as `C:\...`; a name that starts with a slash, a colour, a number and the set are left alone. The program is started with its script and its files in Windows' form and its other words as they are; Open in Blender is given the scene's file the same way.
+  - A shot rendered through it: the job Blender reads names the model and the frames in Windows' form, the frames it writes there are found by the app, and the plan keeps this computer's paths.
+- On the Mac nothing changes: every 3D file with the smoke, module and set-up checks pass (93 passed, among them the tests that run the real Blender; taken before one line was reordered, which the whole suite ran after). The whole suite: 652 passed in the whole run (2026-12-17, 15 minutes), on the final code.
+- Known and left.
+  - **It has not run on a Windows computer.** Whether Windows' Blender starts from WSL with these paths, renders, and writes its frames where the app looks is shown only with stand-ins.
+  - Not known: how fast Blender reads models and writes frames through `\\wsl.localhost`. A project kept on a Windows drive (`/mnt/c/...`) gives it plain `C:\` paths.
+  - Not known: whether Stop, a stall and a time limit end Windows' Blender. The app ends the program it started, which in WSL is a go-between for the Windows one. If Blender went on, it would finish its frames unseen; frames are written whole, so the next render would still find good ones.
+  - Not known: whether Open in Blender shows Windows' Blender's window when the app was started from a WSL terminal.
+  - Windows' drives are looked for under `/mnt` (WSL's default); with another place set in `wsl.conf`, give `BLENDER_PATH` as WSL writes it.
+  - Only drive C is searched for Blender; elsewhere, give its path.
+  - A Linux desktop still has no stay-awake of its own (the Mac and Windows have).
 
 ## TASK-130: An export's sound mix ends with the export
 

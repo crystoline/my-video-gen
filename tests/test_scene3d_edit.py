@@ -30,6 +30,7 @@ class Renderer:
 
     def __init__(self):
         self.runs: list[int] = []   # the frames each run was asked for
+        self.plans: list[dict] = []   # what each run was given to build
         self.hold: int | None = None
         self.waiting, self.go = threading.Event(), threading.Event()
 
@@ -37,6 +38,7 @@ class Renderer:
         assert script == "build_scene.py"
         plan = json.loads(Path(args[0]).read_text(encoding="utf-8"))["plans"][0]
         self.runs.append(len(plan["render"]))
+        self.plans.append(plan)
         for done, (frame, path) in enumerate(plan["render"], 1):
             if self.hold is not None and done > self.hold:
                 self.waiting.set()

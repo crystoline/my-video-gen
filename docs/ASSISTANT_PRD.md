@@ -322,6 +322,14 @@ FR-A1 to FR-A41 are new.
 
   *Added on 2026-12-17. Tried with a fake Claude only; no cartoon was confirmed (a plan's Confirm is the creator's).*
 
+- **FR-A66** The Assistant knows how a 3D character speaks, and when a 3D scene's lines have changed (TASK-121; while 3D scenes are on).
+  - **`editor_summary`** gives each 3D character `speaks` (a mouth, a jaw, its talk clip, a nod, or nothing), and each 3D scene's state with why it is out of date.
+  - **The health check** lists each 3D scene of the edit whose clip is out of date, with its reason and **Render “name” again** as its fix (free; a long render still waits for Confirm on its own card).
+  - **A plan's render** is told where its clip will go, so the lines laid out there are read before the scene is on the timeline. A shot lengthened by its line ends where the next beat's shot starts.
+  - **The instructions** say that a character speaks as its model allows, to say so when asked for a mouth it does not have, and to render a shot again once, when its lines are settled.
+
+  *Added on 2026-12-17. Tried with pytest's stand-ins; no request went to Claude.*
+
 ## Non-functional requirements
 
 - **Safety of spend.** No tool makes a paid call directly. Paid work is started only through `start_job` after a confirmed card. The chat's own Claude calls are the only spend a turn makes on its own, and they are recorded.

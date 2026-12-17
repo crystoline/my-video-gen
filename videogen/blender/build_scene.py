@@ -20,7 +20,7 @@ import sys
 import time
 
 import bpy
-from mathutils import Vector
+from mathutils import Quaternion, Vector
 
 
 def linear(hex_colour: str) -> tuple:
@@ -230,6 +230,24 @@ def character(member: dict) -> None:
                 strip.action_frame_end = action.frame_range[0] + length
             elif once > 0:   # (a hair short: a 32-bit end must not reach into the next strip, which then has no room)
                 strip.repeat = length / once * (1 - 1e-6)
+    turned = member.get("bone") or {}
+    bone = rig.pose.bones.get(turned.get("name", "")) if rig and rig.type == "ARMATURE" and rig.animation_data else None
+    if bone:   # a jaw that opens or a head that nods while it speaks: keyed in an action of its own, over the clips
+        # shortcut: about the bone's own x axis, right for the sample robot's head; a model whose jaw opens the other way needs its sign, with TASK-125's first such model
+        ad, quat = rig.animation_data, bone.rotation_mode == "QUATERNION"
+        ad.action = bpy.data.actions.new(member["name"] + " speaks")
+        for frame, degrees in [[1, 0.0], *turned["keys"]]:
+            if quat:
+                bone.rotation_quaternion = Quaternion((1, 0, 0), math.radians(degrees))
+            else:
+                bone.rotation_euler = (math.radians(degrees), 0, 0)
+            bone.keyframe_insert("rotation_quaternion" if quat else "rotation_euler", frame=frame)
+        speaks, ad.action = ad.action, None
+        strip = ad.nla_tracks.new().strips.new("speaks", 1, speaks)   # (a track above: combined with what the clips give)
+        if getattr(strip, "action_slot", True) is None and strip.action_suitable_slots:
+            strip.action_slot = strip.action_suitable_slots[0]
+        strip.blend_type = "COMBINE"
+        bone.rotation_quaternion, bone.rotation_euler = Quaternion(), (0, 0, 0)
     for frame, x, y in member["pos"]:
         root.location = (x, y, 0)
         root.keyframe_insert("location", frame=frame)
@@ -261,7 +279,7 @@ def camera(cam: dict):
 def check(plan: dict, cam) -> None:
     """Where Blender's own camera puts each character's box, for the app's arithmetic to be compared with."""
     from bpy_extras.object_utils import world_to_camera_view
-    scene, seen = bpy.context.scene, []
+    scene, seen, first = bpy.context.scene, [], {}
     for frame in plan["check"]:
         scene.frame_set(frame)
         bpy.context.view_layer.update()
@@ -278,6 +296,11 @@ def check(plan: dict, cam) -> None:
                         ys.append(1 - p.y)
             seen.append({"frame": frame, "name": member["name"], "at": [round(x, 3), round(y, 3)],
                          "box": [round(v, 4) for v in (min(xs), min(ys), max(xs), max(ys))]})
+            rig = next((o for o in root.children_recursive if o.type == "ARMATURE"), None)
+            bone = rig.pose.bones.get((member.get("bone") or {}).get("name", "")) if rig else None
+            if bone:   # (how far its speaking bone is turned from where it was at the first frame checked)
+                q = (rig.matrix_world @ bone.matrix).to_quaternion()
+                seen[-1]["turned"] = round(math.degrees(first.setdefault(member["name"], q).rotation_difference(q).angle), 2)
     print("MVG check " + json.dumps(seen), flush=True)
 
 

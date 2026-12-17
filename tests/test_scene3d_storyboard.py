@@ -124,18 +124,22 @@ def test_a_3d_storyboards_plan_voices_a_beats_lines_then_renders_its_shot_and_pl
     assert steps[1]["estimate"] == {"items": [], "usd": 0, "elevenlabs_chars": 0, "seconds": steps[1]["estimate"]["seconds"],
                                     "time": "under a minute of rendering (free)"}
     assert card["estimate"]["render"] == pl.minutes_text(sum(s["estimate"]["seconds"] for s in steps[1:]))
-    assert steps[1]["data"] == {"action": "editor_scene3d", "asset": one, "quality": "final"}, "the job's own request"
+    assert steps[1]["data"] == {"action": "editor_scene3d", "asset": one, "quality": "final", "at": 0.0}, \
+        "the job's own request, with where its clip will go (its lines are read there)"
     assert blender.runs == [], "nothing is rendered before Confirm"
     decide(client, tid, card["id"], "confirm", slug)
     result = json.loads(fake.requests[1]["messages"][-1]["content"][0]["content"])
     assert [s["status"] for s in result["steps"]] == ["done"] * 3 and result["editor_changed"] == slug
-    assert [s["placed"] for s in result["steps"][1:]] == ["“Pip waves” placed at 0.0 s on Background",
-                                                          "“Beat 2” placed at 1.0 s on Background"]
+    assert [s["placed"] for s in result["steps"][1:]] == [
+        "“Pip waves” placed at 0.0 s on Background",
+        "“Beat 2” placed at 1.0 s on Background; “Pip waves” before it, which lasted until its last line, now ends there"]
     doc = pl.load_document(p)
     assert sorted((c["asset"], c["start"], c["len"]) for c in doc["clips"] if c["track"] == "bg") == sorted([(one, 0, 30), (two, 30, 30)])
     [line] = [c for c in doc["clips"] if c["track"] == "nar"]
     assert line["start"] == 0 and doc["assets"][line["asset"]]["speaker"] == robot
-    assert blender.runs == [30, 30], "each shot rendered once, after the line"
+    longer = pl.load_document(p)["assets"][one]["frames"]
+    assert blender.runs == [longer, 30] and longer > 30, "each shot rendered once, after its line, which the first lasts for"
+    assert blender.plans[0]["cast"][0]["says"].strip("c"), "and Pip nods at its line"
     assert [s["state"] for s in tool(slug, "editor_summary", project="")["scenes3d"]] == ["rendered", "rendered"]
     # Rendered already: the plan's step says so, and its time is nothing
     fake = claude_answers(monkeypatch, FakeResponse(use("plan", "tu2", project="", title="Again", storyboard="", part=0, steps=[

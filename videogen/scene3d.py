@@ -339,7 +339,29 @@ def model_details(inspected: dict, file: Path, name: str = "") -> dict:
     return {"name": name or Path(file).stem, "file": str(file), "clips": clips, "roles": roles,
             "expressions": list(inspected.get("expressions") or []), "box": inspected.get("box"),
             "height": 2.0, "tint": plain[:1], "triangles": inspected.get("triangles", 0),
-            "head": inspected.get("head", ""), "jaw": inspected.get("jaw", "")}
+            "head": inspected.get("head", ""), "jaw": inspected.get("jaw", ""),
+            "mouth": {shape: next((e for e in inspected.get("expressions") or []
+                                   if re.sub(r"[^a-z]", "", e.lower()) in names), "") for shape, names in MOUTH_KEYS.items()}}
+
+
+# A mouth as the model allows (D8): shape keys that open and round it, by the names packs give them; else a jaw
+# bone; else its talk clip; else its head nods; else nothing moves
+MOUTH_KEYS = {"open": ("open", "mouthopen", "jawopen", "aa", "ah", "a", "visemeaa", "talk"),
+              "round": ("round", "mouthround", "mouthfunnel", "mouthpucker", "oh", "o", "ou", "u", "visemeo", "visemeou")}
+MOUTH_WAYS = {"keys": "its mouth opens with its own lines", "jaw": "its jaw opens with its own lines",
+              "clip": "it plays its talk clip while it speaks", "nod": "it has no mouth, so it nods while it speaks",
+              "": "it has no mouth and no head to nod, so nothing moves while it speaks"}
+MOUTH_OPEN = {"c": 0.0, "s": 0.35, "o": 1.0, "r": 0.3}   # how far each letter of a mouth track opens a mouth
+MOUTH_ROUND = {"r": 1.0}
+JAW_DEGREES, NOD_DEGREES, NOD_EVERY = 14.0, 7.0, 0.3     # a jaw fully open; a nod's depth, and one nod's seconds
+SPEECH_GAP = 0.25                                         # a shorter silence inside a line is still speaking
+LINE_TAIL = 0.5                                           # seconds a shot goes on after its last line (D7)
+
+
+def mouth_way(model: dict) -> str:
+    """How a model shows that it speaks: one of MOUTH_WAYS."""
+    return ("keys" if (model.get("mouth") or {}).get("open") else "jaw" if model.get("jaw")
+            else "clip" if model["roles"].get("talk") else "nod" if model.get("head") else "")
 
 
 def sample_model() -> dict:
@@ -584,10 +606,11 @@ def turns(shot: dict, member: dict, moved: dict, fps: int) -> list:
     return [[f, round(d, 2)] for f, d in yaw]
 
 
-def strips(shot: dict, member: dict, model: dict, walks: list, fps: int) -> list[dict]:
+def strips(shot: dict, member: dict, model: dict, walks: list, fps: int, talks: list | None = None) -> list[dict]:
     """A character's clips over the shot, one after another: {"clip", "start", "end"} in frames (a clip shorter
     than its strip plays again). It stands about in its idle clip; a walk plays its walking clip; an act's clip
-    plays for the act's "for", else as its name suggests (clip_kind). Between strips the last pose is held."""
+    plays for the act's "for", else as its name suggests (clip_kind). Between strips the last pose is held. With
+    `talks` (the spans it speaks in) and a talk clip, it talks where it would stand about."""
     last = frame_at(shot["seconds"], fps)   # (one past the shot's last frame)
     idle, out = model["roles"]["idle"], []
 
@@ -614,7 +637,56 @@ def strips(shot: dict, member: dict, model: dict, walks: list, fps: int) -> list
             events.append((start, start + once, act["clip"], plays == "once"))
     for start, end, clip, then_idle in sorted(events, key=lambda e: e[0]):
         put(start, min(end, last), clip, then_idle)
-    return [s for s in out if s["end"] > s["start"]]
+    out = [s for s in out if s["end"] > s["start"]]
+    talk = model["roles"].get("talk")
+    if not talks or not talk:
+        return out
+    spoken = []   # (its talk clip while it speaks, where it would stand about: an act's clip is not cut into)
+    for s in out:
+        at = s["start"]
+        for a, b in talks if s["clip"] == idle else []:
+            a, b = max(a, s["start"]), min(b, s["end"])
+            if b > a:
+                spoken += [{"clip": idle, "start": at, "end": a}, {"clip": talk, "start": a, "end": b}]
+                at = b
+        spoken.append(dict(s, start=at))
+    return [s for s in spoken if s["end"] > s["start"]]
+
+
+def speaking(letters: str, fps: int) -> list[tuple[int, int]]:
+    """When a mouth track speaks, as spans of the shot's frames (from 1, the end not included); a silence shorter
+    than SPEECH_GAP inside a line does not end one."""
+    spans, gap = [], round(SPEECH_GAP * fps)
+    for i, ch in enumerate(letters):
+        if ch == "c":
+            continue
+        if spans and i + 1 - spans[-1][1] <= gap:
+            spans[-1][1] = i + 2
+        else:
+            spans.append([i + 1, i + 2])
+    return [(a, b) for a, b in spans]
+
+
+def mouth_keys(model: dict, letters: str, fps: int) -> tuple[list, dict | None]:
+    """A speaking character's mouth for the builder (D8), from its mouth track (one letter per frame of the shot):
+    keys for its shape keys as expressions are keyed ([frame, shape key, 0 to 1]), or a bone turned over the clips
+    ({"name", "keys": [frame, degrees]}: the jaw by each letter, or the head nodding while it speaks)."""
+    way, spans = mouth_way(model), speaking(letters, fps)
+    if not spans or way in ("clip", ""):
+        return [], None
+    if way == "nod":
+        keys, half = [], max(2, round(NOD_EVERY * fps / 2))
+        for a, b in spans:
+            keys += [[a, 0.0]] + [[f, NOD_DEGREES if k % 2 == 0 else 0.0] for k, f in enumerate(range(a + half, b, half))] + [[b + half, 0.0]]
+        return [], {"name": model["head"], "keys": keys}
+    frames = sorted({f for a, b in spans for f in range(a - 1, b + 1) if 1 <= f <= len(letters) + 1})
+    wide = [[f, MOUTH_OPEN.get(letters[f - 1] if f <= len(letters) else "c", 0.0)] for f in frames]
+    if way == "jaw":
+        return [], {"name": model["jaw"], "keys": [[f, round(v * JAW_DEGREES, 2)] for f, v in wide]}
+    keys = [[f, model["mouth"]["open"], v] for f, v in wide]
+    if model["mouth"].get("round"):
+        keys += [[f, model["mouth"]["round"], MOUTH_ROUND.get(letters[f - 1] if f <= len(letters) else "c", 0.0)] for f in frames]
+    return keys, None
 
 
 def feelings(shot: dict, member: dict, fps: int) -> list:
@@ -778,9 +850,10 @@ def clear_of_frame(shot: dict, camera: dict, sizes: dict, upright: bool, size: t
     return out
 
 
-def plan_shot(shot: dict, models: dict, size: tuple[int, int], fps: int | None = None) -> dict:
+def plan_shot(shot: dict, models: dict, size: tuple[int, int], fps: int | None = None, says: dict | None = None) -> dict:
     """A checked shot (clean_shot) worked out for a frame of `size`: everything the builder places and keys, and
-    what shot_report reads. Nothing of a computer's own is in it but each model's file."""
+    what shot_report reads. Nothing of a computer's own is in it but each model's file. `says` is what its cast
+    says (scene_lines): a mouth track by name, one letter per frame, which moves that character's mouth (D8)."""
     fps = fps or config.FPS
     upright = size[1] > size[0]
     sizes = {m["name"]: member_size(m, models[m["model"]]) for m in shot["cast"]}
@@ -794,13 +867,16 @@ def plan_shot(shot: dict, models: dict, size: tuple[int, int], fps: int | None =
     cast = []
     for m in shot["cast"]:
         model = models[m["model"]]
+        letters = (says or {}).get(m["name"]) or ""
+        keys, bone = mouth_keys(model, letters, fps)
+        talks = speaking(letters, fps) if mouth_way(model) == "clip" else None
         cast.append({"name": m["name"], "file": model["file"], "height": model["height"], "box": model["box"],
                      "size": sizes[m["name"]], "clips": list(model["clips"]), "tint": model["tint"],
                      "colour": m.get("colour"), "pos": [[k[0], round(k[1], 3), round(k[2], 3)] for k in moved[m["name"]]["pos"]],
-                     "yaw": turns(shot, m, moved, fps), "strips": strips(shot, m, model, moved[m["name"]]["walks"], fps),
+                     "yaw": turns(shot, m, moved, fps), "strips": strips(shot, m, model, moved[m["name"]]["walks"], fps, talks),
                      "walks": [{"to": " ".join(w["to"]), "from": round((w["start"] - 1) / fps, 2),
                                 "until": round((w["end"] - 1) / fps, 2)} for w in moved[m["name"]]["walks"]],
-                     "feels": feelings(shot, m, fps)})
+                     "feels": feelings(shot, m, fps) + keys, "says": letters, "bone": bone})
     return {"name": shot.get("name", ""), "size": list(size), "fps": fps,
             "frames": frame_at(shot["seconds"], fps) - 1, "seconds": shot["seconds"], "look": shot["look"],
             "stage": set_pieces(shot["stage"], upright), "cast": cast, "camera": camera,
@@ -1201,6 +1277,9 @@ def scene3d_state(project: Path, doc: dict | None, aid: str, models: dict | None
     elif changed:
         listed = changed[0] if len(changed) == 1 else f"{', '.join(changed[:-1])} and {changed[-1]}"
         out["why"] = f"its {listed} {'were' if len(changed) > 1 or changed[0] == 'acts' else 'was'} changed after it was rendered"
+    elif any(c["track"] == "bg" and c.get("asset") == aid for c in doc["clips"]) and \
+            scene_lines(project, doc, aid, shot)["lines"] != (done.get("lines") or ""):
+        out["why"] = "its characters' lines were voiced, moved or changed after it was rendered"   # (D7)
     out.update(state="stale" if out["why"] else "rendered", quality=done["quality"], frames=done["frames"],
                size=done["size"], samples=done["samples"], took=done["seconds"], at=done["at"])
     return out
@@ -1216,8 +1295,53 @@ def scene3d_states(project: Path, doc: dict | None) -> dict:
     return {aid: state for aid, state in states.items() if state}
 
 
-def _scene3d_plan(project: Path, doc: dict | None, aid: str, kind: str) -> tuple[dict, dict, dict, dict]:
-    """A kept scene ready to render: what is kept, its shot, its plan in the edit's size, and the quality."""
+def scene_lines(project: Path, doc: dict, aid: str, shot: dict, at: float | None = None) -> dict:
+    """The lines said in a 3D scene's time by its cast (D7), read from the edit as it is now: the narration clips
+    under the scene's clip on Background (or, before its first render, from `at` seconds on) whose speaker is one
+    of its 3D characters. {"says": each speaking character's mouth track, one letter per frame of the shot;
+    "seconds": the shot's length, which is LINE_TAIL after its last line when that is longer than asked (a line
+    that starts in the shot; up to MAX_SECONDS); "lines": a signature of both, "" when nothing is said}.
+    Two characters cast from one 3D character: the line is the one's whom its narration names ("Beat 2 · Pip"),
+    else the first's. A line without word timings moves no mouth."""
+    fps, quiet = config.FPS, {"says": {}, "seconds": shot["seconds"], "lines": ""}
+    shown = min((c for c in doc["clips"] if c["track"] == "bg" and c.get("asset") == aid), key=lambda c: c["start"], default=None)
+    if shown is None and at is None:
+        return quiet
+    t0 = shown["start"] - int(shown.get("in") or 0) if shown else round(float(at) * fps)
+    asked = frame_at(shot["seconds"], fps) - 1
+    by_model: dict = {}
+    for m in shot["cast"]:
+        by_model.setdefault(m["model"], []).append(m["name"])
+    found = []
+    for c in sorted((c for c in doc["clips"] if c["track"] == "nar"), key=lambda c: c["start"]):
+        a = doc["assets"].get(c.get("asset") or "") or {}
+        names = by_model.get(a.get("speaker") or "")
+        if names and c["start"] < t0 + asked and c["start"] + c["len"] > t0:
+            who = next((n for n in names if re.search(rf"(?<!\w){re.escape(n)}(?!\w)", a.get("name") or "", re.I)), names[0])
+            found.append((c, a, who))
+    if not found:
+        return quiet
+    ends = [c["start"] + c["len"] - t0 for c, _, _ in found if c["start"] >= t0]
+    seconds = min(MAX_SECONDS, max(shot["seconds"], round(max(ends, default=0) / fps + LINE_TAIL, 2)))
+    frames, says = frame_at(seconds, fps) - 1, {}
+    for c, a, who in found:
+        track = editor.mouth_track(project, a) or ""
+        letters = list(says.get(who) or "c" * frames)
+        for f in range(max(0, c["start"] - t0), min(frames, c["start"] + c["len"] - t0)):
+            i = int(c.get("in") or 0) + t0 + f - c["start"]
+            if 0 <= i < len(track) and track[i] != "c":
+                letters[f] = track[i]
+        says[who] = "".join(letters)
+    says = {who: letters for who, letters in says.items() if letters.strip("c")}
+    if not says and seconds == shot["seconds"]:
+        return quiet
+    return {"says": says, "seconds": seconds,
+            "lines": hashlib.sha256(json.dumps([says, seconds], sort_keys=True).encode("utf-8")).hexdigest()[:16]}
+
+
+def _scene3d_plan(project: Path, doc: dict | None, aid: str, kind: str, at: float | None = None) -> tuple[dict, dict, dict, dict]:
+    """A kept scene ready to render: what is kept, its shot, its plan in the edit's size (with the lines its cast
+    says now, which may make it longer than the shot asks), and the quality."""
     if doc is None:
         raise ValueError("This video has no edit yet; open the editor first")
     if kind not in QUALITIES:
@@ -1231,13 +1355,18 @@ def _scene3d_plan(project: Path, doc: dict | None, aid: str, kind: str) -> tuple
     except ValueError as e:   # (a character taken out of the edit since the shot was written)
         raise ValueError(str(e).replace("The 3D shot was not saved", "This 3D scene cannot be rendered")) from None
     size = editor.canvas_size(doc)
-    return kept, shot, plan_shot(shot, models, size), render_quality(kind, size)
+    if at is not None and (isinstance(at, bool) or not isinstance(at, (int, float)) or at < 0):
+        raise ValueError("at is the time in seconds where the scene's clip will go on the timeline")
+    said = scene_lines(project, doc, aid, shot, at)
+    plan = plan_shot(dict(shot, seconds=said["seconds"]), models, size, says=said["says"])
+    return kept, shot, dict(plan, lines=said["lines"]), render_quality(kind, size)
 
 
-def scene3d_estimate(project: Path, doc: dict | None, aid: str, kind: str = "final") -> dict:
+def scene3d_estimate(project: Path, doc: dict | None, aid: str, kind: str = "final", at: float | None = None) -> dict:
     """What rendering a 3D scene would take now: {"name", "frames" still to render, "of", "seconds", "size",
-    "samples"}. Nothing is left when its clip is kept already, and the frames of a stopped render count as done."""
-    _kept, shot, plan, quality = _scene3d_plan(project, doc, aid, kind)
+    "samples"}. Nothing is left when its clip is kept already, and the frames of a stopped render count as done.
+    `at`: where its clip will go, for a scene that is not on the timeline yet (its lines are read there)."""
+    _kept, shot, plan, quality = _scene3d_plan(project, doc, aid, kind, at)
     folder = scene3d_work(project) / shot_key(plan, quality)
     of = len(range(1, plan["frames"] + 1, quality["step"]))
     left = 0 if (folder / "clip.mp4").exists() else max(0, of - len(list((folder / "frames").glob("f*.png"))))
@@ -1282,15 +1411,17 @@ def remove_scene3d(project: Path, aid: str) -> None:
 
 
 def render_scene3d(project: Path, aid: str, kind: str = "final", on_progress=None, stop: threading.Event | None = None,
-                 background: bool = True) -> tuple[dict, dict]:
+                 background: bool = True, at: float | None = None) -> tuple[dict, dict]:
     """Render the 3D scene `aid` of the project's edit ("final", or a small rough "draft") and put its clip in the
     edit: a new video asset of that id, or, rendered before, the same asset with its new file, so the clips that
     show it stay where they are (one is cut short when the shot got shorter). Its provenance carries the credits
     its cast's models ask for. A render that was stopped or failed goes on from its frames. One new revision (none
     when the edit shows this very render already). Returns the asset and the saved document."""
     project = Path(project)
-    kept, shot, plan, quality = _scene3d_plan(project, editor.load_document(project), aid, kind)
+    kept, shot, plan, quality = _scene3d_plan(project, editor.load_document(project), aid, kind, at)
     work, key, name = scene3d_work(project), shot_key(plan, quality), shot.get("name") or "3D scene"
+    if plan["seconds"] > shot["seconds"]:
+        common.log(f"The 3D scene “{name}” lasts {plan['seconds']:g} s, not {shot['seconds']:g}: until its last line is said")
     for earlier in kept.get("took") or {}:   # the frames of an earlier, other render of this scene are of no use now
         if earlier != key:
             shutil.rmtree(work / earlier / "frames", ignore_errors=True)
@@ -1329,8 +1460,11 @@ def render_scene3d(project: Path, aid: str, kind: str = "final", on_progress=Non
                 if c.get("asset") != aid:
                     continue
                 c.pop("saved", None)
+                whole = not c.get("in") and c["len"] == int(old.get("frames") or 0)   # (it showed all of the shot)
+                later = [x["start"] for x in doc["clips"] if x["track"] == c["track"] and x["start"] > c["start"]]
+                grown = min(asset["frames"], min(later, default=c["start"] + asset["frames"]) - c["start"]) if whole else 0
                 c["in"] = min(c.get("in") or 0, asset["frames"] - 1)   # (a clip cannot run past its source)
-                c["len"] = min(c["len"], asset["frames"] - c["in"])
+                c["len"] = min(max(c["len"], grown), asset["frames"] - c["in"])   # (a longer shot: up to the next clip)
                 for keys in ("kfs", "poses"):
                     if c.get(keys):
                         c[keys] = [k for k in c[keys] if k["f"] <= c["len"]]
@@ -1342,7 +1476,7 @@ def render_scene3d(project: Path, aid: str, kind: str = "final", on_progress=Non
             raise
         done = {"key": key, "quality": kind, "size": quality["size"], "samples": quality["samples"],
                 "step": quality["step"], "frames": asset["frames"], "seconds": took, "shot": shot,
-                "at": editor.now_stamp(), "renderer": made["renderer"]}
+                "lines": plan["lines"], "at": editor.now_stamp(), "renderer": made["renderer"]}
         common.save_json(scene3d_path(project, aid), dict(read_scene3d(project, aid) or kept, render=done, took={key: took}))
     if old:
         editor.forget_proxy(project, aid)   # (the preview's small copy is of the scene as it was)

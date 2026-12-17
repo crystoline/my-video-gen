@@ -220,7 +220,10 @@ before left it on), and its lines as in any beat: a speaker is a cast name, and 
 (two cast names on one 3D character share that voice). The result gives each 3D beat's scene id: look at each \
 (look_at_scene3d), fix what is wrong (scene3d with that id), then propose its to_make with plan. A beat's lines \
 are voiced first, then its shot is rendered and placed at the beat; the plan card says each render's time and \
-the total."""
+the total. A 3D character shows that it speaks as its model allows (editor_summary says how: a mouth, a jaw, its \
+talk clip, or a nod), with its own lines only, read from the timeline when a render starts; a shot lasts until \
+half a second after the last line that starts in it. So a shot is rendered after its lines, and one whose lines \
+were voiced, moved or changed since says stale: render it again, once, when the lines are settled."""
 
 _assist_locks: dict[str, threading.Lock] = {}
 _assist_locks_guard = threading.Lock()
@@ -781,7 +784,7 @@ def tool_editor_summary(host, slug, project):
     models = ed.get("models") or {}
     characters = [{"id": aid, "name": a.get("name") or aid, "kind": a.get("kind"),
                    **({"parts": len(a.get("parts") or []), "poses": sorted(a.get("poses") or {})} if a.get("kind") == "rig" else {}),
-                   **({k: models[aid][k] for k in ("clips", "expressions", "roles")} if aid in models else {}),
+                   **({k: models[aid][k] for k in ("clips", "expressions", "roles", "speaks")} if aid in models else {}),
                    "voice": (cast.get(aid) or {}).get("label") or "none yet (given one of its own when it first speaks)"}
                   for aid, a in assets.items() if aid in cast]
     kinds: dict[str, int] = {}
@@ -1077,6 +1080,10 @@ def health_findings(p: dict) -> list[dict]:
         add("short_long", f"The Short (scenes {short.get('first', 0) + 1} to {short.get('last', 0) + 1}) runs "
             f"{short['seconds']:.0f} s; a Short may last at most {short['max_seconds']} s.", None,
             ("open_page", {"route": f"#/p/{slug}/short", "label": "the Short tab"}, "Choose fewer scenes on the Short tab"))
+    for s in p.get("scenes3d") or []:   # (FR-A66; tool_health_check adds them from the edit)
+        add("scene3d_stale", f"The 3D scene “{s['name'] or s['id']}” in the edit is out of date: {s['why']}.", None,
+            ("run_action", {"action": "editor_scene3d", "options": {"asset": s["id"], "quality": s.get("quality") or "final"}},
+             f"Render “{s['name'] or s['id']}” again (free; it takes time, which its card or outcome says)"))
     yt = p.get("youtube") or {}
     if yt and p.get("uses_ai") and yt.get("synthetic") is False:
         add("ai_undisclosed", "The video on YouTube shows AI-generated visuals but was uploaded without the "
@@ -1094,12 +1101,15 @@ def health_findings(p: dict) -> list[dict]:
              "fact-check issues, narration far from the target length, a narration read much faster than the video's "
              "others, an outdated render or thumbnail, a Short over "
              "a minute, AI visuals uploaded without the disclosure, missing caption translations, a failed job, steps "
-             "not set up. Each finding names the tools that would fix it. Report the findings as given (do not "
+             "not set up, a 3D scene whose clip is out of date. Each finding names the tools that would fix it. Report the findings as given (do not "
              "recompute them) and add your judgement.",
              {"project": PROJECT_PROP}, says=lambda a: f"Checking {a.get('project') or 'this video'}")
 def tool_health_check(host, slug, project):
     name = tool_project(host, slug, project)
     p = host.call("GET", f"/api/projects/{name}")
+    if config.SCENES_3D:   # (the edit's 3D scenes whose clip no longer shows their shot or their lines)
+        ed = host.call("GET", f"/api/projects/{name}/editor")
+        p["scenes3d"] = [s for s in (ed.get("scenes3d") or {}).values() if s.get("state") == "stale"]
     found = health_findings(p)
     return {"video": p["title"], "findings": found} if found else f"{p['title']}: the checks found nothing to fix."
 
@@ -3773,6 +3783,7 @@ def story_place(data: dict) -> tuple[dict, dict | None]:
     if data["action"] == "editor_scene3d":   # (its clip, whole: the scene's own asset, as long as the shot)
         if set(place) != {"place_at"}:
             raise AssistantError("A 3D scene's render takes place_at only: its clip goes on Background, as long as the shot")
+        data["at"] = float(at)   # (the render reads the lines said there: its cast's mouths follow them, D7)
         return data, {"place_at": float(at), "asset": str(data.get("asset") or "")}
     if place.get("place_len") is not None:
         place["place_len"] = story_number("place_len", place["place_len"], 5, *STORY_SECONDS)
@@ -3842,7 +3853,7 @@ def place_result(host, name: str, job_id: str, place: dict) -> dict:
     reports."""
     try:
         for attempt in (1, 2):
-            doc = host.call("GET", f"/api/projects/{name}/editor").get("doc") or {}
+            doc, cut = host.call("GET", f"/api/projects/{name}/editor").get("doc") or {}, None
             aid = place.get("asset") or next((k for k, a in (doc.get("assets") or {}).items()
                                               if ((a.get("prov") or {}).get("ai") or {}).get("job") == job_id), None)
             if not aid or aid not in (doc.get("assets") or {}):
@@ -3878,6 +3889,12 @@ def place_result(host, name: str, job_id: str, place: dict) -> dict:
                                              "start": first, "len": last - first, "link": clip["id"]})
             else:
                 whole = int(a.get("frames") or 0) / fps if place.get("asset") else 0   # (a 3D scene: all of its clip)
+                for c in doc["clips"] if place.get("asset") else []:   # the shot before, lengthened to its last line, ends here
+                    kept = scene3d.read_scene3d(config.PROJECTS_DIR / name, c.get("asset")) \
+                        if c["track"] == "bg" and c["start"] < at < c["start"] + c["len"] else None
+                    # (only a tail its lines gave it: a clip laid over this time on purpose is left alone)
+                    if kept and c["start"] - int(c.get("in") or 0) + scene3d.frame_at(kept["shot"]["seconds"], fps) - 1 <= at:
+                        c["len"], cut = at - c["start"], doc["assets"][c["asset"]].get("name") or c["asset"]
                 spans = [(at, float(place.get("place_len") or whole or 5), place.get("place_camera") or "")] + \
                     [(round(float(s["at"]) * fps), float(s["len"]), s.get("camera") or "") for s in place.get("place_also") or []]
                 for start, seconds, move in spans:
@@ -3903,7 +3920,9 @@ def place_result(host, name: str, job_id: str, place: dict) -> dict:
                               + (f", and again at {', '.join(f'{s:g}' for s in again)} s" if again else "")
                               + (f", with {len(captions)} caption{'' if len(captions) == 1 else 's'}" if captions else "")
                               + (f"; it ran past the end, so the pictures and music there now last to {covered:g} s"
-                                 if covered else ""), "editor_changed": name}
+                                 if covered else "")
+                              + (f"; “{cut}” before it, which lasted until its last line, now ends there" if cut else ""),
+                    "editor_changed": name}
         raise AssistantError("the edit kept changing")
     except AssistantError as e:
         return {"not_placed": f"The result was made but not placed ({e}): it is in the Editor's media."}

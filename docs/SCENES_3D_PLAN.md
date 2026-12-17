@@ -1,6 +1,6 @@
 # 3D scenes implementation plan
 
-Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-120 are done, TASK-121 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) are done, TASK-122 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
 
 3D scenes let the Assistant make a shot in 3D: a set, ready-made characters with skeletons that walk, wave and speak, and a camera. The Assistant writes the shot as data, Blender renders it on this computer, and the clip lands on the Editor's Background track at its beat, under the lines, captions and music the Editor already handles. This plan works as the Editor's and the Assistant's did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md (and its requirements into [ASSISTANT_PRD.md](ASSISTANT_PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)) when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -69,9 +69,13 @@ Decided on 2026-12-16: the creator took every answer as assumed ("all as assumed
 
 **D6. One beat, one shot, one clip.** A 3D scene in the edit is an ordinary video asset in the edit's own size on Background, with its data kept in `editor/scenes3d/<aid>.json`, as a chart keeps `editor/charts/<aid>.json`. Everything else stays the Editor's: lines on Narration with their captions, music, titles, and the transitions between beats. When it is rendered again the file gets a new name, so its preview proxy and the export's chunks are made again, as `chart.py` does. A set is shared between beats by its key (`stages`), as backgrounds share a picture by key. A video clip cannot run past its source, so a shot that must last longer is rendered again at its new length. An export in the other layout crops the clip to fill the frame, as it does any video.
 
-**D7. Lines first, then the render.** A mouth needs its line's timings, so a storyboard's plan voices a beat's lines and then renders its shot. When the render starts, it reads the narration clips in the shot's time whose speaker is one of its characters. From each it takes the mouth letters for every frame (`editor.mouth_track`: closed, small, open, round, the letters drawn characters use) and its end; a shot lasts until 0.5 s after its last line (`END_TAIL`) when that is longer than asked. The scene keeps a signature of the lines it was rendered with, so when one is voiced again or moved the scene is stale and says why.
+**D7. Lines first, then the render.** A mouth needs its line's timings, so a storyboard's plan voices a beat's lines and then renders its shot. When the render starts, it reads the narration clips in the shot's time whose speaker is one of its characters. From each it takes the mouth letters for every frame (`editor.mouth_track`: closed, small, open, round, the letters drawn characters use) and its end; a shot lasts until 0.5 s after its last line (`LINE_TAIL`) when that is longer than asked. The scene keeps a signature of the lines it was rendered with, so when one is voiced again or moved the scene is stale and says why.
+
+*Settled in TASK-121:* the lines counted are those that start within the length the shot asks for (a later one belongs to what comes next). A scene that is not on the timeline yet is told where its clip will go (`at`). Two cast names on one 3D character are told apart by the narration's name ("Beat 2 · Pip"). A lengthened shot does not move the beats after it: the next shot's clip ends it. The scene is stale by its lines only while its clip is on Background.
 
 **D8. A mouth as the model allows.** Shape keys for open and round when the model has them; else a jaw bone; else the model's talk clip, or a nod, while it speaks. The sample robot has no mouth, so it nods.
+
+*Built in TASK-121,* in that order. The jaw or head is turned on a track above the clips and combined with them. Only the nod has been built in Blender (the robot has no mouth): shape keys, a jaw and a talk clip are tested as data, and which way a jaw opens is a guess until a model with one is tried.
 
 **D9. A draft, a report, then the final.** A draft is 640 px on the longer side at 4 samples: a 5-second shot in under 30 s, three frames in under 10 s. The final is the edit's size at `SCENE3D_SAMPLES`. The report needs no render: the app itself works out where everything is and when (marks into places, walks into straight lines at a pace, facings into turns, the framing into where the camera stands), and Blender only carries that out. So `scene3d.shot_report` is arithmetic, answered at once: for each character at the shot's start, middle and end, its box in the frame and how much of it is inside, its walks with their times, who is hidden behind whom and who walks through whom. The app turns the numbers into warnings, by the health check's rule: the checks are Python's, the judgement is Claude's. *Changed in TASK-116:* the plan had the builder write the report after building the scene; with the arithmetic in the app it costs nothing, is tested without Blender, and a test with the real Blender compares the two (they agree to half a percent of the frame).
 
@@ -118,7 +122,7 @@ What `scene3d` takes, and what a storyboard beat's `scene3d` holds with its stag
 
 | Tool | Kind | What it does |
 | --- | --- | --- |
-| `library_items`, `editor_summary` (more in each) | read | list the 3D characters with their clips and expressions (whether a mouth moves: with TASK-121, where one first does); list the 3D scenes with their state (data only, rendered, stale and why) |
+| `library_items`, `editor_summary` (more in each) | read | list the 3D characters with their clips and expressions (and how each shows that it speaks: a mouth, a jaw, its talk clip or a nod); list the 3D scenes with their state (data only, rendered, stale and why) |
 | `scene3d(project, asset, name, stage, cast, seconds, camera, acts, look)` | edit | saves a shot's data, new or by its id, runs the builder's report and answers with its warnings; free, with Undo; nothing is rendered |
 | `look_at_scene3d(project, asset, seconds)` | read | up to 3 draft frames of a shot at 400 px, as `look_at_edit` shows frames; allowed by `ASSISTANT_LOOK` |
 | `run_action editor_scene3d` (`asset`, `place_at`, `quality`) | job | the estimate in minutes, a card when it is long, the render, and the clip placed on Background |
@@ -203,11 +207,13 @@ Verification: a walkthrough lays out a three-beat 3D cartoon on a copy and shows
 
 ### TASK-121: Speech and feelings (5 points)
 
-- [ ] The lines read when a render starts (D7; moved here from TASK-118); the mouth (D8) from each line's letters; expressions by `feels`; the shot's length from its lines (D7).
-- [ ] A scene made stale by a changed line: named by `editor_summary`, the Inspector and the Assistant's health check, with **Render again** as its fix.
-- [ ] Tests: the letters reaching the builder's data frame by frame; another character's line moving no mouth; a line voiced again making its scene stale and no other; a shot lengthened to its last line.
+- [x] The lines read when a render starts (D7; moved here from TASK-118); the mouth (D8) from each line's letters; expressions by `feels`; the shot's length from its lines (D7).
+- [x] A scene made stale by a changed line: named by `editor_summary`, the Inspector and the Assistant's health check, with **Render again** as its fix.
+- [x] Tests: the letters reaching the builder's data frame by frame; another character's line moving no mouth; a line voiced again making its scene stale and no other; a shot lengthened to its last line.
 
 Verification: the creator watches a two-character 3D conversation with sound in the Editor's preview and in an export.
+
+*Done on 2026-12-17 as far as is free:* two robots' lines (the Mac's `say` in place of the paid voice) rendered by the real Blender and exported with sound; each head nods over its own line and no other. The creator's own watch, with a real voice, is still to come ([BACKLOG.md](BACKLOG.md), TASK-121).
 
 ### Later (milestone 3)
 

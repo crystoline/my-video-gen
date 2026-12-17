@@ -1916,7 +1916,7 @@ def estimate_summary(items: list[dict]) -> dict:
 RETRY_FIELDS = ("action", "scene", "minutes", "language", "kind", "prompt", "count", "candidate", "query", "shot",
                 "seconds", "privacy", "publish_at", "synthetic", "source", "layout", "range", "captions", "style", "takes",
                 "export", "title", "description", "confirm", "channel", "clip", "boxes", "text", "name", "speaker",
-                "voice", "library", "asset", "quality")
+                "voice", "library", "asset", "quality", "at")
 
 
 def publish_time(value) -> str | None:
@@ -2613,7 +2613,7 @@ def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
             "drawn": pl.drawn_ids(p, doc),   # what was drawn in the app: the drawing tool can open it again
             "charts": pl.chart_ids(p, doc),   # the charts made for the edit: the chart's dialog can open them again
             # The 3D characters as their dialog shows them: each clip with its seconds and how it plays, the expressions
-            "models": {aid: {"clips": [dict(c, name=name) for name, c in m["clips"].items()], "expressions": m["expressions"],
+            "models": {aid: {"clips": [dict(c, name=name) for name, c in m["clips"].items()], "expressions": m["expressions"], "speaks": pl.MOUTH_WAYS[pl.mouth_way(m)],
                              "roles": m["roles"], "triangles": m["triangles"]}
                        for aid, m in pl.project_models(p, doc).items()},
             "scenes3d": scenes3d_shown(slug, p, doc),
@@ -3055,7 +3055,7 @@ def scene3d_card(p: Path, data: dict) -> dict:
     """What rendering a 3D scene takes (time is its price, D12): the words a card says, the minutes, and whether
     it waits for Confirm (longer than SCENE3D_CARD_MINUTES; with 0, every render that renders anything)."""
     quality = str(data.get("quality") or "final")
-    est = pl.scene3d_estimate(p, pl.load_document(p), str(data.get("asset") or ""), quality)
+    est = pl.scene3d_estimate(p, pl.load_document(p), str(data.get("asset") or ""), quality, data.get("at"))
     size = f"{est['size'][0]}×{est['size'][1]}"
     if not est["frames"]:
         text = f"• {pl.LOCAL_SERVICE}: “{est['name']}” is rendered already at {size}; its clip is used (free, no wait)"
@@ -3075,24 +3075,25 @@ def scene3d_rendering(slug: str, aid: str | None) -> bool:
 
 
 def start_editor_scene3d(p: Path, slug: str, doc: dict, data: dict, retry: dict) -> Job:
-    """Queue the render of a 3D scene of the edit ("asset": its id; "quality": final, or draft). It joins the
-    renders' own queue, so the video stays free; a scene is rendered by one job at a time."""
-    aid, quality = str(data.get("asset") or ""), str(data.get("quality") or "final")
-    est = pl.scene3d_estimate(p, doc, aid, quality)   # (refuses what cannot be rendered, with why, before it is queued)
+    """Queue the render of a 3D scene of the edit ("asset": its id; "quality": final, or draft; "at": the second
+    its clip will go at, for a scene not on the timeline yet, whose lines are read there). It joins the renders'
+    own queue, so the video stays free; a scene is rendered by one job at a time."""
+    aid, quality, at = str(data.get("asset") or ""), str(data.get("quality") or "final"), data.get("at")
+    est = pl.scene3d_estimate(p, doc, aid, quality, at)   # (refuses what cannot be rendered, with why, before it is queued)
     if scene3d_rendering(slug, aid):
         abort(409, "This 3D scene is being rendered already. Stop that render first, or wait for it.")
     return enqueue_render(slug, "editor_scene3d", f"Render the 3D scene “{est['name']}”" + (" as a draft" if quality == "draft" else ""),
-                          job_editor_scene3d, retry=retry, slug=slug, asset=aid, quality=quality)
+                          job_editor_scene3d, retry=retry, slug=slug, asset=aid, quality=quality, at=at)
 
 
-def job_editor_scene3d(slug: str, asset: str, quality: str) -> None:
+def job_editor_scene3d(slug: str, asset: str, quality: str, at: float | None = None) -> None:
     job = getattr(_current, "job", None)
 
     def progress(done: int, of: int) -> None:
         if job is not None:   # (every frame: kept in memory only, jobs.json is not rewritten for each)
             job.stage = {"name": "Rendering", "step": done, "of": of}
 
-    pl.render_scene3d(pl.PROJECTS_DIR / slug, asset, quality, on_progress=progress, stop=job.stop if job else None)
+    pl.render_scene3d(pl.PROJECTS_DIR / slug, asset, quality, on_progress=progress, stop=job.stop if job else None, at=at)
 
 
 def job_editor_export(slug: str, layout: str, first: int, last: int, captions: bool) -> None:

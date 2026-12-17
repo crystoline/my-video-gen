@@ -249,7 +249,8 @@ Shots with 3D characters that [Blender](https://www.blender.org/download/) rende
 - **In the Editor:** the rendered shot is an ordinary clip, in Project media and on Background. Its Inspector says how it was rendered and whether it is out of date (and why), with **Draft**, **Render again** (in place: its clips stay where they are) and, while it renders, the frames counted and **Stop**. A stopped render keeps its finished frames and goes on from them.
 - **While it renders,** the app keeps a Mac and its display awake: a sleeping Mac stops a render, and with the display asleep it takes about five times as long. Leave the lid open.
 - **Settings:** `SCENES_3D`, `BLENDER_PATH`, `SCENE3D_SAMPLES` (passes per frame, 16), `SCENE3D_STEP`, `SCENE3D_STALL` and `SCENE3D_CARD_MINUTES`, all in Settings → 3D scenes and `.env.example`.
-- **Not yet:** mouths that move with a character's lines, more sets and looks, and characters made from a picture (TASK-121 onwards in the plan).
+- **Speaking:** a 3D character shows that it speaks its own lines, as its model allows: a mouth or a jaw that opens, its talk clip, or a nod (the sample robot has no mouth, so it nods). A shot lasts until its last line is said. Lines come first: when one is voiced again, moved or changed after the render, the scene says it is out of date, and **Render again** (or the Assistant's health check) brings it up to date.
+- **Not yet:** smoother acting, more sets and looks, and characters made from a picture (TASK-122 onwards in the plan).
 
 ## 5. Automate
 

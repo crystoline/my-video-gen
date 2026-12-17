@@ -281,6 +281,14 @@ Shots in 3D that Blender renders on the creator's computer and the Editor places
   - **Rendered again in place:** the clip on the timeline stays where it is and shows the new render (cut short when the shot got shorter); the preview's small copy is made again. A render that would change nothing renders nothing.
   - **The Inspector** of a 3D scene's clip says who is in it, how it was rendered and how long that took, and, when it is out of date, why (its camera was changed after it was rendered; its character is no longer in the edit). Its buttons are **Draft**, **Render again**, **Stop** with the frames counted while it renders, and **Ask Assistant**.
 
+- **FR-E71** A 3D character shows that it speaks, and its scene follows its lines (TASK-121).
+  - **The lines** are the narration clips under the scene's clip whose speaker is one of the shot's 3D characters. They are read when a render starts. A narrator's line moves nothing.
+  - **As the model allows:** a mouth with shape keys opens and rounds by the line's letters; else a jaw bone opens; else the model's talk clip plays; else its head nods while it speaks. The sample robot nods. A 3D character's dialog says which ("In a 3D shot, it has no mouth, so it nods while it speaks.").
+  - **The shot lasts until its last line** (half a second after it) when that is longer than the shot asks, up to 20 seconds. A clip that showed the whole shot grows with it, up to the next clip on its track.
+  - **Out of date by its lines:** a line voiced again, moved, trimmed or removed after the render makes the scene out of date, and the Inspector says why. **Render again** brings it up to date in place.
+
+  *Added on 2026-12-17. Seen with the sample robot's nod only: a mouth, a jaw and a talk clip are tested as data, without a model that has one.*
+
 ## Non-functional requirements
 
 | Area | Requirement | How it is met |

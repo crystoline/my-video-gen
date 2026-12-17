@@ -1936,10 +1936,15 @@ def scene3d_estimate(project: Path, doc: dict | None, aid: str, kind: str = "fin
     `at`: where its clip will go, for a scene that is not on the timeline yet (its lines are read there).
     `source` "blend": from its own Blender file."""
     _kept, shot, plan, quality = _scene3d_plan(project, doc, aid, kind, at, source)
-    folder = scene3d_work(project) / shot_key(plan, quality)
+    return shot_estimate(plan, quality, scene3d_work(project), shot.get("name") or "3D scene")
+
+
+def shot_estimate(plan: dict, quality: dict, work: Path, name: str) -> dict:
+    """What rendering a planned shot into `work` would take now (scene3d_estimate says what each part is)."""
+    folder = Path(work) / shot_key(plan, quality)
     of = len(range(1, plan["frames"] + 1, quality["step"]))
     left = 0 if (folder / clip_name(plan)).exists() else max(0, of - len(list((folder / "frames").glob("f*.png"))))
-    return {"name": shot.get("name") or "3D scene", "frames": left, "of": of, "size": quality["size"],
+    return {"name": name, "frames": left, "of": of, "size": quality["size"],
             "samples": quality["samples"], "layer": bool(plan["stage"].get("clear")),
             "seconds": round(8 + left * frame_seconds(quality["size"], quality["samples"])) if left else 0}
 
@@ -2100,3 +2105,96 @@ def render_scene3d(project: Path, aid: str, kind: str = "final", on_progress=Non
                f"{quality['size'][0]}×{quality['size'][1]}"
                + (", kept from an earlier render" if made["cached"] else f", {took:.0f} s on this computer"))
     return asset, doc
+
+
+# ----------------------------------------------------------------------------
+# A 3D shot as a scene's visual (TASK-128): the scene workflow. A scene of the script keeps a shot's data
+# (scenes[i]["scene3d"]). Such a video has no edit to keep characters in, so the shot is cast from the library's 3D
+# characters, by their library ids, and the built-in robot. A free job renders it in the video's own size and makes
+# the clip the scene's visual, as a chart or a drawing becomes one.
+# ----------------------------------------------------------------------------
+SCENE_SHOTS = "scenes3d"   # in a project's folder: its scenes' rendered shots and rough frames, kept by their keys
+
+
+def library_models() -> tuple[dict, dict]:
+    """The 3D characters a scene's 3D shot may cast, by id as clean_shot takes them (the library's by their library
+    ids, the built-in robot as SAMPLE_MODEL), and each one's provenance (its credit; whether it is AI-made)."""
+    from . import library
+    models, provs = {SAMPLE_MODEL: sample_model()}, {SAMPLE_MODEL: {}}
+    for item in library.library_items("model"):
+        try:
+            models[item["id"]] = model_details(common.load_json(library.library_item_path(item, "details")),
+                                               library.library_item_path(item), item.get("name") or item["id"])
+        except (OSError, ValueError, KeyError, TypeError):   # (its file is gone: a shot that casts it is refused by name)
+            continue
+        provs[item["id"]] = item.get("prov") or {}
+    return models, provs
+
+
+def clean_scene_shot(data, models: dict | None = None) -> dict:
+    """A scene's 3D shot as the script keeps it: clean_shot against the library's 3D characters and the robot. It
+    is the scene's whole picture, so a shot with no place (a layer) is refused."""
+    stage = data.get("stage") if isinstance(data, dict) and isinstance(data.get("stage"), dict) else {}
+    if stage.get("kit") == NO_PLACE:
+        raise ValueError("The 3D shot was not saved: stage.kit: a scene's visual is its whole picture, so give the "
+                         "shot a place (a layer over a background is made in the Editor)")
+    if stage.get("backdrop"):
+        raise ValueError("The 3D shot was not saved: stage.backdrop: a scene's 3D shot has no backdrop picture (that "
+                         "is a picture of an edit, for a 3D scene in the Editor)")
+    return clean_shot(data, library_models()[0] if models is None else models)
+
+
+def _scene_shot_plan(data, kind: str = "final") -> tuple[dict, dict, dict, dict]:
+    """A scene's shot ready to render: the shot, its plan in the video's size, the quality, and its cast's provenance."""
+    models, provs = library_models()
+    shot = clean_scene_shot(data, models)
+    size = (config.W, config.H)
+    return shot, plan_shot(shot, models, size), render_quality(kind, size), provs
+
+
+def scene_shot_estimate(project: Path, data) -> dict:
+    """What rendering a scene's 3D shot would take now (as scene3d_estimate)."""
+    shot, plan, quality, _provs = _scene_shot_plan(data)
+    return shot_estimate(plan, quality, Path(project) / SCENE_SHOTS, shot.get("name") or "3D shot")
+
+
+def scene_shot_look(project: Path, data, seconds: list | None = None) -> tuple[dict, list]:
+    """A scene's 3D shot before its render (as scene3d_look): what it will show, and a few rough frames of it."""
+    shot, plan, quality, _provs = _scene_shot_plan(data, "draft")
+    frames, fps = plan["frames"], plan["fps"]
+    which = sorted({min(max(frame_at(float(s), fps), 1), frames) for s in seconds or []}) or \
+        sorted({1, (frames + 1) // 2, frames})
+    if len(which) > LOOK_FRAMES:
+        raise ValueError(f"One look shows up to {LOOK_FRAMES} moments of a 3D shot")
+    files = render_stills(dict(plan, name=shot.get("name") or "3D shot"), Path(project) / SCENE_SHOTS, quality, which)
+    return shot_report(plan), [(round((n - 1) / fps, 2), f) for n, f in zip(which, files)]
+
+
+def use_scene3d(project: Path, i: int, data, shot: int = 1, on_progress=None, stop: threading.Event | None = None) -> dict:
+    """Make scene i's 3D shot its visual: rendered with Blender in the video's size (free; it takes time), its main
+    visual or extra shot number `shot`. A clip shorter than its scene plays again, as any clip does. A stopped or
+    failed render keeps its frames, and the next one goes on from them."""
+    from . import visuals
+    project = Path(project)
+    kept, plan, quality, provs = _scene_shot_plan(data)
+    manifest = common.load_manifest(project)
+    if shot > 1 and (i >= len(manifest) or not manifest[i]):
+        raise RuntimeError(f"Scene {i + 1} needs its main visual before extra shots")
+    name = kept.get("name") or f"Scene {i + 1} in 3D"
+    made = render_shot(dict(plan, name=name), project / SCENE_SHOTS, quality, on_progress, stop)
+    cast = [provs.get(m["model"]) or {} for m in kept["cast"]]
+    ai = any(p.get("ai") for p in cast)   # (a character Claude built or fal.ai made: the clip is AI media)
+    asset = {"kind": "video", "url": "", "id": f"scene3d:{made['key']}", "query": name, "source": "scene3d",
+             "credit": "; ".join(dict.fromkeys(p["credit"] for p in cast if p.get("credit"))),
+             "provider": "Blender", "chosen": "scene3d",
+             "license": "Rendered on this computer with Blender" + (" · its character is AI-generated" if ai else ""),
+             **({"ai": True} if ai else {})}
+    manifest = common.load_manifest(project)   # (as it is now: a render takes minutes)
+    if shot > 1:
+        visuals.store_shot(project, manifest, i, shot, asset, copy_from=made["file"])
+    else:
+        visuals.store_asset(project, manifest, i, asset, copy_from=made["file"])
+    common.log(f"Scene {i + 1} now shows the 3D shot “{name}” ({plan['seconds']:g} s"
+               + (", kept from an earlier render" if made["cached"] else f", rendered in {made['seconds']:.0f} s on this computer")
+               + ")" + (f" as shot {shot}" if shot > 1 else ""))
+    return asset

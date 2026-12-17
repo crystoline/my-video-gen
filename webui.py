@@ -214,7 +214,7 @@ STAGES = {
     "extras": ("On-screen text", "script"), "direction": ("Script", "script"), "prepare": ("Script", "script"), "voiceover": ("Voiceover", "script"), "revoice": ("Voiceover", "script"),
     "visuals": ("Visuals", "visuals"), "find_visual": ("Visuals", "visuals"), "pick_visual": ("Visuals", "visuals"),
     "generate_visual": ("Visuals", "visuals"), "use_chart": ("Visuals", "visuals"), "write_prompt": ("Visuals", "visuals"),
-    "use_drawing": ("Visuals", "visuals"), "draw_scene": ("Visuals", "visuals"),
+    "use_drawing": ("Visuals", "visuals"), "draw_scene": ("Visuals", "visuals"), "use_scene3d": ("Visuals", "visuals"),
     "animate_visual": ("Visuals", "visuals"),
     "render": ("Render", "video"), "thumbnail": ("Thumbnail", "video"), "preview": ("Sound preview", "video"),
     "chapters": ("Chapters", "video"), "description": ("Description", "script"), "editor_describe": ("Description", "editor"), "translate": ("Translations", "video"), "dub": ("Dubbed version", "video"),
@@ -229,7 +229,7 @@ EDITOR_ACTIONS = {"editor_export", "editor_generate", "editor_publish", "editor_
                   "editor_cut_sheet", "editor_narrate", "editor_align", "editor_describe", "editor_scene3d",
                   "editor_model_ai"}   # jobs of the Editor: they need its document, not a script
 SCENE_VISUAL_ACTIONS = {"find_visual", "pick_visual", "generate_visual", "use_chart", "write_prompt", "animate_visual",
-                        "use_drawing", "draw_scene"}
+                        "use_drawing", "draw_scene", "use_scene3d"}
 # A job that succeeds also settles earlier failures of these actions (a render fetches missing visuals and needs
 # the voiceover done, so it also completes a build; a build does all three)
 SETTLES = {"voiceover": {"revoice"}, "render": {"visuals", "build"},
@@ -681,8 +681,9 @@ def clean_script(new: dict, old: dict, origin: list | None = None) -> dict:
                 raise ValueError(f"Scene {k}: a silent scene lasts {pl.SILENT_MIN:g} to {pl.SILENT_MAX:g} seconds")
             scene["seconds"] = round(float(seconds), 1)
         o = origin[k - 1] if isinstance(origin, list) and k - 1 < len(origin) else (k - 1 if origin is None else None)
-        saved = old["scenes"][o].get("visual") or {} if isinstance(o, int) and not isinstance(o, bool) \
+        before = old["scenes"][o] if isinstance(o, int) and not isinstance(o, bool) \
             and 0 <= o < len(old.get("scenes") or []) else {}
+        saved = before.get("visual") or {}
         # The AI image prompt and the picture motion (written by Claude): absent = keep the saved ones
         prompt = visual.get("prompt") if visual.get("prompt") is not None else saved.get("prompt")
         if prompt:
@@ -700,6 +701,11 @@ def clean_script(new: dict, old: dict, origin: list | None = None) -> dict:
                 scene["drawing"] = pl.tidy_picture(s["drawing"])
             except ValueError as e:
                 raise ValueError(f"Scene {k}'s drawing: {e}") from None
+        if s.get("scene3d"):   # the scene's 3D shot (TASK-128). One kept as it was is not checked again: it stays
+            try:               # with the script after a character it casts leaves the library, and its job says so
+                scene["scene3d"] = s["scene3d"] if s["scene3d"] == before.get("scene3d") else pl.clean_scene_shot(s["scene3d"])
+            except ValueError as e:
+                raise ValueError(f"Scene {k}: {e}") from None
         pause = s.get("pause")
         if pause is not None and narration:   # quiet after the narration; absent = SCENE_PAUSE (a silent scene has none)
             if isinstance(pause, bool) or not isinstance(pause, (int, float)) or not 0 <= pause <= pl.MAX_PAUSE:
@@ -1126,6 +1132,25 @@ def job_use_drawing(slug: str, scene: int, shot: int = 1) -> None:
     show_shot(p, scene, shot)
 
 
+def job_use_scene3d(slug: str, scene: int, shot: int = 1) -> None:
+    """The scene's 3D shot becomes its visual: Blender renders it on this computer (free; it takes minutes)."""
+    p = pl.PROJECTS_DIR / slug
+    data = need_script(p)["scenes"][scene].get("scene3d")
+    if not data:
+        raise RuntimeError(f"Scene {scene + 1} has no 3D shot yet")
+    job = getattr(_current, "job", None)
+
+    def progress(done: int, of: int) -> None:
+        if job is not None:   # (every frame: kept in memory only, as job_editor_scene3d does)
+            job.stage = {"name": "Rendering", "step": done, "of": of}
+
+    try:
+        pl.use_scene3d(p, scene, data, shot=shot, on_progress=progress, stop=job.stop if job else None)
+    except ValueError as e:   # (a character it casts has left the library since the shot was written)
+        raise RuntimeError(str(e)) from None
+    show_shot(p, scene, shot)
+
+
 def job_draw_scene(slug: str, scene: int, hint: str = "", shot: int = 1) -> None:
     """Claude draws the scene's picture (paid: one Claude call, or two when the first drawing cannot be used), the
     script keeps it, and it becomes the scene's visual."""
@@ -1184,7 +1209,7 @@ def visual_count(data: dict) -> int:
         return 1
 
 
-def placement(p: Path, script: dict, i: int, shot: int, kind: str, count: int) -> dict | None:
+def placement(p: Path, script: dict, i: int, shot: int, kind: str, count: int, clip: float | None = None) -> dict | None:
     """What scene i would show once `count` new visuals of a kind are placed from shot `shot` on (FR-A50), with what
     the scene has now: its length, and for each new one its shot, the seconds it is on screen, and for a clip how
     many times it plays to fill them. None when the scene's length is not known."""
@@ -1199,7 +1224,7 @@ def placement(p: Path, script: dict, i: int, shot: int, kind: str, count: int) -
     stored += [None] * max(0, shot - 1 + n - len(stored))
     for k in range(n):
         stored[shot - 1 + k] = {"kind": kind, "new": shot + k,
-                                **({"seconds": float(pl.AI_CLIP_SECONDS)} if kind == "video" else {})}
+                                **({"seconds": float(clip or pl.AI_CLIP_SECONDS)} if kind == "video" else {})}
     visuals = [v for k, v in enumerate(stored)
                if v and (k == 0 or v.get("new") or Path(v.get("path", "")).exists())]
     setting, last = pl.shot_setting(script["scenes"][i]), shot + n - 1
@@ -1212,7 +1237,7 @@ def placement(p: Path, script: dict, i: int, shot: int, kind: str, count: int) -
             on = frames / pl.FPS
             row = {"shot": v["new"], "seconds": round(on, 1)}
             if kind == "video":
-                row["plays"] = round(on / pl.AI_CLIP_SECONDS, 1)
+                row["plays"] = round(on / (clip or pl.AI_CLIP_SECONDS), 1)
             out.append(row)
     return {"seconds": round(seconds, 1), "visuals": len(shown), "shots": out}
 
@@ -1611,7 +1636,7 @@ NEEDS = {
     "editor_publish": ("youtube",), "editor_remove_bg": ("fal",), "editor_instagram": ("instagram",),
     "editor_cut_sheet": ("fal",), "editor_narrate": ("voice",), "editor_align": ("elevenlabs",),
     "editor_scene3d": ("blender", "ffmpeg"), "editor_model": ("blender",),   # (3D scenes, docs/SCENES_3D_PLAN.md)
-    "editor_model_ai": ("fal", "blender"),
+    "editor_model_ai": ("fal", "blender"), "use_scene3d": ("blender", "ffmpeg"),
 }
 
 
@@ -1990,6 +2015,14 @@ def api_start_job(slug):
         shot = check_shot(p, i, data.get("shot") or 1)
         job = start(f"Use the drawing for scene {i + 1}" + (f", shot {shot}" if shot > 1 else ""),
                     job_use_drawing, slug=slug, scene=i, shot=shot)
+    elif action == "use_scene3d":
+        i = scene_index()
+        if not script["scenes"][i].get("scene3d"):
+            raise ValueError(f"Scene {i + 1} has no 3D shot yet")
+        shot = check_shot(p, i, data.get("shot") or 1)
+        pl.scene_shot_estimate(p, script["scenes"][i]["scene3d"])   # (refuses what cannot be rendered, before it is queued)
+        job = start(f"Render the 3D shot for scene {i + 1}" + (f", shot {shot}" if shot > 1 else ""),
+                    job_use_scene3d, slug=slug, scene=i, shot=shot)
     elif action == "draw_scene":
         i = scene_index()
         hint = " ".join(str(data.get("prompt") or "").split())[:600]
@@ -2131,6 +2164,17 @@ def api_estimate(slug):
             out["voice"] = voice_facts(speaks)
         return jsonify(out)
     script = need_script(p)
+    if action == "use_scene3d":   # (TASK-128) free, and its time is its price: the card's words as a 3D scene's
+        i = data.get("scene")
+        if not isinstance(i, int) or isinstance(i, bool) or not 0 <= i < len(script["scenes"]):
+            raise ValueError("Unknown scene")
+        kept = script["scenes"][i].get("scene3d")
+        if not kept:
+            raise ValueError(f"Scene {i + 1} has no 3D shot yet")
+        shot = check_shot(p, i, data.get("shot") or 1)
+        out = dict(estimate_summary([]), **render_card(pl.scene_shot_estimate(p, kept)))
+        where = placement(p, script, i, shot, "video", 1, clip=kept.get("seconds"))   # (how the clip fills its scene)
+        return jsonify(dict(out, placement=where) if where else out)
     if action in ("revoice", "find_visual", "generate_visual", "animate_visual", "draw_scene") or (
             action in ("use_chart", "use_drawing") and data.get("shot")):
         i = data.get("scene")
@@ -3104,6 +3148,11 @@ def scene3d_card(p: Path, data: dict) -> dict:
     it waits for Confirm (longer than SCENE3D_CARD_MINUTES; with 0, every render that renders anything)."""
     quality, source = str(data.get("quality") or "final"), str(data.get("source") or "")
     est = pl.scene3d_estimate(p, pl.load_document(p), str(data.get("asset") or ""), quality, data.get("at"), source)
+    return render_card(est, quality, source)
+
+
+def render_card(est: dict, quality: str = "final", source: str = "") -> dict:
+    """An estimate of a 3D render (scene3d_estimate, scene_shot_estimate) as a card says it."""
     size = f"{est['size'][0]}×{est['size'][1]}"
     if not est["frames"]:
         text = f"• {pl.LOCAL_SERVICE}: “{est['name']}” is rendered already at {size}; its clip is used (free, no wait)"
@@ -3637,12 +3686,13 @@ def api_job(job_id):
 
 @app.post("/api/jobs/<job_id>/stop")
 def api_stop_job(job_id):
-    """Stop a 3D render (the one kind of job that can be stopped): Blender is ended and the frames it finished are
-    kept, so rendering the scene again goes on from them. A render still waiting its turn never starts."""
+    """Stop a 3D render (the one kind of job that can be stopped: a 3D scene of the edit, or a scene's 3D shot):
+    Blender is ended and the frames it finished are kept, so rendering it again goes on from them. A render still
+    waiting its turn never starts."""
     job = JOBS.get(job_id)
     if not job:
         abort(404, "Unknown job (the web UI may have restarted)")
-    if not job.aside:
+    if not (job.aside or job.action == "use_scene3d"):
         abort(409, "Only a 3D render can be stopped")
     with _jobs_lock:   # (against the worker taking it up at this moment)
         waiting = job.status == "queued"

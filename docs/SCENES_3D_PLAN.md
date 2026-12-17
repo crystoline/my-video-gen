@@ -1,6 +1,6 @@
 # 3D scenes implementation plan
 
-Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-127 are done (TASK-125 without a real request to fal.ai: it is paid, and waits for the creator), TASK-128 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-128 are done (TASK-125 without a real request to fal.ai: it is paid, and waits for the creator), TASK-129 is next · Tasks TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 (later) for [BACKLOG.md](BACKLOG.md)
 
 3D scenes let the Assistant make a shot in 3D: a set, ready-made characters with skeletons that walk, wave and speak, and a camera. The Assistant writes the shot as data, Blender renders it on this computer, and the clip lands on the Editor's Background track at its beat, under the lines, captions and music the Editor already handles. This plan works as the Editor's and the Assistant's did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md (and its requirements into [ASSISTANT_PRD.md](ASSISTANT_PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)) when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -309,11 +309,25 @@ Verification: a file is written and opened in Blender's window, changed there, a
 
 *Done on 2026-12-17:* with the real Blender a file was written (5 s, 0.4 MB), a render from it matched a render from the shot's data pixel for pixel, and a ball added to the file showed in the next render, through the app's job and in the Editor's preview. Blender's window was opened on a scene's file by the app's own command, in a small window that took no focus and closed itself; nobody has changed a shot there by hand yet. Left out: a longer or shorter shot made in Blender (the clip keeps the shot's length), lines voiced after the file was written (its mouths show the lines as they were), and writing the file as a background job ([BACKLOG.md](BACKLOG.md), TASK-127).
 
+### TASK-128: 3D in the scene workflow (3 points)
+
+- [x] A scene of the script keeps a 3D shot (`scene3d`, beside its chart and its drawing): the Editor's shot data. It is checked when the script is saved, and a shot that did not change is kept as it is.
+- [x] Its cast is the library's 3D characters, by their library ids, and the built-in robot (`robot`): such a video has no edit to keep characters in. It needs a place (a layer and a backdrop picture belong to an edit), and nobody speaks in it: the scene's narration is its sound.
+- [x] The job `use_scene3d` (free) renders it with Blender in the video's size and makes its clip the scene's main visual, or an extra shot. It runs in the video's own queue, counts its frames, can be stopped, and goes on from the frames it has. A clip shorter than its scene plays again, as any clip does.
+- [x] Its estimate says the time as a 3D scene's does, and a render longer than `SCENE3D_CARD_MINUTES` is asked first: by the page's question, and by the Assistant's card.
+- [x] The Visuals tab: a scene with a 3D shot has a row under Scene settings (its name and length, **Use 3D shot as visual** or **Render 3D shot again**, **Remove 3D shot**); the bar at the top has **Stop** while it renders.
+- [x] The Assistant: `set_scene3d` writes a scene's shot (answered with what it will show, how it fills its scene and how long its render takes), `look_at_scene3d` takes a scene's number, `run_action use_scene3d` renders it, a plan's step says its time, `project_brief` names it.
+- [x] The clip says where it is from ("3D shot · rendered on this computer with Blender"), carries its characters' credits, and marks the video as showing AI media when a character in it was built by Claude or made with AI.
+- [x] Tests: the flow with a stand-in Blender (script, estimate, job, extra shot, stop and go on, a library character, an AI-made one, one that left the library), the Assistant's part with a fake Claude, and one scene's shot rendered with the real Blender.
+
+Verification: a scene's 3D shot is written, rendered from the Visuals tab and shown as the scene's visual.
+
+*Done on 2026-12-17:* a video from a typed script got a two-second shot on its second scene (the robot waves in the park at sunset, toon look). From the Visuals tab in a browser, with the real Blender: the page asked first with the render's time, the bar counted the frames, Stop kept 7 of 60, the next render made the other 53 in 57 s, and the scene's card then played the clip at 1920×1080. Left out: writing a shot by hand on the Visuals tab (the Assistant writes it), mouths that move with the narration, and a queue of its own for the render ([BACKLOG.md](BACKLOG.md), TASK-128).
+
 ### Later (milestone 3)
 
 | Task | Points | What |
 | --- | --- | --- |
-| TASK-128: 3D in the scene workflow | 3 | a 3D shot as a scene's visual, from the Visuals tab and the Assistant |
 | TASK-129: Windows and WSL | 3 | Windows' Blender started from WSL with its paths translated, and tried there |
 
 ## What the first release does not do
@@ -323,7 +337,7 @@ Verification: a file is written and opened in Blender's window, changed there, a
 - A 3D character stays inside its 3D shot. (Since TASK-126 a shot with no place is a layer over a 2D background; a 3D character still does not act beside a drawn one as one cast.)
 - Models are `.glb` only; no FBX and no `.blend`.
 - No realistic renderer (Cycles), no rendering on another computer, no physics, hair, cloth or particles.
-- No 3D in the scene workflow (TASK-128), and no WSL (TASK-129).
+- No WSL (TASK-129). (3D in the scene workflow came later, with TASK-128.)
 
 ## Risks
 

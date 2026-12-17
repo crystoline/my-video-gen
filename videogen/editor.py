@@ -1120,6 +1120,8 @@ def provenance_text(asset: dict) -> str:
         return "Chart made from the narration"
     if source == "drawing" or chosen == "drawing":   # (TASK-100: Claude's drawing for the scene, or the creator's)
         return f"Drawn by {provider} · AI-generated" if provider == "Claude" else "Your drawing"
+    if source == "scene3d":   # (TASK-128: a scene's 3D shot; a character Claude built or fal.ai made is said)
+        return "3D shot · rendered on this computer with Blender" + (" · its character is AI-generated" if asset.get("ai") else "")
     if source == "ai" or chosen == "ai" or provider == "fal.ai":
         return "AI-generated · fal.ai"
     if chosen == "upload" or provider == "Your file":

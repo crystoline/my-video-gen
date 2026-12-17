@@ -196,7 +196,8 @@ and a video's tabs \
 video", "this scene" and "here" refer to it.
 - When this thread belongs to a video, the tools' `project` argument may be left empty for that video."""
 
-# What is added while 3D scenes are on (SCENES_3D), with the tools scene3d, look_at_scene3d and build_character
+# What is added while 3D scenes are on (SCENES_3D), with the tools scene3d, look_at_scene3d, build_character and
+# set_scene3d
 ASSIST_SYSTEM_3D = """
 - 3D scenes (Blender on the creator's computer, in the Editor). Make a shot in 3D only when the creator asks for 3D \
 (or for a 3D character of theirs to act); everything else stays as it is made today. A shot is data you write with \
@@ -246,7 +247,17 @@ were voiced, moved or changed since says stale: render it again, once, when the 
 open a shot in Blender from its Inspector (Open in Blender) and change it there by hand: such a scene has a Blender \
 file, and editor_summary says so (blender_file). Render it with options.source blend, which shows the file as they \
 left it. A render from its data, and any change you make to its data, leaves their hand changes out of the \
-picture: say so and ask before you do either. You cannot open Blender or change the file yourself."""
+picture: say so and ask before you do either. You cannot open Blender or change the file yourself. A video made \
+of narrated scenes (no edit) can show a 3D shot as a scene's visual too, when the creator asks for 3D there: \
+set_scene3d writes the same data for one scene, kept with the script. Its cast comes from the library, not from an \
+edit: the library's 3D characters by their library ids (library_items), or robot, the built-in sample; a character \
+you built or one made from a picture lives in an edit until the creator saves it to the library (Save to library, \
+in the Editor's Inspector). Such a shot needs a place (no layer, no backdrop picture), and no one speaks in it: the \
+scene's narration is its sound. Look at it (look_at_scene3d with the scene's number), then run_action use_scene3d \
+renders it in the video's size and makes it the scene's visual: free, some minutes, and a long one waits on a card. \
+Its clip is as long as the shot and plays again when its scene is longer: write the shot as long as the scene \
+shows it (set_scene3d's answer says), or end it as it starts. After set_scene3d changes a shot the scene still \
+shows the clip made before, until use_scene3d runs again."""
 
 _assist_locks: dict[str, threading.Lock] = {}
 _assist_locks_guard = threading.Lock()
@@ -455,7 +466,7 @@ def tool_project(host, slug: str | None, project: str) -> str:
     return name
 
 
-ASSIST_3D = ("scene3d", "look_at_scene3d", "build_character")   # the tools given only while 3D scenes are on (SCENES_3D)
+ASSIST_3D = ("scene3d", "look_at_scene3d", "build_character", "set_scene3d")   # the tools given only while 3D scenes are on (SCENES_3D)
 
 
 def assist_definitions() -> list[dict]:
@@ -563,6 +574,11 @@ def scene_line(i: int, scene: dict, info: dict, start: float, seconds: float) ->
                     + ("" if pic.get("by") == "claude" else "drawn by the creator, ")
                     + f"{len(pic.get('shapes') or [])} shapes" + (f", {moving} moving" if moving else "")
                     + (", shown" if asset.get("source") == "drawing" else ", not shown yet") + ")")
+    if scene.get("scene3d"):   # (TASK-128: its 3D shot, kept with the script)
+        made = scene["scene3d"]
+        look.append(f"3D shot “{made.get('name') or '3D shot'}” ({made.get('seconds', 0):g} s, with "
+                    f"{', '.join(str(m.get('name')) for m in made.get('cast') or []) or 'no one'}"
+                    + (", shown" if asset.get("source") == "scene3d" else ", not rendered as its visual yet") + ")")
     lines.append("  " + "; ".join(look))
     return lines
 
@@ -721,7 +737,7 @@ ASSIST_SECTION_NOTES = {
     "setup": "Whether each key is set and each sign-in done (setup_status tells); keys themselves are never shown.",
 }
 ASSIST_SECRET = re.compile(r"KEY|TOKEN|SECRET|PASSWORD")
-ASSIST_CHOSEN = ("auto", "fallback", "claude", "you", "upload", "ai", "chart", "drawing")   # assets.json "chosen" with a meaning
+ASSIST_CHOSEN = ("auto", "fallback", "claude", "you", "upload", "ai", "chart", "drawing", "scene3d")   # assets.json "chosen" with a meaning
 _setting_notes: dict = {"key": None, "notes": {}}
 
 
@@ -2194,6 +2210,10 @@ ASSIST_ACTIONS = {
                   "2 or more = an extra shot beside the scene's other visuals). A chart that builds up is drawn as "
                   "a clip, which takes about a quarter of a minute"),
     "use_drawing": ("Use the drawing for scene {scene}", "free; scene; options.shot (as use_chart's)"),
+    "use_scene3d": ("Render the 3D shot for scene {scene}", "Blender on this computer renders the scene's 3D shot "
+                    "(set_scene3d writes it) and makes its clip the scene's visual: free, but it takes time, and a "
+                    "render longer than the creator's limit waits on a card that says how long; scene; options.shot "
+                    "(as use_chart's)"),
     "extras": ("Suggest on-screen text and charts", "Claude"),
     "direction": ("Suggest transitions, picture motion and pauses", "Claude"),
     "render": ("Render the video", "fetches missing visuals first"),
@@ -2318,7 +2338,7 @@ def placed_note(action: str, data: dict, placement: dict | None = None) -> str |
     shot = data.get("shot")
     shot = shot if isinstance(shot, int) and not isinstance(shot, bool) and shot >= 1 else 0
     scene = int(data.get("scene", -1)) + 1
-    if action in ("use_chart", "use_drawing"):
+    if action in ("use_chart", "use_drawing", "use_scene3d"):
         return f"Then shown as shot {shot} of scene {scene}, beside its main visual" if shot > 1 else None
     if action != "generate_visual":
         return None
@@ -2660,8 +2680,8 @@ def plan_step(host, name: str, step: dict) -> dict:
     estimate = host.call("POST", f"/api/projects/{name}/estimate", data)
     title = narrate_title(data, estimate) if action == "editor_narrate" else assist_title(action, data, place)
     cost = {k: estimate.get(k) for k in ("items", "usd", "elevenlabs_chars")}
-    if action == "editor_scene3d":   # (free: its time is its price, D12, and the card says it)
-        title = f"Render the 3D shot “{estimate['name']}”"
+    if action in ("editor_scene3d", "use_scene3d"):   # (free: its time is its price, D12, and the card says it)
+        title = f"Render the 3D shot “{estimate['name']}”" + (f" for scene {data['scene'] + 1}" if "scene" in data else "")
         cost.update(seconds=estimate["seconds"],
                     time=f"{estimate['time']} of rendering (free)" if estimate["frames"] else "rendered already (free)")
     return {"action": action, "title": title, "data": data, "status": "todo", "estimate": cost,
@@ -4465,6 +4485,61 @@ MARK_OFF = dict(MARK_PROP, description=MARK_PROP["description"] + ". Also across
                 + ": outside the frame, to enter from or leave to")
 
 
+# A 3D shot's fields, as scene3d (the Editor) and set_scene3d (a scene of the script) take them
+SHOT_PROPS = {"name": {"type": "string", "description": "The shot's name, as the media list shows it"},
+ "stage": {"type": "object", "description": "The set", "properties": {
+     "kit": {"type": "string", "description": "One of " + ", ".join(scene3d.KITS) + " (plain: a floor and a backdrop; none: no place at all, for a layer over the edit's own Background)"},
+     "seed": {"type": "integer", "description": "0 to 9999: the same seed places the kit's own pieces the same way, so shots of one place share it"},
+     "items": {"type": "array", "description": f"Up to {scene3d.MAX_ITEMS} things that stand at marks",
+               "items": {"type": "object", "properties": {
+                   "kind": {"type": "string", "description": "One of " + ", ".join(scene3d.ITEMS)},
+                   "at": MARK_PROP}}},
+     "ground": {"type": "string", "description": "The ground's colour as #rrggbb, or '' for the kit's"},
+     "sky": {"type": "string", "description": "The sky's or backdrop's colour as #rrggbb, or '' for the kit's"},
+     "time": {"type": "string", "description": "One of " + ", ".join(scene3d.TIMES) + " ('' = day): the light, "
+              "the sky's colour and, at night, stars"},
+     "backdrop": {"type": "string", "description": "A still picture of the edit that stands behind the "
+                  "stage in place of the kit's own scenery, filling the view (its id, from "
+                  "editor_summary's pictures), or '' for none"}}},
+ "cast": {"type": "array", "description": f"Up to {scene3d.MAX_CAST} characters",
+          "items": {"type": "object", "properties": {
+              "name": {"type": "string", "description": "Its name in this shot (acts and camera.on use it)"},
+              "model": {"type": "string", "description": "A 3D character: its asset id in this edit "
+                        "(editor_summary), or a library 3D character's id (library_items; it is copied "
+                        "into the edit). One model may be cast more than once, under different names"},
+              "colour": {"type": "string", "description": "#rrggbb to tint it, or '' for its own colours"},
+              "at": dict(MARK_OFF, description="Where it starts. " + MARK_OFF["description"]),
+              "faces": {"type": "string", "description": "Which way it faces at the start: camera "
+                        "(default), left, right, away, or another character's name"},
+              "holds": {"type": "object", "description": "A small thing in its hand for the whole shot "
+                        "(it stays upright and goes where the hand goes), or {} for none; its model "
+                        "needs that hand (editor_summary: hands)",
+                        "properties": {
+                            "thing": {"type": "string", "description": "One of " + ", ".join(scene3d.THINGS)},
+                            "hand": {"type": "string", "description": "left or right (default right)"},
+                            "colour": {"type": "string", "description": "#rrggbb, or '' for its own"}}}}}},
+ "seconds": {"type": "number", "description": f"The shot's length, {scene3d.MIN_SECONDS:g} to {scene3d.MAX_SECONDS:g}"},
+ "camera": {"type": "object", "properties": {
+     "frame": {"type": "string", "description": "wide (the whole body), medium (from the waist up) or close (head and shoulders)"},
+     "on": {"type": "array", "items": {"type": "string"},
+            "description": "The characters it frames, by name; [] for the whole stage"},
+     "angle": {"type": "string", "description": "One of " + ", ".join(scene3d.ANGLES)},
+     "move": {"type": "string", "description": "One of " + ", ".join(scene3d.MOVES) + " (follow keeps on the first character of on)"}}},
+ "acts": {"type": "array", "description": f"Up to {scene3d.MAX_ACTS} things that happen: each has who and at, "
+          "and one or more of clip, to, faces and feels",
+          "items": {"type": "object", "properties": {
+              "who": {"type": "string", "description": "The character's name in the cast"},
+              "at": {"type": "number", "description": "When it starts, in seconds from the shot's start"},
+              "clip": {"type": "string", "description": "One of its model's clips, by its exact name, or ''"},
+              "to": dict(MARK_OFF, description="The mark it walks to, or []. " + MARK_OFF["description"]),
+              "faces": {"type": "string", "description": "camera, left, right, away or a character's name, or ''"},
+              "feels": {"type": "string", "description": "One of its model's expressions, by its exact "
+                        "name; none ends one; '' for no change"},
+              "for": {"type": "number", "description": "Seconds the clip or the feeling lasts; 0 for its own length"}}}},
+ "look": {"type": "string", "description": "One of " + ", ".join(scene3d.LOOKS) + " (toon: flat colours "
+          "with dark outlines); '' for soft"}}
+
+
 @assist_tool("scene3d", "Write a 3D shot for the edit in the Editor as data: its set, its cast, its camera and what "
              "happens in time. Free and undoable, and nothing is rendered: the app checks it (an unknown character, "
              "clip, expression or mark is refused with what is wrong, and nothing is kept), works out where everything "
@@ -4475,58 +4550,7 @@ MARK_OFF = dict(MARK_PROP, description=MARK_PROP["description"] + ". Also across
              "default); once rendered it then says stale until it is rendered again.",
              {"project": PROJECT_PROP,
               "asset": {"type": "string", "description": "The 3D scene to write again (its id, from editor_summary), or '' for a new one"},
-              "name": {"type": "string", "description": "The shot's name, as the media list shows it"},
-              "stage": {"type": "object", "description": "The set", "properties": {
-                  "kit": {"type": "string", "description": "One of " + ", ".join(scene3d.KITS) + " (plain: a floor and a backdrop; none: no place at all, for a layer over the edit's own Background)"},
-                  "seed": {"type": "integer", "description": "0 to 9999: the same seed places the kit's own pieces the same way, so shots of one place share it"},
-                  "items": {"type": "array", "description": f"Up to {scene3d.MAX_ITEMS} things that stand at marks",
-                            "items": {"type": "object", "properties": {
-                                "kind": {"type": "string", "description": "One of " + ", ".join(scene3d.ITEMS)},
-                                "at": MARK_PROP}}},
-                  "ground": {"type": "string", "description": "The ground's colour as #rrggbb, or '' for the kit's"},
-                  "sky": {"type": "string", "description": "The sky's or backdrop's colour as #rrggbb, or '' for the kit's"},
-                  "time": {"type": "string", "description": "One of " + ", ".join(scene3d.TIMES) + " ('' = day): the light, "
-                           "the sky's colour and, at night, stars"},
-                  "backdrop": {"type": "string", "description": "A still picture of the edit that stands behind the "
-                               "stage in place of the kit's own scenery, filling the view (its id, from "
-                               "editor_summary's pictures), or '' for none"}}},
-              "cast": {"type": "array", "description": f"Up to {scene3d.MAX_CAST} characters",
-                       "items": {"type": "object", "properties": {
-                           "name": {"type": "string", "description": "Its name in this shot (acts and camera.on use it)"},
-                           "model": {"type": "string", "description": "A 3D character: its asset id in this edit "
-                                     "(editor_summary), or a library 3D character's id (library_items; it is copied "
-                                     "into the edit). One model may be cast more than once, under different names"},
-                           "colour": {"type": "string", "description": "#rrggbb to tint it, or '' for its own colours"},
-                           "at": dict(MARK_OFF, description="Where it starts. " + MARK_OFF["description"]),
-                           "faces": {"type": "string", "description": "Which way it faces at the start: camera "
-                                     "(default), left, right, away, or another character's name"},
-                           "holds": {"type": "object", "description": "A small thing in its hand for the whole shot "
-                                     "(it stays upright and goes where the hand goes), or {} for none; its model "
-                                     "needs that hand (editor_summary: hands)",
-                                     "properties": {
-                                         "thing": {"type": "string", "description": "One of " + ", ".join(scene3d.THINGS)},
-                                         "hand": {"type": "string", "description": "left or right (default right)"},
-                                         "colour": {"type": "string", "description": "#rrggbb, or '' for its own"}}}}}},
-              "seconds": {"type": "number", "description": f"The shot's length, {scene3d.MIN_SECONDS:g} to {scene3d.MAX_SECONDS:g}"},
-              "camera": {"type": "object", "properties": {
-                  "frame": {"type": "string", "description": "wide (the whole body), medium (from the waist up) or close (head and shoulders)"},
-                  "on": {"type": "array", "items": {"type": "string"},
-                         "description": "The characters it frames, by name; [] for the whole stage"},
-                  "angle": {"type": "string", "description": "One of " + ", ".join(scene3d.ANGLES)},
-                  "move": {"type": "string", "description": "One of " + ", ".join(scene3d.MOVES) + " (follow keeps on the first character of on)"}}},
-              "acts": {"type": "array", "description": f"Up to {scene3d.MAX_ACTS} things that happen: each has who and at, "
-                       "and one or more of clip, to, faces and feels",
-                       "items": {"type": "object", "properties": {
-                           "who": {"type": "string", "description": "The character's name in the cast"},
-                           "at": {"type": "number", "description": "When it starts, in seconds from the shot's start"},
-                           "clip": {"type": "string", "description": "One of its model's clips, by its exact name, or ''"},
-                           "to": dict(MARK_OFF, description="The mark it walks to, or []. " + MARK_OFF["description"]),
-                           "faces": {"type": "string", "description": "camera, left, right, away or a character's name, or ''"},
-                           "feels": {"type": "string", "description": "One of its model's expressions, by its exact "
-                                     "name; none ends one; '' for no change"},
-                           "for": {"type": "number", "description": "Seconds the clip or the feeling lasts; 0 for its own length"}}}},
-              "look": {"type": "string", "description": "One of " + ", ".join(scene3d.LOOKS) + " (toon: flat colours "
-                       "with dark outlines); '' for soft"}},
+              **SHOT_PROPS},
              kind="edit", says=lambda a: f"Writing the 3D shot “{' '.join(str(a.get('name') or '').split())[:40]}”")
 def tool_scene3d(host, slug, project, asset, name, stage, cast, seconds, camera, acts, look=""):
     video = tool_project(host, slug, project)
@@ -4588,17 +4612,21 @@ def tool_scene3d(host, slug, project, asset, name, stage, cast, seconds, camera,
              "shot shows. Look after scene3d and before a render, and fix what is wrong (a character cut off, hidden, "
              "too small, facing the wrong way) instead of asking the creator to check what you can see.",
              {"project": PROJECT_PROP,
-              "asset": {"type": "string", "description": "The 3D scene's id (from scene3d or editor_summary)"},
+              "asset": {"type": "string", "description": "The 3D scene's id (from scene3d or editor_summary); '' with scene"},
               "seconds": {"type": "array", "items": {"type": "number"},
                           "description": f"Up to {scene3d.LOOK_FRAMES} times in the shot, in seconds from its start; "
-                          "[] for its start, middle and end"}},
+                          "[] for its start, middle and end"},
+              "scene": {"type": "integer", "description": "For a scene's own 3D shot (set_scene3d): the scene's "
+                                                          "number from 1; else 0"}},
              says="Looking at the 3D shot")
-def tool_look_at_scene3d(host, slug, project, asset, seconds=None):
+def tool_look_at_scene3d(host, slug, project, asset, seconds=None, scene=0):
     video = tool_project(host, slug, project)
     if not config.ASSISTANT_LOOK:
         raise AssistantError("Settings → Assistant does not allow pictures to be sent to Claude (ASSISTANT_LOOK): go by "
                              "what scene3d answered, say what you could not check, and offer the creator a draft to "
                              "look at.")
+    if scene:   # (TASK-128) the shot a scene of the script keeps
+        return look_at_scene_shot(host, video, scene, seconds)
     ed = host.call("GET", f"/api/projects/{video}/editor")
     problems = (ed.get("setup") or {}).get("scene3d") or []
     if problems:
@@ -4615,6 +4643,114 @@ def tool_look_at_scene3d(host, slug, project, asset, seconds=None):
     return ToolImages(dict(report, asset=asset, frames=[t for t, _ in frames]),
                       [(f"{called} at {t:g} s of {report['seconds']:g} s ({rough})", small_jpeg(f, ASSIST_LOOK_EDIT))
                        for t, f in frames])
+
+
+def look_at_scene_shot(host, video: str, scene: int, seconds) -> "ToolImages":
+    """look_at_scene3d for the 3D shot a scene of the script keeps."""
+    scenes = (host.call("GET", f"/api/projects/{video}").get("script") or {}).get("scenes") or []
+    i = assist_scene(scenes, scene)
+    if not scenes[i].get("scene3d"):
+        raise AssistantError(f"Scene {i + 1} has no 3D shot yet: set_scene3d writes one")
+    status = scene3d.blender_status()
+    if not status["ready"]:
+        raise AssistantError("A 3D shot cannot be drawn yet: " + status["problem"] + ".")
+    if any(isinstance(s, bool) or not isinstance(s, (int, float)) or s < 0 for s in seconds or []):
+        raise AssistantError("seconds are times in the shot, from 0")
+    try:
+        report, frames = scene3d.scene_shot_look(config.PROJECTS_DIR / video, scenes[i]["scene3d"], seconds)
+    except (ValueError, RuntimeError) as e:   # (a character that left the library; Blender failed or was ended)
+        raise AssistantError(str(e)) from None
+    called = scenes[i]["scene3d"].get("name") or f"Scene {i + 1}'s 3D shot"
+    return ToolImages(dict(report, scene=i + 1, frames=[t for t, _ in frames]),
+                      [(f"{called} at {t:g} s of {report['seconds']:g} s (a rough draft frame)", small_jpeg(f, ASSIST_LOOK_EDIT))
+                       for t, f in frames])
+
+
+# A scene's own 3D shot (TASK-128): the same fields, without what belongs to an edit (a layer, a backdrop picture)
+SCENE_SHOT_PROPS = json.loads(json.dumps(SHOT_PROPS))
+SCENE_SHOT_PROPS["stage"]["properties"].pop("backdrop")
+SCENE_SHOT_PROPS["stage"]["properties"]["kit"]["description"] = (
+    "One of " + ", ".join(k for k in scene3d.KITS if k != scene3d.NO_PLACE) + " (plain: a floor and a backdrop)")
+SCENE_SHOT_PROPS["cast"]["description"] = f"Up to {scene3d.MAX_CAST} characters; [] removes the scene's 3D shot"
+SCENE_SHOT_PROPS["cast"]["items"]["properties"]["model"]["description"] = (
+    "A 3D character of the library, by its library id (library_items lists them with their clips and expressions), "
+    f"or {scene3d.SAMPLE_MODEL!r}: the built-in sample robot. One model may be cast more than once, under different names")
+SCENE_SHOT_PROPS["cast"]["items"]["properties"]["holds"]["description"] = (
+    "A small thing in its hand for the whole shot (it stays upright and goes where the hand goes), or {} for none")
+
+
+def shot_fit(scene: int, seconds: float, placement: dict | None) -> str:
+    """How a scene's 3D shot fills its scene, in words: a shorter clip plays again, a longer one is cut."""
+    if not placement or not placement.get("shots"):
+        return ""
+    on = placement["shots"][0]["seconds"]
+    if on > seconds + 0.25:
+        return (f"Scene {scene} shows it for {on:g} s and the shot lasts {seconds:g} s: its clip starts again after "
+                f"{seconds:g} s, so make the shot as long as it is shown (up to {scene3d.MAX_SECONDS:g} s), or end it as it starts")
+    if on < seconds - 0.25:
+        return f"Scene {scene} shows it for {on:g} s of its {seconds:g} s: what happens after {on:g} s is not seen"
+    return f"Scene {scene} shows it once, whole ({on:g} s)"
+
+
+@assist_tool("set_scene3d", "Write a 3D shot as the visual of one scene of the script (a video made of narrated "
+             "scenes; for the Editor's timeline use scene3d). The same data as scene3d, kept with the script; free "
+             "and undoable, and nothing is rendered: the app checks it (what is wrong is said, and nothing is kept) "
+             "and answers with what the shot will show, as scene3d does, how it fills its scene, and how long its "
+             "render takes. Its cast is the library's 3D characters and the built-in robot (clips: "
+             + ", ".join(scene3d.sample_model()["clips"]) + "; expressions: " + ", ".join(scene3d.sample_model()["expressions"])
+             + "; both hands); nothing is said in it (the scene's narration is the sound). It needs a place: no "
+             "layer, and no backdrop picture. run_action use_scene3d then renders it in the video's size and makes "
+             "its clip the scene's visual. An empty cast removes the scene's 3D shot (its visual stays).",
+             {"project": PROJECT_PROP, "scene": SCENE_PROP, **SCENE_SHOT_PROPS},
+             kind="edit", says=lambda a: f"Writing scene {a.get('scene')}'s 3D shot")
+def tool_set_scene3d(host, slug, project, scene, name, stage, cast, seconds, camera, acts, look=""):
+    shot = models = None
+    if cast:
+        try:
+            models = scene3d.library_models()[0]
+            shot = scene3d.clean_scene_shot({"name": name, "stage": stage, "cast": cast, "seconds": seconds,
+                                             "camera": camera, "acts": acts, "look": look}, models)
+        except ValueError as e:
+            raise AssistantError(str(e)) from None
+
+    at = []
+
+    def edit(s, origin):
+        i = assist_scene(s["scenes"], scene)
+        at.append(i)
+        old = s["scenes"][i].get("scene3d")
+        if shot is None:
+            if not old:
+                raise AssistantError(f"Scene {i + 1} has no 3D shot to remove")
+            s["scenes"][i].pop("scene3d")
+            return f"scene {i + 1}'s 3D shot “{old.get('name') or '3D shot'}” removed"
+        s["scenes"][i]["scene3d"] = shot
+        return (f"scene {i + 1}'s 3D shot set to “{shot.get('name') or '3D shot'}” ({shot['seconds']:g} s, with "
+                f"{', '.join(m['name'] for m in shot['cast'])})"
+                + (f" in place of “{old.get('name') or '3D shot'}”" if old else ""))
+    out = script_change(host, slug, project, edit)
+    if shot is None:
+        return out
+    report = scene3d.shot_report(scene3d.plan_shot(shot, models, (config.W, config.H)))
+    out.update(characters=report["characters"], warnings=report["warnings"])
+    status = scene3d.blender_status()
+    est = host.call("POST", f"/api/projects/{out['project_changed']}/estimate", {"action": "use_scene3d", "scene": at[0]})
+    fit = shot_fit(at[0] + 1, shot["seconds"], est.get("placement"))
+    if fit:
+        out["in_its_scene"] = fit
+    if not status["ready"]:
+        out["cannot_render_yet"] = status["problem"] + "."
+    else:
+        out["render_takes"] = "nothing: it is rendered already" if not est["frames"] else \
+            est["time"] + (", and waits on a card for the creator's Confirm" if est.get("confirm") else "")
+    out["next"] = ("look_at_scene3d with this scene's number shows frames of it before a render; run_action "
+                   "use_scene3d for this scene renders it (free; it takes that long) and makes it the scene's visual")
+    asset = (common.load_manifest(config.PROJECTS_DIR / out["project_changed"]) + [None] * (at[0] + 1))[at[0]] or {}
+    shown = [k for k, v in enumerate([asset] + list(asset.get("shots") or []), 1) if v and v.get("source") == "scene3d"]
+    if shown and est["frames"]:   # (the clip the scene shows was made from the shot as it was)
+        out["next"] += (". The scene still shows the clip made before this change"
+                        + (f" (as shot {shown[0]}: options.shot {shown[0]})" if shown[0] > 1 else ""))
+    return out
 
 
 SOLID_HELP = ("Each shape is {shape, at, size, colour}: shape is ball, box, tube (it stands along y) or cone (its "

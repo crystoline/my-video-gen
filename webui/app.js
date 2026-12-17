@@ -656,7 +656,7 @@ async function saveDraft() {
     scenes: d.scenes.map(s => ({ narration: s.narration, seconds: isSilent(s) ? Number(s.seconds) : null,
       visual: { source: s.visual.source, query: s.visual.query, prompt: s.visual.prompt, motion: s.visual.motion },
       callout: s.callout && s.callout.text ? s.callout : null, chart: s.chart || null, shots: s.shots || null,
-      drawing: s.drawing || null,
+      drawing: s.drawing || null, scene3d: s.scene3d || null,
       transition: s.transition || null, music: s.music || null, pause: isSilent(s) || s.pause == null ? null : Number(s.pause) })),
   };
   const ti = d._thumbScene ? d.scenes.indexOf(d._thumbScene) : -1;
@@ -697,6 +697,8 @@ async function startJob(action, extra, question) {
       const usage = est.elevenlabs_chars ? await api("GET", "/api/elevenlabs").catch(() => null) : null;
       text = (text ? text + "\n\n" : "") + "This uses:\n" + est.text
         + (est.elevenlabs_chars ? usageNote(usage, est.elevenlabs_chars) : "") + (question ? "" : "\n\nContinue?");
+    } else if (est.confirm) {   // a 3D render is free, and its time is its price (TASK-128)
+      text = (text ? text + "\n\n" : "") + "This is free, and it takes time:\n" + est.text + (question ? "" : "\n\nContinue?");
     }
     if (!here() || (text && !confirm(text))) return;
     const job = await api("POST", `/api/projects/${encodeURIComponent(slug)}/jobs`, body);
@@ -757,6 +759,10 @@ function updateJobBanner() {
   el.replaceChildren(h("div", { class: "panel jobbar" }, h("span", { class: "spinner" }),
     h("div", { class: "grow" }, h("strong", {}, j.status === "queued" ? `Waiting: ${j.label}` : jobTitle(j)),
       h("div", { class: "muted small" }, (S.jobLines[S.jobLines.length - 1] || j.last_line || "Starting…").replace(/^\[[\d:]+\]\s*/, ""))),
+    // (a 3D render is the one kind of job that can be stopped: its finished frames are kept for the next one)
+    j.action === "use_scene3d" ? h("button", { class: "small", onclick: async () => {
+      try { await api("POST", `/api/jobs/${j.id}/stop`); } catch (e) { toast(e.message, true); }
+    } }, "Stop") : null,
     h("a", { href: `#/p/${S.slug}/log` }, "Log")));
 }
 
@@ -1428,9 +1434,9 @@ function fetchVisuals() { startJob("visuals"); }
 
 // How a visual was chosen (assets.json "chosen"), and the group it is counted in on the Visuals tab
 const CHOSEN = { auto: "Automatic", fallback: "Fallback search", claude: "Claude's pick", you: "Your pick",
-  upload: "Your file", ai: "AI-generated", chart: "Your chart", drawing: "Drawing" };
+  upload: "Your file", ai: "AI-generated", chart: "Your chart", drawing: "Drawing", scene3d: "3D shot" };
 const SHOT_GROUPS = { missing: "Missing", fallback: "Fallback", auto: "Automatic", claude: "Claude's pick",
-  you: "Your choice", upload: "Your choice", chart: "Your choice", drawing: "Your choice", ai: "AI-generated",
+  you: "Your choice", upload: "Your choice", chart: "Your choice", drawing: "Your choice", scene3d: "Your choice", ai: "AI-generated",
   unknown: "Not recorded" };
 const shotGroup = a => !a || !a.url ? "Missing" : SHOT_GROUPS[a.chosen] || SHOT_GROUPS.unknown;
 
@@ -1602,7 +1608,22 @@ function visualCard({ s, i, slots, auto, filled }) {
       h("div", { class: "editor-fields" }, visualSearchFields(s, key => { if (key === "source") renderShot(false); })),
       sceneEditRow(s, auto, i),
       chartRow(s, i, slots, busy),
-      drawingRow(s, i, main, busy)));
+      drawingRow(s, i, main, busy),
+      scene3dRow(s, i, main, busy)));
+}
+
+// A scene's 3D shot (TASK-128): the Assistant writes it as data, kept with the script; Blender renders it on this
+// computer (free, some minutes) and the clip becomes the scene's visual. No row for a scene without one.
+function scene3dRow(s, i, main, busy) {
+  const d = s.scene3d;
+  if (!d) return null;
+  const shown = main?.source === "scene3d";
+  return h("div", { class: "row chart-actions scene3d-actions" },
+    chip(`${d.name || "3D shot"} · 3D · ${d.seconds} s`, shown ? "ok" : "accent"),
+    h("button", { class: "small", disabled: busy, title: "Blender renders the shot on this computer: free, and it takes some minutes",
+      onclick: () => startJob("use_scene3d", { scene: i }) }, shown ? "Render 3D shot again" : "Use 3D shot as visual"),
+    h("button", { class: "small", title: "The scene keeps its visual; only the 3D shot is removed from the script",
+      onclick: () => { delete s.scene3d; markDirty(); renderProject(); } }, "Remove 3D shot"));
 }
 
 // A scene's drawing (TASK-100): flat shapes, text and arrows that the app renders exactly, still or with a simple

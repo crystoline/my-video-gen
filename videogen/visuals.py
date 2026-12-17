@@ -1581,8 +1581,9 @@ def animate_visual(project: Path, i: int, shot: int = 1, motion: str = "", check
 def uses_ai(assets: list) -> bool:
     """Whether any scene shows an AI-generated visual (YouTube's synthetic-content box must be ticked then)."""
     # (a scene's shots can have gaps: a later shot picked before an earlier one)
-    return any(a and (a.get("source") == "ai" or any(s and s.get("source") == "ai" for s in a.get("shots") or []))
-               for a in assets)
+    # (a 3D shot that casts an AI-made character says so itself: "ai", TASK-128)
+    made = lambda v: bool(v) and (v.get("source") == "ai" or bool(v.get("ai")))   # noqa: E731
+    return any(made(a) or any(made(s) for s in (a or {}).get("shots") or []) for a in assets)
 
 
 def upload_kind(path: Path) -> str:

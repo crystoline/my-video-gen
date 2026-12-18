@@ -1892,7 +1892,7 @@ class Editor {
       : it.kind === "rig" ? `Character rig · ${(it.parts || []).length} part${(it.parts || []).length === 1 ? "" : "s"}`
       : it.kind === "template" ? `Template · ${it.clips || 0} clip${it.clips === 1 ? "" : "s"} · ${clockText(it.frames || 0)} · ${it.canvas || ""}`
       : it.kind === "model" ? `3D character · ${(it.clips || []).length} clip${(it.clips || []).length === 1 ? "" : "s"}` : "Character";
-    return `${kind} · from ${it.project_title || it.project || "a video"}`;
+    return `${kind} · from ${it.project_title || it.project || "the library"}`;   // (added on the Library page: no video is behind it)
   }
   isSaved(c) {   // a character that is in the library: saved from here, or a copy of an item that is still there
     if (!this.library) return !!c.saved;

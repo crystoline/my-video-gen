@@ -189,7 +189,7 @@ async function route() {
   if (leavingProject) { S.dirty = false; hideSaveBar(); }
   if (leavingSettings) S.settingsPage = null;
   if (!(parts[0] === "p" && parts[1])) unmountEditor();
-  const page = parts[0] === "queue" || parts[0] === "settings" ? parts[0] : "projects";
+  const page = ["queue", "settings", "library"].includes(parts[0]) ? parts[0] : "projects";
   document.querySelectorAll("[data-nav]").forEach(a => {
     const selected = a.dataset.nav === page;
     a.classList.toggle("active", selected);
@@ -200,6 +200,7 @@ async function route() {
     if (!S.status && page !== "settings") S.status = await api("GET", "/api/status");
     if (parts[0] === "p" && parts[1]) await showProject(parts[1], parts[2] || "script");
     else if (parts[0] === "queue") { stopFollowers(); S.view = "queue"; await showQueue(); }
+    else if (parts[0] === "library") { stopFollowers(); S.view = "library"; await showLibrary(); }
     else if (parts[0] === "settings") {
       if (S.view !== "settings") stopFollowers();
       S.view = "settings";
@@ -235,8 +236,8 @@ function assistantWhere() {
     }
     return w;
   }
-  const page = S.view === "queue" ? "queue" : S.view === "settings" ? "settings" : "videos";
-  const where = { queue: "the topic queue", settings: "the Settings page", videos: "the Videos page" }[page];
+  const page = ["queue", "settings", "library"].includes(S.view) ? S.view : "videos";
+  const where = { queue: "the topic queue", settings: "the Settings page", library: "the Library page", videos: "the Videos page" }[page];
   return { slug: null, route: location.hash || "#/", page, where };
 }
 // A change the Assistant made (or undid): the page showing that video takes the saved copy. The Script tab keeps
@@ -2836,6 +2837,417 @@ function ideasPanel(topics, save, getChannel) {
     h("div", { class: "row between" }, h("h2", { style: "margin:0" }, "Topic ideas"), button),
     h("p", { class: "muted small" }, "Claude suggests new topics from what the channel covers, how its uploaded videos performed (refresh statistics on the Videos page first) and what is already queued. About a cent each time."),
     box);
+}
+
+// ---------------------------------------------------------------- the library
+// The shared library on a page of its own (TASK-133): what every video can use (characters as pictures or in parts,
+// 3D characters, rendered clips, templates), added here from files with no video behind them, renamed, given a
+// voice, its file replaced, added to a video, and removed. A video that adds an item keeps its own copy; a scene's
+// 3D shot casts a 3D character from here by its id.
+const LIB_KINDS = [["all", "All"], ["character", "Characters"], ["model", "3D characters"], ["render", "Rendered clips"], ["template", "Templates"]];
+const LIB_PICTURES = ".png,.jpg,.jpeg,.webp";
+const libGroup = it => it.kind === "rig" ? "character" : it.kind;
+const libCount = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+const libList = xs => xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`;
+const libOrigin = it => it.project_title || it.project ? `From ${it.project_title || it.project}` : "Added from a file";
+function libDate(iso) { const d = new Date(iso); return isNaN(d) ? "" : d.toLocaleDateString(); }
+function libClock(frames) {
+  const s = Math.round((frames || 0) / 30);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+// An item's second line: what it is, and how much of it there is
+function libMeta(it) {
+  if (it.kind === "model") {
+    const clips = (it.clips || []).length, faces = (it.expressions || []).length;
+    return clips ? `3D character · ${libCount(clips, "clip")}` + (faces ? ` · ${libCount(faces, "expression")}` : "") : "3D item · it stands still";
+  }
+  if (it.kind === "rig") return `Character rig · ${libCount((it.parts || []).length, "part")}`;
+  if (it.kind === "render") return `Rendered clip · ${libClock(it.frames)}` + (it.width && it.height ? ` · ${it.width}×${it.height}` : "");
+  if (it.kind === "template") return `Template · ${libCount(it.clips || 0, "clip")} · ${libClock(it.frames)}` + (it.canvas ? ` · ${it.canvas}` : "");
+  return "Character" + (it.width && it.height ? ` · ${it.width}×${it.height}` : "");
+}
+// How a video uses an item (one entry of /api/library/<id>/uses)
+function libUse(u) {
+  const parts = [];
+  if (u.copies) parts.push(u.copies === 1 ? "has its own copy" : `has ${u.copies} copies of its own`);
+  if (u.scenes.length) parts.push(`${u.scenes.length === 1 ? "scene" : "scenes"} ${libList(u.scenes)} ${u.scenes.length === 1 ? "casts" : "cast"} it in a 3D shot`);
+  return parts.join("; ");
+}
+// A job followed to its end without follow()'s toast: the job as it ended
+async function jobEnd(job) {
+  for (;;) {
+    const j = await api("GET", `/api/jobs/${job.id}?since=0`);
+    if (!active(j)) return j;
+    await new Promise(r => setTimeout(r, 700));
+  }
+}
+// A dialog over the page: its backdrop and how it closes. Escape closes only the dialog on top.
+function libDialog() {
+  const overlay = h("div", { class: "modal-back", onclick: e => { if (e.target === overlay) close(); } });
+  const onKey = e => { if (e.key === "Escape" && [...document.querySelectorAll(".modal-back")].pop() === overlay) close(); };
+  function close() { overlay.remove(); document.removeEventListener("keydown", onKey); }
+  const open = box => { overlay.append(box); document.body.append(overlay); document.addEventListener("keydown", onKey); };
+  return { overlay, open, close };
+}
+
+async function showLibrary() {
+  S.slug = null; S.project = null; S.draft = null;
+  const L = S.library ||= { filter: "all", q: "", items: null, dir: "", setup: {} };
+  const grid = h("div", { class: "lib-grid" });
+  const kinds = h("div", { class: "seg lib-kinds", role: "group", "aria-label": "Kind" });
+  const shownCount = h("p", { class: "muted small lib-count", role: "status" });
+  const folder = h("code", {});
+  const search = h("input", { type: "search", class: "grow", placeholder: "Search by name, note or video", value: L.q,
+    "aria-label": "Search the library", oninput: e => { L.q = e.target.value; draw(); } });
+  const page = {
+    L,
+    take(lib) { L.items = lib.items || []; L.dir = lib.dir || ""; L.setup = lib.setup || {}; draw(); },
+    async load() { page.take(await api("GET", "/api/library")); },
+  };
+  const draw = () => {
+    const items = L.items || [];
+    const n = k => items.filter(it => k === "all" || libGroup(it) === k).length;
+    kinds.replaceChildren(...LIB_KINDS.map(([k, label]) => h("button", { type: "button", class: L.filter === k ? "active" : "",
+      "aria-pressed": String(L.filter === k),
+      onclick: () => { L.filter = k; draw(); kinds.querySelector('[aria-pressed="true"]').focus(); } },
+      label, h("span", { class: "lib-n" }, n(k)))));
+    const q = L.q.trim().toLowerCase();
+    const shown = items.filter(it => (L.filter === "all" || libGroup(it) === L.filter)
+      && (!q || `${it.name} ${it.note || ""} ${it.project_title || ""}`.toLowerCase().includes(q)));
+    folder.textContent = L.dir;
+    shownCount.textContent = !items.length ? "" : shown.length === items.length ? libCount(items.length, "item")
+      : `${shown.length} of ${libCount(items.length, "item")}`;
+    if (L.items === null) grid.replaceChildren(h("p", { class: "muted" }, "Loading…"));
+    else if (!items.length) grid.replaceChildren(h("p", { class: "lib-empty muted" }, "Nothing is kept yet. Add pictures of your characters or 3D characters (.glb files) here, or save a character, a finished export or a whole edit from a video's Editor. Each is then here for every video."));
+    else if (!shown.length) grid.replaceChildren(h("p", { class: "lib-empty muted" }, q ? `Nothing here matches “${L.q.trim()}”.` : "Nothing of this kind is kept yet."));
+    else grid.replaceChildren(...shown.map(it => libCard(it, () => openLibraryItem(page, it))));
+  };
+  const addPictures = async files => {
+    let added = 0;
+    const refused = [];
+    for (const f of files) {
+      const form = new FormData();
+      form.append("file", f, f.name);
+      try { page.take((await api("POST", "/api/library/pictures", form, true)).library); added += 1; }
+      catch (e) { refused.push(e.message); }
+    }
+    if (refused.length) toast((added ? `${libCount(added, "picture")} added. ` : "") + refused.join(" · "), true);
+    else if (added) toast(added === 1 ? "The picture is in the library" : `${added} pictures are in the library`);
+  };
+  const pickPictures = h("input", { type: "file", hidden: true, multiple: true, accept: LIB_PICTURES,
+    onchange: () => { const files = [...pickPictures.files]; pickPictures.value = ""; addPictures(files); } });
+  const pickModels = h("input", { type: "file", hidden: true, multiple: true, accept: ".glb",
+    onchange: () => { const files = [...pickModels.files]; pickModels.value = ""; if (files.length) openLibraryModels(page, files); } });
+  const dropped = files => {
+    const models = files.filter(f => /\.glb$/i.test(f.name)), pictures = files.filter(f => /\.(png|jpe?g|webp)$/i.test(f.name));
+    if (pictures.length) addPictures(pictures);
+    if (models.length) openLibraryModels(page, models);
+    if (!pictures.length && !models.length) toast("The library takes pictures (.png, .jpg, .webp) and 3D characters (.glb)", true);
+  };
+  const withFiles = e => [...((e.dataTransfer && e.dataTransfer.types) || [])].includes("Files");
+  const section = h("section", { class: "lib-page",
+    ondragover: e => { if (withFiles(e)) { e.preventDefault(); section.classList.add("lib-drop"); } },
+    ondragleave: e => { if (!section.contains(e.relatedTarget)) section.classList.remove("lib-drop"); },
+    ondrop: e => {
+      if (!withFiles(e)) return;
+      e.preventDefault();
+      section.classList.remove("lib-drop");
+      dropped([...e.dataTransfer.files]);
+    } },
+    h("div", { class: "panel stack" },
+      h("p", { class: "muted", style: "margin:0" }, "What every video can use: characters, 3D characters, rendered clips and templates. A video that adds one keeps its own copy, so a video opens again whatever happens here; a scene's 3D shot casts a 3D character straight from here."),
+      h("div", { class: "row" },
+        h("button", { class: "primary", onclick: () => pickPictures.click() }, "Add pictures…"),
+        h("button", { onclick: () => pickModels.click() }, "Add 3D characters…"),
+        pickPictures, pickModels,
+        h("span", { class: "muted small" }, "or drop the files here: pictures (.png, .jpg, .webp) and 3D characters (.glb)")),
+      h("p", { class: "muted small", style: "margin-bottom:0" }, "Kept in ", folder)),
+    h("div", { class: "row lib-bar" }, kinds, search),
+    shownCount, grid);
+  $app.replaceChildren(h("h1", { class: "workspace-heading" }, "Library"), section);
+  draw();
+  await page.load();
+}
+
+function libCard(it, open) {
+  return h("button", { type: "button", class: "lib-card", onclick: open },
+    h("span", { class: "lib-thumb" }, it.thumb_url ? h("img", { src: it.thumb_url, alt: "", loading: "lazy" }) : h("span", { class: "muted small" }, "No picture")),
+    h("span", { class: "lib-name" }, it.name),
+    h("span", { class: "muted small" }, libMeta(it)),
+    h("span", { class: "muted small" }, libOrigin(it)),
+    it.voice ? h("span", {}, chip(`Voice: ${voiceLabel(it.voice)}`)) : null,
+    it.note ? h("span", { class: "muted small lib-note" }, it.note) : null);
+}
+
+// One item: its name and note, what it is, its voice, the videos that use it, and what can be done with it
+function openLibraryItem(page, first) {
+  let it = first, uses = null, usesError = "", busy = "", shownPicture = null;
+  const { overlay, open, close } = libDialog();
+  const url = () => `/api/library/${encodeURIComponent(it.id)}`;
+  const title = h("h2", { style: "margin:0" });
+  const name = h("input", { maxlength: 80, value: it.name, style: "width:100%" });
+  const note = h("textarea", { maxlength: 300, rows: 2, placeholder: "A note for yourself: who this is, what it is for", value: it.note || "" });
+  const save = h("button", { class: "primary small", disabled: true }, "Save the name and note");
+  const sync = () => { save.disabled = !name.value.trim() || (name.value.trim() === it.name && note.value.trim() === (it.note || "")); };
+  const took = r => { it = r.item; if (r.library) page.take(r.library); };
+  const loadUses = () => api("GET", `${url()}/uses`).then(r => { uses = r.uses; usesError = ""; }, e => { usesError = e.message; })
+    .then(() => { if (overlay.isConnected) draw(); });
+  name.addEventListener("input", sync);
+  note.addEventListener("input", sync);
+  save.addEventListener("click", async () => {
+    save.disabled = true;
+    try {
+      took(await api("PUT", url(), { name: name.value, note: note.value }));
+      name.value = it.name;
+      note.value = it.note || "";
+      toast("Saved");
+      draw();
+    } catch (e) { toast(e.message, true); }
+    sync();
+  });
+  const picture = h("div", { class: "lib-item-pic" });
+  const facts = h("div", {}), voice = h("div", {}), used = h("div", {}), working = h("div", {}), actions = h("div", { class: "row lib-actions" });
+  const hint = h("p", { class: "muted small", style: "margin:0" });
+  const setVoice = async v => {
+    try {
+      took(await api("PUT", `${url()}/voice`, { voice: v.id, name: v.name }));
+      toast(it.voice ? `${it.name} speaks as ${voiceLabel(it.voice)}` : `${it.name} has no voice of its own now`);
+      draw();
+    } catch (e) { toast(e.message, true); }
+  };
+  const replaceWith = async file => {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    busy = it.kind === "model" ? "Blender is reading the new file and drawing its portrait…" : "Replacing the picture…";
+    draw();
+    try {
+      const r = await api("POST", `${url()}/file`, form, true);
+      if (r.job) {
+        const j = await jobEnd(r.job);
+        if (j.status !== "done") throw new Error(j.error || "The new file could not be read");
+        await page.load();
+        it = page.L.items.find(x => x.id === it.id) || it;
+      } else took(r);
+      toast(`${it.name} is now the new file`);
+    } catch (e) { toast(e.message, true); }
+    busy = "";
+    draw();
+  };
+  const pick = h("input", { type: "file", hidden: true, accept: it.kind === "model" ? ".glb" : LIB_PICTURES,
+    onchange: () => { const f = pick.files[0]; pick.value = ""; if (f) replaceWith(f); } });
+  const askFile = () => {
+    const missing = it.kind === "model" ? (page.L.setup.model || []).join(" ") : "";
+    if (missing) toast(`${missing} A 3D character is read by Blender.`, true);
+    else pick.click();
+  };
+  const remove = async () => {
+    const cast = (uses || []).filter(u => u.scenes.length).map(u => `“${u.title}”`);
+    const lost = cast.length ? ` ${libList(cast)} ${cast.length === 1 ? "casts" : "cast"} it in a 3D shot, which could then not be rendered again.` : "";
+    if (!confirm(`Remove ${it.name} from the library?${lost} Videos that added it keep their own copies.`)) return;
+    try {
+      page.take(await api("DELETE", url()));
+      close();
+      toast(`${it.name} removed from the library`);
+    } catch (e) { toast(e.message, true); }
+  };
+  const draw = () => {
+    const prov = it.prov || {}, canReplace = it.kind === "character" || it.kind === "model";
+    title.textContent = it.name;
+    const src = it.kind === "render" ? it.file_url : it.portrait_url || (it.kind === "character" ? it.file_url : null) || it.thumb_url;
+    if (src !== shownPicture) {
+      shownPicture = src;
+      picture.replaceChildren(!src ? h("div", { class: "lib-nopic muted small" }, "No picture")
+        : it.kind === "render" ? h("video", { src, controls: true, preload: "metadata", poster: it.thumb_url })
+        : h("img", { src, alt: it.name }));
+    }
+    const rows = [["Kind", libMeta(it)], ["From", it.project_title || it.project || "A file added on this page"],
+      ["Added", libDate(it.created) + (it.updated ? ` · its file was replaced on ${libDate(it.updated)}` : "")]];
+    if (prov.text) rows.push(["Source", prov.text]);
+    if (prov.credit && !(prov.text || "").includes(prov.credit)) rows.push(["Credit", prov.credit]);
+    if (it.kind === "model" && (it.clips || []).length) rows.push(["Clips", it.clips.join(", ")]);
+    if (it.kind === "model" && (it.expressions || []).length) rows.push(["Expressions", it.expressions.join(", ")]);
+    facts.replaceChildren(h("table", { class: "kv small" }, rows.map(([k, v]) => h("tr", {}, h("td", {}, k), h("td", {}, v)))));
+    voice.replaceChildren(...(["character", "rig", "model"].includes(it.kind) ? [h("div", { class: "row" },
+      h("span", { class: "muted small" }, "Voice"),
+      h("strong", { class: "small" }, it.voice ? voiceLabel(it.voice) : "None yet"),
+      h("button", { class: "small", disabled: !!busy, onclick: () => openVoicePicker({ heading: `A voice for ${it.name}`, current: it.voice || null,
+        fallback: it.voice ? "No voice of its own" : null, onPick: setVoice }) }, it.voice ? "Change…" : "Choose a voice…")),
+      h("p", { class: "muted small", style: "margin:.2rem 0 0" }, "It speaks in this voice in every video it joins from now on.")] : []));
+    used.replaceChildren(h("h3", {}, "Used in"),
+      usesError ? h("p", { class: "muted small" }, `The videos that use it could not be listed (${usesError}).`)
+        : !uses ? h("p", { class: "row muted small" }, h("span", { class: "spinner" }), "Looking through your videos…")
+        : !uses.length ? h("p", { class: "muted small" }, "No video uses it yet.")
+        : h("ul", { class: "lib-uses small" }, uses.map(u => h("li", {},
+          h("a", { href: `#/p/${u.slug}/${u.copies ? "editor" : "script"}`, onclick: close }, u.title), ` · ${libUse(u)}`))));
+    working.replaceChildren(...(busy ? [h("p", { class: "row muted small", role: "status" }, h("span", { class: "spinner" }), busy)] : []));
+    actions.replaceChildren(...[
+      h("button", { class: "primary", disabled: !!busy, onclick: () => openLibraryAddTo(page, it, close, loadUses) }, it.kind === "template" ? "Start a video from it…" : "Add to a video…"),
+      canReplace ? h("button", { disabled: !!busy, onclick: askFile }, "Replace the file…") : null,
+      canReplace ? pick : null,
+      h("span", { class: "grow" }),
+      h("button", { class: "danger", disabled: !!busy, onclick: remove }, "Remove from the library"),
+    ].filter(Boolean));
+    hint.textContent = it.kind === "model" ? "A new file keeps the character's name, its voice and its place in the scenes that cast it: they are rendered with the new file from then on. A video that added it to its edit keeps the copy it has."
+      : it.kind === "character" ? "A new file keeps the character's name and its voice. A video that added it keeps the copy it has."
+      : it.kind === "template" ? "A template starts a new animation: its clips, its canvas and its media, as the video's own."
+      : "A video that adds it keeps its own copy.";
+  };
+  draw();
+  open(h("div", { class: "modal panel lib-item", role: "dialog", "aria-label": `${it.name} in the library` },
+    h("div", { class: "row between" }, title, h("button", { class: "small", onclick: close }, "Close")),
+    h("div", { class: "lib-item-cols" }, picture,
+      h("div", { class: "stack" },
+        h("label", {}, h("span", {}, "Name"), name),
+        h("label", {}, h("span", {}, "Note"), note),
+        h("div", { class: "row" }, save),
+        facts, voice, used)),
+    working, actions, hint));
+  loadUses();
+}
+
+// A library item into a video's edit as its own copy (a template: a new animation started from it)
+function openLibraryAddTo(page, it, closeItem, added) {
+  const { open, close } = libDialog();
+  const leave = () => { close(); closeItem(); };
+  const head = text => h("div", { class: "row between" }, h("h2", { style: "margin:0" }, text), h("button", { class: "small", onclick: close }, "Close"));
+  if (it.kind === "template") {
+    const title = h("input", { placeholder: "Title, e.g. Rover on Mars", required: true, maxlength: 100, style: "width:100%" });
+    const submit = h("button", { class: "primary", type: "submit" }, "Open the editor");
+    open(h("form", { class: "modal panel", role: "dialog", "aria-label": `Start a video from ${it.name}`, style: "max-width:560px",
+      onsubmit: async e => {
+        e.preventDefault();
+        if (submit.disabled) return;
+        submit.disabled = true;
+        try {
+          const r = await api("POST", "/api/projects", { kind: "animation", title: title.value, template: it.id });
+          leave();
+          location.hash = `#/p/${r.slug}/editor`;
+        } catch (err) { toast(err.message, true); submit.disabled = false; }
+      } },
+      head(`Start a video from ${it.name}`),
+      h("p", { class: "muted small", style: "margin:0" }, `A new animation whose edit starts as the template's: ${libMeta(it).replace(/^Template · /, "")}. Its channel and audience are the default ones; both can be changed in the video.`),
+      h("label", {}, h("span", {}, "Title"), title),
+      h("div", { class: "row", style: "justify-content:flex-end" }, h("button", { type: "button", onclick: close }, "Cancel"), submit)));
+    title.focus();
+    return;
+  }
+  const list = h("div", { class: "voice-list" }, h("span", { class: "row muted small" }, h("span", { class: "spinner" }), "Loading your videos…"));
+  const add = async (p, btn) => {
+    btn.disabled = true;
+    try {
+      await api("POST", `/api/projects/${encodeURIComponent(p.slug)}/editor/library`, { item: it.id });
+      btn.replaceWith(h("a", { class: "btn small", href: `#/p/${p.slug}/editor`, onclick: leave }, "Open its editor"));
+      toast(`${it.name} is in the Project media of “${p.title}”` + (it.kind === "model" ? ", to be cast in its 3D scenes" : ""));
+      added();   // (the item's "Used in" lists the video now)
+    } catch (e) { toast(e.message, true); btn.disabled = false; }
+  };
+  open(h("div", { class: "modal panel", role: "dialog", "aria-label": `Add ${it.name} to a video`, style: "max-width:640px" },
+    head(`Add ${it.name} to a video`),
+    h("p", { class: "muted small", style: "margin:0" }, "The video's edit gets its own copy, in its Project media."
+      + (it.kind === "model" ? " A scene of a script needs no copy: its 3D shot casts the character straight from the library." : "")),
+    list));
+  api("GET", "/api/projects").then(projects => {
+    const edits = projects.filter(p => p.editor && p.editor.exists);
+    if (!edits.length) {
+      list.replaceChildren(h("p", { class: "muted small", style: "margin:0" }, "No video has an edit yet. Start one on the Videos page with New animation, or open a video's Editor tab."));
+      return;
+    }
+    list.replaceChildren(...edits.map(p => h("div", { class: "voice-row" },
+      h("div", { class: "grow" }, h("strong", {}, p.title),
+        h("div", { class: "muted small" }, `${p.kind === "animation" ? "Animation" : "Video"} · ${libCount(p.editor.clips || 0, "clip")} in its edit`)),
+      h("button", { class: "small primary", onclick: e => add(p, e.currentTarget) }, "Add"))));
+  }).catch(e => list.replaceChildren(h("p", { class: "small warn-text", style: "margin:0" }, e.message)));
+}
+
+// 3D characters from .glb files: asked once how they may be used, then each is read by Blender in a job of its own
+function openLibraryModels(page, files) {
+  const m = { files: [], licence: "", credit: "", busy: false };
+  const { overlay, open, close } = libDialog();
+  const take = more => { for (const f of more) m.files.push({ file: f, name: f.name.replace(/\.glb$/i, ""), state: "", error: "" }); };
+  take(files);
+  const rows = h("div", { class: "voice-list" });
+  const missing = h("div", {});
+  const credit = h("input", { maxlength: 200, style: "width:100%", placeholder: "Its name, its maker and its licence, as its page asks",
+    "aria-label": "The credit's line", oninput: () => { m.credit = credit.value; sync(); } });
+  const creditBox = h("div", { hidden: true }, credit,
+    h("p", { class: "muted small", style: "margin:.3rem 0 0" }, "The line goes into the description of a video that shows the character. One line for all the files chosen: add characters with different credits one at a time."));
+  const radios = [["own", "I made them, or I own them"], ["cc0", "Free to use, no credit needed (CC0, public domain)"],
+    ["credit", "Free to use with credit (CC BY and the like)"]].map(([value, label]) =>
+    h("label", { class: "row" }, h("input", { type: "radio", name: "lib-model-licence", value, onchange: () => { m.licence = value; sync(); } }), h("span", { style: "margin:0" }, label)));
+  const more = h("input", { type: "file", hidden: true, multiple: true, accept: ".glb",
+    onchange: () => { take([...more.files]); more.value = ""; drawRows(); sync(); } });
+  const moreButton = h("button", { type: "button", class: "small", onclick: () => more.click() }, "More files…");
+  const cancel = h("button", { type: "button", onclick: close }, "Cancel");
+  const submit = h("button", { type: "button", class: "primary", onclick: () => run() });
+  const STATES = { sending: "Sending the file…", reading: "Blender is reading it and drawing its portrait…" };
+  const drawRows = () => {
+    rows.replaceChildren(...m.files.map((f, k) => h("div", { class: "voice-row" },
+      h("div", { class: "grow" },
+        h("input", { value: f.name, maxlength: 80, style: "width:100%", "aria-label": `Name of ${f.file.name}`, disabled: m.busy || f.state === "done",
+          oninput: e => { f.name = e.target.value; sync(); } }),
+        h("div", { class: "muted small" }, `${f.file.name} · ${(f.file.size / 1e6).toFixed(1)} MB`),
+        f.error ? h("div", { class: "small warn-text" }, f.error) : null),
+      STATES[f.state] ? h("span", { class: "row muted small", role: "status" }, h("span", { class: "spinner" }), STATES[f.state])
+        : f.state === "done" ? chip("In the library", "ok") : f.state === "failed" ? chip("Not added", "bad")
+        : m.busy ? chip("Waiting") : h("button", { type: "button", class: "small", title: `Leave ${f.file.name} out`, onclick: () => { m.files.splice(k, 1); drawRows(); sync(); } }, "✕"))));
+  };
+  const sync = () => {
+    const todo = m.files.filter(f => f.state !== "done"), setup = (page.L.setup.model || []).join(" ");
+    missing.replaceChildren(...(setup ? [h("p", { class: "setup-note small", style: "margin:0" }, `${setup} A 3D character is read by Blender on this computer. `,
+      h("a", { href: "#/settings/scenes3d", onclick: close }, "Open Settings → 3D scenes"))] : []));
+    creditBox.hidden = m.licence !== "credit";
+    submit.textContent = m.busy ? "Adding…" : todo.length === 1 ? "Add it to the library" : `Add ${todo.length} to the library`;
+    submit.disabled = m.busy || !!setup || !todo.length || !m.licence || (m.licence === "credit" && !m.credit.trim()) || todo.some(f => !f.name.trim());
+    moreButton.disabled = cancel.disabled = m.busy;
+    for (const r of radios) r.querySelector("input").disabled = m.busy;
+    credit.disabled = m.busy;
+    cancel.textContent = m.files.some(f => f.state === "done") ? "Close" : "Cancel";
+  };
+  const run = async () => {
+    m.busy = true;
+    sync();
+    for (const f of m.files) {
+      if (f.state === "done") continue;
+      f.state = "sending";
+      f.error = "";
+      drawRows();
+      try {
+        const form = new FormData();
+        form.append("file", f.file, f.file.name);
+        form.append("name", f.name.trim());
+        form.append("licence", m.licence);
+        form.append("credit", m.credit.trim());
+        const job = await api("POST", "/api/library/models", form, true);
+        f.state = "reading";
+        drawRows();
+        const j = await jobEnd(job);
+        if (j.status !== "done") throw new Error(j.error || "Blender could not read it");
+        f.state = "done";
+      } catch (e) { f.state = "failed"; f.error = e.message; }
+      drawRows();
+    }
+    m.busy = false;
+    await page.load().catch(() => {});
+    drawRows();
+    sync();
+    const done = m.files.filter(f => f.state === "done").length;
+    if (done === m.files.length) {
+      close();
+      toast(done === 1 ? `${m.files[0].name.trim()} is in the library` : `${done} 3D characters are in the library`);
+    } else if (!overlay.isConnected) {   // (the dialog was closed meanwhile: what was not added is still said)
+      toast(m.files.filter(f => f.state === "failed").map(f => `${f.name.trim()}: ${f.error}`).join(" · "), true);
+    }
+  };
+  drawRows();
+  sync();
+  open(h("div", { class: "modal panel", role: "dialog", "aria-label": "Add 3D characters", style: "max-width:680px" },
+    h("h2", { style: "margin:0" }, "Add 3D characters"),
+    h("p", { class: "muted small", style: "margin:0" }, "A 3D character is a .glb file with a body, a skeleton and movement clips (a walk, a wave). Blender reads each file on this computer and draws its portrait, which takes some seconds a file. A scene's 3D shot can cast it at once."),
+    missing, rows,
+    h("div", { class: "row" }, moreButton, more),
+    h("p", { class: "muted small", style: "margin:.2rem 0 0" }, "How may these models be used? Their page says so."),
+    radios, creditBox,
+    h("div", { class: "row", style: "justify-content:flex-end" }, cancel, submit)));
 }
 
 // ---------------------------------------------------------------- settings

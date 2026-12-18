@@ -316,6 +316,17 @@ Shots in 3D that Blender renders on the creator's computer and the Editor places
 
   *Added on 2026-12-17. Every kit, time and look was rendered and looked at as pictures; nobody watched a shot play.*
 
+- **FR-E79** The library has a page of its own, **Library** (`#/library`), beside Videos, Topic queue and Settings (TASK-133). What the Editor's Library tab does stays as it is; the page manages the library with no video open.
+  - **The list:** every item with its picture, name, kind, voice and where it came from; shown by kind (All, Characters, 3D, Rendered, Templates, each with its count) and searched by name, note or source. The page says which folder the library is kept in.
+  - **Add pictures…** (or drop them on the page) keeps each picture as a character with no video behind it: its size, whether it has transparency, and a thumbnail. A file that is not a picture is refused by its name.
+  - **Add 3D characters…** takes `.glb` files: a name for each, one answer to how they may be used (FR-E69) and a credit line when the answer asks for one. Blender reads each in a job that belongs to no video (its clips, expressions, size and a portrait), one file after another, and the dialog says where each is. The button is refused with what to do while 3D scenes are off or Blender is not found. A scene of a script can cast the character in its 3D shot at once ([PRD.md](PRD.md) FR-17c): those shots cast from the library.
+  - **An item's dialog:** its name and note (**Save the name and note**), its facts (kind, size or clips and expressions, source, dates, how it may be used), its voice (**Choose…**, as for any character), and **Used in**: each video whose edit holds a copy of it, and each video whose script has a scene that casts it in a 3D shot, with the scenes' numbers.
+  - **Replace the file…** puts a new picture, or a new `.glb` read by Blender, in the item's place. The item keeps its id, name, note, voice and how it may be used, so a scene that casts a 3D character shows the new file the next time it is rendered. A video that added the item keeps the copy it has. When the new file cannot be read, the old one stays. A character in parts, a rendered clip and a template have no file to replace here: they are saved again from their video.
+  - **Add to a video…** lists the videos that have an edit and adds the item to one as its own copy (FR-E13), with a link to its editor; for a template it is **Start a video from it…**, which asks for a title and starts the video (FR-E48).
+  - **Remove from the library** asks first and names the videos whose scenes cast the item, since those scenes cannot be rendered again without it; the copies in videos' edits stay.
+
+  *Added on 2026-12-18. Walked through in a headless browser on copies, with the real Blender reading the 3D characters.*
+
 ## Non-functional requirements
 
 | Area | Requirement | How it is met |

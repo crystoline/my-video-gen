@@ -338,7 +338,8 @@ def _add_model(project: Path, item: dict) -> tuple[str, dict]:
     src, details = library_item_path(item), library_item_path(item, "details")
     if not src or not src.is_file() or not details or not details.is_file():
         raise ValueError(f"The library file for {item.get('name') or item['id']} is missing")
-    thumb = library_item_path(item, "thumb")
+    picture = next((path for path in (library_item_path(item, "portrait"), library_item_path(item, "thumb"))
+                    if path and path.is_file()), None)   # (its portrait as Blender drew it, when the library kept it)
     with editor.editor_lock(project):
         doc = editor.load_document(project)
         if doc is None:
@@ -352,8 +353,8 @@ def _add_model(project: Path, item: dict) -> tuple[str, dict]:
         glb, kept, portrait = scene3d.model_files(project, asset)
         shutil.copy2(src, glb)
         shutil.copy2(details, kept)
-        if thumb and thumb.is_file():
-            shutil.copy2(thumb, portrait)
+        if picture:
+            shutil.copy2(picture, portrait)
         doc["assets"][aid] = asset
         doc = editor.save_document(project, doc, None)
     return aid, doc
@@ -514,7 +515,7 @@ def remove_library_item(item_id: str) -> list[dict]:
             raise ValueError("That library item no longer exists")
         index.remove(item)
         save_library_index(index)
-        for key in ("file", "thumb", "drawing", "details"):
+        for key in ("file", "thumb", "drawing", "details", "portrait"):
             path = library_item_path(item, key)
             if path:
                 path.unlink(missing_ok=True)
@@ -523,6 +524,251 @@ def remove_library_item(item_id: str) -> list[dict]:
                 (library_dir() / rel).unlink(missing_ok=True)
     common.log(f"Library: removed {item.get('name') or item_id} ({item_id})")
     return library_items()
+
+
+# ----------------------------------------------------------------------------
+# The library on a page of its own (TASK-133): an item renamed, a file kept with no video behind it, an item's file
+# replaced where it is, and the videos that use an item.
+# ----------------------------------------------------------------------------
+NO_FILE_TO_REPLACE = ("Only a picture or a 3D character has a file to replace here; a character in parts, a rendered "
+                      "clip or a template is saved again from its video")
+PLAIN_FILE_TEXTS = ("Your file", "Your drawing · original")   # what editor.describe_asset says of an uploaded picture
+
+
+def _own_item(index: list[dict], item_id: str) -> dict:
+    item = next((it for it in index if it.get("id") == item_id), None)
+    if not item:
+        raise ValueError("That library item no longer exists")
+    return item
+
+
+def update_library_item(item_id: str, name: str | None = None, note: str | None = None) -> dict:
+    """An item's name and note changed (None leaves one as it is). A video that added the item keeps the name its
+    own copy has. Returns the item."""
+    with _library_lock:
+        index = library_index()
+        item = _own_item(index, item_id)
+        if name is not None:
+            name = " ".join(str(name).split())[:80]
+            if not name:
+                raise ValueError("Give it a name")
+            item["name"] = name
+        if note is not None:
+            item["note"] = " ".join(str(note).split())[:300]
+        save_library_index(index)
+    return dict(item)
+
+
+def _picture_facts(path: Path, name: str) -> dict:
+    """A picture file checked and measured, as the edit measures one (ValueError in plain words otherwise)."""
+    try:
+        return editor.describe_asset(path, "image", name)
+    except Exception as e:   # Pillow could not read it
+        raise ValueError(f"Could not read {name} as a picture ({type(e).__name__})") from None
+
+
+def _picture_ext(src: Path) -> str:
+    if editor.media_kind(src) != "image":
+        raise ValueError(f"{src.name} is not a picture ({', '.join(sorted(editor.EDITOR_IMAGE_EXTS))})")
+    return src.suffix.lower()
+
+
+def add_library_picture(src: Path, name: str = "") -> dict:
+    """A picture file kept as a character with no video behind it (the Library page's Add pictures): checked, copied
+    in under a new id with a thumbnail, its size and whether it has transparency. Returns the item."""
+    src = Path(src)
+    ext = _picture_ext(src)
+    name = " ".join(str(name or "").split())[:80] or src.stem[:80] or "Character"
+    item_id = f"lib-{editor.new_id()}"
+    with _library_lock:
+        index = library_index()   # read first: a damaged index stops the save before any file is copied
+        lib = library_dir()
+        lib.mkdir(parents=True, exist_ok=True)
+        dest, thumb = lib / f"{item_id}{ext}", lib / THUMBS_DIR / f"{item_id}.png"
+        shutil.copy2(src, dest)
+        try:
+            facts = _picture_facts(dest, name)
+            _thumbnail(dest, thumb)
+        except Exception as e:
+            for path in (dest, thumb):
+                path.unlink(missing_ok=True)
+            raise e if isinstance(e, ValueError) else ValueError(f"Could not read {name} as a picture ({type(e).__name__})") from None
+        item = {"id": item_id, "kind": "character", "name": name, "file": dest.name, "thumb": f"{THUMBS_DIR}/{thumb.name}",
+                "width": facts["width"], "height": facts["height"], "alpha": bool(facts["alpha"]), "frames": None,
+                "note": "" if facts["alpha"] else NO_ALPHA_NOTE, "project": None, "project_title": "",
+                "prov": dict(facts["prov"]), "created": datetime.now().isoformat(timespec="seconds")}
+        index.append(item)
+        save_library_index(index)
+    common.log(f"Library: added the picture {name} ({item_id})")
+    return item
+
+
+def _read_model(glb: Path, details: Path, portrait: Path, thumb: Path) -> tuple[dict, bool]:
+    """Blender's reading of a model file (its clips, expressions and size into `details`, its portrait drawn), and
+    the portrait shrunk to a thumbnail: what was read, and whether there is a thumbnail. ValueError when the file
+    holds no shape."""
+    inspected = scene3d.inspect_model(glb, details, portrait)
+    if not inspected.get("triangles") or not inspected.get("box"):
+        raise ValueError("there is no shape in it")
+    try:
+        _thumbnail(portrait, thumb)
+    except Exception:   # no portrait Pillow can read: the character lists without a picture
+        return inspected, False
+    return inspected, True
+
+
+def _model_facts(inspected: dict) -> dict:
+    return {"clips": [c["name"] for c in inspected.get("clips") or []], "expressions": list(inspected.get("expressions") or [])}
+
+
+def add_library_model(src: Path, name: str = "", licence: str = "own", credit: str = "") -> dict:
+    """A .glb file kept as a 3D character with no video behind it (the Library page's Add 3D characters): asked how
+    it may be used, checked, read by Blender (its clips, expressions and size) and given a portrait, as one added
+    to an edit is (scene3d.add_model). A scene's 3D shot may cast it at once, by its library id. Returns the item;
+    nothing is kept of a file that could not be read."""
+    src = Path(src)
+    licence, credit = scene3d.clean_licence(licence, credit)
+    shown = " ".join(str(name or "").split())[:80] or src.stem[:80]
+    scene3d.check_glb(src, shown)
+    item_id = f"lib-{editor.new_id()}"
+    lib = library_dir()
+    library_index()   # (a damaged index stops the work before Blender starts)
+    lib.mkdir(parents=True, exist_ok=True)
+    glb, details, portrait = lib / f"{item_id}.glb", lib / f"{item_id}{MODEL_SUFFIX}", lib / f"{item_id}.png"
+    thumb = lib / THUMBS_DIR / f"{item_id}.png"
+    try:
+        shutil.copy2(src, glb)
+        inspected, has_thumb = _read_model(glb, details, portrait, thumb)   # (some seconds: the library is not held)
+    except Exception as e:
+        for path in (glb, details, portrait, thumb):
+            path.unlink(missing_ok=True)
+        raise ValueError(f"Could not add {shown} as a 3D character ({str(e)[:300]})") from None
+    item = {"id": item_id, "kind": "model", "name": shown, "file": glb.name, "details": details.name,
+            "portrait": portrait.name if portrait.is_file() else None,
+            "thumb": f"{THUMBS_DIR}/{thumb.name}" if has_thumb else None, "alpha": True, "frames": None, "note": "",
+            "project": None, "project_title": "",
+            "prov": {"provider": "Your file", "chosen": "upload", "license": scene3d.LICENCES[licence], "credit": credit,
+                     "text": scene3d.licence_text(licence, credit)},
+            "created": datetime.now().isoformat(timespec="seconds")} | _model_facts(inspected)
+    with _library_lock:
+        index = library_index()
+        index.append(item)
+        save_library_index(index)
+    common.log(f"Library: added the 3D character {shown} ({item_id}): {len(item['clips'])} clips "
+               f"({', '.join(item['clips']) or 'none, it stands still'})"
+               + (f"; expressions {', '.join(item['expressions'])}" if item["expressions"] else ""))
+    return item
+
+
+def replace_library_file(item_id: str, src: Path) -> dict:
+    """An item's file replaced where it is: a character's picture, or a 3D character's .glb (read again by Blender).
+    The item keeps its id, its name, its voice, its note and how it may be used, so a scene that casts a 3D
+    character from the library shows the new file the next time it is rendered. A video that added the item keeps
+    the copy it has. A drawing kept beside a picture goes: it no longer draws what the picture shows. Returns the
+    item; the old file stays when the new one cannot be read."""
+    src = Path(src)
+    item = library_item(item_id)
+    if not item:
+        raise ValueError("That library item no longer exists")
+    kind, name, lib = item.get("kind"), item.get("name") or item_id, library_dir()
+    thumb = lib / THUMBS_DIR / f"{item_id}.png"
+    new_thumb = lib / THUMBS_DIR / f"{item_id}.new.png"
+    if kind == "character":
+        ext = _picture_ext(src)
+        fresh = lib / f"{item_id}.new{ext}"
+        shutil.copy2(src, fresh)
+        try:
+            facts = _picture_facts(fresh, name)
+            _thumbnail(fresh, new_thumb)
+        except Exception as e:
+            for path in (fresh, new_thumb):
+                path.unlink(missing_ok=True)
+            raise e if isinstance(e, ValueError) else ValueError(f"Could not read {name} as a picture ({type(e).__name__})") from None
+        changes = {"file": f"{item_id}{ext}", "thumb": f"{THUMBS_DIR}/{thumb.name}", "width": facts["width"],
+                   "height": facts["height"], "alpha": bool(facts["alpha"])}
+        moves = [(fresh, lib / changes["file"]), (new_thumb, thumb)]
+    elif kind == "model":
+        scene3d.check_glb(src, name)
+        fresh, details = lib / f"{item_id}.new.glb", lib / f"{item_id}.new{MODEL_SUFFIX}"
+        portrait = lib / f"{item_id}.new.png"
+        try:
+            shutil.copy2(src, fresh)
+            inspected, has_thumb = _read_model(fresh, details, portrait, new_thumb)
+        except Exception as e:
+            for path in (fresh, details, portrait, new_thumb):
+                path.unlink(missing_ok=True)
+            raise ValueError(f"Could not read the new file of {name} ({str(e)[:300]})") from None
+        changes = {"file": f"{item_id}.glb", "details": f"{item_id}{MODEL_SUFFIX}",
+                   "portrait": f"{item_id}.png" if portrait.is_file() else None,
+                   "thumb": f"{THUMBS_DIR}/{thumb.name}" if has_thumb else None} | _model_facts(inspected)
+        moves = [(fresh, lib / changes["file"]), (details, lib / changes["details"])] \
+            + ([(portrait, lib / changes["portrait"])] if changes["portrait"] else []) \
+            + ([(new_thumb, thumb)] if has_thumb else [])
+    else:
+        raise ValueError(NO_FILE_TO_REPLACE)
+    with _library_lock:
+        index = library_index()
+        try:
+            kept = _own_item(index, item_id)
+        except ValueError:   # removed while Blender read the new file: nothing of it is kept
+            for path, _dest in moves:
+                path.unlink(missing_ok=True)
+            raise
+        old = [library_item_path(kept, key) for key in ("file", "thumb", "portrait", "drawing")]
+        for path, dest in moves:
+            path.replace(dest)
+        new = {dest for _path, dest in moves}
+        for path in old:   # (a picture of another type than the old one, a portrait or a thumbnail the new file has not)
+            if path and path not in new:
+                path.unlink(missing_ok=True)
+        kept.pop("drawing", None)
+        if kind == "character":
+            if kept.get("note") in ("", NO_ALPHA_NOTE):   # (a note of the creator's own stays)
+                kept["note"] = "" if changes["alpha"] else NO_ALPHA_NOTE
+            prov = kept.get("prov") or {}
+            if prov.get("text") in PLAIN_FILE_TEXTS:   # (a plain file of the creator's is said as the new file is)
+                kept["prov"] = dict(prov, text=facts["prov"]["text"])
+        kept.update(changes, updated=datetime.now().isoformat(timespec="seconds"))
+        save_library_index(index)
+    common.log(f"Library: the file of {name} ({item_id}) was replaced")
+    return dict(kept)
+
+
+def library_uses(item_id: str) -> list[dict]:
+    """The videos that use a library item, by title: `copies`, how many copies of it the video's edit holds (they
+    stay when the item is removed; an edit started from a template counts once), and `scenes`, the numbers of the
+    script's scenes whose 3D shot casts it (they are rendered from the library's own file, so they cannot be
+    rendered again once it is removed)."""
+    out, root = [], Path(config.PROJECTS_DIR)
+    kind = (library_item(item_id) or {}).get("kind")
+    for project in sorted(root.iterdir()) if root.is_dir() else []:
+        if not project.is_dir():
+            continue
+        try:
+            doc = editor.load_document(project)
+        except (OSError, ValueError):
+            doc = None
+        mine = [a for a in ((doc or {}).get("assets") or {}).values()
+                if isinstance(a, dict) and (a.get("prov") or {}).get("library") == item_id]
+        if kind == "rig":   # (its parts are pictures of the edit too: the character counts, not its parts)
+            mine = [a for a in mine if a.get("kind") == "rig"]
+        copies = min(1, len(mine)) if kind == "template" else len(mine)
+        scenes = []
+        script = project / "script.json"
+        if script.exists():
+            try:
+                listed = common.load_json(script).get("scenes") or []
+            except (OSError, ValueError, AttributeError):
+                listed = []
+            for k, scene in enumerate(listed, 1):
+                shot = scene.get("scene3d") if isinstance(scene, dict) else None
+                cast = shot.get("cast") if isinstance(shot, dict) else None
+                if any(isinstance(m, dict) and m.get("model") == item_id for m in cast or []):
+                    scenes.append(k)
+        if copies or scenes:
+            out.append({"slug": project.name, "title": _project_title(project), "copies": copies, "scenes": scenes})
+    out.sort(key=lambda u: u["title"].lower())
+    return out
 
 
 # ----------------------------------------------------------------------------

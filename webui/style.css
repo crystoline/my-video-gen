@@ -383,6 +383,34 @@ table.kv td:first-child { color: var(--muted); width: 40%; }
   .spinner { animation: none; }
 }
 
+/* ---------- The Library page (TASK-133): the shared library outside of an editor ---------- */
+.lib-page { border-radius: var(--radius); }
+.lib-page.lib-drop { outline: 2px dashed var(--accent); outline-offset: 6px; }
+.lib-bar { margin-bottom: .5rem; }
+.lib-bar input[type=search] { min-width: 12rem; background: var(--panel); }
+.lib-kinds { flex-wrap: wrap; }
+.lib-kinds .lib-n { margin-left: .4rem; opacity: .75; font-variant-numeric: tabular-nums; }
+.lib-count { margin: 0 0 .6rem; min-height: 1.3em; }
+.lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr)); gap: .9rem; }
+.lib-empty { grid-column: 1 / -1; padding: 1.2rem; margin: 0; border: 1px dashed var(--line); border-radius: var(--radius); }
+.lib-card { display: flex; flex-direction: column; align-items: stretch; gap: .2rem; padding: .6rem; text-align: left; border-radius: var(--radius); overflow-wrap: anywhere; }
+.lib-thumb { display: flex; align-items: center; justify-content: center; aspect-ratio: 1; margin-bottom: .3rem; border-radius: 8px; background: var(--chip); overflow: hidden; }
+.lib-thumb img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.lib-name { font-weight: 650; }
+.lib-card .chip { white-space: normal; }
+.lib-note { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.modal.lib-item { max-width: 860px; }
+.lib-item-cols { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 1.1rem; align-items: start; }
+.lib-item-pic { display: flex; align-items: center; justify-content: center; min-height: 12rem; border-radius: 8px; background: var(--chip); overflow: hidden; }
+.lib-item-pic img, .lib-item-pic video { display: block; max-width: 100%; max-height: 60vh; object-fit: contain; }
+.lib-item h3 { margin: .2rem 0 .3rem; }
+.lib-uses { margin: 0; padding-left: 1.1rem; }
+.lib-actions { padding-top: .7rem; border-top: 1px solid var(--line); }
+@media (max-width: 640px) {
+  .lib-item-cols { grid-template-columns: minmax(0, 1fr); }
+  .lib-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; }
+}
+
 /* ---------- The drawing tool (TASK-101): webui/draw.js, over the whole page ---------- */
 .draw-back { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); }
 .draw-back label > span { display: inline; margin: 0; }

@@ -136,6 +136,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-130 | An export's sound mix is made exactly as long as the export: with FFmpeg 9.1 it could be padded without end and fill the disk | Editor export | P0 | 1 | DONE |
 | TASK-131 | 3D scenes: more of the camera. It goes around what it frames (`orbit_left`, `orbit_right`), rises over it or comes down to it (`crane_up`, `crane_down`), and may have a shallow focus (`camera.focus`), which keeps what it frames sharp and softens what is behind | Editor (3D scenes) | P2 | 3 | DONE |
 | TASK-132 | 3D scenes: a clip that gets a character up is known by its name when the name says where it sat too (`Sit_Chair_StandUp`), and goes with the clip that sits it down. Found with the first character from a free pack (KayKit's Mage) | Editor (3D scenes) | P2 | 1 | DONE |
+| TASK-133 | The library on a page of its own. A **Library** page beside Videos, Topic queue and Settings lists what the library holds and manages it with no video open: pictures and 3D characters are added from files, an item is renamed and given a note and a voice, its file is replaced where it is, it is added to a video's edit, and it is removed after the page says which videos use it | Library, web UI | P1 | 5 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -2262,3 +2263,45 @@ Verification (2026-12-17, on the creator's Mac, Blender 4.5.18 LTS; nothing paid
   - It walks slowly for its size (short legs): about 4 seconds from one mark to the next, as its clip's steps are. The app warns when a walk has less time and suggests its run.
   - Its sit role is the chair's (`Sit_Chair_Down`, the first of the equally short names); on a stage with no chair it sits on nothing. `Sit_Floor_Down` and `Sit_Floor_StandUp` are for the floor, named in the act. Then the app does not know it is sat (only the role's clip counts), so no warning asks for the stand-up clip.
   - Nobody watched it move: frames only. No shot was rendered from the creator's own app, and the Assistant was not asked to cast it with the real Claude.
+
+## TASK-133: The library on a page of its own
+
+Asked for by the creator on 2026-12-18 ("we should be able to manage the library outside of an editor"), after ten 3D characters for children's videos were made as `.glb` files outside the app. Until now the library was reached only from inside a video's Editor: an item got there by **Save to library** on a clip, and a 3D character had to be added to some video's edit first, although the scenes of a script cast from the library ([PRD.md](PRD.md) FR-17c). This task gives the library a page ([EDITOR_PRD.md](EDITOR_PRD.md) FR-E79; [ASSISTANT_PRD.md](ASSISTANT_PRD.md) FR-A28).
+
+- [x] **A Library page** (`#/library`, in the navigation between Topic queue and Settings): every item with its picture, name, kind, voice and source; shown by kind with a count each (All, Characters, 3D, Rendered, Templates), searched by name, note or source; the folder the library is kept in.
+- [x] **Add pictures…**, or pictures dropped on the page (`POST /api/library/pictures`, `library.add_library_picture`; a dropped `.glb` opens the 3D dialog below): each is kept as a character with no video behind it, with its size, whether it has transparency and a thumbnail. A file that is not a picture is refused by its own name, and the others of the batch are still added.
+- [x] **Add 3D characters…** (`POST /api/library/models`, `library.add_library_model`): `.glb` files, a name for each, one answer to how they may be used and a credit line when the answer asks for one. Each is read by Blender in a job that belongs to no video (clips, expressions, size, portrait), one after another, and the dialog says where each is. Asked before anything is uploaded: 3D scenes on and Blender found, or the refusal says what to do. Nothing is kept of a file Blender cannot read.
+- [x] **An item's dialog:** its name and note (`PUT /api/library/<id>`), its facts, its voice (the picker every character has), **Used in** (`GET /api/library/<id>/uses`, `library.library_uses`): the videos whose edit holds a copy, and the videos whose scenes cast it in a 3D shot, with the scenes' numbers.
+- [x] **Replace the file…** (`POST /api/library/<id>/file`, `library.replace_library_file`): a new picture, or a new `.glb` read by Blender in a job. The item keeps its id, name, note, voice and how it may be used; a scene that casts it is rendered from the new file (a render's key holds the file's contents). The old file stays when the new one cannot be read. A drawing kept beside a picture goes, since it no longer draws what the picture shows. A character in parts, a rendered clip and a template are refused with why.
+- [x] **Add to a video…**: the videos that have an edit, **Add** on one (the Editor's own route), then a link to its editor. For a template, **Start a video from it…** with a title.
+- [x] **Remove from the library** asks first and names the videos whose scenes cast the item. A 3D character's portrait is removed with it.
+- [x] **A 3D character added to a video from the library keeps its portrait** when the library holds one; otherwise its thumbnail stands in, as before.
+- [x] **The Assistant** knows the page: its instructions list `#/library` and what is done there, `open_page` takes it, and a message sent from it says "the Library page".
+- [x] **The Editor's Library tab** is unchanged, but for an item with no video behind it, which reads "from the library".
+- [x] **The README** has the page in its list of the web UI and in the 3D scenes section.
+
+Verification (2026-12-18, on the creator's Windows computer: the app in WSL, Ubuntu 20.04, Python 3.12, FFmpeg 7; Windows' own Blender 5.3; nothing paid, no Claude):
+
+- `tests/test_library_page.py` (7 tests, Blender faked but for the suite's own `needs_blender` tests): a picture kept with no video behind it joins an edit as its own copy, and is renamed; a picture's file replaced where it is, with a file of another type, a file that is not a picture, and an item that has no file to replace; a 3D character refused while 3D scenes are off, for a file that is not a `.glb`, and for a licence left out; a 3D character added by a job of no video, cast by a scene, listed under the video with the scene's number, removed, and the script still saved; its file replaced with its id, name and voice kept, a file Blender cannot read leaving the old one; the page in the navigation and in the Assistant's routes; a video started from a template counted once.
+- Walked through in headless Edge against a second server on copies of the creator's videos and library, with every paid service out of reach (the Assistant off, no keys) and Windows' Blender doing the reading:
+  - the page, its kinds with counts, and the search (a word that matches two items, a word that matches none);
+  - two pictures added from files and one dropped on the page; a text file refused by its name;
+  - two of the children's characters added as 3D characters: the button stays off until the licence is answered; Blender read both in 21 seconds, and each lists "3D character · 13 clips · 7 expressions";
+  - one of them renamed, given a note and a voice; added to a video with an edit, which then appears under **Used in**; a scene of a script cast it, and the page then says which scene; **Remove** names that video;
+  - its file replaced with another character's (8 seconds): a new portrait, the same id, name and voice;
+  - a picture's file replaced and the picture removed; a template's **Start a video from it…** dialog; a character in parts with no **Replace the file…**;
+  - the Editor's own Library tab lists the new 3D character, and Project media holds its copy;
+  - a narrow window (390 px) and dark mode; Escape closes only the dialog on top. No page error.
+  - Not tried there: a `.glb` dropped on the page (a dropped picture was), and a 3D character refused by Blender (the tests cover it with a stand-in).
+- Fixed on the way: the item's dialog said "From From …" for an item saved from a video; a narrow window showed one large card a row (now two). Both were seen again in the browser after the fix.
+- The whole suite: 658 passed and 4 failed in the whole run (2026-12-18, 15 minutes, on the final code), the first run in WSL since the 3D tasks, with Windows' own Blender 5.3 on the computer. The four are real-Blender tests of 3D files this task did not change, and they fail the same way on the commit before (run there on a clean copy of it): `test_scene3d_blend` (TASK-127), `test_scene3d_built` (TASK-124), `test_scene3d_camera` (TASK-131) and `test_scene3d_sets` (TASK-123). Each starts Blender, or writes its job, itself, with paths as WSL writes them (`/tmp/…`), which Windows' Blender cannot read; the app's own jobs turn the paths inside them into Windows' form (`scene3d.for_blender`, TASK-129). The other nine real-Blender tests pass there.
+- Known and left.
+  - Those four tests, for a task of their own: they need their paths turned as the app turns its jobs'. Until then the suite has four failures in WSL on a computer with Blender, and none where the tests were written (the Mac).
+  - A character in parts, a rendered clip and a template cannot be given a new file from the page: each is saved again from its video.
+  - One answer to how the files may be used covers every file of one **Add 3D characters…**; files with different answers are added in turns.
+  - **Used in** lists the videos that added the item from the library. The video an item was saved from holds the original, not a copy, and is named as its source.
+  - A video's copy of an item does not follow a replaced file: only the scenes that cast a 3D character from the library do.
+  - Renaming an item does not rename the copies videos have.
+  - Pictures only as characters: a sound, a clip or a background has no place in the library yet.
+  - The Assistant cannot change the library itself; it can open the page. It was not asked to with the real Claude.
+  - Not tried on the creator's Mac, nor on a touch screen.

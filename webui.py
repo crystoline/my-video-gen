@@ -1640,9 +1640,10 @@ NEEDS = {
 }
 
 
-def setup_problems(p: Path, action: str, speaks: dict | None = None) -> list[str]:
+def setup_problems(p: Path | None, action: str, speaks: dict | None = None) -> list[str]:
     """What has to be set up before `action` can run for project p, each with its fix (empty when ready); `speaks`
-    is the voice to check instead of the video's (a character's line in the Editor)."""
+    is the voice to check instead of the video's (a character's line in the Editor). p is None for work that belongs
+    to no video and needs neither a script nor a voice (a 3D character read for the library)."""
     needs = NEEDS.get(action, ())
     problems = []
     if "claude" in needs and not os.getenv("ANTHROPIC_API_KEY"):
@@ -3568,7 +3569,7 @@ def api_editor_waveform(slug, aid):
 # ----------------------------------------------------------------------------
 def library_item_payload(item: dict) -> dict:
     out = dict(item)
-    for key, name in (("file", "file_url"), ("thumb", "thumb_url")):
+    for key, name in (("file", "file_url"), ("thumb", "thumb_url"), ("portrait", "portrait_url")):
         path = pl.library_item_path(item, key)
         out[name] = f"/library/{item[key]}?v={file_version(path)}" if path and path.exists() else None
     if item.get("kind") == "template":   # its file is the document, not something to show
@@ -3577,7 +3578,9 @@ def library_item_payload(item: dict) -> dict:
 
 
 def library_payload() -> dict:
-    return {"dir": rel_to_app(pl.library_dir()), "items": [library_item_payload(it) for it in pl.library_items()]}
+    # (setup: what a 3D character added on the Library page still needs, as an edit's own setup says it)
+    return {"dir": rel_to_app(pl.library_dir()), "items": [library_item_payload(it) for it in pl.library_items()],
+            "setup": {"model": setup_problems(None, "editor_model")}}
 
 
 @app.get("/api/library")
@@ -3623,6 +3626,131 @@ def api_library_voice(item_id):
 def api_library_remove(item_id):
     pl.remove_library_item(item_id)
     return jsonify(library_payload())
+
+
+# The library on a page of its own (TASK-133): an item renamed, files added with no video behind them, an item's
+# file replaced where it is, and the videos that use an item. A 3D character is read by Blender in a job that
+# belongs to no video.
+GLB_ONLY = "A 3D character is a .glb file (glTF binary, the format most free character packs offer)"
+
+
+@app.put("/api/library/<item_id>")
+def api_library_update(item_id):
+    """An item's name and its note (either may be left out)."""
+    data = body()
+    item = pl.update_library_item(item_id, data.get("name"), data.get("note"))
+    return jsonify({"item": library_item_payload(item), "library": library_payload()})
+
+
+@app.get("/api/library/<item_id>/uses")
+def api_library_uses(item_id):
+    """The videos that use an item: those whose edit holds a copy, and those whose scenes cast it in a 3D shot."""
+    if not pl.library_item(item_id):
+        raise ValueError("That library item no longer exists")
+    return jsonify({"uses": pl.library_uses(item_id)})
+
+
+def library_upload(kind: str, f) -> Path:
+    """An uploaded file kept in the library's uploads/ until it is read (the caller removes it); a 3D character
+    over the size limit is refused here."""
+    folder = pl.library_dir() / "uploads"
+    folder.mkdir(parents=True, exist_ok=True)
+    tmp = folder / f"{kind}_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}{Path(f.filename).suffix.lower()}"
+    f.save(tmp)
+    if kind == "model" and tmp.stat().st_size > pl.MODEL_MAX_BYTES:
+        size = tmp.stat().st_size
+        tmp.unlink(missing_ok=True)
+        raise ValueError(f"{Path(f.filename).stem} is {size / 1e6:.0f} MB; a 3D character can be up to "
+                         f"{pl.MODEL_MAX_BYTES // (1024 * 1024)} MB")
+    return tmp
+
+
+def need_blender() -> None:
+    """409 with what is missing unless 3D scenes are on and Blender is ready (asked before anything else, as for an
+    edit's 3D character)."""
+    problems = setup_problems(None, "editor_model")
+    if problems:
+        abort(409, " ".join(problems))
+
+
+def uploaded_glb():
+    """The request's .glb file."""
+    f = request.files.get("file")
+    if not f or not f.filename:
+        raise ValueError("Choose a .glb file")
+    if Path(f.filename).suffix.lower() != ".glb":
+        raise ValueError(GLB_ONLY)
+    return f
+
+
+def uploaded_picture():
+    """The request's picture file."""
+    f = request.files.get("file")
+    if not f or not f.filename:
+        raise ValueError("Choose a picture")
+    if Path(f.filename).suffix.lower() not in pl.EDITOR_IMAGE_EXTS:
+        raise ValueError(f"{Path(f.filename).name} is not a picture ({', '.join(sorted(pl.EDITOR_IMAGE_EXTS))})")
+    return f
+
+
+@app.post("/api/library/pictures")
+def api_library_picture():
+    """A picture kept in the library as a character, with no video behind it (the Library page's Add pictures)."""
+    f = uploaded_picture()
+    tmp = library_upload("picture", f)
+    try:
+        item = pl.add_library_picture(tmp, request.form.get("name") or Path(f.filename).stem)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return jsonify({"item": library_item_payload(item), "library": library_payload()})
+
+
+@app.post("/api/library/models")
+def api_library_model():
+    """A 3D character kept in the library with no video behind it, as a job (Blender reads the file and draws its
+    portrait): a .glb file with how it may be used (licence: own, cc0, or credit with the credit's line)."""
+    need_blender()
+    form = request.form
+    licence, credit = pl.clean_licence(form.get("licence") or "", form.get("credit") or "")
+    f = uploaded_glb()
+    name = " ".join(str(form.get("name") or Path(f.filename).stem).split())[:80]
+    tmp = library_upload("model", f)
+    job = enqueue(None, "library_model", f"Add the 3D character {name} to the library", job_library_model,
+                  src=str(tmp), name=name, licence=licence, credit=credit, replace="")
+    return jsonify(job.to_dict())
+
+
+@app.post("/api/library/<item_id>/file")
+def api_library_replace(item_id):
+    """An item's file replaced where it is (the Library page's Replace the file…): a character's picture at once,
+    a 3D character's .glb as a job, since Blender reads it again. The item keeps its id, its name and its voice."""
+    item = pl.library_item(item_id)
+    if not item:
+        raise ValueError("That library item no longer exists")
+    if item.get("kind") == "model":
+        need_blender()
+        tmp = library_upload("model", uploaded_glb())
+        job = enqueue(None, "library_model", f"Replace the file of the 3D character {item['name']}", job_library_model,
+                      src=str(tmp), name=item["name"], licence="", credit="", replace=item_id)
+        return jsonify({"job": job.to_dict()})
+    if item.get("kind") != "character":   # (said before a file is asked for)
+        raise ValueError(pl.NO_FILE_TO_REPLACE)
+    tmp = library_upload("picture", uploaded_picture())
+    try:
+        item = pl.replace_library_file(item_id, tmp)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return jsonify({"item": library_item_payload(item), "library": library_payload()})
+
+
+def job_library_model(src: str, name: str, licence: str, credit: str, replace: str) -> None:
+    try:
+        if replace:
+            pl.replace_library_file(replace, Path(src))
+        else:
+            pl.add_library_model(Path(src), name, licence, credit)
+    finally:
+        Path(src).unlink(missing_ok=True)
 
 
 @app.get("/library/<path:rel>")

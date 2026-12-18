@@ -128,7 +128,7 @@ FR-A1 to FR-A41 are new.
 - **FR-A25** A confirmed job's outcome returns to the Assistant when the job finishes (its last lines, or its error), so the answer can say what changed; the working row shows "Waiting for: Find another visual for scene 11".
 - **FR-A26** An action whose estimate has no items (a free search, picking a found candidate, a render that needs nothing paid) starts at once and appears as a job row; the project's own job bar shows it too.
 - **FR-A27** There is no amount under which paid work starts without a card. A publishing action (upload, upload_short, editor_publish, editor_instagram) shows the card even when it costs nothing, with the channel, privacy and disclosure the Upload panel shows.
-- **FR-A28** `open_page(route)` and `navigate` chips move the browser to a route (`#/p/<slug>/visuals`, scene anchors, the Editor); the dock stays.
+- **FR-A28** `open_page(route)` and `navigate` chips move the browser to a route (`#/p/<slug>/visuals`, scene anchors, the Editor); the dock stays. The Library page (`#/library`, TASK-133) is one of the routes: the Assistant knows what the creator does there and takes them to it; it does not change the library itself.
 
 ### The review
 

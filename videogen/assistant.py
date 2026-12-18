@@ -188,8 +188,9 @@ Editor it is run_action editor_describe. Both are paid, so each shows its card. 
 the creator gives you, or a small change to the description that is there.
 - Keep answers short and concrete: a few sentences or a short list. Markdown: paragraphs, lists, **bold**, `code`, \
 and links to the app's pages written as [label](#/p/<slug>/<tab>).
-- The app's pages: #/ (the Videos page), #/queue (the topic queue), #/settings (a section: #/settings/<section>), \
-and a video's tabs \
+- The app's pages: #/ (the Videos page), #/queue (the topic queue), #/library (the Library page: the shared \
+library, where the creator adds pictures and 3D characters from files, renames an item, gives it a voice, replaces \
+its file, adds it to a video and removes it), #/settings (a section: #/settings/<section>), and a video's tabs \
 #/p/<slug>/script, visuals, video, short, editor and log. open_page takes the creator there.
 - Questions unrelated to the creator's videos get a brief answer and a pointer back to the work.
 - After each of the creator's messages, a system note says which page they are looking at and the time; "this \
@@ -666,13 +667,14 @@ def tool_scene_details(host, slug, project, scene):
 
 
 def page_route(host, route: str) -> str:
-    """A route the dock can open, checked: the Videos page, the queue, Settings (a section), or a video's tab."""
+    """A route the dock can open, checked: the Videos page, the queue, the Library, Settings (a section), or a
+    video's tab."""
     route = str(route or "").strip()
-    if route in ("#/", "#/queue", "#/settings") or re.fullmatch(r"#/settings/[a-z0-9-]{1,40}", route):
+    if route in ("#/", "#/queue", "#/library", "#/settings") or re.fullmatch(r"#/settings/[a-z0-9-]{1,40}", route):
         return route
     m = re.fullmatch(r"#/p/([a-z0-9][a-z0-9-]{0,80})(?:/([a-z]+))?", route)
     if not m:
-        raise AssistantError(f"{route!r} is not a page of the app (#/, #/queue, #/settings, #/p/<slug>/<tab>)")
+        raise AssistantError(f"{route!r} is not a page of the app (#/, #/queue, #/library, #/settings, #/p/<slug>/<tab>)")
     if m.group(2) and m.group(2) not in ASSIST_TABS:
         raise AssistantError(f"A video has the tabs {', '.join(ASSIST_TABS)}")
     kind = next((p.get("kind") for p in host.call("GET", "/api/projects") if p["slug"] == m.group(1)), None)
@@ -683,8 +685,8 @@ def page_route(host, route: str) -> str:
     return route
 
 
-@assist_tool("open_page", "Take the creator to a page of the app (the dock stays open): #/, #/queue, #/settings, "
-             "or a video's tab #/p/<slug>/<tab> with tab script, visuals, video, short, editor or log.",
+@assist_tool("open_page", "Take the creator to a page of the app (the dock stays open): #/, #/queue, #/library, "
+             "#/settings, or a video's tab #/p/<slug>/<tab> with tab script, visuals, video, short, editor or log.",
              {"route": {"type": "string", "description": "The page, e.g. #/p/why-is-the-sky-blue/visuals"},
               "label": {"type": "string", "description": "A few words for the link, e.g. 'the Visuals tab'"}},
              kind="client", says=lambda a: f"Opening {a.get('label') or a['route']}")

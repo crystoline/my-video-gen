@@ -1408,6 +1408,24 @@ def clean_licence(licence: str, credit: str = "") -> tuple[str, str]:
     return licence, credit if licence == "credit" else ""
 
 
+def licence_text(licence: str, credit: str = "") -> str:
+    """How a model file of the creator's may be used, as its provenance says it (clean_licence's answer)."""
+    return ("Your own 3D model" if licence == "own"
+            else "3D model · free to use, no credit needed (CC0)" if licence == "cc0" else f"3D model · {credit}")
+
+
+def check_glb(src: Path, shown: str) -> None:
+    """ValueError unless `src` is a .glb file small enough to be a 3D character (`shown`: its name in the message)."""
+    if src.suffix.lower() != ".glb":
+        raise ValueError("A 3D character is a .glb file (glTF binary, the format most free character packs offer)")
+    size = src.stat().st_size
+    if size > MODEL_MAX_BYTES:
+        raise ValueError(f"{shown} is {size / 1e6:.0f} MB; a 3D character can be up to {MODEL_MAX_BYTES // (1024 * 1024)} MB")
+    with open(src, "rb") as f:
+        if f.read(4) != b"glTF":
+            raise ValueError(f"{shown} is not a .glb file (it does not start as one)")
+
+
 def inspect_model(model: Path, details: Path, portrait: Path | None = None) -> dict:
     """What Blender reads in a .glb (videogen/blender/inspect_model.py), kept in `details`; with `portrait`, a
     picture of it on a transparent background."""
@@ -1443,14 +1461,7 @@ def add_model(project: Path, src: Path | None, name: str = "", licence: str = "o
     licence, credit = ("cc0", "") if sample else clean_licence(licence, credit)
     src = ASSETS / "RobotExpressive.glb" if sample else Path(src)
     shown = " ".join(str(name or "").split())[:80] or (SAMPLE_NAME if sample else src.stem)
-    if src.suffix.lower() != ".glb":
-        raise ValueError("A 3D character is a .glb file (glTF binary, the format most free character packs offer)")
-    size = src.stat().st_size
-    if size > MODEL_MAX_BYTES:
-        raise ValueError(f"{shown} is {size / 1e6:.0f} MB; a 3D character can be up to {MODEL_MAX_BYTES // (1024 * 1024)} MB")
-    with open(src, "rb") as f:
-        if f.read(4) != b"glTF":
-            raise ValueError(f"{shown} is not a .glb file (it does not start as one)")
+    check_glb(src, shown)
     aid = editor.new_id()
     folder = project / editor.EDITOR_DIR / MODELS_DIR
     folder.mkdir(parents=True, exist_ok=True)
@@ -1475,8 +1486,7 @@ def add_model(project: Path, src: Path | None, name: str = "", licence: str = "o
                 raise ValueError("this video has no edit yet; open the editor first")
             text = ("Sample character · " + SAMPLE_CREDIT if sample
                     else f"3D character · built from shapes by {SHAPED_BY} · AI-generated" if built
-                    else "Your own 3D model" if licence == "own"
-                    else "3D model · free to use, no credit needed (CC0)" if licence == "cc0" else f"3D model · {credit}")
+                    else licence_text(licence, credit))
             doc["assets"][aid] = {
                 "kind": "model", "added": editor.now_stamp(), "file": glb.relative_to(project).as_posix(), "name": shown,
                 "meta": model_meta(inspected),

@@ -5224,7 +5224,13 @@ def assist_request(host, slug: str | None, messages: list[dict], last_input: int
         if "thinking_binding" not in off:   # (a stale thinking block is dropped instead of failing the request)
             betas.append(ASSIST_BINDING_BETA)
             call["thinking"] = {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
-        if last_input > ASSIST_COMPACT_AT and "context_management" not in off:
+        # (a thread Claude has summarised asks from then on: the API takes its compaction block back only so, and
+        # after a summary the prompt is short again)
+        # shortcut: a model that refuses compaction cannot go on with a thread already summarised (the API's 400 is
+        # the turn's error); put the summary in as text for it if such a model is ever chosen
+        summarised = any(b.get("type") == "compaction" for m in call["messages"] if isinstance(m["content"], list)
+                         for b in m["content"])
+        if (last_input > ASSIST_COMPACT_AT or summarised) and "context_management" not in off:
             betas.append(ASSIST_COMPACT_BETA)
             call["context_management"] = {"edits": [{"type": "compact_20260112"}]}
         if final:

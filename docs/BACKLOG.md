@@ -137,6 +137,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-131 | 3D scenes: more of the camera. It goes around what it frames (`orbit_left`, `orbit_right`), rises over it or comes down to it (`crane_up`, `crane_down`), and may have a shallow focus (`camera.focus`), which keeps what it frames sharp and softens what is behind | Editor (3D scenes) | P2 | 3 | DONE |
 | TASK-132 | 3D scenes: a clip that gets a character up is known by its name when the name says where it sat too (`Sit_Chair_StandUp`), and goes with the clip that sits it down. Found with the first character from a free pack (KayKit's Mage) | Editor (3D scenes) | P2 | 1 | DONE |
 | TASK-133 | The library on a page of its own. A **Library** page beside Videos, Topic queue and Settings lists what the library holds and manages it with no video open: pictures and 3D characters are added from files, an item is renamed and given a note and a voice, its file is replaced where it is, it is added to a video's edit, and it is removed after the page says which videos use it | Library, web UI | P1 | 5 | DONE |
+| TASK-134 | The Assistant goes on with a thread Claude has summarised. Every request of such a thread asks for compaction, which is the only way the API takes its summary back: the request after the summary went without, and the turn failed with a 400 | Assistant | P0 | 1 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -2305,3 +2306,23 @@ Verification (2026-12-18, on the creator's Windows computer: the app in WSL, Ubu
   - Pictures only as characters: a sound, a clip or a background has no place in the library yet.
   - The Assistant cannot change the library itself; it can open the page. It was not asked to with the real Claude.
   - Not tried on the creator's Mac, nor on a touch screen.
+
+## TASK-134: A summarised thread goes on
+
+Found by the creator on 2026-12-22: a turn of a long thread failed with "400 messages.90.content.0: Input tag 'compaction' found using 'type' does not match any of the expected tags". It was the first thread to grow long enough to be summarised ([ASSISTANT_PLAN.md](ASSISTANT_PLAN.md), D3; [ASSISTANT_PRD.md](ASSISTANT_PRD.md) FR-A11).
+
+What happened. The app asked for compaction (beta `compact-2026-01-12`, the `compact_20260112` edit) only in a request whose thread's last prompt was over 120,000 tokens. The turn before had ended at 149,309, so the next request asked, and Claude answered with a summary (a `compaction` block), then a tool call. The summary made the prompt short again (37,708 tokens), so the request that carried the tool's result went without the beta, and without it the API does not know a `compaction` block. Every later message on that thread would have failed the same way.
+
+- [x] **A thread that holds a summary asks for compaction in every request** (`assistant.assist_request`): the beta and the edit go with a request when the thread's last prompt was over 120,000 tokens, as before, or when the messages sent hold a `compaction` block.
+- [x] **A test** in `tests/test_assistant.py` (`test_a_summarised_thread_keeps_asking_for_compaction`) with the fake Claude: three turns, the second answered with a summary and a short prompt; the third request must still ask, and carry the summary. It fails on the code as it was. No test covered compaction before.
+
+Verification (2026-12-22, on the creator's Mac; nothing paid, no request to Claude):
+
+- The creator's thread, read from its file and not changed: 96 messages; the answer with the summary holds `compaction`, `thinking`, `tool_use`; as the app sends it, the summary is message 90, block 0, which is the place the API's error named. Its turns' prompts: 142,097, 143,082, 149,309, then 37,708 in the turn that failed.
+- Anthropic's documentation of compaction at a token threshold, read on the day: the response is appended as usual and the `compaction` block must go back in later requests; its continuing requests all carry the beta and the edit.
+- The Assistant's, the costs' and the smoke test's files pass (100 passed). The whole suite was not run: the change is one condition of one request.
+- Known and left.
+  - Not tried with the real Claude: the creator's next message on that thread is the first real request of this shape.
+  - The app must be started again to load the fix. The thread needs no repair: nothing in it is wrong.
+  - A model that refuses compaction cannot go on with a thread already summarised: the API's 400 is then the turn's error (a `shortcut:` comment in `assist_request` says so). The default model, `claude-opus-5-5`, takes compaction; another model named in `ASSISTANT_MODEL` may not.
+  - After a summary the dock says the thread was "read again in full" for that answer. It is the summary and what followed it being written to the cache, not a fault.

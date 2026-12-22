@@ -2176,6 +2176,24 @@ def test_an_answer_offers_few_fix_chips_the_most_important_first(client, fakes, 
         assert pl.ASSISTANT_MAX_CHIPS == kept
 
 
+def test_a_summarised_thread_keeps_asking_for_compaction(client, on, monkeypatch):
+    """The API takes a compaction block back only in a request that asks for compaction (a 400 on 2026-12-22: the
+    request after the summary, its prompt short again, went without)."""
+    monkeypatch.setattr(pl.assistant, "_assist_unsupported", set())
+    summary = {"type": "compaction", "content": "The creator said hello twice.", "encrypted_content": "abc"}
+    fake = claude_answers(monkeypatch,
+                          FakeResponse(say("First."), usage=fake_usage(input_tokens=pl.ASSIST_COMPACT_AT + 1)),
+                          FakeResponse(summary, say("Second."), usage=fake_usage(input_tokens=38000)),
+                          FakeResponse(say("Third.")))
+    tid = new_thread(client)
+    views = [ask(client, tid, text) for text in ("Hi", "And?", "Still there?")]
+    edit = {"edits": [{"type": "compact_20260112"}]}
+    assert [(pl.ASSIST_COMPACT_BETA in r["betas"], r.get("context_management")) for r in fake.requests] == [
+        (False, None), (True, edit), (True, edit)]
+    assert summary in [b for m in fake.requests[2]["messages"] if isinstance(m["content"], list) for b in m["content"]]
+    assert {"type": "notice", "text": "Earlier messages were summarised to keep the thread short."} in views[2]["items"]
+
+
 def test_a_thread_stays_in_the_cache_for_an_hour_and_a_full_read_is_named(client, fakes, on, quick, monkeypatch):
     monkeypatch.setattr(pl.assistant, "_assist_unsupported", set())
     slug, p = new_project(client, "Cache hour topic")

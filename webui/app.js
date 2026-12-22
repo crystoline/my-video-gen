@@ -2454,6 +2454,7 @@ function exportsPanel(p) {
             : e.instagram && e.instagram.status === "failed" ? chip("post failed", "bad") : null,
           e.error ? h("div", { class: "muted small" }, e.error) : null),
         e.status === "done" ? h("div", { class: "row" },
+          h("a", { class: "btn small", href: e.video_url, target: "_blank", rel: "noopener" }, "Play"),
           h("a", { class: "btn small", href: e.video_url, download: `${p.slug}-${e.id}.mp4` }, "Download MP4"),
           e.srt_url ? h("a", { class: "btn small", href: e.srt_url, download: `${p.slug}-${e.id}.srt` }, "Captions") : null) : null)))
         : h("p", { class: "muted" }, "No exports yet. Export from the Editor tab."),

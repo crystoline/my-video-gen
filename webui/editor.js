@@ -479,6 +479,8 @@ class Editor {
         h("button", { class: "small", disabled: !this.future.length, onclick: () => this.redo(), title: "Ctrl+Shift+Z" }, "Redo"),
         more,
         this.ctx.openAssistant ? h("button", { class: "small ed-ask", onclick: e => this.ctx.openAssistant(e.currentTarget) }, "Ask Assistant") : null,
+        (this.payload.state || {}).exports ? h("button", { class: "small", disabled: !!this.busy, title: "Play, download or publish the newest finished export",
+          onclick: () => this.openLastExport() }, "Last export") : null,
         h("button", { class: "small primary", disabled: !!this.busy || !this.doc.clips.length, onclick: () => this.openExport() }, "Export")),
     ];
   }
@@ -538,17 +540,26 @@ class Editor {
 
   // ---------------------------------------------------------------- the Export dialog: a snapshot of this revision
   // rendered by the export job (webui.py), its progress, then the finished file to play, download or publish
-  openExport() {
-    if (!this.doc || !this.doc.clips.length) { this.ctx.toast("Add something to the timeline first"); return; }
+  openExport(last = null) {   // `last`: a finished export to show at once (the bar's Last export)
+    if (!last && (!this.doc || !this.doc.clips.length)) { this.ctx.toast("Add something to the timeline first"); return; }
     const sel = this.sel ? this.clip(this.sel) : null;
     const m = { kind: "export", phase: "form", layout: this.doc.canvas, range: sel ? "clip" : "all", captions: true, pct: 0, job: null, result: null, error: null, exports: null };
     this.modal = m;
+    if (last) { this.openFinishedExport(m, last); return; }
     this.update(["modal"]);
     this.ctx.api("GET", `${this.base}/exports`).then(list => {   // the finished ones can be opened again (an animation has no Video tab)
       if (this.modal !== m) return;
       m.exports = (list || []).filter(e => e.status === "done");
       if (m.phase === "form") this.update(["modal"]);
     }).catch(() => {});
+  }
+
+  // Coming back to an edit, the creator finds what they rendered: the newest finished export, from the bar
+  async openLastExport() {
+    try {
+      const last = (await this.ctx.api("GET", `${this.base}/exports`)).find(e => e.status === "done");
+      if (last) this.openExport(last); else this.ctx.toast("No finished export was found");
+    } catch (e) { this.ctx.toast(e.message, true); }
   }
 
   openFinishedExport(m, e) {
@@ -637,6 +648,7 @@ class Editor {
         if (j.status === "done") {
           const list = await this.ctx.api("GET", `/api/projects/${encodeURIComponent(this.slug)}/editor/exports`);
           m.result = list.find(e => e.status === "done") || null;
+          if (this.payload.state) this.payload.state.exports = list.filter(e => e.status === "done").length;   // (the bar's Last export)
           m.pct = 100; m.phase = m.result ? "done" : "form";
           if (!m.result) m.error = "The export finished but its record was not found.";
           break;

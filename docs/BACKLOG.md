@@ -138,6 +138,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-132 | 3D scenes: a clip that gets a character up is known by its name when the name says where it sat too (`Sit_Chair_StandUp`), and goes with the clip that sits it down. Found with the first character from a free pack (KayKit's Mage) | Editor (3D scenes) | P2 | 1 | DONE |
 | TASK-133 | The library on a page of its own. A **Library** page beside Videos, Topic queue and Settings lists what the library holds and manages it with no video open: pictures and 3D characters are added from files, an item is renamed and given a note and a voice, its file is replaced where it is, it is added to a video's edit, and it is removed after the page says which videos use it | Library, web UI | P1 | 5 | DONE |
 | TASK-134 | The Assistant goes on with a thread Claude has summarised. Every request of such a thread asks for compaction, which is the only way the API takes its summary back: the request after the summary went without, and the turn failed with a 400 | Assistant | P0 | 1 | DONE |
+| TASK-135 | An export made earlier is found again. The Editor's bar shows **Last export** once the edit has a finished export, and opens the newest at once; each export on the Video tab has **Play** | Editor export | P1 | 1 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -2326,3 +2327,21 @@ Verification (2026-12-22, on the creator's Mac; nothing paid, no request to Clau
   - The app must be started again to load the fix. The thread needs no repair: nothing in it is wrong.
   - A model that refuses compaction cannot go on with a thread already summarised: the API's 400 is then the turn's error (a `shortcut:` comment in `assist_request` says so). The default model, `claude-opus-5-5`, takes compaction; another model named in `ASSISTANT_MODEL` may not.
   - After a summary the dock says the thread was "read again in full" for that answer. It is the summary and what followed it being written to the cache, not a fault.
+
+## TASK-135: An export made earlier is found again
+
+Said by the creator on 2026-12-22: "when I export the video, it renders. If I come back to the video later, I don't see my previous generation." Nothing was lost: the creator's three exports are each in their video's `editor/exports/` folder, finished, with their MP4. They were hard to find. The Editor showed no sign of an earlier export; the list of finished ones is in the Export dialog, under the button that starts a new render. The Video tab lists them at its end and could only download them, though FR-E33 says an export plays there ([EDITOR_PRD.md](EDITOR_PRD.md)).
+
+- [x] **Last export in the Editor's bar** (`webui/editor.js`): shown when the edit has a finished export (the count the Editor is already told, `editor_state`'s `exports`), and from the moment an export finishes. It opens the newest finished export in the Export dialog as that dialog shows one: the player, Publish, Post, the downloads, Save. Older ones stay under Export, in Finished exports.
+- [x] **Play on the Video tab** (`webui/app.js`): each finished export in Editor exports has Play, which opens its MP4 in a new tab, beside Download MP4.
+- [x] **The page's test** (`webui/tests/editor.test.mjs`): no button in an edit never exported; the button after an export; in an edit opened with one export, a click opens that export. The two tests that hold these fail on the code as it was.
+
+Verification (2026-12-22, on the creator's Mac; nothing paid):
+
+- The Editor's page tests pass (26, with Node).
+- The creator's running app, asked without changing anything: the video with an export reports `exports: 1` to its Editor and lists "Export r111", finished, with its file; a video never exported reports 0. The app serves the new script already (it is not cached), so a refresh of the page shows the button.
+- Known and left.
+  - Not looked at in a browser: the tests drive the page's own code against a stand-in for the browser.
+  - The button opens the newest export only. With several, the others are reached through Export.
+  - The Video tab still lists the exports at its end, and plays one in a new tab, not in the page.
+  - The Python suite was not run: no Python changed.

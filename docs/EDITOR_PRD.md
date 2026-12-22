@@ -166,7 +166,7 @@ FR-E1 to FR-E64 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 c
 
 - **FR-E31** The browser draws the playhead's frame on the canvas from the same document: the Background clip under the playhead (the latest in the list when several overlap), then Characters, then Titles, each with its pose, opacity, effects and transition, and the current caption; sound plays through Web Audio with clip volumes and fades and track mutes, clocked by the audio context.
 - **FR-E32** Video assets get a 540p proxy (`EDITOR_PROXY_HEIGHT`) made in the background when they join the project; the preview uses it when present and the original until then. The export always uses originals.
-- **FR-E33** (Addition.) A finished export plays in the Export dialog and on the Video tab, which is the frame-accurate check of what the browser approximates.
+- **FR-E33** (Addition.) A finished export plays in the Export dialog and on the Video tab, which is the frame-accurate check of what the browser approximates. An edit that has a finished export shows **Last export** in the Editor's bar, which opens the newest one in that dialog at once, and each export on the Video tab has **Play** beside its downloads (TASK-135): until then an export made earlier was found only under the Export dialog's render button, and the Video tab could only download it.
 
 ### Export
 

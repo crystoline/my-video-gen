@@ -126,7 +126,7 @@ function payloadFor(doc) {
   const urls = {};
   for (const [aid, a] of Object.entries(doc.assets)) urls[aid] = a.kind === "rig" ? { file: null, proxy: null, waveform: null } : { file: `/files/x/${a.file}?v=1`, proxy: a.kind === "video" ? "/files/x/editor/proxies/clip.mp4" : null, waveform: a.kind === "audio" ? `/api/projects/x/editor/waveform/${aid}` : null };
   return { doc, urls, frames: doc.clips.reduce((m, c) => Math.max(m, c.start + c.len), 0), size: doc.canvas === "9:16" ? [1080, 1920] : [1920, 1080],
-    tracks: {}, state: { exists: true, rev: doc.rev }, preview: { scenes: 4, shots: 4, narration: 4, captions: "Linked to narration" },
+    tracks: {}, state: { exists: true, rev: doc.rev, exports: server.exported || 0 }, preview: { scenes: 4, shots: 4, narration: 4, captions: "Linked to narration" },
     setup: server.setup || {}, ...(server.voices ? { voices: server.voices } : {}),
     mouths: Object.fromEntries(Object.entries(doc.assets).filter(([, a]) => a.align).map(([aid, a]) => [aid, "cso".repeat(Math.ceil((a.frames || 0) / 3)).slice(0, a.frames)])) };
 }
@@ -499,6 +499,8 @@ test("edits, keyframes, presets, split, delete, undo and redo, keys, and autosav
   ed.undo(); ed.undo();
   assert.equal(ed.clip("b1").start, 0);
   // The Export dialog: the whole timeline at the canvas's layout, the job polled to its end, the result shown
+  const lastExport = () => root.querySelector("#ed-bar").querySelectorAll("button").find(b => b.textContent === "Last export");
+  assert.ok(!lastExport(), "an edit never exported has no Last export in its bar");
   ed.sel = "t1";
   ed.openExport();
   const m = ed.modal;
@@ -517,6 +519,7 @@ test("edits, keyframes, presets, split, delete, undo and redo, keys, and autosav
   assert.ok(root.querySelector("#ed-modal").textContent.includes("Export r9 is ready"));
   assert.ok(root.querySelector("#ed-modal").textContent.includes("Later edits do not change this file"));
   assert.equal(ed.busy, null, "the bar's job label is cleared");
+  assert.ok(lastExport(), "the bar offers the export from now on");
   // Save as reusable clip: the export goes to the library by id; the button then reads Saved to library
   assert.ok(root.querySelector("#ed-modal").textContent.includes("Save as reusable clip"));
   await ed.saveRender(m);
@@ -1432,6 +1435,14 @@ test("walkthrough fixes: the bin lists the newest first, several files import at
   assert.ok(root.querySelector("#ed-modal").textContent.includes("Export r9 is ready"));
   assert.ok(root.querySelector("#ed-modal").textContent.includes("00:20:00"), "the summary is the export's own length");
   assert.ok(root.querySelector("#ed-modal").querySelectorAll("button").some(b => b.textContent === "Publish to YouTube"));
+  // Back in an edit exported before (the server says how many it has): the bar opens the newest one at once
+  ed.modal = null; server.exported = 1;
+  ed.setPayload(await api("GET", "/api/projects/x/editor")); ed.render();
+  root.querySelector("#ed-bar").querySelectorAll("button").find(b => b.textContent === "Last export").click();
+  await settle();
+  assert.equal(ed.modal.phase, "done");
+  assert.ok(root.querySelector("#ed-modal").textContent.includes("Export r9 is ready"));
+  server.exported = 0;
 });
 
 test("find characters with AI: a busy sheet offers one Remove background of the whole sheet, priced; the dialog then moves to the transparent sheet with its figures found", async () => {

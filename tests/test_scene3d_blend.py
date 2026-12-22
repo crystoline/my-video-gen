@@ -156,7 +156,7 @@ def test_the_real_blender_writes_a_scene_file_and_a_change_made_in_it_is_in_the_
                     "m.node_tree.nodes['Principled BSDF'].inputs['Base Color'].default_value = (1, 0, 0, 1)\n"
                     "bpy.context.object.data.materials.append(m)\n"
                     "bpy.ops.wm.save_mainfile()\n", encoding="utf-8")
-    subprocess.run([str(REAL_BLENDER), "--background", "--factory-startup", str(file), "--python", str(hand)],
+    subprocess.run([str(REAL_BLENDER), "--background", "--factory-startup", str(pl.for_blender(file)), "--python", str(pl.for_blender(hand))],
                    check=True, capture_output=True, timeout=120)
     assert shown(client, slug)["scenes3d"][sid]["blend"]["changed"] is True
     from_file(client, slug, sid)

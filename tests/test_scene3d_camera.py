@@ -106,9 +106,10 @@ def test_the_real_blender_goes_around_a_character_and_blurs_what_is_behind_it(mo
 
     plans = {focus: planned_with(focus) for focus in pl.FOCUSES}
     job = tmp_path / "camera.json"
-    pl.save_json(job, {"plans": [{k: plan[k] for k in ("fps", "frames", "stage", "cast", "camera", "look")}
-                                 | {"size": list(size), "samples": 4, "had": 0, "check": [1, 12], "render": [[6, str(tmp_path / f"{focus}.png")]]}
-                                 for focus, plan in plans.items()]})
+    pl.save_json(job, pl.for_blender({"plans": [   # (its paths as the Blender in use reads them: TASK-129)
+        {k: plan[k] for k in ("fps", "frames", "stage", "cast", "camera", "look")}
+        | {"size": list(size), "samples": 4, "had": 0, "check": [1, 12], "render": [[6, str(tmp_path / f"{focus}.png")]]}
+        for focus, plan in plans.items()]}))
     said = pl.run_blender("build_scene.py", [job], timeout=600)
     # Blender's own camera puts the character where the arithmetic does, at both ends of the way round
     plan = plans["shallow"]

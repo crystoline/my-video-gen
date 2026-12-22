@@ -4490,11 +4490,16 @@ MARK_OFF = dict(MARK_PROP, description=MARK_PROP["description"] + ". Also across
 # A 3D shot's fields, as scene3d (the Editor) and set_scene3d (a scene of the script) take them
 SHOT_PROPS = {"name": {"type": "string", "description": "The shot's name, as the media list shows it"},
  "stage": {"type": "object", "description": "The set", "properties": {
-     "kit": {"type": "string", "description": "One of " + ", ".join(scene3d.KITS) + " (plain: a floor and a backdrop; none: no place at all, for a layer over the edit's own Background)"},
+     "kit": {"type": "string", "description": "One of " + ", ".join(scene3d.KITS) + " (plain: a floor and a backdrop; none: no place at all, for a layer over the edit's own Background). "
+             "Each is a whole place: city has shops, far towers, a road and a bus stop; school, its building and yard; classroom, a board, desks "
+             "and shelves; playground, a slide, a swing and a seesaw; space_station, a window on the Earth and consoles; farm, a barn, a "
+             "silo and hay; bedroom, a bed, a window and toys; street, houses along a road; room, an empty room"},
      "seed": {"type": "integer", "description": "0 to 9999: the same seed places the kit's own pieces the same way, so shots of one place share it"},
      "items": {"type": "array", "description": f"Up to {scene3d.MAX_ITEMS} things that stand at marks",
                "items": {"type": "object", "properties": {
-                   "kind": {"type": "string", "description": "One of " + ", ".join(scene3d.ITEMS)},
+                   "kind": {"type": "string", "description": "One of " + ", ".join(scene3d.ITEMS) + ". It stands just behind its "
+                            "mark, so a character at that mark is in front of it (at a desk, by a rocket), and one who sits there sits on a "
+                            "chair, a bench, a sofa or a bed put at the same mark"},
                    "at": MARK_PROP}}},
      "ground": {"type": "string", "description": "The ground's colour as #rrggbb, or '' for the kit's"},
      "sky": {"type": "string", "description": "The sky's or backdrop's colour as #rrggbb, or '' for the kit's"},

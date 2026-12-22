@@ -1,6 +1,6 @@
 # 3D scenes implementation plan
 
-Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 are done (TASK-125 with one real request to fal.ai, confirmed by the creator, which worked and showed two defects, both fixed; TASK-129 written and tested with a stand-in, and not tried on a Windows computer: there was none); TASK-131, asked for by the creator on 2026-12-17, is done too · Tasks TASK-115 to TASK-121 (the first release), TASK-122 to TASK-129 (later) and TASK-131 (asked for afterwards) for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 are done (TASK-125 with one real request to fal.ai, confirmed by the creator, which worked and showed two defects, both fixed; TASK-129 written and tested with a stand-in, and not tried on a Windows computer: there was none); TASK-131, asked for by the creator on 2026-12-17, is done too, and TASK-136 (places with depth), after the creator's first 3D video on 2026-12-22 · Tasks TASK-115 to TASK-121 (the first release), TASK-122 to TASK-129 (later) and TASK-131 (asked for afterwards) for [BACKLOG.md](BACKLOG.md)
 
 3D scenes let the Assistant make a shot in 3D: a set, ready-made characters with skeletons that walk, wave and speak, and a camera. The Assistant writes the shot as data, Blender renders it on this computer, and the clip lands on the Editor's Background track at its beat, under the lines, captions and music the Editor already handles. This plan works as the Editor's and the Assistant's did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md (and its requirements into [ASSISTANT_PRD.md](ASSISTANT_PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)) when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -40,6 +40,7 @@ Not measured: a detailed, textured character; a render long enough to heat the c
 | 2. The Assistant directs (the first release, with milestone 1) | TASK-119 to TASK-121 | 15 | The Assistant writes a shot, looks at its draft and corrects it; a storyboard with 3D beats and lines becomes one plan whose renders are placed at their beats; mouths follow their own lines, and a shot says when its lines changed after it was rendered |
 | 3. Later | TASK-122 to TASK-129 | about 40 | Smoother acting, more sets and a toon look, characters Claude builds in 3D, a character from a picture with AI, 3D characters over 2D backgrounds, a scene opened in Blender, 3D in the scene workflow, Windows with WSL |
 | 4. Asked for afterwards | TASK-131 | 3 | The camera goes around what it frames, rises over it, and may have a shallow focus |
+| 5. After the first 3D video | TASK-136 | 5 | Seven more places with layouts of their own, a sky, air, ground near the camera, rounder shapes and a rim light: details in [BACKLOG.md](BACKLOG.md) |
 
 The first release is milestones 1 and 2, 36 points.
 

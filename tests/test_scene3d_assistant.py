@@ -113,7 +113,7 @@ def test_a_shot_that_cannot_be_built_is_refused_with_what_is_wrong_and_a_poor_on
             ({"cast": [dict(pip, at=["middle", "front"])]}, 'a place is [across, depth], e.g. ["left", "front"]'),
             ({"cast": [pip, dict(pip, name="Mo")]}, "cast.1.at: Mo and Pip both start at centre front"),
             ({"cast": [pip, dict(pip, at=["left", "front"])]}, "cast.1.name: Pip is cast twice"),
-            ({"stage": {"kit": "moon"}}, "stage.kit: Input should be 'park', 'beach', 'snow', 'room', 'plain', 'forest', 'desert', 'street', 'space' or 'none'"),
+            ({"stage": {"kit": "moon"}}, "stage.kit: Input should be 'park', 'beach', 'snow', 'room', 'plain', 'forest', 'desert', 'street', 'space', 'none', 'city', 'school', 'classroom', 'playground', 'space_station', 'farm' or 'bedroom'"),
             ({"cast": [dict(pip, holds={"thing": "sword", "hand": "right", "colour": ""})]},
              "cast.0.holds.thing: Input should be 'ball', 'balloon', 'flower', 'flag' or 'cup'"),
             ({"seconds": 45}, "seconds: Input should be less than or equal to 20"),

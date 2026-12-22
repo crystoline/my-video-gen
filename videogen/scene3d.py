@@ -275,10 +275,13 @@ def blender_test_frame(folder: Path) -> dict:
 ACROSS = ("far_left", "left", "centre", "right", "far_right")   # marks across the stage, as the camera sees them
 OFF = ("off_left", "off_right")                                  # outside the frame, for entrances and exits
 DEPTHS = ("front", "middle", "back")
-KITS = ("park", "beach", "snow", "room", "plain", "forest", "desert", "street", "space", "none")   # (new ones at the end: a seed's layout is by a kit's place here)
+KITS = ("park", "beach", "snow", "room", "plain", "forest", "desert", "street", "space", "none",   # (new ones at the end: a seed's layout is by a kit's place here)
+        "city", "school", "classroom", "playground", "space_station", "farm", "bedroom")
 NO_PLACE = "none"   # the kit of a shot that is a layer (TASK-126): its cast and its items on nothing, over the edit's own background
 ITEMS = ("tree", "bush", "rock", "cloud", "house", "fence", "bench", "lamp",
-         "cactus", "flowers", "table", "chair", "sign", "car", "mountain")
+         "cactus", "flowers", "table", "chair", "sign", "car", "mountain",
+         "building", "traffic_light", "bus_stop", "desk", "blackboard", "bookshelf", "globe", "slide", "swing", "seesaw",
+         "sandbox", "barn", "hay", "bed", "sofa", "toybox", "plant", "console", "crate", "rocket")
 TIMES = ("day", "sunset", "night")
 THINGS = ("ball", "balloon", "flower", "flag", "cup")   # small things a character holds in a hand (TASK-122)
 HANDS = ("left", "right")
@@ -568,29 +571,101 @@ KIT_LOOKS = {
     "park": {"ground": "#4c9a3a", "sky": "#7dbcff", "hills": "#3f8a34", "scatter": {"tree": 9, "bush": 8, "rock": 3, "cloud": 4}},
     "beach": {"ground": "#efd9a3", "sky": "#86d3ff", "sea": "#2f8fd0", "scatter": {"rock": 4, "bush": 2, "cloud": 4}},
     "snow": {"ground": "#f3f7fc", "sky": "#c6defa", "hills": "#e6eef8", "scatter": {"tree": 8, "rock": 4, "cloud": 3}},
-    "room": {"ground": "#c9a276", "sky": "#f3ead8", "walls": "#efe3cc", "scatter": {}, "inside": True},
+    "room": {"ground": "#c9a276", "sky": "#f3ead8", "walls": "#efe3cc", "scatter": {}, "inside": True,
+             "floor": {"gap": 0.9, "both": False, "until": 7.5, "wide": 14.8}},
     "plain": {"ground": "#dfe3ea", "sky": "#c9d6f2", "scatter": {}, "inside": True},
     "forest": {"ground": "#3f7f34", "sky": "#9fd0ff", "hills": "#2f6d2c",
                "scatter": {"tree": 24, "bush": 10, "rock": 4, "flowers": 6, "cloud": 2}},
     "desert": {"ground": "#e3bd7c", "sky": "#8fd0ff", "hills": "#d6a862", "scatter": {"cactus": 7, "rock": 7, "mountain": 3, "cloud": 2}},
     # a street: a road behind the acting area, a row of houses on its far side
     "street": {"ground": "#b9bcc2", "sky": "#8cc8ff", "road": "#5b5e66", "row": 7, "from": 12.6,
-               "scatter": {"tree": 6, "bush": 4, "cloud": 3}},
-    "space": {"ground": "#a3a6b0", "sky": "#060914", "hills": "#8f929c", "scatter": {"rock": 10, "star": 80}, "ambient": "#5d6480"},
+               "scatter": {"tree": 6, "bush": 4, "cloud": 3}, "floor": {"gap": 1.6, "both": True, "until": 5.4}},
+    "space": {"ground": "#a3a6b0", "sky": "#060914", "hills": "#8f929c", "scatter": {"rock": 10, "star": 80}, "ambient": "#5d6480",
+              "fixed": [("planet", 27.0, 150.0, 16.0, 0.7)]},
     # no place: nothing is built or seen behind the cast (its sky only lights them), and the frames are transparent
     NO_PLACE: {"ground": "#dfe3ea", "sky": "#c9d6f2", "scatter": {}, "inside": True, "clear": True},
+    # Places with a layout of their own (TASK-136). "fixed": pieces where the place has them (kind, x, y, then how
+    # high, how large and how turned, when not on the ground, 1 and 0); "rows": pieces side by side (kind, how many,
+    # y, the gap, sizes from and to); "floor": lines on the ground, which show how far it goes
+    "city": {"ground": "#c4c7cc", "sky": "#8cc8ff", "road": "#4f525a", "scatter": {"cloud": 4}, "floor": {"gap": 1.6, "both": True, "until": 5.4},
+             "rows": [("building", 7, 12.3, 5.5, 0.95, 1.2), ("tower", 9, 25.0, 7.6, 0.9, 1.4)],
+             "fixed": [("traffic_light", -5.9, 5.35), ("bus_stop", 7.4, 9.7), ("lamp", -11.5, 5.4), ("lamp", 11.9, 5.4),
+                       ("car", -9.0, 8.1), ("car", 4.2, 8.1), ("tree", -2.8, 9.9), ("tree", 13.6, 9.9), ("bench", 2.6, 9.8)]},
+    "school": {"ground": "#cdbf9f", "sky": "#86c5ff", "hills": "#5aa04a", "scatter": {"tree": 7, "cloud": 4}, "from": 17.6,
+               "floor": {"gap": 2.0, "both": True, "until": 11.5},
+               "fixed": [("school", 0, 14.5), ("flagpole", -6.3, 9.6), ("bench", -9.2, 8.8), ("bench", 9.2, 8.8), ("bush", -4.4, 10.9),
+                         ("bush", 4.4, 10.9), ("bush", -7.6, 11.2), ("bush", 7.6, 11.2), ("fence", -12.6, 9.6), ("fence", -15.9, 9.6),
+                         ("fence", 12.6, 9.6), ("fence", 15.9, 9.6)]},
+    "classroom": {"ground": "#d6c29a", "sky": "#f3ead8", "walls": "#f6ecd2", "skirting": "#b98d5a", "scatter": {}, "inside": True,
+                  "floor": {"gap": 0.9, "both": False, "until": 7.5, "wide": 14.8},
+                  "fixed": [("board", 0, 7.44), ("banner", 0, 7.46, 4.25), ("clock", 5.4, 7.44, 3.6), ("poster", -5.5, 7.47, 2.9),
+                            ("poster", -7.1, 7.47, 2.9), ("poster", 7.6, 7.47, 2.9), ("window", -11.4, 7.44, 3.3), ("window", 11.9, 7.44, 3.3),
+                            ("bookshelf", -9.0, 7.0), ("big_desk", 6.6, 6.1), ("globe", 9.4, 6.7), ("plant", -11.7, 6.8),
+                            ("desk", -6.9, -0.95), ("chair", -6.9, -1.75, 0, 1.0, 180), ("desk", 6.9, -0.95), ("chair", 6.9, -1.75, 0, 1.0, 180)]},
+    "playground": {"ground": "#58a844", "sky": "#7dc2ff", "hills": "#469638", "scatter": {"tree": 8, "bush": 6, "cloud": 4}, "from": 17.4,
+                   "near": {"patch": 9, "grass": 22, "flowers": 4},
+                   "rows": [("fence", 11, 16.3, 3.1, 1.0, 1.0)],
+                   "fixed": [("slide", -6.4, 8.4), ("swing", 0.6, 9.9), ("seesaw", 7.0, 7.8), ("climber", -1.8, 13.7),
+                             ("sandbox", 10.6, 11.8), ("bench", -11.6, 7.4)]},
+    "space_station": {"ground": "#7f8798", "sky": "#1a2233", "walls": "#aeb6c6", "skirting": "#5b6474", "ambient": "#9aa6c4",
+                      "scatter": {}, "inside": True, "floor": {"gap": 2.2, "both": True, "until": 7.5, "wide": 14.8},
+                      "fixed": [("viewport", 0, 7.42, 3.3), ("pipes", 0, 7.36, 6.1), ("panel", -5.6, 7.42), ("panel", 5.6, 7.42),
+                                ("panel", -9.8, 7.42), ("panel", 9.8, 7.42), ("hatch", -12.4, 7.42, 2.1), ("console", -6.6, 6.5),
+                                ("console", 6.6, 6.5), ("crate", 10.4, 6.3), ("crate", -10.2, 6.0), ("crate", 11.6, 5.3)]},
+    "farm": {"ground": "#62a84a", "sky": "#80c4ff", "hills": "#4c983c", "scatter": {"tree": 6, "bush": 5, "cloud": 4}, "from": 17.6,
+             "near": {"patch": 9, "grass": 24, "flowers": 5},
+             "rows": [("fence", 11, 8.6, 3.1, 1.0, 1.0)],
+             "fixed": [("barn", -6.6, 13.4), ("silo", -11.8, 14.8), ("field", 9.6, 15.2), ("hay", 3.2, 10.2), ("hay", 4.8, 10.6, 0, 1.0, 25),
+                       ("hay", 4.0, 10.4, 1.1)]},
+    "bedroom": {"ground": "#c9a276", "sky": "#dfe9f7", "walls": "#dbe7f6", "skirting": "#f4efe6", "scatter": {}, "inside": True,
+                "floor": {"gap": 0.9, "both": False, "until": 7.5, "wide": 14.8},
+                "fixed": [("bed", -6.8, 6.4), ("window", 1.2, 7.44, 3.4), ("wardrobe", 10.6, 6.95), ("bookshelf", 6.4, 7.0),
+                          ("toybox", -1.9, 6.7), ("plant", 13.0, 6.7), ("poster", -3.4, 7.47, 3.3), ("poster", -9.6, 7.47, 3.6),
+                          ("rug", 0, 2.0)]},
 }
+# Small things on the ground around where the cast stands, by the place (TASK-136): they are near the camera while the
+# scenery is far, so a place has depth. A patch is a flat blot of another tone of the ground
+NEAR = {"park": {"patch": 9, "grass": 26, "flowers": 4, "pebble": 4}, "beach": {"patch": 7, "shell": 9, "pebble": 7, "grass": 5},
+        "snow": {"patch": 8, "pebble": 6, "grass": 7}, "forest": {"patch": 10, "grass": 32, "flowers": 5, "pebble": 4},
+        "desert": {"patch": 8, "pebble": 12, "grass": 9}, "space": {"patch": 11, "pebble": 16}}
+ROOM = {"school": 9.7, "barn": 3.7, "silo": 1.9, "building": 3.0, "slide": 2.8, "swing": 2.5, "seesaw": 2.3, "climber": 1.9,
+        "sandbox": 2.1, "field": 6.6, "tower": 3.5}   # how far around its middle a large piece keeps scattered ones away
 BEHIND = {"tree": 1.4, "bush": 0.9, "rock": 0.9, "house": 2.6, "fence": 1.0, "bench": 0.9, "lamp": 0.9,   # an item stands this far behind its mark
-          "cactus": 1.0, "flowers": 0.7, "table": 1.0, "chair": 0.8, "sign": 0.9, "car": 1.7}
-BUILT = ("house", "fence", "bench", "lamp", "table", "chair", "sign", "car")   # what a kit does not turn at random
+          "cactus": 1.0, "flowers": 0.7, "table": 1.0, "chair": 0.8, "sign": 0.9, "car": 1.7,
+          "building": 3.0, "traffic_light": 0.9, "bus_stop": 1.2, "desk": 0.9, "blackboard": 1.3, "bookshelf": 1.1, "globe": 0.9,
+          "slide": 1.6, "swing": 1.6, "seesaw": 1.2, "sandbox": 2.0, "barn": 3.4, "hay": 1.2, "bed": 1.5, "sofa": 1.1, "toybox": 1.1,
+          "plant": 0.9, "console": 1.0, "crate": 1.0, "rocket": 1.6}
+BUILT = ("house", "fence", "bench", "lamp", "table", "chair", "sign", "car",   # what a kit does not turn at random
+         "building", "traffic_light", "bus_stop", "desk", "blackboard", "bookshelf", "slide", "swing", "seesaw", "sandbox",
+         "barn", "bed", "sofa", "toybox", "console", "crate")
+SKY_AT = 0.18   # how far up from the horizon (0) to overhead (1) the sky has the colour written for it
 # The light at each time of day: the sun's strength (the moon's at night), how far it leans from overhead and which
 # way it stands (degrees), its colour, how much the sky lights the set, the sky's colour when the shot gives none,
 # the colour that lights the set in the sky's place when the sky is too dark to, and how many stars are out
 LIGHTS = {
     "day": {"sun": 3.4, "lean": 50, "turn": 35, "colour": "#ffffff", "fill": 0.4},
-    "sunset": {"sun": 2.8, "lean": 76, "turn": 62, "colour": "#ffc494", "fill": 0.5, "sky": "#f7a56c"},
-    "night": {"sun": 1.0, "lean": 42, "turn": -40, "colour": "#c9d4ff", "fill": 0.6, "sky": "#0f1838", "ambient": "#46558c", "stars": 60},
+    "sunset": {"sun": 2.8, "lean": 76, "turn": 62, "colour": "#ffc494", "fill": 0.5, "sky": "#f7a56c", "low": "#ffdc8f", "top": "#b56a8e"},
+    "night": {"sun": 1.0, "lean": 42, "turn": -40, "colour": "#c9d4ff", "fill": 0.6, "sky": "#0f1838", "ambient": "#46558c", "stars": 60,
+              "low": "#27356b", "top": "#070b1e"},
 }
+HAZE = {"from": 16.0, "to": 110.0, "most": 0.5}   # the air outdoors: none of the horizon's colour on what is nearer than `from`, `most` of it from `to` on
+
+
+def tone_between(a: str, b: str, share: float) -> str:
+    """The colour `share` of the way from one #rrggbb colour to another."""
+    return "#" + "".join(f"{round(int(a[i:i + 2], 16) + (int(b[i:i + 2], 16) - int(a[i:i + 2], 16)) * share):02x}" for i in (1, 3, 5))
+
+
+def sky_tones(sky: str, light: dict, own: bool) -> tuple[str, str]:
+    """A sky's colour at the horizon and overhead, from the colour written for it (which it has a little above the
+    horizon, SKY_AT): paler below and deeper above. The time of day's own tones when the sky is its own (`own`), else
+    worked out from the colour the shot gave."""
+    if own and light.get("low"):
+        return light["low"], light["top"]
+    glow = tone_between("#ffffff", light["colour"], 0.5)
+    return tone_between(sky, glow, 0.5 * min(1.0, max(0.3, light["sun"] / 3.4))), tone_between(sky, "#000000", 0.22)
+
+
 BACKDROP_Y = 9.0   # a backdrop picture stands this far back: behind the back marks and what stands at them
 # Where a layer's clip goes on Characters so that it covers the canvas as its camera framed it (a character is
 # compose.CHAR_WIDTH of the canvas wide at scale 100)
@@ -620,8 +695,22 @@ def set_pieces(stage: dict, upright: bool) -> dict:
     kit's own scenery is left out: the picture is the scenery (plan_shot puts it up)."""
     look, light = KIT_LOOKS[stage["kit"]], LIGHTS[stage.get("time") or "day"]
     rng = random.Random(stage["seed"] * 31 + KITS.index(stage["kit"]))
+    # (a draw of its own for what TASK-136 added, so that what a seed laid out before it stands where it stood)
+    more = random.Random(stage["seed"] * 131 + KITS.index(stage["kit"]) + 7919)
+    flip = -1 if stage["seed"] % 2 else 1   # (an odd seed is a place with a layout of its own the other way round)
     painted = bool(stage.get("backdrop"))
     items, placed = [], []   # placed: where a piece stands, and the room it takes
+    for kind, x, y, *rest in ([] if painted else look.get("fixed", ())):
+        z, size, turn = (rest + [0, 1.0, 0][len(rest):])[:3]
+        x = flip * x + 0.0   # (0 stays 0, never -0)
+        if not z and y < 30:
+            placed.append((x, y, ROOM.get(kind, 0.85)))
+        items.append({"kind": kind, "x": x, "y": y, "size": size, "turn": flip * turn} | ({"z": z} if z else {}))
+    for kind, count, y, gap, small, large in ([] if painted else look.get("rows", ())):
+        for k in range(count):
+            x = round((k - (count - 1) / 2) * gap + (more.uniform(-0.25, 0.25) if gap > 4 else 0), 2)
+            placed.append((x, y, ROOM.get(kind, 0.85)))
+            items.append({"kind": kind, "x": x, "y": y, "size": round(more.uniform(small, large), 2), "turn": 0})
     for k in range(0 if painted else look.get("row", 0)):
         x = (k - (look["row"] - 1) / 2) * 5.6 + rng.uniform(-0.4, 0.4)
         placed.append((x, 10.4, 2.6))
@@ -659,9 +748,38 @@ def set_pieces(stage: dict, upright: bool) -> dict:
         else:
             items.append({"kind": item["kind"], "x": x, "y": y + BEHIND[item["kind"]], "size": 1.0, "turn": 0})
     scenery = {} if painted else look
-    return {"kit": stage["kit"], "ground": stage.get("ground") or look["ground"],
-            "sky": stage.get("sky") or light.get("sky") or look["sky"],
-            "hills": scenery.get("hills"), "sea": scenery.get("sea"), "walls": scenery.get("walls"),
+    ground = stage.get("ground") or look["ground"]
+    sky = stage.get("sky") or light.get("sky") or look["sky"]
+    # Outdoors there is air: a sky paler at the horizon and deeper overhead, and far things paler than near ones.
+    # (Not indoors, where the "sky" is what is beyond the walls; not in space; not around a layer)
+    airy = not look.get("inside") and not look.get("ambient")
+    low, top = sky_tones(sky, light, not stage.get("sky")) if airy else (sky, sky)
+    if airy and not painted:   # what stands in the sky at that time of day, far behind the stage
+        when = stage.get("time") or "day"
+        if when == "sunset":
+            items.append({"kind": "sun", "x": flip * 26.0, "y": 230.0, "z": 17.0, "size": 1.0})
+        elif when == "night":
+            items.append({"kind": "moon", "x": -flip * 30.0, "y": 200.0, "z": 26.0, "size": 1.0})
+    if not painted:   # small things on the ground around the cast, never where a mark is
+        marks = [((a - 2) * SPACING[upright], y) for a in range(len(ACROSS)) for y in DEPTH_Y.values()]
+        for kind, count in (look.get("near") or NEAR.get(stage["kit"]) or {}).items():
+            clear = 0.6 if kind in ("grass", "pebble", "shell") else 1.0 if kind == "flowers" else 0.0
+            for _ in range(count):
+                for _try in range(12):
+                    x, y = more.uniform(-10.5, 10.5), more.uniform(-4.4, 6.2)
+                    if all(math.hypot(x - mx, y - my) > clear for mx, my in marks):
+                        break
+                items.append({"kind": kind, "x": round(x, 2), "y": round(y, 2), "size": round(more.uniform(0.8, 1.3), 2),
+                              "turn": round(more.uniform(0, 360))}
+                             | ({"colour": tone_between(ground, "#ffffff" if more.random() < 0.5 else "#000000", 0.09)} if kind == "patch" else {}))
+        if look.get("floor"):   # lines on the ground, which show how far it goes
+            items.append({"kind": "floor", "x": 0.0, "y": 0.0, "size": 1.0, "colour": tone_between(ground, "#000000", 0.13), **look["floor"]})
+    for item in items:   # (a window shows the sky of that time of day, whatever the room's own backdrop is)
+        if item["kind"] == "window":
+            item["colour"] = light.get("sky") or "#8cc8ff"
+    return {"kit": stage["kit"], "ground": ground, "sky": sky, "horizon": low, "zenith": top, "sky_at": SKY_AT,
+            "haze": dict(HAZE, colour=low) if airy and not painted else None,
+            "hills": scenery.get("hills"), "sea": scenery.get("sea"), "walls": scenery.get("walls"), "skirting": scenery.get("skirting"),
             "road": scenery.get("road"), "items": items, "clear": bool(look.get("clear")),
             "light": {k: light[k] for k in ("sun", "lean", "turn", "colour", "fill")}
             | {"ambient": light.get("ambient") or look.get("ambient")}}   # (none: the sky's own colour lights the set)

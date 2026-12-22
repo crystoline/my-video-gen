@@ -5,6 +5,7 @@ pixels."""
 from __future__ import annotations
 
 import json
+import math
 from collections import Counter
 
 import pytest
@@ -29,8 +30,12 @@ def pieces(kit: str, upright: bool = False, **stage) -> dict:
     return pl.set_pieces({"kit": kit, "seed": 3, "items": [], **stage}, upright)
 
 
-def kinds(built: dict) -> Counter:
-    return Counter(item["kind"] for item in built["items"])
+SMALL = ("patch", "grass", "pebble", "shell", "floor")   # what lies on the ground around the cast (TASK-136)
+
+
+def kinds(built: dict, small: bool = False) -> Counter:
+    """How many of each kind a set has: its scenery, or (small) what lies on the ground around the cast."""
+    return Counter(item["kind"] for item in built["items"] if (item["kind"] in SMALL or item["y"] < 6.3 and item["kind"] == "flowers") == small)
 
 
 def test_every_kit_builds_a_set_and_the_older_ones_lay_out_as_before():
@@ -38,12 +43,13 @@ def test_every_kit_builds_a_set_and_the_older_ones_lay_out_as_before():
     for kit in pl.KITS:
         built = pieces(kit)
         assert built["kit"] == kit and built["ground"].startswith("#") and built["sky"] == pl.KIT_LOOKS[kit]["sky"]
-        assert built["light"] == dict(day, ambient="#5d6480" if kit == "space" else None), "a dark sky lights nothing: space has a light of its own"
+        assert built["light"] == dict(day, ambient={"space": "#5d6480", "space_station": "#9aa6c4"}.get(kit)), "a dark sky lights nothing: space has a light of its own"
     # A seed's layout is the same as before this task: shots of a place already made keep their scenery
     park = pieces("park")
     assert park["items"][0] == {"kind": "tree", "x": 14.02, "y": 12.73, "size": 1.08, "turn": 127}
     assert kinds(park) == {"tree": 9, "bush": 8, "rock": 3, "cloud": 4} and (park["hills"], park["road"]) == ("#3f8a34", None)
     assert kinds(pieces("room")) == {} and pieces("room")["walls"] == "#efe3cc"
+    assert kinds(pieces("room"), small=True) == {"floor": 1}, "its boards"
     # A street: a road behind the acting area, houses side by side on its far side with a lamp before every other
     # one, and trees behind them (never in one)
     street = pieces("street")
@@ -57,7 +63,7 @@ def test_every_kit_builds_a_set_and_the_older_ones_lay_out_as_before():
     assert kinds(forest)["tree"] == 24 and kinds(forest)["flowers"] == 6
     assert kinds(desert) == {"cactus": 7, "rock": 7, "mountain": 3, "cloud": 2}
     assert all(i["y"] >= 40 for i in desert["items"] if i["kind"] == "mountain"), "far away, as mountains are"
-    assert kinds(space) == {"rock": 10, "star": 80} and space["sky"] == "#060914"
+    assert kinds(space) == {"rock": 10, "star": 80, "planet": 1} and space["sky"] == "#060914"
     # Every item stands at a mark: just behind it, or far behind and up as a mountain and a cloud are
     assert set(pl.BEHIND) == set(pl.ITEMS) - {"cloud", "mountain"}
     own = pl.set_pieces({"kit": "plain", "seed": 0, "items": [{"kind": k, "at": ["left", "back"]} for k in pl.ITEMS]}, False)["items"]
@@ -66,7 +72,72 @@ def test_every_kit_builds_a_set_and_the_older_ones_lay_out_as_before():
     assert at["table"]["y"] == pytest.approx(4.4 + 1.0) and at["mountain"]["y"] == pytest.approx(4.4 + 36) and at["cloud"]["z"] == 7.5
     with pytest.raises(ValueError) as e:
         pl.clean_shot({"cast": [PIP], "seconds": 2, "stage": {"kit": "park", "items": [{"kind": "piano", "at": ["left", "back"]}]}}, ROBOT)
-    assert "stage.items.0.kind: Input should be 'tree', 'bush'" in str(e.value) and "'car' or 'mountain'" in str(e.value)
+    assert "stage.items.0.kind: Input should be 'tree', 'bush'" in str(e.value) and "'crate' or 'rocket'" in str(e.value)
+
+
+def test_a_place_has_a_layout_of_its_own_and_what_a_seed_scattered_stays_where_it_was():
+    # (TASK-136) A city, a school, a classroom, a playground, a space station, a farm and a bedroom: each has what
+    # makes it that place, where that place has it
+    has = {"city": {"building": 7, "tower": 9, "traffic_light": 1, "bus_stop": 1, "car": 2}, "school": {"school": 1, "flagpole": 1},
+           "classroom": {"board": 1, "desk": 2, "chair": 2, "bookshelf": 1, "globe": 1, "window": 2}, "playground": {"slide": 1, "swing": 1, "seesaw": 1, "sandbox": 1},
+           "space_station": {"viewport": 1, "console": 2, "hatch": 1, "crate": 3}, "farm": {"barn": 1, "silo": 1, "hay": 3, "fence": 11},
+           "bedroom": {"bed": 1, "wardrobe": 1, "toybox": 1, "window": 1, "rug": 1}}
+    assert set(has) == set(pl.KITS[10:]) and pl.KITS[:10] == ("park", "beach", "snow", "room", "plain", "forest", "desert", "street", "space", "none")
+    marks = [((a - 2) * 2.2, y) for a in range(5) for y in (0.0, 2.2, 4.4)]
+    for kit, own in has.items():
+        built, again, other = pieces(kit), pieces(kit), pl.set_pieces({"kit": kit, "seed": 4, "items": []}, False)
+        assert built == again, "a seed lays a place out the same way every time"
+        assert {k: kinds(built)[k] for k in own} == own, kit
+        # Its layout is the other way round for an odd seed and an even one: two places of a kind
+        this, that = ({(i["kind"], i["x"]) for i in b["items"] if i["kind"] in own and i["kind"] not in ("building", "tower", "fence")} for b in (built, other))
+        assert that == {(k, -x) for k, x in this}, kit
+        # Nothing of it stands where the cast acts, but a rug to stand on and the lines of its floor
+        for item in built["items"]:
+            if item["kind"] not in ("rug", "floor", "patch") and not item.get("z"):
+                assert all(math.hypot(item["x"] - x, item["y"] - y) > 0.55 for x, y in marks), (kit, item)
+        assert built["walls"] if pl.KIT_LOOKS[kit].get("inside") else built["walls"] is None
+    assert pieces("classroom")["skirting"] == "#b98d5a" and pieces("park")["skirting"] is None
+    # A window shows the sky of the shot's time of day
+    assert {i["colour"] for i in pieces("bedroom")["items"] if i["kind"] == "window"} == {"#8cc8ff"}
+    assert {i["colour"] for i in pieces("bedroom", time="night")["items"] if i["kind"] == "window"} == {"#0f1838"}
+    # Small things lie on the ground around the cast, outdoors: near the camera while the scenery is far. None is
+    # on a mark, none with a backdrop picture, and what a seed scattered before this task stands where it stood
+    park = pieces("park")
+    assert kinds(park, small=True) == {"patch": 9, "grass": 26, "flowers": 4, "pebble": 4}
+    near = [i for i in park["items"] if i["kind"] in ("grass", "pebble") or i["kind"] == "flowers" and i["y"] < 6.3]
+    assert all(-4.4 <= i["y"] <= 6.2 and abs(i["x"]) <= 10.5 for i in near)
+    assert all(math.hypot(i["x"] - x, i["y"] - y) > 0.59 for i in near for x, y in marks)
+    assert all(i["colour"] != park["ground"] and i["colour"].startswith("#") for i in park["items"] if i["kind"] == "patch")
+    assert kinds(pieces("plain"), small=True) == {} and kinds(pieces("none"), small=True) == {}
+    assert [i["kind"] for i in pieces("city")["items"] if i["kind"] == "floor"] == ["floor"], "a pavement's slabs"
+    # An item of the new kinds stands behind its mark as the older ones do
+    own = pl.set_pieces({"kit": "plain", "seed": 0, "items": [{"kind": "rocket", "at": ["left", "back"]}, {"kind": "desk", "at": ["centre", "front"]}]}, False)["items"]
+    assert own == [{"kind": "rocket", "x": -2.2, "y": 4.4 + 1.6, "size": 1.0, "turn": 0}, {"kind": "desk", "x": 0.0, "y": 0.9, "size": 1.0, "turn": 0}]
+
+
+def test_outdoors_the_sky_is_paler_at_the_horizon_and_far_things_are_paler_than_near_ones():
+    # (TASK-136) A sky has three colours: the one written for it a little above the horizon, a paler one at the
+    # horizon and a deeper one overhead. The air has the horizon's colour, and far scenery takes it on
+    day, sunset, night = pieces("park"), pieces("park", time="sunset"), pieces("park", time="night")
+    bright = lambda c: sum(int(c[i:i + 2], 16) for i in (1, 3, 5))   # noqa: E731
+    for built in (day, sunset, night):
+        assert bright(built["horizon"]) > bright(built["sky"]) > bright(built["zenith"]) and built["sky_at"] == 0.18
+        assert built["haze"] == {"from": 16.0, "to": 110.0, "most": 0.5, "colour": built["horizon"]}
+    assert (sunset["horizon"], sunset["zenith"]) == ("#ffdc8f", "#b56a8e") and (night["horizon"], night["zenith"]) == ("#27356b", "#070b1e")
+    own = pieces("park", time="sunset", sky="#223344")
+    assert own["sky"] == "#223344" and bright(own["horizon"]) > bright("#223344") > bright(own["zenith"]), "a sky the shot gives has its own tones"
+    assert pl.tone_between("#000000", "#ffffff", 0.5) == "#808080" and pl.tone_between("#102030", "#102030", 0.3) == "#102030"
+    # Indoors, in space and with nothing behind the cast there is no air and the "sky" is one colour
+    for kit in ("room", "plain", "classroom", "bedroom", "space", "space_station", "none"):
+        built = pieces(kit)
+        assert built["haze"] is None and built["horizon"] == built["zenith"] == built["sky"], kit
+    assert pieces("park", backdrop="pic1")["haze"] is None, "a picture is its own air"
+    # A low sun stands in a sunset's sky and a moon in a night's, far behind the stage; the Earth, in space's
+    assert [i for i in sunset["items"] if i["kind"] == "sun"] == [{"kind": "sun", "x": -26.0, "y": 230.0, "z": 17.0, "size": 1.0}]
+    assert [i for i in night["items"] if i["kind"] == "moon"] == [{"kind": "moon", "x": 30.0, "y": 200.0, "z": 26.0, "size": 1.0}]
+    assert not [i for i in day["items"] if i["kind"] in ("sun", "moon")]
+    assert not [i for i in pieces("room", time="night")["items"] if i["kind"] == "moon"], "none indoors"
+    assert not [i for i in pieces("park", time="night", backdrop="pic1")["items"]], "none before a picture"
 
 
 def test_the_time_of_day_sets_the_light_the_sky_and_the_stars_and_a_look_is_kept():
@@ -77,7 +148,7 @@ def test_the_time_of_day_sets_the_light_the_sky_and_the_stars_and_a_look_is_kept
     assert night["light"]["sun"] < sunset["light"]["sun"] < day["light"]["sun"] and sunset["light"]["lean"] > day["light"]["lean"], "a low sun"
     assert (day["light"]["ambient"], night["light"]["ambient"]) == (None, "#46558c"), "a night's sky is too dark to light the set"
     # The same place by day and by night: its scenery stands where it stood, and the stars are out
-    assert [i for i in night["items"] if i["kind"] != "star"] == day["items"] and kinds(night)["star"] == 60
+    assert [i for i in night["items"] if i["kind"] not in ("star", "moon")] == day["items"] and kinds(night)["star"] == 60
     assert all(i["y"] >= 55 and i["z"] >= 6 for i in night["items"] if i["kind"] == "star")
     assert kinds(pieces("room", time="night")) == {} and kinds(pieces("space", time="night"))["star"] == 80, "none indoors; space has its own"
 
@@ -204,12 +275,13 @@ def test_the_real_blender_renders_the_looks_the_night_a_backdrop_and_every_item(
 
     plans = {"soft": planned({"kit": "park", "seed": 3}), "toon": planned({"kit": "park", "seed": 3}, "toon"),
              "night": planned({"kit": "park", "seed": 3, "time": "night"}), "backdrop": planned({"kit": "park", "backdrop": "pic1"}),
+             "sunset": planned({"kit": "beach", "seed": 3, "time": "sunset"}, "toon"),
              # (every item there is, on a street at sunset in the toon look: each is built without a fault)
              "street": planned({"kit": "street", "seed": 1, "time": "sunset", "items": [{"kind": k, "at": ["left", "back"]} for k in pl.ITEMS]}, "toon")}
     job = tmp_path / "sets.json"
-    pl.save_json(job, {"plans": [{k: plan[k] for k in ("fps", "frames", "stage", "cast", "camera", "look")}
-                                 | {"size": list(size), "samples": 4, "had": 0, "render": [[10, str(tmp_path / f"{name}.png")]]}
-                                 for name, plan in plans.items()]})
+    pl.save_json(job, pl.for_blender({"plans": [{k: plan[k] for k in ("fps", "frames", "stage", "cast", "camera", "look")}
+                                                | {"size": list(size), "samples": 4, "had": 0, "render": [[10, str(tmp_path / f"{name}.png")]]}
+                                                for name, plan in plans.items()]}))
     pl.run_blender("build_scene.py", [job], timeout=600)
     seen = {name: Image.open(tmp_path / f"{name}.png").convert("RGB") for name in plans}
     assert all(img.size == size for img in seen.values())
@@ -224,8 +296,10 @@ def test_the_real_blender_renders_the_looks_the_night_a_backdrop_and_every_item(
         px = img.get_flattened_data()
         return sum(0.2126 * r + 0.7152 * g + 0.0722 * b for r, g, b in px) / len(px)
 
-    # The sky is the colour written for its time of day, and the picture is seen as it is, whatever the light
-    assert near(sky(seen["soft"]), (125, 188, 255)) and near(sky(seen["night"]), (15, 24, 56)) and near(sky(seen["street"]), (247, 165, 108))
+    # The sky is the colour written for its time of day (near enough: the frame's top is a little under where the
+    # sky has that colour, towards the paler horizon: TASK-136), and the picture is seen as it is, whatever the light
+    assert near(sky(seen["soft"]), (125, 188, 255), 9) and near(sky(seen["night"]), (15, 24, 56), 9) and near(sky(seen["sunset"]), (247, 165, 108), 9)
+    assert sky(seen["soft"])[0] > 125 and sky(seen["night"])[2] > 56, "paler than written, not darker"
     assert near(sky(seen["backdrop"]), (200, 40, 160))
     assert light(seen["night"]) < 0.6 * light(seen["soft"]), "a night is darker than a day"
     # The toon look: the ground in front is one flat colour, the one written for it; the soft look shades and dithers it
@@ -233,8 +307,9 @@ def test_the_real_blender_renders_the_looks_the_night_a_backdrop_and_every_item(
     colour, count = ground(seen["toon"])
     assert colour == (76, 154, 58) and count > 0.6 * 40 * size[0]
     assert ground(seen["soft"])[0] != (76, 154, 58)
-    # and a dark line around the character: more dark in its box than the soft look has there
+    # and a dark line around the character: more black in its box than the soft look has there (black, not dark:
+    # the soft look's shadow under a character is dark too, where it meets the ground: TASK-136)
     box = pl.shot_report(plans["soft"])["characters"][0]["at"][0]["box"]
     body = lambda img: img.crop((round(box[0] * size[0]), round(box[1] * size[1]), round(box[2] * size[0]), round(box[3] * size[1])))   # noqa: E731
-    dark = lambda img: sum(0.2126 * r + 0.7152 * g + 0.0722 * b < 60 for r, g, b in body(img).get_flattened_data())   # noqa: E731
+    dark = lambda img: sum(0.2126 * r + 0.7152 * g + 0.0722 * b < 30 for r, g, b in body(img).get_flattened_data())   # noqa: E731
     assert dark(seen["toon"]) > 1.25 * dark(seen["soft"])

@@ -19,6 +19,7 @@ import re
 import sys
 import time
 
+import bmesh
 import bpy
 from mathutils import Matrix, Quaternion, Vector
 
@@ -81,43 +82,158 @@ def empty(name: str, at=(0, 0, 0), parent=None):
     return obj
 
 
+def solid(kind: str, scale, more: dict):
+    """The mesh of one basic shape, its size in it: a ball, tube, cone, box, flat, stone, ring (lying flat, `thick`
+    its tube's share of its radius) or roof (a ridge along x over a base). A box's edges are rounded a little, so
+    that they catch the light (`bevel`: by how much, 0 for none); a tube may narrow to `top` times its foot."""
+    bm = bmesh.new()
+    if kind == "ball":
+        bmesh.ops.create_uvsphere(bm, u_segments=24, v_segments=12, radius=1)
+    elif kind in ("tube", "cone"):
+        bmesh.ops.create_cone(bm, cap_ends=True, segments=more.get("sides", 16 if kind == "tube" else 20), radius1=1,
+                              radius2=0 if kind == "cone" else more.get("top", 1), depth=2)
+    elif kind == "box":
+        bmesh.ops.create_cube(bm, size=1)
+    elif kind == "flat":
+        bmesh.ops.create_grid(bm, x_segments=1, y_segments=1, size=0.5)
+        for face in bm.faces:
+            if face.normal.z < 0:
+                face.normal_flip()
+    elif kind == "stone":
+        bmesh.ops.create_icosphere(bm, subdivisions=1, radius=1)
+    elif kind == "ring":
+        around, across, thick = 28, 8, more.get("thick", 0.12)
+        rows = [[bm.verts.new(((1 + thick * math.cos(b)) * math.cos(a), (1 + thick * math.cos(b)) * math.sin(a), thick * math.sin(b)))
+                 for b in (2 * math.pi * j / across for j in range(across))] for a in (2 * math.pi * i / around for i in range(around))]
+        for i in range(around):
+            for j in range(across):
+                bm.faces.new((rows[i][j], rows[(i + 1) % around][j], rows[(i + 1) % around][(j + 1) % across], rows[i][(j + 1) % across]))
+    elif kind == "roof":
+        v = [bm.verts.new(p) for p in ((-0.5, -0.5, 0), (0.5, -0.5, 0), (0.5, 0.5, 0), (-0.5, 0.5, 0), (-0.5, 0, 1), (0.5, 0, 1))]
+        for face in ((0, 1, 5, 4), (2, 3, 4, 5), (1, 2, 5), (3, 0, 4), (3, 2, 1, 0)):
+            bm.faces.new([v[i] for i in face])
+    bmesh.ops.scale(bm, vec=scale, verts=bm.verts)
+    bevel = more.get("bevel", min(0.035, 0.14 * min(scale)) if kind == "box" else 0)
+    if bevel:
+        bmesh.ops.bevel(bm, geom=list(bm.edges), offset=bevel, segments=2, affect="EDGES", profile=0.5)
+    mesh = bpy.data.meshes.new(kind)
+    bm.to_mesh(mesh)
+    bm.free()
+    return mesh
+
+
 def shape(kind: str, colour: str, at, scale=(1, 1, 1), parent=None, turn=(0, 0, 0), rough=0.7, glow=0.0, smooth=True,
           **more):
-    """One basic shape of a set's piece: a ball, tube, cone, box, flat or stone. Its size is in its mesh, so that a
-    line drawn around it (the toon look) is as thick all round."""
-    add = {"ball": lambda: bpy.ops.mesh.primitive_uv_sphere_add(segments=24, ring_count=12),
-           "tube": lambda: bpy.ops.mesh.primitive_cylinder_add(vertices=more.get("sides", 16)),
-           "cone": lambda: bpy.ops.mesh.primitive_cone_add(vertices=more.get("sides", 20)),
-           "box": lambda: bpy.ops.mesh.primitive_cube_add(size=1),
-           "flat": lambda: bpy.ops.mesh.primitive_plane_add(size=1),
-           "stone": lambda: bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1)}[kind]
-    add()
-    obj = bpy.context.object
-    obj.data.transform(Matrix.Diagonal((*scale, 1)))
+    """One basic shape of a set's piece (solid). Its size is in its mesh, so that a line drawn around it (the toon
+    look) is as thick all round."""
+    mesh = solid(kind, scale, more)
+    obj = bpy.data.objects.new(kind, mesh)
+    bpy.context.scene.collection.objects.link(obj)
     obj.location, obj.rotation_euler = at, turn
     obj["plain"] = kind == "flat" or bool(more.get("plain"))   # (no line around the ground, the sea or a star)
-    obj.data.materials.append(material(colour, rough, glow))
-    if smooth and kind in ("ball", "tube", "cone"):
-        obj.data.polygons.foreach_set("use_smooth", [True] * len(obj.data.polygons))
+    mesh.materials.append(material(colour, rough, glow))
+    if smooth and kind in ("ball", "tube", "cone", "ring"):   # (a tube's ends stay flat)
+        mesh.polygons.foreach_set("use_smooth", [len(p.vertices) <= 4 or kind == "ball" for p in mesh.polygons])
     obj.parent = parent
     return obj
 
 
 # ---------------------------------------------------------------------------- the set
-def piece(item: dict, kit: str, dim: float = 1.0) -> None:
-    """One piece of the set, built from basic shapes under a root that places, turns and sizes it."""
+WALLS = ("#f2d6b3", "#e8b7a0", "#c9d7e8", "#f4e3a1", "#d5c1e6", "#bfe0cf", "#f1e2c4")
+ROOFS = ("#b5482f", "#8d5a3c", "#5d6f8a", "#a8443a", "#6b7d5a")
+PAINTS = ("#e8463c", "#3a7bd5", "#f2c230", "#3fa55b", "#f08a3c", "#8e6fd8", "#f06aa8", "#38b8b0")
+GLASS, WOOD, DARK_WOOD, METAL, WHITE = "#bfe3ff", "#a8703a", "#8a5a2b", "#8d9199", "#f4efe6"
+DEG = math.radians
+
+
+def pick(options: tuple, v: int, skip: int = 0):
+    """One of the options, by a piece's number (the same piece is the same every time it is built)."""
+    return options[(v // (7 ** skip)) % len(options)]
+
+
+def pane(root, x: float, y: float, z: float, w: float, h: float, lit: float, sky: str | None = None) -> None:
+    """A window in a wall that faces the camera: its frame and its glass, which glows at night."""
+    shape("box", WHITE, (x, y, z), (w + 0.14, 0.07, h + 0.14), root)
+    shape("box", "#ffe7a8" if lit else sky or GLASS, (x, y - 0.03, z), (w, 0.06, h), root, rough=0.2, glow=lit, plain=True, bevel=0)
+
+
+def tree(root, v: int, kit: str) -> None:
+    snowy = kit == "snow"
+    kind = "pine" if kit in ("snow", "forest") and v % 4 else pick(("round", "pine", "round", "tall"), v)
+    if kind == "pine":
+        shape("tube", "#6b4423", (0, 0, 0.7), (0.17, 0.17, 0.7), root, top=0.7)
+        for z, r, h, colour in ((1.85, 1.05, 0.95, "#2f7d32"), (2.75, 0.82, 0.85, "#37893a"), (3.55, 0.56, 0.75, "#3c9440")):
+            shape("cone", ("#eef4fa", "#f6fafd", "#ffffff")[int(z > 2) + int(z > 3)] if snowy else colour, (0, 0, z), (r, r, h), root)
+    elif kind == "tall":
+        shape("tube", "#6b4423", (0, 0, 0.8), (0.15, 0.15, 0.8), root, top=0.7)
+        shape("ball", "#dfe9f2" if snowy else "#3f9b46", (0, 0, 2.7), (0.78, 0.78, 1.7), root)
+        shape("ball", "#eef4fa" if snowy else "#4aa850", (0.12, -0.1, 3.3), (0.55, 0.55, 1.05), root)
+    else:
+        shape("tube", "#6b4423", (0, 0, 0.8), (0.19, 0.19, 0.8), root, top=0.65)
+        for dx, dy, dz, s, colour in ((0, 0, 2.35, 1.15, "#3c9440"), (-0.75, 0.1, 2.0, 0.78, "#37893a"), (0.72, -0.05, 2.1, 0.82, "#3f9b46"),
+                                      (0.1, -0.15, 3.1, 0.8, "#4aa850")):
+            shape("ball", "#e6eef8" if snowy else colour, (dx, dy, dz), (s, s * 0.95, s * 0.85), root)
+
+
+def building(root, v: int, lit: float, far: bool = False) -> None:
+    """A town's building of a few floors with a shop under it; far away, a plain tall one of a skyline."""
+    if far:
+        w, d, h = 3.6 + v % 3, 3.4, 9 + v % 11
+        colour = pick(("#8fa3bf", "#9aa9c4", "#a7b4cc", "#8799b5"), v)
+        shape("box", colour, (0, 0, h / 2), (w, d, h), root, bevel=0)
+        if v % 2:
+            shape("box", colour, (0, 0, h + 0.9), (w * 0.6, d * 0.6, 1.8), root, bevel=0)
+        if v % 3 == 0:
+            shape("tube", METAL, (0, 0, h + 2.6), (0.05, 0.05, 1.6), root, sides=6)
+        for row in range(int(h // 2.2)):
+            shape("box", "#ffe7a8" if lit else "#c9dcf2", (0, -d / 2 - 0.02, 1.6 + row * 2.2), (w * 0.82, 0.04, 0.7), root, rough=0.3,
+                  glow=lit * 0.8, plain=True, bevel=0)
+        return
+    floors = 3 + v % 3
+    w, d, h = 4.0, 3.6, 1.6 + (3 + v % 3) * 1.5
+    wall, trim = pick(WALLS, v), pick(ROOFS, v, 1)
+    shape("box", wall, (0, 0, h / 2), (w, d, h), root)
+    shape("box", trim, (0, 0, h + 0.1), (w + 0.3, d + 0.3, 0.22), root)
+    front = -d / 2
+    shape("box", DARK_WOOD, (-1.25, front - 0.02, 1.05), (0.9, 0.06, 2.1), root)
+    pane(root, 0.65, front - 0.02, 1.3, 1.9, 1.3, lit)
+    awning = pick(PAINTS, v, 2)
+    shape("box", awning, (0, front - 0.42, 2.45), (w * 0.92, 0.85, 0.1), root, turn=(DEG(18), 0, 0))
+    for k in range(4):   # (its stripes)
+        shape("box", WHITE, (-w * 0.345 + k * w * 0.23, front - 0.43, 2.47), (w * 0.115, 0.86, 0.1), root, turn=(DEG(18), 0, 0), bevel=0)
+    for floor in range(1, floors):
+        for x in (-1.3, 0.0, 1.3):
+            pane(root, x, front - 0.02, 1.95 + floor * 1.5, 0.7, 0.9, lit if (v + floor + int(x * 2)) % 3 else 0)
+            shape("box", trim, (x, front - 0.08, 1.4 + floor * 1.5), (0.9, 0.16, 0.07), root)
+    if v % 3 == 0:
+        shape("tube", "#9c6b45", (0.9, 0.4, h + 0.75), (0.5, 0.5, 0.55), root)
+        shape("cone", "#7b5234", (0.9, 0.4, h + 1.5), (0.56, 0.56, 0.22), root)
+    elif v % 3 == 1:
+        shape("box", "#b8bcc4", (-0.8, 0.3, h + 0.55), (1.2, 1.0, 0.7), root)
+        shape("tube", METAL, (-0.8, 0.3, h + 1.7), (0.04, 0.04, 0.8), root, sides=6)
+
+
+def piece(item: dict, kit: str, dim: float = 1.0, sky: str = "#7dbcff") -> None:
+    """One piece of the set, built from basic shapes under a root that places, turns and sizes it. `dim` is how
+    much of a day's light there is: at night a window is lit and a cloud is dull."""
     root = empty(item["kind"], (item["x"], item["y"], item.get("z", 0)))
-    root.rotation_euler = (0, 0, math.radians(item.get("turn", 0)))
+    root.rotation_euler = (0, 0, DEG(item.get("turn", 0)))
     root.scale = (item.get("size", 1),) * 3
     snowy, sandy = kit == "snow", kit == "desert"
     kind = item["kind"]
+    # (which of its kinds a piece is, a tree's shape or a car's paint, is by where it stands: the same in every build)
+    v = int(abs(item["x"]) * 131 + abs(item["y"]) * 71 + (7 if item["x"] < 0 else 0)) % 997
+    lit = 1.8 if dim < 0.5 else 0.0   # (a window's own light at night)
     if kind == "tree":
-        shape("tube", "#6b4423", (0, 0, 0.7), (0.17, 0.17, 0.7), root)
-        shape("cone", "#eef4fa" if snowy else "#2f7d32", (0, 0, 2.3), (1.0, 1.0, 1.15), root)
-        shape("cone", "#ffffff" if snowy else "#3c9440", (0, 0, 3.2), (0.72, 0.72, 0.85), root)
+        tree(root, v, kit)
     elif kind == "bush":
         for dx, s in ((-0.45, 0.5), (0.0, 0.65), (0.5, 0.48)):
             shape("ball", "#dfe9f2" if snowy else "#3f9b46", (dx, 0, s * 0.75), (s, s * 0.9, s * 0.8), root)
+        if v % 3 == 0 and not snowy:   # (one in three is in flower)
+            for k in range(6):
+                a = 1.05 * k + v
+                shape("ball", pick(("#f06aa8", "#ffffff", "#f2c230"), v), (0.5 * math.cos(a), -0.42 - 0.1 * math.sin(a * 2), 0.55 + 0.3 * math.sin(a * 1.7)),
+                      (0.07, 0.07, 0.07), root, plain=True)
     elif kind == "rock":
         shape("stone", "#8d9199", (0, 0, 0.28), (0.6, 0.5, 0.38), root, smooth=False)
         shape("stone", "#7b8088", (0.5, 0.15, 0.17), (0.32, 0.3, 0.22), root, smooth=False)
@@ -125,14 +241,18 @@ def piece(item: dict, kit: str, dim: float = 1.0) -> None:
         for dx, s in ((-1.0, 0.8), (0.0, 1.15), (1.05, 0.75)):
             shape("ball", "#ffffff", (dx, 0, 0), (s * 1.25, s * 0.8, s * 0.6), root, rough=1.0, glow=round(0.35 * dim, 3))   # (dim at night)
     elif kind == "house":
-        shape("box", "#f1e2c4", (0, 0, 1.2), (3.2, 2.6, 2.4), root)
-        shape("cone", "#b5482f", (0, 0, 3.2), (2.6, 2.2, 0.8), root, turn=(0, 0, math.radians(45)), sides=4, smooth=False)
+        wall, roof = (pick(WALLS, v), pick(ROOFS, v, 1)) if v else ("#f1e2c4", "#b5482f")
+        shape("box", wall, (0, 0, 1.2), (3.2, 2.6, 2.4), root)
+        shape("cone", roof, (0, 0, 3.2), (2.6, 2.2, 0.8), root, turn=(0, 0, DEG(45)), sides=4, smooth=False)
+        shape("box", "#9c6b45", (0.95, 0.5, 3.35), (0.4, 0.4, 0.9), root)
         shape("box", "#6b4423", (0, -1.31, 0.75), (0.7, 0.05, 1.5), root)
+        shape("ball", "#f2c230", (0.22, -1.36, 0.75), (0.05, 0.05, 0.05), root, plain=True)
         for dx in (-1.0, 1.0):
-            shape("box", "#bfe3ff", (dx, -1.31, 1.5), (0.6, 0.05, 0.6), root, rough=0.2)
+            pane(root, dx, -1.31, 1.5, 0.6, 0.6, lit)
     elif kind == "fence":
         for dx in (-1.5, -0.5, 0.5, 1.5):
             shape("box", "#f4efe6", (dx, 0, 0.45), (0.1, 0.1, 0.9), root)
+            shape("cone", "#f4efe6", (dx, 0, 0.97), (0.075, 0.075, 0.07), root, sides=4, turn=(0, 0, DEG(45)), smooth=False)
         for z in (0.35, 0.7):
             shape("box", "#f4efe6", (0, 0, z), (3.1, 0.05, 0.1), root)
     elif kind == "bench":
@@ -140,15 +260,18 @@ def piece(item: dict, kit: str, dim: float = 1.0) -> None:
         shape("box", "#8a5a2b", (0, 0.22, 0.85), (1.8, 0.08, 0.5), root)
         for dx in (-0.8, 0.8):
             shape("box", "#4a4a4f", (dx, 0, 0.25), (0.08, 0.45, 0.5), root)
+            shape("box", "#4a4a4f", (dx, 0.24, 0.8), (0.08, 0.08, 0.65), root)
     elif kind == "lamp":
+        shape("tube", "#3a3d45", (0, 0, 0.12), (0.16, 0.16, 0.12), root, top=0.6)
         shape("tube", "#3a3d45", (0, 0, 1.5), (0.06, 0.06, 1.5), root)
+        shape("cone", "#3a3d45", (0, 0, 3.42), (0.3, 0.3, 0.1), root)
         shape("ball", "#ffe9a6", (0, 0, 3.15), (0.24, 0.24, 0.24), root, glow=2.5)
     elif kind == "cactus":
         green = "#e4efe6" if snowy else "#3f9b46"
         shape("tube", green, (0, 0, 0.9), (0.22, 0.22, 0.9), root)
         shape("ball", green, (0, 0, 1.8), (0.22, 0.22, 0.22), root)
         for side, low, high in ((-1, 0.85, 1.5), (1, 1.15, 1.75)):   # an arm each side: out, then up
-            shape("tube", green, (side * 0.3, 0, low), (0.11, 0.11, 0.3), root, turn=(0, math.radians(90), 0))
+            shape("tube", green, (side * 0.3, 0, low), (0.11, 0.11, 0.3), root, turn=(0, DEG(90), 0))
             shape("tube", green, (side * 0.5, 0, (low + high) / 2), (0.11, 0.11, (high - low) / 2), root)
             shape("ball", green, (side * 0.5, 0, high), (0.11, 0.11, 0.11), root)
     elif kind == "flowers":
@@ -170,16 +293,383 @@ def piece(item: dict, kit: str, dim: float = 1.0) -> None:
         shape("tube", "#8a5a2b", (0, 0, 0.8), (0.05, 0.05, 0.8), root, sides=8)
         shape("box", "#f4efe6", (0, -0.03, 1.55), (1.2, 0.06, 0.65), root)
     elif kind == "car":
-        shape("box", "#e8463c", (0, 0, 0.55), (2.5, 1.15, 0.5), root)
-        shape("box", "#bfe3ff", (-0.15, 0, 1.02), (1.35, 1.05, 0.45), root, rough=0.2)
+        paint = pick(PAINTS, v) if v else "#e8463c"
+        shape("box", paint, (0, 0, 0.55), (2.5, 1.15, 0.5), root, bevel=0.1)
+        shape("box", "#bfe3ff", (-0.15, 0, 1.02), (1.35, 1.05, 0.45), root, rough=0.2, bevel=0.12)
+        shape("box", paint, (-0.15, 0, 1.25), (1.2, 1.07, 0.06), root)
         for dx in (-0.8, 0.8):
             for dy in (-0.58, 0.58):
-                shape("tube", "#2a2a2e", (dx, dy, 0.3), (0.3, 0.3, 0.1), root, turn=(math.radians(90), 0, 0))
+                shape("tube", "#2a2a2e", (dx, dy, 0.3), (0.3, 0.3, 0.1), root, turn=(DEG(90), 0, 0))
+                shape("tube", "#c9ccd2", (dx, dy * 1.14, 0.3), (0.14, 0.14, 0.03), root, turn=(DEG(90), 0, 0), plain=True)
+        for dy in (-0.4, 0.4):
+            shape("ball", "#fff3c4", (1.25, dy, 0.6), (0.05, 0.12, 0.1), root, glow=lit, plain=True)
+            shape("ball", "#c0392b", (-1.25, dy, 0.6), (0.05, 0.12, 0.08), root, plain=True)
     elif kind == "mountain":
         shape("cone", "#c48a56" if sandy else "#8d93a3", (0, 0, 5.0), (8.0, 6.0, 5.0), root, sides=7, smooth=False)
         shape("cone", "#e3b784" if sandy else "#ffffff", (0, 0, 8.4), (2.62, 1.97, 1.6), root, sides=7, smooth=False)
     elif kind == "star":
         shape("stone", "#fff6d8", (0, 0, 0), (0.18, 0.18, 0.18), root, glow=4.0, plain=True)
+    # ---- what stands in the sky by the time of day, and small things on the ground (TASK-136)
+    elif kind == "sun":   # a setting sun, low and far behind the stage
+        shape("ball", "#ffe9a8", (0, 0, 0), (11, 2, 11), root, glow=2.6, plain=True)
+        shape("ball", "#ffd27a", (0, 1.0, 0), (15, 1, 15), root, glow=0.9, plain=True)
+    elif kind == "moon":
+        shape("ball", "#f6f3df", (0, 0, 0), (5, 5, 5), root, glow=2.0, plain=True)
+        for dx, dz, r in ((-1.6, 1.2, 1.0), (1.4, -0.6, 0.75), (0.3, 2.3, 0.5), (-0.6, -2.2, 0.6)):
+            shape("ball", "#dcd8c0", (dx, -4.55 + 0.16 * (abs(dx) + abs(dz)), dz), (r, 0.35, r), root, glow=1.5, plain=True)
+    elif kind == "planet":   # the Earth, as it is seen from space
+        shape("ball", "#2f7fd6", (0, 0, 0), (14, 14, 14), root, rough=0.6, glow=0.25, plain=True)
+        for a, b, r in ((0.3, 0.5, 5.2), (1.5, -0.3, 4.2), (2.6, 0.9, 3.4), (-1.0, -0.6, 4.6), (-2.2, 0.4, 3.0), (0.9, -1.1, 3.2)):
+            shape("ball", "#49a35a", (13.1 * math.cos(b) * math.sin(a), -13.1 * math.cos(b) * math.cos(a), 13.1 * math.sin(b)),
+                  (r, r, r), root, rough=0.8, glow=0.2, plain=True)
+        for a, b, r in ((0.0, 1.15, 4.4), (-0.4, -1.2, 4.0), (1.2, 0.2, 2.2), (-1.5, 0.3, 2.6)):
+            shape("ball", "#ffffff", (13.6 * math.cos(b) * math.sin(a), -13.6 * math.cos(b) * math.cos(a), 13.6 * math.sin(b)),
+                  (r, r * 0.5, r * 0.55), root, rough=1.0, glow=0.3, plain=True)
+    elif kind == "grass":
+        blade = "#e9efd0" if snowy else "#c9b36a" if sandy or kit == "beach" else pick(("#3f9b46", "#4aa850", "#37893a"), v)
+        for k in range(4):
+            a = 1.6 * k + v
+            shape("cone", blade, (0.09 * math.cos(a), 0.09 * math.sin(a), 0.11 + 0.02 * k), (0.035, 0.035, 0.12 + 0.03 * k), root,
+                  turn=(DEG(16) * math.sin(a), DEG(16) * math.cos(a), 0), sides=5, plain=True)
+    elif kind == "pebble":
+        shape("stone", pick(("#9a9ea6", "#8d9199", "#a9a59c"), v), (0, 0, 0.05), (0.14, 0.11, 0.07), root, smooth=False, plain=True)
+        if v % 2:
+            shape("stone", "#7b8088", (0.2, 0.08, 0.035), (0.08, 0.07, 0.05), root, smooth=False, plain=True)
+    elif kind == "shell":
+        shape("ball", pick(("#ffd9cf", "#fff3e2", "#f6c1b3"), v), (0, 0, 0.035), (0.11, 0.09, 0.045), root, plain=True)
+        if v % 3 == 0:   # (and now and then a starfish)
+            for k in range(5):
+                a = 2 * math.pi * k / 5 + v
+                shape("cone", "#f08a3c", (0.35 + 0.1 * math.cos(a), 0.1 * math.sin(a), 0.03), (0.05, 0.05, 0.11), root,
+                      turn=(DEG(90) * math.sin(a), -DEG(90) * math.cos(a), 0), sides=6, plain=True)
+    elif kind == "patch":   # a blot of another tone of the ground, flat on it
+        shape("tube", item["colour"], (0, 0, 0.004), (1.5, 0.95, 0.004), root, sides=28, rough=0.9, plain=True)
+        shape("tube", item["colour"], (0.95, 0.5, 0.004), (0.9, 0.62, 0.004), root, sides=20, rough=0.9, plain=True)
+        shape("tube", item["colour"], (-0.9, -0.42, 0.004), (0.7, 0.5, 0.004), root, sides=20, rough=0.9, plain=True)
+    elif kind == "floor":   # lines on the ground: boards that run away from the camera, or slabs
+        wide, near, far = item.get("wide", 30.0), -14.0, item["until"]
+        for k in range(-int(wide / item["gap"]), int(wide / item["gap"]) + 1):
+            shape("flat", item["colour"], ((k + 0.5) * item["gap"], (near + far) / 2, 0.004), (0.035, far - near, 1), root, rough=0.9)
+        for k in range(int((far - near) / item["gap"]) + 1 if item.get("both") else 0):
+            shape("flat", item["colour"], (0, far - k * item["gap"], 0.004), (2 * wide, 0.035, 1), root, rough=0.9)
+    elif kind == "rug":
+        colour = pick(PAINTS, v)
+        shape("tube", colour, (0, 0, 0.012), (2.5, 1.9, 0.012), root, sides=40, plain=True)
+        shape("tube", WHITE, (0, 0, 0.016), (2.0, 1.5, 0.012), root, sides=40, plain=True)
+        shape("tube", colour, (0, 0, 0.02), (1.5, 1.1, 0.012), root, sides=40, plain=True)
+    # ---- a town
+    elif kind in ("building", "tower"):
+        building(root, v, lit, far=kind == "tower")
+    elif kind == "traffic_light":
+        shape("tube", "#3a3d45", (0, 0, 1.4), (0.07, 0.07, 1.4), root)
+        shape("box", "#2a2c33", (0, -0.03, 3.2), (0.42, 0.34, 1.1), root)
+        for z, colour, on in ((3.55, "#e8463c", 0), (3.2, "#f2c230", 0), (2.85, "#3fd06a", 1)):
+            shape("ball", colour if on else "#5b3a3a" if z > 3.4 else "#5b5334", (0, -0.2, z), (0.13, 0.06, 0.13), root, glow=2.2 * on, plain=True)
+    elif kind == "bus_stop":
+        for dx in (-1.3, 1.3):
+            shape("tube", METAL, (dx, 0.6, 1.25), (0.05, 0.05, 1.25), root, sides=8)
+        shape("box", "#3a7bd5", (0, 0.25, 2.56), (3.0, 1.4, 0.1), root)
+        shape("box", GLASS, (0, 0.62, 1.45), (2.5, 0.05, 1.7), root, rough=0.2)
+        shape("box", WOOD, (0, 0.38, 0.5), (2.0, 0.4, 0.08), root)
+        for dx in (-0.85, 0.85):
+            shape("box", METAL, (dx, 0.38, 0.25), (0.07, 0.36, 0.5), root)
+        shape("tube", METAL, (1.95, 0, 1.3), (0.04, 0.04, 1.3), root, sides=8)
+        shape("tube", "#e8463c", (1.95, -0.02, 2.75), (0.3, 0.3, 0.03), root, turn=(DEG(90), 0, 0))
+        shape("box", WHITE, (1.95, -0.06, 2.75), (0.36, 0.02, 0.1), root, plain=True, bevel=0)
+    # ---- a school
+    elif kind == "desk":
+        shape("box", "#d9b071", (0, 0, 0.74), (1.15, 0.62, 0.06), root)
+        shape("box", "#c79a5b", (0, 0.03, 0.58), (1.05, 0.5, 0.04), root)
+        for dx in (-0.5, 0.5):
+            for dy in (-0.25, 0.25):
+                shape("tube", METAL, (dx, dy, 0.36), (0.025, 0.025, 0.36), root, sides=8)
+        if v % 2:   # (a book and a pencil left on it)
+            shape("box", pick(PAINTS, v), (0.2, -0.05, 0.795), (0.32, 0.24, 0.04), root, turn=(0, 0, DEG(12)))
+            shape("tube", "#f2c230", (-0.25, -0.1, 0.785), (0.015, 0.015, 0.11), root, turn=(DEG(90), 0, DEG(40)), sides=6, plain=True)
+    elif kind == "big_desk":   # a teacher's
+        shape("box", WOOD, (0, 0, 0.4), (2.2, 0.9, 0.8), root)
+        shape("box", "#bf8447", (0, 0, 0.84), (2.4, 1.0, 0.07), root)
+        shape("ball", "#e8463c", (0.75, -0.2, 1.0), (0.11, 0.11, 0.1), root)
+        shape("tube", "#6b4423", (0.75, -0.2, 1.12), (0.012, 0.012, 0.04), root, sides=5, plain=True)
+        for k, colour in enumerate(("#3a7bd5", "#f2c230", "#3fa55b")):
+            shape("box", colour, (-0.6, 0.05, 0.91 + 0.065 * k), (0.5 - 0.04 * k, 0.36, 0.06), root, turn=(0, 0, DEG(6 * k)))
+    elif kind in ("blackboard", "board"):   # on a stand of its own, or on the wall
+        low = 1.25
+        if kind == "blackboard":
+            for dx in (-1.9, 1.9):
+                shape("box", DARK_WOOD, (dx, 0.1, 1.2), (0.1, 0.1, 2.4), root)
+                shape("box", DARK_WOOD, (dx, 0.1, 0.05), (0.14, 1.0, 0.1), root)
+        w = 4.4 if kind == "blackboard" else 6.6
+        shape("box", DARK_WOOD, (0, 0, low + 1.1), (w + 0.3, 0.12, 2.5), root)
+        shape("box", "#2f6b4f", (0, -0.05, low + 1.1), (w, 0.06, 2.2), root, rough=0.9, plain=True, bevel=0)
+        shape("box", DARK_WOOD, (0, -0.16, low - 0.1), (w * 0.9, 0.22, 0.06), root)
+        chalk = dict(rough=1.0, plain=True, bevel=0)
+        shape("ring", WHITE, (-w * 0.3, -0.09, low + 1.5), (0.36, 0.36, 0.36), root, turn=(DEG(90), 0, 0), thick=0.05, plain=True)   # a sun
+        for k in range(8):
+            a = 2 * math.pi * k / 8
+            shape("box", WHITE, (-w * 0.3 + 0.6 * math.cos(a), -0.09, low + 1.5 + 0.6 * math.sin(a)), (0.2, 0.02, 0.03), root, turn=(0, -a, 0), **chalk)
+        for k in range(3):   # a sum
+            shape("box", WHITE, (w * 0.08 + k * 0.62, -0.09, low + 1.55), (0.3, 0.02, 0.04), root, **chalk)
+        shape("box", WHITE, (w * 0.08 + 0.31, -0.09, low + 1.55), (0.04, 0.02, 0.3), root, **chalk)
+        for k in range(2):   # and two lines of writing
+            shape("box", WHITE, (w * 0.18, -0.09, low + 0.85 - 0.3 * k), (w * 0.36 - 0.5 * k, 0.02, 0.035), root, **chalk)
+        shape("box", WHITE, (w * 0.3, -0.2, low - 0.05), (0.14, 0.05, 0.04), root, plain=True)
+        shape("box", "#f06aa8", (w * 0.2, -0.2, low - 0.05), (0.14, 0.05, 0.04), root, plain=True)
+    elif kind == "bookshelf":
+        shape("box", DARK_WOOD, (0, 0.22, 1.4), (2.2, 0.06, 2.8), root)
+        for dx in (-1.07, 1.07):
+            shape("box", DARK_WOOD, (dx, 0, 1.4), (0.07, 0.5, 2.8), root)
+        for k, z in enumerate((0.05, 0.95, 1.85, 2.76)):
+            shape("box", DARK_WOOD, (0, 0, z), (2.2, 0.5, 0.07), root)
+            x = -0.95
+            while k < 3 and x < 0.85:   # its books, each as wide, as tall and as coloured as its place makes it
+                n = int(x * 37 + k * 11 + v) % 97
+                wide, tall = 0.1 + 0.02 * (n % 4), 0.5 + 0.05 * (n % 6)
+                lean = DEG(14) if n % 9 == 0 else 0
+                shape("box", pick(PAINTS, n), (x + wide / 2, -0.02, z + 0.04 + tall / 2), (wide, 0.36, tall), root, turn=(0, lean, 0), bevel=0.012)
+                x += wide + (0.14 if lean else 0.012)
+    elif kind == "globe":
+        shape("tube", DARK_WOOD, (0, 0, 0.03), (0.26, 0.26, 0.03), root)
+        shape("tube", DARK_WOOD, (0, 0, 0.5), (0.035, 0.035, 0.5), root, sides=8)
+        shape("ball", "#3f8fd6", (0, 0, 1.3), (0.34, 0.34, 0.34), root, rough=0.4)
+        for a, b, r in ((0.2, 0.4, 0.14), (1.4, -0.2, 0.12), (-1.2, 0.1, 0.15), (2.6, 0.5, 0.1), (-2.4, -0.4, 0.11)):
+            shape("ball", "#49a35a", (0.3 * math.cos(b) * math.sin(a), -0.3 * math.cos(b) * math.cos(a), 1.3 + 0.3 * math.sin(b)),
+                  (r, r, r), root, plain=True)
+        shape("ring", "#c9a24a", (0, 0, 1.3), (0.39, 0.39, 0.39), root, turn=(DEG(90), DEG(20), 0), thick=0.04)
+    elif kind == "clock":
+        shape("tube", WHITE, (0, 0, 0), (0.45, 0.45, 0.04), root, turn=(DEG(90), 0, 0), sides=32)
+        shape("ring", "#2a2c33", (0, 0, 0), (0.45, 0.45, 0.45), root, turn=(DEG(90), 0, 0), thick=0.08)
+        shape("box", "#2a2c33", (0.09, -0.06, 0.1), (0.04, 0.02, 0.3), root, turn=(0, DEG(40), 0), plain=True, bevel=0)
+        shape("box", "#2a2c33", (-0.1, -0.06, 0.03), (0.03, 0.02, 0.24), root, turn=(0, DEG(-75), 0), plain=True, bevel=0)
+    elif kind == "poster":
+        shape("box", pick(("#fff3c4", "#dff2e1", "#e3ecfb", "#fde2ee"), v), (0, 0, 0), (1.3, 0.03, 1.7), root, plain=True, bevel=0)
+        colour = pick(PAINTS, v)
+        if v % 3 == 0:
+            shape("tube", colour, (0, -0.03, 0.2), (0.4, 0.4, 0.01), root, turn=(DEG(90), 0, 0), sides=32, plain=True)
+        elif v % 3 == 1:
+            shape("cone", colour, (0, -0.03, 0.15), (0.45, 0.01, 0.45), root, sides=3, plain=True)
+        else:
+            shape("box", colour, (0, -0.03, 0.2), (0.75, 0.01, 0.75), root, turn=(0, DEG(45), 0), plain=True, bevel=0)
+        for k in range(2):
+            shape("box", "#5b5e66", (0, -0.03, -0.45 - 0.18 * k), (0.85 - 0.25 * k, 0.01, 0.05), root, plain=True, bevel=0)
+    elif kind == "banner":   # a row of coloured cards over the board
+        for k in range(10):
+            shape("box", pick(PAINTS, k + v), (-2.7 + k * 0.6, 0, 0), (0.5, 0.03, 0.5), root, plain=True, bevel=0)
+            shape("tube", WHITE, (-2.7 + k * 0.6, -0.03, 0), (0.14, 0.14, 0.01), root, turn=(DEG(90), 0, 0), sides=5 + k % 3, plain=True)
+    elif kind == "window":   # in a wall, the day or the night outside it; with curtains at home
+        shape("box", WHITE, (0, 0, 0), (2.9, 0.1, 2.4), root)
+        shape("box", item.get("colour") or sky, (0, -0.04, 0), (2.6, 0.06, 2.1), root, glow=0.9 * max(0.25, dim), plain=True, bevel=0)
+        shape("box", WHITE, (0, -0.08, 0), (0.08, 0.04, 2.1), root, plain=True, bevel=0)
+        shape("box", WHITE, (0, -0.08, 0), (2.6, 0.04, 0.08), root, plain=True, bevel=0)
+        shape("box", WHITE, (0, -0.14, -1.25), (3.1, 0.3, 0.09), root)
+        if kit == "bedroom":
+            colour = pick(PAINTS, v)
+            shape("tube", DARK_WOOD, (0, -0.22, 1.35), (0.035, 0.035, 1.75), root, turn=(0, DEG(90), 0), sides=8)
+            for side in (-1, 1):
+                shape("box", colour, (side * 1.35, -0.2, 0.05), (0.75, 0.1, 2.7), root, bevel=0.04)
+    elif kind == "school":
+        wall, roof = "#f3d9a4", "#b5482f"
+        shape("box", wall, (0, 0, 2.7), (17, 5, 5.4), root)
+        shape("roof", roof, (0, 0, 5.4), (17.6, 5.8, 1.9), root)
+        shape("box", "#f7e6bf", (0, -2.8, 3.3), (4.4, 0.9, 6.6), root)
+        shape("roof", roof, (0, -2.8, 6.6), (1.5, 4.9, 1.6), root, turn=(0, 0, DEG(90)))
+        shape("box", DARK_WOOD, (0, -3.28, 1.3), (2.0, 0.08, 2.6), root)
+        shape("box", "#6b4423", (0, -3.3, 1.3), (0.05, 0.06, 2.6), root, plain=True, bevel=0)
+        for k in range(2):
+            shape("box", "#d9d2c4", (0, -3.7 - 0.4 * k, 0.21 - 0.14 * k), (3.2, 0.5, 0.14), root)
+        shape("tube", WHITE, (0, -3.28, 5.2), (0.55, 0.55, 0.04), root, turn=(DEG(90), 0, 0), sides=32)
+        shape("ring", "#2a2c33", (0, -3.28, 5.2), (0.55, 0.55, 0.55), root, turn=(DEG(90), 0, 0), thick=0.07)
+        shape("box", "#2a2c33", (0.1, -3.33, 5.32), (0.05, 0.02, 0.36), root, turn=(0, DEG(40), 0), plain=True, bevel=0)
+        shape("box", "#2a2c33", (-0.12, -3.33, 5.22), (0.04, 0.02, 0.28), root, turn=(0, DEG(-80), 0), plain=True, bevel=0)
+        for floor in range(2):
+            for k in range(3):
+                for side in (-1, 1):
+                    pane(root, side * (3.5 + k * 2.1), -2.52, 1.7 + floor * 2.3, 1.3, 1.3, lit)
+        shape("box", "#d9c59a", (0, -2.56, 0.25), (17.1, 0.1, 0.5), root)
+    elif kind == "flagpole":
+        shape("tube", METAL, (0, 0, 0.08), (0.2, 0.2, 0.08), root)
+        shape("tube", "#c9ccd2", (0, 0, 2.7), (0.05, 0.05, 2.7), root, sides=10)
+        shape("ball", "#f2c230", (0, 0, 5.45), (0.1, 0.1, 0.1), root)
+        shape("box", pick(PAINTS, v), (0.72, 0, 4.85), (1.3, 0.03, 0.8), root, bevel=0)
+        shape("tube", WHITE, (0.72, -0.02, 4.85), (0.22, 0.22, 0.01), root, turn=(DEG(90), 0, 0), sides=5, plain=True)
+    # ---- a playground
+    elif kind == "slide":
+        for dx in (0.6, 1.6):
+            for dy in (-0.5, 0.5):
+                shape("tube", "#e8463c", (dx, dy, 0.85), (0.06, 0.06, 0.85), root, sides=10)
+        shape("box", "#3a7bd5", (1.1, 0, 1.7), (1.2, 1.15, 0.1), root)
+        for dy in (-0.5, 0.5):   # its ladder, behind
+            shape("tube", "#e8463c", (2.05, dy, 0.85), (0.045, 0.045, 0.98), root, turn=(0, DEG(-25), 0), sides=8)
+            shape("tube", "#e8463c", (1.1, dy, 2.15), (0.04, 0.04, 0.45), root, sides=8)
+            shape("tube", "#e8463c", (1.1, dy, 2.6), (0.04, 0.04, 0.55), root, turn=(0, DEG(90), 0), sides=8)
+        for k in range(5):
+            shape("tube", METAL, (2.42 - 0.16 * k, 0, 0.25 + 0.3 * k), (0.03, 0.03, 0.5), root, turn=(DEG(90), 0, 0), sides=8)
+        long = math.hypot(3.3, 1.6)
+        slope = math.atan2(1.6, 3.3)
+        shape("box", "#f2c230", (-1.1, 0, 0.88), (long, 0.9, 0.08), root, turn=(0, -slope, 0))
+        for dy in (-0.47, 0.47):
+            shape("box", "#f08a3c", (-1.1, dy, 1.0), (long, 0.07, 0.26), root, turn=(0, -slope, 0))
+    elif kind == "swing":
+        for dx in (-1.9, 1.9):
+            for lean in (-1, 1):
+                shape("tube", "#3a7bd5", (dx, lean * 0.55, 1.4), (0.06, 0.06, 1.5), root, turn=(DEG(-21) * lean, 0, 0), sides=10)
+        shape("tube", "#3a7bd5", (0, 0, 2.78), (0.07, 0.07, 2.0), root, turn=(0, DEG(90), 0), sides=10)
+        for dx, swung in ((-0.85, DEG(10)), (0.85, DEG(-16))):
+            for side in (-0.26, 0.26):
+                shape("tube", "#c9ccd2", (dx + side, 0.98 * math.sin(swung), 2.78 - 0.98 * math.cos(swung)), (0.015, 0.015, 0.98), root,
+                      turn=(swung, 0, 0), sides=6, plain=True)
+            shape("box", "#e8463c", (dx, 1.96 * math.sin(swung), 2.78 - 1.96 * math.cos(swung)), (0.66, 0.26, 0.06), root, turn=(swung, 0, 0))
+    elif kind == "seesaw":
+        shape("cone", "#3a7bd5", (0, 0, 0.3), (0.34, 0.3, 0.3), root, sides=4, turn=(0, 0, DEG(45)), smooth=False)
+        tilt = DEG(12)
+        shape("box", "#f2c230", (0, 0, 0.62), (3.8, 0.36, 0.08), root, turn=(0, tilt, 0))
+        for side in (-1, 1):
+            x, z = side * 1.55 * math.cos(tilt), 0.62 - side * 1.55 * math.sin(tilt)
+            shape("box", "#e8463c", (x, 0, z + 0.06), (0.5, 0.4, 0.06), root, turn=(0, tilt, 0))
+            shape("tube", METAL, (x - side * 0.32, 0, z + 0.24), (0.025, 0.025, 0.2), root, sides=8)
+            shape("tube", METAL, (x - side * 0.32, 0, z + 0.44), (0.025, 0.025, 0.2), root, turn=(DEG(90), 0, 0), sides=8)
+    elif kind == "sandbox":
+        for dx, dy, w, d in ((0, -1.3, 2.8, 0.2), (0, 1.3, 2.8, 0.2), (-1.3, 0, 0.2, 2.8), (1.3, 0, 0.2, 2.8)):
+            shape("box", WOOD, (dx, dy, 0.14), (w, d, 0.28), root)
+        shape("box", "#efd9a3", (0, 0, 0.09), (2.5, 2.5, 0.16), root, plain=True, bevel=0)
+        shape("ball", "#f3e2b3", (0.45, 0.35, 0.2), (0.55, 0.5, 0.26), root)
+        shape("tube", "#e8463c", (-0.55, -0.4, 0.33), (0.17, 0.17, 0.17), root, top=1.25)
+        shape("box", "#3a7bd5", (-0.1, -0.75, 0.22), (0.1, 0.5, 0.04), root, turn=(DEG(-20), 0, DEG(30)))
+    elif kind == "climber":   # a frame to climb, of bars
+        bars = dict(sides=8)
+        for x in (-1, 0, 1):
+            for y in (-1, 1):
+                shape("tube", pick(PAINTS, x + y + 3), (x * 1.1, y * 0.9, 1.1), (0.05, 0.05, 1.1), root, **bars)
+        for z in (0.75, 1.5, 2.2):
+            for y in (-1, 1):
+                shape("tube", "#f2c230", (0, y * 0.9, z), (0.045, 0.045, 1.1), root, turn=(0, DEG(90), 0), **bars)
+            for x in (-1, 0, 1):
+                shape("tube", "#3a7bd5", (x * 1.1, 0, z), (0.045, 0.045, 0.9), root, turn=(DEG(90), 0, 0), **bars)
+    # ---- a farm
+    elif kind == "barn":
+        shape("box", "#c0392b", (0, 0, 1.7), (5.2, 4.2, 3.4), root)
+        shape("roof", "#6b4a3a", (0, 0, 3.4), (5.6, 4.6, 1.9), root)
+        shape("box", WHITE, (0, -2.12, 1.25), (2.3, 0.06, 2.5), root)
+        shape("box", "#c0392b", (0, -2.14, 1.25), (2.0, 0.06, 2.2), root, bevel=0)
+        for lean in (-1, 1):
+            shape("box", WHITE, (0, -2.18, 1.25), (0.12, 0.04, 2.9), root, turn=(0, DEG(42) * lean, 0), plain=True, bevel=0)
+        shape("box", WHITE, (0, -2.12, 4.0), (0.9, 0.06, 0.9), root)
+        shape("box", "#3a2a22", (0, -2.14, 4.0), (0.66, 0.06, 0.66), root, plain=True, bevel=0)
+        for dx in (-2.6, 2.6):
+            shape("box", WHITE, (dx, -2.1, 1.7), (0.14, 0.1, 3.4), root)
+    elif kind == "silo":
+        shape("tube", "#c9ccd2", (0, 0, 3.0), (1.3, 1.3, 3.0), root, sides=24)
+        shape("ball", "#a9343a", (0, 0, 6.0), (1.34, 1.34, 1.0), root)
+        for z in (1.2, 2.8, 4.4):
+            shape("ring", "#9da1a8", (0, 0, z), (1.32, 1.32, 1.32), root, thick=0.04)
+    elif kind == "hay":
+        shape("tube", "#e3c565", (0, 0, 0.62), (0.62, 0.62, 0.55), root, turn=(0, DEG(90), 0), sides=20)
+        for dx in (-0.56, 0.56):
+            shape("ring", "#cda94a", (dx, 0, 0.62), (0.4, 0.4, 0.4), root, turn=(0, DEG(90), 0), thick=0.08, plain=True)
+            shape("ring", "#cda94a", (dx, 0, 0.62), (0.2, 0.2, 0.2), root, turn=(0, DEG(90), 0), thick=0.12, plain=True)
+    elif kind == "field":   # rows of a crop, flat on the ground
+        for k in range(7):
+            shape("box", "#7a5a3a" if k % 2 else pick(("#8fbf4a", "#d9b84a", "#6aa84f"), v), (0, -3 + k, 0.03), (11, 0.94, 0.06), root,
+                  plain=True, bevel=0)
+    # ---- a home
+    elif kind == "bed":
+        cover = pick(PAINTS, v)
+        shape("box", WOOD, (0, 0, 0.25), (3.4, 1.75, 0.3), root)
+        shape("box", WHITE, (0, 0, 0.56), (3.25, 1.62, 0.34), root, bevel=0.1)
+        shape("box", cover, (0.55, 0, 0.6), (2.2, 1.68, 0.36), root, bevel=0.1)
+        shape("box", WHITE, (-0.5, 0, 0.78), (0.24, 1.68, 0.05), root, bevel=0.02)
+        shape("ball", WHITE, (-1.15, 0, 0.83), (0.38, 0.6, 0.15), root)
+        shape("box", WOOD, (-1.72, 0, 0.85), (0.16, 1.8, 1.5), root, bevel=0.06)
+        shape("box", WOOD, (1.72, 0, 0.5), (0.14, 1.8, 0.8), root, bevel=0.06)
+    elif kind == "sofa":
+        colour = pick(("#4f9bd9", "#e2725b", "#5fb37c", "#c59ad8"), v)
+        shape("box", colour, (0, 0, 0.32), (2.7, 1.0, 0.44), root, bevel=0.1)
+        shape("box", colour, (0, 0.42, 0.85), (2.7, 0.3, 0.95), root, bevel=0.12)
+        for dx in (-1.3, 1.3):
+            shape("box", colour, (dx, 0, 0.55), (0.32, 1.05, 0.8), root, bevel=0.12)
+        for dx in (-0.6, 0.6):
+            shape("box", WHITE, (dx, -0.02, 0.58), (1.1, 0.78, 0.14), root, bevel=0.06)
+        shape("box", pick(PAINTS, v, 1), (0.85, 0.2, 0.85), (0.5, 0.16, 0.44), root, turn=(DEG(-14), 0, DEG(8)), bevel=0.07)
+        for dx in (-1.2, 1.2):
+            for dy in (-0.38, 0.38):
+                shape("tube", DARK_WOOD, (dx, dy, 0.05), (0.05, 0.05, 0.05), root, sides=8)
+    elif kind == "wardrobe":
+        shape("box", WOOD, (0, 0, 1.7), (2.1, 0.8, 3.4), root)
+        for dx in (-0.52, 0.52):
+            shape("box", "#bf8447", (dx, -0.41, 1.75), (0.96, 0.04, 3.1), root)
+            shape("ball", "#f2c230", (dx * 0.17, -0.46, 1.7), (0.045, 0.045, 0.045), root, plain=True)
+    elif kind == "toybox":
+        colour = pick(PAINTS, v)
+        shape("box", colour, (0, 0, 0.36), (1.4, 0.85, 0.72), root, bevel=0.06)
+        shape("box", WHITE, (0, -0.435, 0.36), (0.5, 0.02, 0.3), root, plain=True, bevel=0)
+        shape("box", colour, (0, 0.5, 0.95), (1.4, 0.08, 0.8), root, turn=(DEG(-16), 0, 0), bevel=0.03)
+        shape("ball", "#f2c230", (-0.35, 0.05, 0.85), (0.24, 0.24, 0.24), root)
+        shape("box", "#3fa55b", (0.3, 0.1, 0.84), (0.3, 0.3, 0.3), root, turn=(0, 0, DEG(25)))
+        shape("box", "#e8463c", (1.05, -0.3, 0.15), (0.3, 0.3, 0.3), root, turn=(0, 0, DEG(15)))
+        shape("box", "#3a7bd5", (1.3, 0.05, 0.15), (0.3, 0.3, 0.3), root, turn=(0, 0, DEG(-20)))
+        shape("box", "#f2c230", (1.15, -0.12, 0.45), (0.3, 0.3, 0.3), root, turn=(0, 0, DEG(40)))
+    elif kind == "plant":
+        shape("tube", "#c4703f", (0, 0, 0.3), (0.26, 0.26, 0.3), root, top=1.3)
+        shape("tube", "#5a3a22", (0, 0, 0.6), (0.31, 0.31, 0.02), root, plain=True)
+        for k in range(7):
+            a, up = 0.9 * k + v, 0.55 + 0.12 * (k % 3)
+            shape("ball", pick(("#3f9b46", "#4aa850", "#37893a"), k), (0.25 * math.cos(a), 0.25 * math.sin(a), 0.62 + up * 0.8),
+                  (0.1, 0.2, up * 0.55), root, turn=(DEG(24) * math.sin(a), -DEG(24) * math.cos(a), 0))
+    # ---- a space station
+    elif kind == "console":
+        shape("box", "#aab2c2", (0, 0, 0.45), (1.9, 0.8, 0.9), root, bevel=0.06)
+        shape("box", "#5b6474", (0, -0.12, 1.02), (1.9, 0.9, 0.1), root, turn=(DEG(24), 0, 0), bevel=0.03)
+        shape("box", "#39d3e6", (-0.4, -0.2, 1.1), (0.9, 0.5, 0.02), root, turn=(DEG(24), 0, 0), glow=1.6, plain=True, bevel=0)
+        for k in range(6):
+            shape("ball", pick(("#e8463c", "#f2c230", "#3fd06a"), k), (0.35 + 0.2 * (k % 3), -0.32 + 0.22 * (k // 3), 1.11 - 0.1 * (k // 3) + 0.2 * (k // 3)),
+                  (0.05, 0.05, 0.03), root, glow=1.4, plain=True)
+        shape("box", "#39d3e6", (0, -0.41, 0.5), (1.5, 0.02, 0.08), root, glow=1.2, plain=True, bevel=0)
+    elif kind == "crate":
+        shape("box", "#8aa0b8", (0, 0, 0.45), (0.9, 0.9, 0.9), root, bevel=0.05)
+        for dx in (-0.36, 0.36):
+            shape("box", "#5f7388", (dx, -0.455, 0.45), (0.08, 0.02, 0.84), root, plain=True, bevel=0)
+        shape("box", "#f2c230", (0, -0.455, 0.45), (0.4, 0.02, 0.16), root, plain=True, bevel=0)
+        if v % 2:
+            shape("box", "#a7b8cc", (0.08, 0.05, 1.2), (0.6, 0.6, 0.6), root, turn=(0, 0, DEG(20)), bevel=0.04)
+    elif kind == "rocket":
+        shape("tube", WHITE, (0, 0, 2.3), (0.75, 0.75, 1.5), root, sides=24)
+        shape("tube", WHITE, (0, 0, 0.6), (0.52, 0.52, 0.22), root, top=1.44, sides=24)
+        shape("cone", "#e8463c", (0, 0, 4.55), (0.75, 0.75, 0.75), root, sides=24)
+        shape("ring", "#e8463c", (0, 0, 3.1), (0.76, 0.76, 0.76), root, thick=0.07)
+        shape("ball", "#39a3e6", (0, -0.7, 2.75), (0.3, 0.1, 0.3), root, rough=0.2)
+        shape("ring", "#c9ccd2", (0, -0.74, 2.75), (0.3, 0.3, 0.3), root, turn=(DEG(90), 0, 0), thick=0.14)
+        for k in range(3):
+            a = 2 * math.pi * k / 3 + math.pi / 2
+            shape("box", "#e8463c", (0.95 * math.cos(a), 0.95 * math.sin(a), 0.75), (0.9, 0.1, 1.5), root, turn=(0, DEG(-22), a), bevel=0.04)
+        shape("cone", "#5b6474", (0, 0, 0.2), (0.45, 0.45, 0.22), root, turn=(DEG(180), 0, 0))
+    elif kind == "viewport":   # a wide window on space, in the wall
+        shape("box", "#5b6474", (0, 0, 0), (9.4, 0.24, 3.9), root, bevel=0.1)
+        shape("box", "#050814", (0, -0.1, 0), (8.8, 0.08, 3.3), root, glow=0.02, plain=True, bevel=0)
+        for k in range(46):   # the stars in it, where their number puts each
+            n = (k * 7919 + v * 31) % 10007
+            shape("stone", "#fff6d8", (-4.2 + 8.4 * (n % 97) / 96, -0.15, -1.5 + 3.0 * (n % 53) / 52), (0.03,) * 3, root, glow=4.0, plain=True)
+        shape("tube", "#2f7fd6", (2.5, -0.16, -0.2), (1.15, 1.15, 0.01), root, turn=(DEG(90), 0, 0), sides=40, glow=0.9, plain=True)
+        for dx, dz, r in ((-0.35, 0.3, 0.42), (0.4, -0.25, 0.36), (0.15, 0.62, 0.22), (-0.5, -0.55, 0.26)):
+            shape("tube", "#49a35a", (2.5 + dx, -0.17, -0.2 + dz), (r, r * 0.8, 0.01), root, turn=(DEG(90), 0, 0), sides=14, glow=0.8, plain=True)
+        shape("tube", "#dcd8c0", (-2.8, -0.16, 0.9), (0.3, 0.3, 0.01), root, turn=(DEG(90), 0, 0), sides=24, glow=1.0, plain=True)
+        for dx in (-2.2, 2.2):
+            shape("box", "#5b6474", (dx, -0.14, 0), (0.12, 0.1, 3.3), root, bevel=0)
+    elif kind == "hatch":
+        shape("tube", "#8d95a6", (0, 0, 0), (1.35, 1.35, 0.1), root, turn=(DEG(90), 0, 0), sides=32)
+        shape("ring", "#5b6474", (0, -0.02, 0), (1.35, 1.35, 1.35), root, turn=(DEG(90), 0, 0), thick=0.08)
+        shape("ring", "#e8463c", (0, -0.18, 0), (0.42, 0.42, 0.42), root, turn=(DEG(90), 0, 0), thick=0.12)
+        for a in (0, DEG(60), DEG(120)):
+            shape("box", "#e8463c", (0, -0.18, 0), (0.84, 0.05, 0.07), root, turn=(0, a, 0), bevel=0)
+        shape("tube", "#5b6474", (0, -0.12, 0), (0.1, 0.1, 0.1), root, turn=(DEG(90), 0, 0), sides=12)
+    elif kind == "pipes":   # along the wall, with a strip of light under them
+        for z, colour, r in ((0.0, "#f08a3c", 0.13), (0.42, "#8d95a6", 0.1), (0.75, "#8d95a6", 0.07)):
+            shape("tube", colour, (0, 0, z), (r, r, 20), root, turn=(0, DEG(90), 0), sides=12)
+            for k in range(-4, 5):
+                shape("ring", "#5b6474", (k * 4.4, 0, z), (r * 1.25,) * 3, root, turn=(0, DEG(90), 0), thick=0.3)
+        shape("box", "#dff6ff", (0, 0.05, -0.6), (40, 0.06, 0.16), root, glow=2.2, plain=True, bevel=0)
+    elif kind == "panel":   # an upright rib of the wall
+        shape("box", "#98a1b3", (0, 0, 3.5), (0.3, 0.18, 7), root, bevel=0.05)
+        shape("box", "#39d3e6", (0, -0.1, 2.4), (0.1, 0.02, 0.8), root, glow=1.3, plain=True, bevel=0)
 
 
 def build_set(stage: dict) -> None:
@@ -192,39 +682,51 @@ def build_set(stage: dict) -> None:
     if stage.get("sea"):
         shape("flat", stage["sea"], (0, 112, 0.02), (400, 200, 1), rough=0.25)
     if stage.get("walls"):   # a room: a back wall and two side walls, a darker strip along the floor
-        shape("box", stage["walls"], (0, 7.6, 3.5), (44, 0.2, 7))
-        shape("box", "#8a6a48", (0, 7.48, 0.12), (44, 0.06, 0.24))
+        shape("box", stage["walls"], (0, 7.6, 3.5), (44, 0.2, 7), bevel=0)
+        shape("box", stage.get("skirting") or "#8a6a48", (0, 7.48, 0.12), (44, 0.06, 0.24), bevel=0)
         for side in (-1, 1):
-            shape("box", stage["walls"], (side * 15, -2.4, 3.5), (0.2, 20, 7))
+            shape("box", stage["walls"], (side * 15, -2.4, 3.5), (0.2, 20, 7), bevel=0)
     if stage.get("road"):   # a street's road behind the acting area, with its middle line
         shape("flat", stage["road"], (0, 7.3, 0.02), (400, 3.4, 1), rough=0.8)
         for k in range(-14, 15):
             shape("flat", "#f4efe6", (k * 3.0, 7.3, 0.03), (1.4, 0.14, 1), rough=0.8)
     behind = stage.get("backdrop")
     if behind:   # a picture of the edit standing behind the stage: seen as it is, whatever the light, and casting no shadow
-        bpy.ops.mesh.primitive_plane_add(size=1)
-        flat = bpy.context.object
-        flat.data.transform(Matrix.Diagonal((behind["w"], behind["h"], 1, 1)))
-        flat.location, flat.rotation_euler = (behind["x"], behind["y"], behind["z"]), (math.radians(90), 0, 0)
-        flat["plain"], flat.visible_shadow = True, False
+        flat = shape("flat", "#ffffff", (behind["x"], behind["y"], behind["z"]), (behind["w"], behind["h"], 1), turn=(DEG(90), 0, 0))
+        flat.visible_shadow = False
         m = bpy.data.materials.new("backdrop")
         m.use_nodes = True
+        m["as_it_is"] = True
         m.node_tree.nodes.clear()
         picture, seen, out = (m.node_tree.nodes.new(n) for n in ("ShaderNodeTexImage", "ShaderNodeEmission", "ShaderNodeOutputMaterial"))
         picture.image = bpy.data.images.load(behind["file"])
         m.node_tree.links.new(picture.outputs["Color"], seen.inputs["Color"])
         m.node_tree.links.new(seen.outputs[0], out.inputs["Surface"])
+        flat.data.materials.clear()
         flat.data.materials.append(m)
+        uv = flat.data.uv_layers.new(name="UVMap")   # the whole picture over the whole of it, upright
+        for loop in flat.data.loops:
+            co = flat.data.vertices[loop.vertex_index].co
+            uv.data[loop.index].uv = (co.x / behind["w"] + 0.5, co.y / behind["h"] + 0.5)
     light = stage["light"]   # (its time of day: scene3d.LIGHTS)
     for item in stage["items"]:
-        piece(item, kit, min(1.0, light["sun"] / 3.4))
-    # The sky is seen as its colour is written, and lights the set with less of it; with the sun, a lit surface
-    # then comes out about as its own colour is written, and a shadow darker
+        piece(item, kit, min(1.0, light["sun"] / 3.4), stage["sky"])
+    # The sky is seen as its colours are written (paler at the horizon, deeper overhead), and lights the set with
+    # less of it; with the sun, a lit surface then comes out about as its own colour is written, and a shadow darker
     world = bpy.data.worlds.new("sky")
     world.use_nodes = True
     nodes, links = world.node_tree.nodes, world.node_tree.links
     seen, lights = nodes["Background"], nodes.new("ShaderNodeBackground")
     seen.inputs[0].default_value = linear(stage["sky"])
+    low, top = stage.get("horizon") or stage["sky"], stage.get("zenith") or stage["sky"]
+    if (low, top) != (stage["sky"], stage["sky"]):
+        way, parts, ramp = nodes.new("ShaderNodeTexCoord"), nodes.new("ShaderNodeSeparateXYZ"), nodes.new("ShaderNodeValToRGB")
+        first, last = ramp.color_ramp.elements
+        first.position, first.color, last.position, last.color = 0.0, linear(low), 1.0, linear(top)
+        ramp.color_ramp.elements.new(stage.get("sky_at", 0.18)).color = linear(stage["sky"])
+        links.new(way.outputs["Generated"], parts.inputs[0])
+        links.new(parts.outputs["Z"], ramp.inputs["Fac"])
+        links.new(ramp.outputs["Color"], seen.inputs[0])
     lights.inputs[0].default_value = linear(light.get("ambient") or stage["sky"])
     lights.inputs[1].default_value = light["fill"]
     path, mix = nodes.new("ShaderNodeLightPath"), nodes.new("ShaderNodeMixShader")
@@ -234,8 +736,8 @@ def build_set(stage: dict) -> None:
     links.new(mix.outputs[0], nodes["World Output"].inputs["Surface"])
     bpy.context.scene.world = world
     sun = bpy.data.objects.new("sun", bpy.data.lights.new("sun", "SUN"))
-    sun.data.energy, sun.data.angle, sun.data.color = light["sun"], math.radians(8), linear(light["colour"])[:3]   # (a wide sun: soft shadows)
-    sun.rotation_euler = (math.radians(light["lean"]), 0, math.radians(light["turn"]))
+    sun.data.energy, sun.data.angle, sun.data.color = light["sun"], DEG(8), linear(light["colour"])[:3]   # (a wide sun: soft shadows)
+    sun.rotation_euler = (DEG(light["lean"]), 0, DEG(light["turn"]))
     bpy.context.scene.collection.objects.link(sun)
 
 
@@ -421,6 +923,7 @@ def shade(member: dict) -> None:
         dark.data[i].value = value
     m = bpy.data.materials.new("shade")
     m.use_nodes = True
+    m["as_it_is"] = True
     nodes, links = m.node_tree.nodes, m.node_tree.links
     nodes.clear()
     out, black, clear, mix, how = (nodes.new(k) for k in ("ShaderNodeOutputMaterial", "ShaderNodeEmission", "ShaderNodeBsdfTransparent",
@@ -478,6 +981,7 @@ def toon(light: dict) -> None:
         links.new(flat.outputs[0], out.inputs["Surface"])
     ink = bpy.data.materials.new("ink")
     ink.use_nodes = True
+    ink["as_it_is"] = True   # (a line is too thin, far away, for the air to show on it)
     nodes, links = ink.node_tree.nodes, ink.node_tree.links
     nodes.clear()
     out, dark, path, clear, mix = (nodes.new(n) for n in ("ShaderNodeOutputMaterial", "ShaderNodeEmission", "ShaderNodeLightPath",
@@ -500,6 +1004,52 @@ def toon(light: dict) -> None:
         shell = obj.modifiers.new("ink", "SOLIDIFY")
         shell.thickness, shell.offset, shell.use_flip_normals, shell.use_rim = INK / grown, 1.0, True, False
         shell.material_offset = len(obj.data.materials) - 1   # (every face of the shell takes the last material)
+
+
+def haze(air: dict) -> None:
+    """The air between the camera and what is far away: every surface takes on the horizon's colour with its
+    distance (none up to `from`, `most` of it at `to` and beyond), so the far scenery is paler than the near and a
+    set has depth. It is the last thing done to a material, in either look."""
+    for mat in list(bpy.data.materials):
+        if not mat.use_nodes or mat.get("as_it_is"):
+            continue
+        nodes, links = mat.node_tree.nodes, mat.node_tree.links
+        out = next((n for n in nodes if n.type == "OUTPUT_MATERIAL"), None)
+        if not out or not out.inputs["Surface"].is_linked:
+            continue
+        surface = out.inputs["Surface"].links[0].from_socket
+        far, share, tint, mix = (nodes.new(n) for n in ("ShaderNodeCameraData", "ShaderNodeMapRange", "ShaderNodeEmission", "ShaderNodeMixShader"))
+        for name, value in (("From Min", air["from"]), ("From Max", air["to"]), ("To Min", 0.0), ("To Max", air["most"])):
+            share.inputs[name].default_value = value
+        share.clamp = True
+        tint.inputs["Color"].default_value = linear(air["colour"])
+        links.new(far.outputs["View Distance"], share.inputs["Value"])
+        links.new(share.outputs["Result"], mix.inputs[0])
+        links.new(surface, mix.inputs[1])
+        links.new(tint.outputs[0], mix.inputs[2])
+        links.new(mix.outputs[0], out.inputs["Surface"])
+
+
+def soften(light: dict) -> None:
+    """The soft look's own light: a second, weaker light from behind that draws a bright edge around a shape (it
+    casts no shadow), and the dimness where two surfaces meet (under a chin, where feet stand), which this renderer
+    works out from what the frame shows."""
+    scene = bpy.context.scene
+    rim = bpy.data.objects.new("rim", bpy.data.lights.new("rim", "SUN"))
+    rim.data.energy, rim.data.angle, rim.data.color = 0.28 * light["sun"], DEG(20), linear(light["colour"])[:3]
+    rim.data.use_shadow = False
+    rim.rotation_euler = (DEG(74), 0, DEG(light["turn"] + 180))
+    scene.collection.objects.link(rim)
+    eevee = scene.eevee
+    for name, value in (("use_raytracing", True), ("ray_tracing_method", "SCREEN"), ("fast_gi_method", "AMBIENT_OCCLUSION_ONLY"),
+                        ("fast_gi_distance", 1.5), ("shadow_ray_count", 2)):
+        try:   # (each as this Blender has it: the names are EEVEE Next's)
+            setattr(eevee, name, value)
+        except (AttributeError, TypeError):
+            pass
+    options = getattr(eevee, "ray_tracing_options", None)
+    if options is not None and hasattr(options, "trace_max_roughness"):
+        options.trace_max_roughness = 0.0   # (no mirror-like surface is traced: every one is lit by the quick way)
 
 
 # ---------------------------------------------------------------------------- the camera and the render
@@ -581,6 +1131,10 @@ def build(plan: dict):
     cam = camera(plan["camera"])
     if plan.get("look") == "toon":
         toon(plan["stage"]["light"])
+    else:
+        soften(plan["stage"]["light"])
+    if plan["stage"].get("haze"):
+        haze(plan["stage"]["haze"])
     for engine in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"):   # (its name in Blender 4.2 to 4.5, then from 5.0)
         try:
             r.engine = engine

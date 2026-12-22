@@ -296,11 +296,11 @@ def test_the_real_blender_builds_a_character_that_walks_waves_speaks_and_holds(c
     assert talks["cast"][0]["bone"] is None and [k for k in talks["cast"][0]["feels"] if k[0] == 80] == [[80, "open", 1.0], [80, "round", 0.0]]
     job, shut, opened = tmp_path / "built.json", tmp_path / "shut.png", tmp_path / "open.png"
     common = {"size": [320, 180], "samples": 4, "had": 0}
-    pl.save_json(job, {"plans": [
+    pl.save_json(job, pl.for_blender({"plans": [   # (its paths as the Blender in use reads them: TASK-129)
         {k: walks[k] for k in ("fps", "frames", "stage", "cast", "camera", "look")} | common
         | {"render": [], "check": list(range(1, 176)), "watch": ["Foot.L", "Foot.R", "Hand.R", "Head"]},
         {k: talks[k] for k in ("fps", "frames", "stage", "cast", "camera", "look")} | common
-        | {"render": [[20, str(shut)], [80, str(opened)]]}]})
+        | {"render": [[20, str(shut)], [80, str(opened)]]}]}))
     [seen] = [json.loads(line) for line in re.findall(r"^MVG check (.*)$", pl.run_blender("build_scene.py", [job]), re.M)]
     rows = {row["frame"]: row for row in seen}
     # While a foot is down it stays where it is on the ground, and the body goes at the walk's pace

@@ -139,6 +139,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-133 | The library on a page of its own. A **Library** page beside Videos, Topic queue and Settings lists what the library holds and manages it with no video open: pictures and 3D characters are added from files, an item is renamed and given a note and a voice, its file is replaced where it is, it is added to a video's edit, and it is removed after the page says which videos use it | Library, web UI | P1 | 5 | DONE |
 | TASK-134 | The Assistant goes on with a thread Claude has summarised. Every request of such a thread asks for compaction, which is the only way the API takes its summary back: the request after the summary went without, and the turn failed with a 400 | Assistant | P0 | 1 | DONE |
 | TASK-135 | An export made earlier is found again. The Editor's bar shows **Last export** once the edit has a finished export, and opens the newest at once; each export on the Video tab has **Play** | Editor export | P1 | 1 | DONE |
+| TASK-136 | 3D scenes: places with depth. Seven more places (city, school, classroom, playground, space_station, farm, bedroom), each with a layout of its own, and twenty more items; outdoors a sky that pales to the horizon, a sun or a moon, air that pales what is far, and grass, flowers and stones near the camera; rounder shapes, and a rim light and contact shade in the soft look | Editor (3D scenes) | P1 | 5 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -2345,3 +2346,39 @@ Verification (2026-12-22, on the creator's Mac; nothing paid):
   - The button opens the newest export only. With several, the others are reached through Export.
   - The Video tab still lists the exports at its end, and plays one in a new tab, not in the page.
   - The Python suite was not run: no Python changed.
+
+## TASK-136: Places with depth
+
+Said by the creator on 2026-12-22, after their first 3D video for children (seven shots, all on the beach with the same seed, each a wide frame of one character in the toon look): "Background graphic mostly include lo-fi kids park. There could be other scene backdrop like city, school, class room, space, spacestation, or any", and "I do not want a 2d looking 3d". A place was a flat ground, a flat sky and a few pieces far behind the cast, so a frame read as a figure in front of a picture. This task makes a place something the camera stands in ([SCENES_3D_PLAN.md](SCENES_3D_PLAN.md), TASK-136; [EDITOR_PRD.md](EDITOR_PRD.md) FR-E80; [ASSISTANT_PRD.md](ASSISTANT_PRD.md) FR-A75).
+
+- [x] **Seven more places** (`stage.kit`): `city` (shops along a road, towers far behind, a bus stop, a traffic light), `school` (its building, a yard, a flagpole), `classroom` (a board, desks in rows, shelves, windows, a clock), `playground` (a slide, a swing, a seesaw, a sandbox), `space_station` (a window on the Earth, consoles, crates, pipes, a hatch), `farm` (a barn, a silo, hay, fields) and `bedroom` (a bed, a wardrobe, a window, a rug, toys). Sixteen places in all, beside `none`.
+- [x] **A layout of its own.** A new place has pieces that always stand where the place needs them (`KIT_LOOKS`: `fixed`, and `rows` of one kind at one depth), mirrored for an odd seed, before what the seed scatters. A room and a street have a floor with boards or a road's lines.
+- [x] **Twenty more items** to stand at marks (`stage.items`): building, traffic_light, bus_stop, desk, blackboard, bookshelf, globe, slide, swing, seesaw, sandbox, barn, hay, bed, sofa, toybox, plant, console, crate, rocket. Thirty-five in all.
+- [x] **A sky.** Outdoors the sky is paler at the horizon and deeper overhead (`sky_tones`: horizon, the time's own colour at 18% of the way up, zenith). A sunset has a sun low on one side and a night a moon on the other; space has a planet.
+- [x] **Air.** Outdoors, what is far takes the horizon's colour: nothing nearer than 16 units, half at 110 and beyond (`HAZE`, a mix in each material by its distance from the camera). So a far hill is paler than a near tree, which is how depth is read in a still frame.
+- [x] **Ground near the camera.** Each outdoor place lays patches of another tone, grass, flowers, pebbles or shells between and in front of the marks, clear of where the cast stands (`NEAR`), so the ground is not one flat colour and what is near passes the camera faster than what is far when it moves.
+- [x] **Rounder shapes.** The builder makes its pieces from meshes of its own (`solid`: a ball, a tube that may taper, a cone, a box with bevelled edges, a stone, a ring, a roof), and a tree, a house or a building comes in several forms, chosen by where it stands.
+- [x] **The soft look's light.** A second, weak light from behind draws a rim on the cast, and surfaces that meet are shaded where they meet (EEVEE's ray tracing, ambient occlusion only). Shadows take two rays.
+- [x] **The Assistant** reads what each place has in the `scene3d` tool's description of `stage.kit`, and that an item stands just behind its mark.
+- [x] **Kept as it was:** what a seed scattered in the nine older places stands where it stood (the new pieces come from a second run of numbers), and a shot saved earlier keeps its place. Every scene is rendered anew once, because the builder changed (D11).
+- [x] **The tests with the real Blender run in WSL.** The four that failed there since TASK-133 handed Windows' Blender paths as WSL writes them; they now go through `for_blender`, as the app does, and pass.
+
+Verification (2026-12-23, on the creator's Windows computer, the app in WSL, Windows' Blender 5.3; nothing paid, no Claude):
+
+- `tests/test_scene3d_sets.py` (7 tests, two of them new).
+  - Every kit builds a set; the park's first scattered tree is where it was before this task, to the hundredth.
+  - Each new place has its fixed pieces at the same marks for any seed, mirrored for an odd one; no piece stands on a mark; near details keep clear of the cast.
+  - Outdoors the horizon is paler than the sky and the sky paler than the zenith, in each time of day; a place indoors, space and a layer have no air; a sunset has its sun and a night its moon, and neither stands indoors or before a picture.
+  - With the real Blender: the looks, the night, a backdrop and every item in one street, as before, with two expectations corrected for what the frame now holds (the sky at the frame's top is a little paler than the sky's own colour, and the toon look's line is told from a contact shade by being black).
+- Looked at, as frames (960 x 540, 8 passes, 7 to 12 s each after the first):
+  - Fourteen frames of the seven new places, each in the soft look by day and once more in another time, look or angle. Each is recognisably its place, and no set shows an edge.
+  - Fourteen frames of the older places, among them the creator's own beach shot: the sky's gradient, the sun and the moon, the paler distance and the ground's detail are there, and what the seed scattered is where it was.
+- Measured: twelve frames at 1920 x 1080 and 16 passes take 31 s with the soft look's new light and 27.7 s without it (Blender's start included), so about a seventh more.
+- The whole suite: 657 passed and 1 failed in the whole run (2026-12-23, about 15 minutes, on a copy of this task's code): one test of the Assistant expected the old list of kits in a refusal. Its expectation was corrected and its file passes; the whole suite was not run again for that line. All thirteen tests with the real Blender pass.
+- Known and left.
+  - Nobody watched a shot play: frames were looked at.
+  - The Assistant has not been asked for these places with the real Claude.
+  - This builder has not run on the creator's Mac (Blender 4.5).
+  - A room at night is dim: its light is the night's.
+  - The pieces are still simple shapes in plain colours: rounder and more of them, not textured models.
+  - A draft's soft shadows are grainy at 8 passes, as before.

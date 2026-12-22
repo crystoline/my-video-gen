@@ -286,9 +286,10 @@ TIMES = ("day", "sunset", "night")
 THINGS = ("ball", "balloon", "flower", "flag", "cup")   # small things a character holds in a hand (TASK-122)
 HANDS = ("left", "right")
 LOOKS = ("soft", "toon")   # toon: every surface in two flat tones of its colour, with a dark line around each shape
-FRAMINGS = ("wide", "medium", "close")
+FRAMINGS = ("far", "wide", "medium", "close")   # far: the place, with those it frames small in it (TASK-137)
 ANGLES = ("front", "left", "right", "high", "low")
-MOVES = ("none", "push_in", "pull_back", "pan_left", "pan_right", "follow", "orbit_left", "orbit_right", "crane_up", "crane_down")
+MOVES = ("none", "push_in", "pull_back", "pan_left", "pan_right", "follow", "orbit_left", "orbit_right", "crane_up", "crane_down",
+         "fly_in", "fly_out")
 FOCUSES = ("deep", "shallow")   # shallow: what the camera frames is sharp, what is behind and in front of it is soft
 FACINGS = ("camera", "left", "right", "away")
 NO_FEELING = ("none", "neutral")
@@ -561,12 +562,14 @@ RATES = (0.5, 2.0)                            # how much slower or faster than i
 TURN, EASE = 0.3, 0.2                         # seconds a quarter turn takes, and an expression to come or go
 BLEND = 0.2                                   # seconds a clip takes to ease into the next
 HELD = 0.16                                   # a held thing's size, as a share of its holder's height
-LENS = {"wide": 35.0, "medium": 50.0, "close": 70.0}
+LENS = {"far": 28.0, "wide": 35.0, "medium": 50.0, "close": 70.0}
 VIEW = {"front": (0, 6), "left": (-28, 8), "right": (28, 8), "high": (0, 28), "low": (0, -5)}   # sideways and up, degrees
 ORBIT, CRANE = 20, 22   # degrees: an orbit goes this far to each side of its middle, and a crane rises this far
+FLY = (1.9, 14)         # a camera that flies in starts this many times as far away as it ends, and this many degrees higher
 SHARP, SOFT = 0.003, 0.02   # shallow focus, of the frame's longer side: the most blur on what is framed, and the blur of what is far behind it
-MARGIN = {"wide": 0.08, "medium": 0.06, "close": 0.05}   # of the frame kept free around what a shot frames
-CUT = {"wide": (0.0, 1.05, 1.0), "medium": (0.42, 1.06, 0.85), "close": (0.62, 1.07, 0.6)}   # of a character: from, to, width
+MARGIN = {"far": 0.08, "wide": 0.08, "medium": 0.06, "close": 0.05}   # of the frame kept free around what a shot frames
+# of a character: from, to, width (far: room for the place around it; it stands in the lower part of the frame, a third of it tall)
+CUT = {"far": (-0.35, 2.3, 2.6), "wide": (0.0, 1.05, 1.0), "medium": (0.42, 1.06, 0.85), "close": (0.62, 1.07, 0.6)}
 KIT_LOOKS = {
     "park": {"ground": "#4c9a3a", "sky": "#7dbcff", "hills": "#3f8a34", "scatter": {"tree": 9, "bush": 8, "rock": 3, "cloud": 4}},
     "beach": {"ground": "#efd9a3", "sky": "#86d3ff", "sea": "#2f8fd0", "scatter": {"rock": 4, "bush": 2, "cloud": 4}},
@@ -1171,6 +1174,8 @@ def camera_keys(shot: dict, moved: dict, sizes: dict, upright: bool, size: tuple
             side = max(ORBIT - VIEW["right"][0], min(VIEW["right"][0] - ORBIT, side)) + ORBIT * (2 * t - 1) * (1 if cam["move"] == "orbit_right" else -1)
         elif around:
             up = min(up, VIEW["high"][1] - CRANE) + CRANE * (t if cam["move"] == "crane_up" else 1 - t)
+        elif cam["move"].startswith("fly"):   # (it comes down to its angle, or rises from it)
+            up = min(VIEW["high"][1], up + FLY[1] * (1 - t if cam["move"] == "fly_in" else t))
         return side, up
 
     ease = lambda t: t * t * (3 - 2 * t)   # noqa: E731 (a move starts and ends gently)
@@ -1179,7 +1184,7 @@ def camera_keys(shot: dict, moved: dict, sizes: dict, upright: bool, size: tuple
     still = body_box((0.0, 0.0), sizes[cam["on"][0]], cut) if cam["move"] == "follow" else whole
     # (around what is framed, it is far enough for the whole of it to be in the frame all the way round)
     distance = max(fit_distance(still, middle(still), looked(t), lens, size, margin)
-                   for t in ((0, 0.25, 0.5, 0.75, 1) if around else (0,)))
+                   for t in ((0, 0.25, 0.5, 0.75, 1) if around else (1,) if cam["move"] == "fly_in" else (0,)))   # (a fly-in: as it ends)
     keys, fstop = [], 0.0
     for frame in steps:
         t = ease((frame - 1) / max(1, frames - 1))
@@ -1190,6 +1195,8 @@ def camera_keys(shot: dict, moved: dict, sizes: dict, upright: bool, size: tuple
             far = distance * (1.25 - 0.25 * t)
         elif cam["move"] == "pull_back":
             far = distance * (1 + 0.25 * t)
+        elif cam["move"].startswith("fly"):   # from far away and above to the framing asked for, or away from it
+            far = distance * (1 + (FLY[0] - 1) * (1 - t if cam["move"] == "fly_in" else t))
         place = camera_place(aim, looked(t), far)
         if cam["move"].startswith("pan"):   # the view slides a little across what it frames, the camera with it
             slide = 0.12 * 2 * distance * view_angles(lens, size)[0] * (t - 0.5) * (1 if cam["move"] == "pan_right" else -1)

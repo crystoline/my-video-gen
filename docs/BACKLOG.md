@@ -140,6 +140,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-134 | The Assistant goes on with a thread Claude has summarised. Every request of such a thread asks for compaction, which is the only way the API takes its summary back: the request after the summary went without, and the turn failed with a 400 | Assistant | P0 | 1 | DONE |
 | TASK-135 | An export made earlier is found again. The Editor's bar shows **Last export** once the edit has a finished export, and opens the newest at once; each export on the Video tab has **Play** | Editor export | P1 | 1 | DONE |
 | TASK-136 | 3D scenes: places with depth. Seven more places (city, school, classroom, playground, space_station, farm, bedroom), each with a layout of its own, and twenty more items; outdoors a sky that pales to the horizon, a sun or a moon, air that pales what is far, and grass, flowers and stones near the camera; rounder shapes, and a rim light and contact shade in the soft look | Editor (3D scenes) | P1 | 5 | DONE |
+| TASK-137 | 3D scenes: a far frame and a camera that flies in. `camera.frame: far` shows the place with the cast small in it; `fly_in` comes down from far away and above to where a still camera stands, and `fly_out` leaves the same way. The Assistant is told to stage a shot as a place: the place first, then nearer, a new frame and angle from shot to shot, the cast at different depths | Editor, Assistant (3D scenes) | P1 | 3 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -2382,3 +2383,27 @@ Verification (2026-12-23, on the creator's Windows computer, the app in WSL, Win
   - A room at night is dim: its light is the night's.
   - The pieces are still simple shapes in plain colours: rounder and more of them, not textured models.
   - A draft's soft shadows are grainy at 8 passes, as before.
+
+## TASK-137: A far frame, a camera that flies in, and shots staged as places
+
+Said by the creator on 2026-12-22, of their first 3D video: "I do not want a 2d looking 3d with just minimun camera motion, just to make it look like 3d." Its seven shots were all a `wide` frame from the front on one character. A wide frame is that character's whole body filling the frame, so the place was a strip of ground and sky behind it; and nothing told the Assistant to do otherwise. This task gives the camera a frame that shows the place and a move through it, and tells the Assistant how a shot is staged ([SCENES_3D_PLAN.md](SCENES_3D_PLAN.md), TASK-137; [EDITOR_PRD.md](EDITOR_PRD.md) FR-E81; [ASSISTANT_PRD.md](ASSISTANT_PRD.md) FR-A76). TASK-136 gave the places their depth.
+
+- [x] **A far frame** (`camera.frame: far`, beside wide, medium and close): a 28 mm lens, much further back. Who it frames stands in the lower part of the frame, about a third of it tall, with the place around and above.
+- [x] **Fly in, fly out** (`camera.move`: `fly_in`, `fly_out`): the camera starts 1.9 times as far away and 14 degrees higher, never higher than the `high` angle, and comes straight in to where a still camera of that frame and angle stands; `fly_out` leaves from there the same way. What it frames is inside the frame all the way.
+- [x] **Walls high enough.** A room's walls are 10 units high (they were 7), so a far frame from the `low` angle sees no top edge.
+- [x] **The Assistant's staging.** Its instructions for 3D say that a shot must look like a place one could walk into, never like a flat picture with a figure in front of it, and how: pick the kit the story is in and dress it with items near the cast; show the place first, with a far frame or a fly_in, then go nearer; change the frame and the angle from one shot to the next; stand the cast at different depths and across the stage, and let them walk, turn to one another and sit; move the camera when the moment has a reason, an orbit or a crane for depth, a push_in for a feeling; a shallow focus for a medium or close shot of someone; the soft look looks most like 3D. "Never write a run of shots that are all wide, from the front and still, with one character at the centre." The `scene3d` tool's descriptions of `frame` and `move` say what the new ones do.
+- [x] **Kept as it was:** a shot saved earlier keeps its frame and its move, and a still camera of the older frames stands where it stood.
+
+Verification (2026-12-23, on the creator's Windows computer, the app in WSL, Windows' Blender 5.3; nothing paid, no Claude):
+
+- `tests/test_scene3d_camera.py` (4 tests, one of them new), by arithmetic, in both layouts.
+  - A far frame: the character is whole in the frame at the start, the middle and the end, between 15% and 40% of the frame tall, in its lower part, and less than half as tall as in a wide frame. From each of the five angles and with every move it stays inside the frame.
+  - A fly-in ends where a still camera stands (to a hundredth), starts 1.9 times as far and 14 degrees higher or at the `high` angle, comes nearer all the way and straight; a fly-out is the same backwards. Two characters stay inside the frame all the way.
+  - The Assistant's tool and instructions say the new frame, the new moves and the staging.
+- Looked at, as frames (960 x 540, 8 passes): twelve far frames, one of each new place and five older ones, by day, at sunset and at night, in both looks; two fly-ins at their start, middle and end (a city, a classroom from the low angle); one far frame of a whole stage with nobody named. Each far frame shows its whole place with the character small in it, and no set shows an edge.
+- The whole suite: 659 passed in the whole run (2026-12-23, 14 minutes, on a copy of this task's code).
+- Known and left.
+  - Nobody watched a move play: frames of it were looked at.
+  - The real Claude has not been asked for a 3D cartoon since: whether it stages shots as told is seen only when one is asked for.
+  - The creator's seven shots are data and stay as they were written. Ask the Assistant to restage them, or to write them again.
+  - The camera frames the cast, never an item: a far frame of a place with nobody in it is `on` left empty, which frames the whole stage.

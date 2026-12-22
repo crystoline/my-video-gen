@@ -668,7 +668,7 @@ def piece(item: dict, kit: str, dim: float = 1.0, sky: str = "#7dbcff") -> None:
                 shape("ring", "#5b6474", (k * 4.4, 0, z), (r * 1.25,) * 3, root, turn=(0, DEG(90), 0), thick=0.3)
         shape("box", "#dff6ff", (0, 0.05, -0.6), (40, 0.06, 0.16), root, glow=2.2, plain=True, bevel=0)
     elif kind == "panel":   # an upright rib of the wall
-        shape("box", "#98a1b3", (0, 0, 3.5), (0.3, 0.18, 7), root, bevel=0.05)
+        shape("box", "#98a1b3", (0, 0, 5), (0.3, 0.18, 10), root, bevel=0.05)
         shape("box", "#39d3e6", (0, -0.1, 2.4), (0.1, 0.02, 0.8), root, glow=1.3, plain=True, bevel=0)
 
 
@@ -682,10 +682,10 @@ def build_set(stage: dict) -> None:
     if stage.get("sea"):
         shape("flat", stage["sea"], (0, 112, 0.02), (400, 200, 1), rough=0.25)
     if stage.get("walls"):   # a room: a back wall and two side walls, a darker strip along the floor
-        shape("box", stage["walls"], (0, 7.6, 3.5), (44, 0.2, 7), bevel=0)
+        shape("box", stage["walls"], (0, 7.6, 5), (44, 0.2, 10), bevel=0)   # (high enough for a far frame from a low angle)
         shape("box", stage.get("skirting") or "#8a6a48", (0, 7.48, 0.12), (44, 0.06, 0.24), bevel=0)
         for side in (-1, 1):
-            shape("box", stage["walls"], (side * 15, -2.4, 3.5), (0.2, 20, 7), bevel=0)
+            shape("box", stage["walls"], (side * 15, -2.4, 5), (0.2, 20, 10), bevel=0)
     if stage.get("road"):   # a street's road behind the acting area, with its middle line
         shape("flat", stage["road"], (0, 7.3, 0.02), (400, 3.4, 1), rough=0.8)
         for k in range(-14, 15):

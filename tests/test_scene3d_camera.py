@@ -62,6 +62,51 @@ def test_the_camera_goes_around_what_it_frames_and_rises_over_it_within_the_angl
     assert looks_from(planned(angle="left")["camera"]["keys"][0])[:2] == pytest.approx(scene3d.VIEW["left"], abs=0.01)
 
 
+def test_a_far_frame_shows_the_place_and_the_camera_flies_in_and_out():
+    # (TASK-137) far: who it frames stands in the lower part of the frame, about a third of it tall, with the place
+    # around: the camera is much further back than for a wide frame, with a wider lens
+    assert pl.FRAMINGS == ("far", "wide", "medium", "close") and {"fly_in", "fly_out"} < set(pl.MOVES)
+    alone = lambda size, **camera: pl.plan_shot(pl.clean_shot({"cast": [dict(PAIR[0], at=["centre", "front"])], "seconds": 2,   # noqa: E731
+                                                               "camera": dict({"on": ["Pip"]}, **camera)}, ROBOT), ROBOT, size, 30)
+    for size in (WIDE, UPRIGHT):
+        far, wide = alone(size, frame="far"), alone(size, frame="wide")
+        assert (far["camera"]["lens"], wide["camera"]["lens"]) == (28.0, 35.0)
+        report = pl.shot_report(far)
+        assert report["warnings"] == [], report["warnings"]
+        for row in report["characters"][0]["at"]:
+            left, top, right, bottom = row["box"]
+            assert row["inside"] == 1 and 0.15 < bottom - top < 0.4 and bottom > 0.6 and top > 0.3, (size, row)
+        tall = lambda plan: (lambda box: box[3] - box[1])(pl.shot_report(plan)["characters"][0]["at"][0]["box"])   # noqa: E731
+        assert tall(wide) > 2.2 * tall(far)
+        for angle in pl.ANGLES:   # from every angle, with every move, who it frames stays in the frame
+            for move in pl.MOVES:
+                report = pl.shot_report(alone(size, frame="far", angle=angle, move=move))
+                assert all(row["inside"] == 1 for row in report["characters"][0]["at"]), (size, angle, move)
+    # A camera that flies in starts far away and above, and ends where a still camera stands; one that flies out
+    # leaves from there the same way. Never higher than the angles there are
+    highest = scene3d.VIEW["high"][1]
+    for size in (WIDE, UPRIGHT):
+        for angle in pl.ANGLES:
+            still = looks_from(planned(size, angle=angle)["camera"]["keys"][0])
+            for move in ("fly_in", "fly_out"):
+                plan = planned(size, angle=angle, move=move)
+                keys = plan["camera"]["keys"] if move == "fly_in" else plan["camera"]["keys"][::-1]
+                sides, ups, fars = zip(*(looks_from(k) for k in keys))
+                assert (sides[-1], ups[-1], fars[-1]) == pytest.approx(still, abs=0.01), (angle, move)
+                assert fars[0] == pytest.approx(scene3d.FLY[0] * fars[-1], rel=0.01) and list(fars) == sorted(fars, reverse=True)
+                assert ups[0] == pytest.approx(min(highest, scene3d.VIEW[angle][1] + scene3d.FLY[1]), abs=0.05) and max(ups) <= highest + 0.01
+                assert max(sides) - min(sides) < 0.05, "straight in"
+                report = pl.shot_report(plan)
+                assert all(row["inside"] == 1 for c in report["characters"] for row in c["at"]), (size, angle, move)
+                assert not any("outside" in w or "out of" in w for w in report["warnings"]), report["warnings"]
+    # The Assistant is told of both, and to make a shot look like a place
+    camera = pl.assistant.SHOT_PROPS["camera"]["properties"]
+    assert "far (the place" in camera["frame"]["description"] and "fly_in comes from far away" in camera["move"]["description"]
+    told = " ".join(pl.assistant.ASSIST_SYSTEM_3D.replace("\\\n", "").split())
+    assert "never like a flat picture with a figure in front of it" in told and "show the place first, with a far frame or a fly_in" in told
+    assert "Never write a run of shots that are all wide, from the front and still" in told
+
+
 def test_a_shallow_focus_opens_the_lens_as_wide_as_keeps_what_it_frames_sharp():
     assert "fstop" not in planned(frame="close", on=["Pip"])["camera"]
     walk = [{"who": "Pip", "at": 0, "to": ["right", "front"]}]

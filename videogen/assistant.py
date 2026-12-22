@@ -213,9 +213,18 @@ facing the viewer). Its outcome says its clips: a walk and a run when the servic
 did not (it then stands, and slides when it moves). Offer it when they ask for it; build_character is the free way. \
 Places are \
 marks, never coordinates: [across, depth], across from far_left to far_right as the camera sees it (off_left and \
-off_right are outside the frame, for entrances and exits), depth front, middle or back. The camera frames wide (the \
+off_right are outside the frame, for entrances and exits), depth front, middle or back. The camera frames far (the \
+place, with the cast small in it), wide (the \
 whole body), medium (from the waist up) or close (head and shoulders) on the characters named in camera.on, so name the ones \
-the shot is about; the app works out where it stands. A character walks to a mark at its walking clip's own pace, \
+the shot is about; the app works out where it stands. A 3D shot must look like a place one could walk into, never \
+like a flat picture with a figure in front of it. So: a kit is a whole place (the tool lists them: pick the one the \
+story is in, and dress it with items at marks near the cast); show the place first, with a far frame or a fly_in, \
+then go nearer; from one shot to the next change the frame and the angle (left, right, high, low), as a film does; \
+stand the cast at different depths and across the stage, not in a row at the centre, and let them walk, turn to one \
+another and sit; move the camera when the moment has a reason (an orbit or a crane shows depth best, a push_in a \
+feeling), and keep it still when it has none; a medium or close shot of someone takes a shallow focus well. The soft \
+look has light, shadow and air, and looks most like 3D; toon is flat on purpose. Never write a run of shots that are \
+all wide, from the front and still, with one character at the centre. A character walks to a mark at its walking clip's own pace, \
 so its feet do not slide: give it the time (with less it steps faster, and a warning says when it would slide). A \
 clip eases into the next by itself. To sit, an act with the model's sit clip (roles.sit in editor_summary): it stays \
 sat until an act with its stand clip (roles.stand), which comes before it walks or plays anything else. A cast \
@@ -4527,12 +4536,14 @@ SHOT_PROPS = {"name": {"type": "string", "description": "The shot's name, as the
                             "colour": {"type": "string", "description": "#rrggbb, or '' for its own"}}}}}},
  "seconds": {"type": "number", "description": f"The shot's length, {scene3d.MIN_SECONDS:g} to {scene3d.MAX_SECONDS:g}"},
  "camera": {"type": "object", "properties": {
-     "frame": {"type": "string", "description": "wide (the whole body), medium (from the waist up) or close (head and shoulders)"},
+     "frame": {"type": "string", "description": "far (the place, with those it frames small in it: a shot that shows where the story "
+               "is), wide (the whole body), medium (from the waist up) or close (head and shoulders)"},
      "on": {"type": "array", "items": {"type": "string"},
             "description": "The characters it frames, by name; [] for the whole stage"},
      "angle": {"type": "string", "description": "One of " + ", ".join(scene3d.ANGLES)},
      "move": {"type": "string", "description": "One of " + ", ".join(scene3d.MOVES) + " (follow keeps on the first character of on; "
-              "an orbit goes a little way around what it frames, a crane rises over it or comes down to it)"},
+              "an orbit goes a little way around what it frames, a crane rises over it or comes down to it, fly_in comes from far away and "
+              "above to the framing asked for and fly_out leaves it the same way: the first and the last shot of a place)"},
      "focus": {"type": "string", "description": "deep (all of it sharp, the default) or shallow (what it frames is sharp and what is "
                "behind it is soft: for a medium or close shot of someone, with on naming them)"}}},
  "acts": {"type": "array", "description": f"Up to {scene3d.MAX_ACTS} things that happen: each has who and at, "

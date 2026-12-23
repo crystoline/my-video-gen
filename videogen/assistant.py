@@ -859,6 +859,7 @@ def tool_editor_summary(host, slug, project):
     for r in host.call("GET", f"/api/projects/{name}/editor/exports")[:10]:
         pub = r.get("publish") or {}
         exports.append({"id": r.get("id"), "name": r.get("name"), "layout": r.get("layout"), "seconds": r.get("seconds"),
+                        "pixels": f"{r['width']}×{r['height']}" if r.get("width") else None,   # (what the file is: a larger export says so)
                         "status": r.get("status"), "started": r.get("started"), "error": r.get("error"),
                         "published": pub.get("status"), "youtube": pub.get("url") or pub.get("video_id")})
     charts = []   # (the charts made for this edit: editor_chart draws one again in place)
@@ -2255,7 +2256,10 @@ ASSIST_ACTIONS = {
     "upload": ("Upload to YouTube", "publishing; options.privacy (private, unlisted or public), options.publish_at "
                "(ISO time with zone, or omitted), options.synthetic (AI disclosure)"),
     "upload_short": ("Upload the Short to YouTube", "publishing; options as upload"),
-    "editor_export": ("Export the edit", "options.layout (9:16 or 16:9), options.captions"),
+    "editor_export": ("Export the edit", "free, and its time grows with its size; options.layout (9:16 or 16:9), "
+                      "options.size for a 16:9 export (1080p, 1440p or 4k; 1080p when the creator names none, 1440p "
+                      "when they ask for hi-def without naming a size; an upright export is always 1080×1920), "
+                      "options.captions"),
     "editor_generate": ("Generate in the Editor", "fal.ai; options.kind (still, clip, animate, or character: one "
                         "character from its description, drawn alone and cut out of its background), options.style, "
                         "options.prompt, options.takes (1 to 3; a character's default is 1), options.source (the "
@@ -2337,6 +2341,12 @@ def assist_title(action: str, data: dict, place: dict | None = None) -> str:
         called = " ".join(str(data.get("name") or "").split())[:60]   # (TASK-095)
         what = "the background" if place else "the picture"
         return f"Make {what} “{called}” with AI" if called else "Make a background with AI"
+    if action == "editor_export":   # (a larger size is said in the title: its time is its price)
+        from . import editor
+        level = str(data.get("size") or "").strip().lower()
+        level = "2160p" if level == "4k" else level
+        if level in editor.EXPORT_SIZES and level != editor.EXPORT_SIZE:
+            return f"Export the edit at {editor.EXPORT_SIZES[level][0]}"
     if action == "editor_model_ai" and " ".join(str(data.get("name") or "").split()):
         return f"Make the 3D character {' '.join(str(data['name']).split())[:40]} from a picture"
     if action == "generate_visual":

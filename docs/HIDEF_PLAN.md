@@ -1,6 +1,6 @@
 # Hi-def implementation plan
 
-Last updated: 2026-12-23 · Status: approved by the creator on 2026-12-23, every question as assumed · Tasks TASK-140 to TASK-146 for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-23 · Status: approved by the creator on 2026-12-23, every question as assumed; TASK-140 is DONE · Tasks TASK-140 to TASK-146 for [BACKLOG.md](BACKLOG.md)
 
 Asked for by the creator on 2026-12-22, after their first 3D video: "I interest in more high quality, hi-def animation/output". Today every video is 1920×1080 at 30 frames a second, whatever it is made of. This plan lets a video be made at 2560×1440 or 3840×2160, makes what the app draws itself sharp at that size, says what will not be sharp before the wait, and gives the 3D picture itself a pass, because more pixels alone do not make a plain picture rich. It works as the Editor's and the 3D scenes' plans did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md when it is done. Points are the backlog's.
 
@@ -32,7 +32,10 @@ On the creator's Windows computer (Xeon Silver 4114, 20 threads, 31 GB; Quadro K
 - **1080p frames scaled up** to 1440p or 4K make a file of the same size as frames rendered at that size, in the time of an encode alone.
 - **H.265** made the same clip in about 0.4 of the size (CRF 22 against H.264's CRF 20; whether the two look the same was not judged).
 - YouTube's own recommended upload settings (read 2026-12-23): H.264 High, BT.709, and 8, 16 and 35 to 45 Mbit/s for 1080p, 1440p and 4K at 30 frames a second. The app's files are far below these because a cartoon needs less; that is fine for a quality-based encode.
-- Not measured: the Editor's compositor at these sizes (20 frames a second at 1080p with four workers and 271 MB at its peak, measured for TASK-029 on 2026-12-02), how long an upload of such a file takes from here (in November 2026 an upload ran at 10 to 25 KB/s to two other services), and what YouTube does with a 1440p upload. Creators widely report that YouTube gives an upload of 1440p or more its better codec (VP9 or AV1) at every size it is watched at, where a small channel's 1080p upload gets the older one; YouTube does not document this. Q5 below finds out.
+- **The Editor's compositor at these sizes** (measured for TASK-140 on 2026-12-23: a 20-second edit with a fade, a clip, two characters, a title and a caption, four workers, while other work shared the processor): 10.6 frames a second at 1080p, 5.6 at 1440p and 2.0 at 4K, so a minute of such an edit takes about 3, 5 and 15 minutes. Its files are 2.2, 3.0 and 5.6 Mbit/s. The memory is in the encoders, not in the compositor: four of them held 5.3 GB at 1080p, 8.0 GB at 1440p and 16.5 GB at 4K, and with their threads limited at a larger size 4.5 GB and 9.1 GB, in the same time (BACKLOG.md, TASK-140).
+- **An enlarged picture stays soft.** A 1080p picture enlarged to 1440p keeps about two thirds of the sharpness of the same scene drawn at 1440p, and enlarged to 4K under a half, whichever filter scales it (bilinear 57 % and 37 %, bicubic 68 % and 46 %, Lanczos 72 % and 49 %). A title drawn at the size has an edge 1.9 times as sharp at 1440p and 1.6 times at 4K as the 1080p export scaled up.
+- **The Editor's exports already say what YouTube asks for**: H.264 High, BT.709 and limited range in the file, level 4.0, 5.0 and 5.1 at the three sizes (read with `ffprobe` from TASK-140's exports). TASK-143 has that to do only for the scene workflow, if it lacks it there.
+- Not measured: how long an upload of such a file takes from here (in November 2026 an upload ran at 10 to 25 KB/s to two other services), and what YouTube does with a 1440p upload. Creators widely report that YouTube gives an upload of 1440p or more its better codec (VP9 or AV1) at every size it is watched at, where a small channel's 1080p upload gets the older one; YouTube does not document this. Q5 below finds out.
 
 ## Summary
 
@@ -83,6 +86,8 @@ Each has the answer this plan assumed; the creator approved them all on 2026-12-
 ## Tasks
 
 ### TASK-140: An edit exported at 1440p or 4K (5 points)
+
+DONE on 2026-12-23: what was built, measured and left is in [BACKLOG.md](BACKLOG.md), TASK-140.
 
 - The export's dialog has a size beside the layout for 16:9: 1080p, 1440p, 4K. It shows the pixels and the estimate (D4), and remembers the choice with the edit.
 - The compositor works at the export's size. Titles, captions and shadows are drawn at it; every picture and clip is laid out by its percentages and scaled with a good filter.
@@ -145,7 +150,7 @@ Each has the answer this plan assumed; the creator approved them all on 2026-12-
 
 - **Time.** A minute of 3D at 4K is 3 h 39 min on this graphics card, and High passes multiply it. 1440p is the size this plan recommends for that reason, and the estimate is always said first.
 - **Taste.** A richer look is judged by eye. TASK-142 shows frames before it changes anything, and may end with "as it was".
-- **Memory.** The compositor holds whole frames as numbers; a 4K frame is four times a 1080p one, for each worker. TASK-140 measures it first and lowers the number of workers for a large size if it must.
+- **Memory.** The compositor holds whole frames as numbers; a 4K frame is four times a 1080p one, for each worker. TASK-140 measures it first and lowers the number of workers for a large size if it must. *Measured (TASK-140): the compositor is small; the encoders held 16.5 GB at 4K. Their threads are limited at a larger size (9.1 GB), and fewer chunks are made at once where that would not fit in half of the computer's memory.*
 - **Disk.** A rendered 4K frame is 7.4 MB before it is joined into its clip: 13 GB for a minute of 3D while it renders. The frames are removed when the clip is made, as today.
 - **YouTube.** Whether a 1440p upload gets the better codec is reported, not documented (Q5). The plan is worth doing without it, for the sharper edges; with it, more so.
 - **The upload.** A larger file on a slow line: TASK-144 comes before larger files are uploaded as a habit.

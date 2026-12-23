@@ -122,10 +122,14 @@ const clips = [
   { id: "k2", track: "cap", text: "Unlinked", start: 400, len: 60 },
   { id: "m1", track: "mus", asset: "m1", name: "calm", start: 0, len: 600, in: 0, vol: 35, fade_in: 0, fade_out: 30 },
 ];
+// The server's table of sizes, as its payload sends it (editor.CANVASES and editor.export_sizes())
+const CANVASES = { "9:16": [1080, 1920], "16:9": [1920, 1080] };
+const SIZES = { "9:16": [{ id: "1080p", label: "1080p", width: 1080, height: 1920 }],
+  "16:9": [{ id: "1080p", label: "1080p", width: 1920, height: 1080 }, { id: "1440p", label: "1440p", width: 2560, height: 1440 }, { id: "2160p", label: "4K", width: 3840, height: 2160 }] };
 function payloadFor(doc) {
   const urls = {};
   for (const [aid, a] of Object.entries(doc.assets)) urls[aid] = a.kind === "rig" ? { file: null, proxy: null, waveform: null } : { file: `/files/x/${a.file}?v=1`, proxy: a.kind === "video" ? "/files/x/editor/proxies/clip.mp4" : null, waveform: a.kind === "audio" ? `/api/projects/x/editor/waveform/${aid}` : null };
-  return { doc, urls, frames: doc.clips.reduce((m, c) => Math.max(m, c.start + c.len), 0), size: doc.canvas === "9:16" ? [1080, 1920] : [1920, 1080],
+  return { doc, urls, frames: doc.clips.reduce((m, c) => Math.max(m, c.start + c.len), 0), size: CANVASES[doc.canvas], canvases: CANVASES, sizes: SIZES, export_size: server.exportSize || {},
     tracks: {}, state: { exists: true, rev: doc.rev, exports: server.exported || 0 }, preview: { scenes: 4, shots: 4, narration: 4, captions: "Linked to narration" },
     setup: server.setup || {}, ...(server.voices ? { voices: server.voices } : {}),
     mouths: Object.fromEntries(Object.entries(doc.assets).filter(([, a]) => a.align).map(([aid, a]) => [aid, "cso".repeat(Math.ceil((a.frames || 0) / 3)).slice(0, a.frames)])) };
@@ -165,7 +169,7 @@ const api = async (method, url, body, isForm) => {
   if (method === "DELETE" && url.startsWith("/api/library/")) { library.items = library.items.filter(it => it.id !== decodeURIComponent(url.slice("/api/library/".length))); return library; }
   server.calls.push([method, url.replace(/^\/api\/projects\/x\/editor/, ""), isForm ? "form" : body]);
   const path = url.replace(/^\/api\/projects\/x\/editor/, "");
-  if (method === "GET" && path === "") return server.doc ? payloadFor(server.doc) : { doc: null, urls: {}, frames: 0, size: null, tracks: {}, state: { exists: false }, preview: { scenes: 4, shots: 4, narration: 4, captions: "Linked to narration" } };
+  if (method === "GET" && path === "") return server.doc ? payloadFor(server.doc) : { doc: null, urls: {}, frames: 0, size: null, canvases: CANVASES, sizes: SIZES, tracks: {}, state: { exists: false }, preview: { scenes: 4, shots: 4, narration: 4, captions: "Linked to narration" } };
   if (method === "POST" && (path === "/import" || path === "/new" || path === "/template")) {
     server.rev += 1;
     server.doc = path === "/template" ? { version: 1, rev: server.rev, saved: "", canvas: "16:9", style: { preset: "cartoon", custom: "" }, muted: {}, assets: structuredClone(assets), clips: structuredClone(clips) }
@@ -180,7 +184,8 @@ const api = async (method, url, body, isForm) => {
     video_url: "/files/x/editor/exports/r9/video.mp4", thumbnail_url: "/files/x/editor/exports/r9/thumbnail.jpg", in_library: !!server.renderSaved,
     credits: [{ name: "Rover drawing.png", provenance: "Your drawing · original", credit: "" }], publish: server.publish || null, instagram: server.instagram || null,
     reel: { caption: "Why is Mars red?\n\n#mars", ai_locked: !!server.reelAi, upload: server.reelUpload || "link", api: "instagram", format: "Reel · 9:16", problems: server.reelProblems || [] },
-    defaults: { title: "Why is Mars red?", description: "First paragraph.\n\nCredits:\n- Your drawing · original", tags: ["mars", "Shorts"], format: "YouTube Short", synthetic_locked: false } });
+    defaults: { title: "Why is Mars red?", description: "First paragraph.\n\nCredits:\n- Your drawing · original", tags: ["mars", "Shorts"], format: "YouTube Short", synthetic_locked: false },
+    ...(server.exportFacts || {}) });   // (an export made before records said their size has none: the screen falls back on its layout's)
   if (method === "GET" && path === "/exports/r9-9x16-1") return oneExport();   // the Publish screen's export
   if (method === "POST" && path === "/exports/r9-9x16-1/instagram/resolve") {   // an unsettled post settled against the Instagram app
     server.instagram = body.url ? { status: "posted", media_id: "M9", url: body.url, resolved: true, account: "redplanet" }
@@ -224,6 +229,12 @@ const api = async (method, url, body, isForm) => {
     return { ...payloadFor(server.doc), asset: "touch1" };
   }
   if (method === "POST" && path === "/media") { server.rev += 1; server.doc = { ...server.doc, rev: server.rev, assets: { ...server.doc.assets, new1: { kind: "image", file: "editor/media/new1.png", name: "new.png", width: 10, height: 10, alpha: false } } }; return { ...payloadFor(server.doc), asset: "new1" }; }
+  if (method === "POST" && url === "/api/projects/x/estimate" && body.action === "editor_export") {   // free: what it takes is its time, by its size
+    (server.exportAsks ||= []).push(body);
+    const s = SIZES[body.layout].find(s => s.id === body.size);
+    return { items: [], usd: 0, spent: 0.42, export: { size: s.id, label: s.label, width: s.width, height: s.height, fps: 30, frames: 600, todo: 600, seconds: 100,
+      time: "about 2 minutes", measured: s.id === "1080p", ...(server.exportEstimate || {}) } };
+  }
   if (method === "POST" && url === "/api/projects/x/estimate") {
     (server.estimates ||= []).push(body);
     if (body.action === "editor_remove_bg") return { items: [{ service: "fal.ai", what: "remove the background of 1 picture", usd: 0.01 }], usd: 0.01, text: "x", spent: 0.42 };
@@ -299,7 +310,8 @@ const api = async (method, url, body, isForm) => {
     return server.job;
   }
   if (method === "GET" && url.startsWith("/api/jobs/")) { server.job.polls = (server.job.polls || 0) + 1; if (server.job.polls >= 2) server.job.status = server.job.fail ? "failed" : "done"; return server.job; }
-  if (method === "GET" && path === "/exports") return [{ id: "r9-9x16-1", name: "Export r9", status: "done", layout: server.job.request.layout, frames: 600, seconds: 20, captions: server.job.request.captions, video_url: "/files/x/editor/exports/r9/video.mp4", srt_url: "/files/x/editor/exports/r9/captions.srt", post_text: "Why is Mars red?\n\n#mars" }];
+  if (method === "GET" && path === "/exports") return [{ id: "r9-9x16-1", name: "Export r9", status: "done", layout: server.job.request.layout, size: server.job.request.size,
+    ...(s => ({ width: s.width, height: s.height }))((SIZES[server.job.request.layout] || []).find(s => s.id === server.job.request.size) || {}), frames: 600, seconds: 20, captions: server.job.request.captions, video_url: "/files/x/editor/exports/r9/video.mp4", srt_url: "/files/x/editor/exports/r9/captions.srt", post_text: "Why is Mars red?\n\n#mars" }];
   throw new Error(`unexpected ${method} ${url}`);
 };
 globalThis.fetch = async (url, opts) => {
@@ -721,6 +733,81 @@ test("the dialogs say what a job still needs set up and hold their button", asyn
   assert.ok(!modal().textContent.includes("FAL_KEY"), "exporting needs nothing more");
   assert.ok(!button("Render revision").hasAttribute("disabled"));
   server.setup = null;
+});
+
+test("the Export dialog offers a 16:9 edit its sizes, says what the chosen one takes, asks for it and opens on it again", async () => {
+  server.rev = 0; server.doc = null; server.calls = []; server.job = null; server.exportAsks = []; server.exportSize = null; server.exportFacts = null;
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  ed.startCanvas = "16:9";
+  await ed.openEditor();
+  assert.deepEqual(ed.size(), [1920, 1080], "the canvas comes from the server's table of sizes");
+  assert.ok(root.querySelector(".ed-canvas").attrs.style.includes("--ar:1.777778"), "the canvas on screen keeps its proportion by a number, not by two known sizes");
+  const modal = () => root.querySelector("#ed-modal");
+  const press = label => modal().querySelectorAll("button").find(b => b.textContent === label).click();
+  ed.openExport();
+  await settle();
+  const m = ed.modal;
+  assert.equal(m.size, "1080p", "an edit never exported opens on 1080p");
+  for (const s of ["Size", "1080p", "1440p", "4K"]) assert.ok(modal().textContent.includes(s), `the dialog offers ${s}`);
+  assert.equal(ed.exportSummary(m).split(" · ")[0], "1920×1080 MP4");
+  assert.ok(modal().textContent.includes("Takes about 2 minutes on this computer."), "the time is said before the export starts");
+  assert.ok(!modal().textContent.includes("rough guess") && !modal().textContent.includes("scaled up"));
+  press("1440p");
+  assert.ok(modal().textContent.includes("Working out how long it takes") && !modal().textContent.includes("Takes about 2 minutes"),
+    "while the answer is on its way the dialog says so, and does not show the time of the form before");
+  await settle();
+  assert.equal(m.size, "1440p");
+  assert.equal(ed.exportSummary(m).split(" · ")[0], "2560×1440 MP4");
+  assert.ok(modal().textContent.includes("scaled up from the size they were made at"), "a larger size says what is drawn at it and what is scaled up");
+  assert.ok(modal().textContent.includes("A rough guess: no export at this size was timed here yet."));
+  assert.deepEqual(server.exportAsks.at(-1), { action: "editor_export", layout: "16:9", size: "1440p", range: "all", captions: true });
+  // The upright layout has one size: no choice is shown; back on 16:9 the size chosen there is still chosen
+  press("9:16 vertical");
+  await settle();
+  assert.equal(m.size, "1080p");
+  assert.ok(!modal().textContent.includes("1440p") && ed.exportSummary(m).startsWith("1080×1920 MP4"));
+  press("16:9 landscape");
+  await settle();
+  assert.equal(m.size, "1440p");
+  // What is kept from an earlier export is said, and a picture that is all kept
+  server.exportEstimate = { frames: 600, todo: 150, time: "under a minute", measured: true };
+  press("4K"); await settle();
+  assert.ok(modal().textContent.includes(`Takes under a minute on this computer (${timecode(450)} of the picture is kept from an earlier export).`));
+  server.exportEstimate = { frames: 600, todo: 0, time: "under a minute", measured: true };
+  press("1440p"); await settle();
+  assert.ok(modal().textContent.includes("The picture is kept from an earlier export at this size: only the sound is mixed again."));
+  server.exportEstimate = null;
+  await ed.runExport();
+  assert.deepEqual([server.job.request.layout, server.job.request.size], ["16:9", "1440p"]);
+  assert.equal(m.phase, "done");
+  assert.ok(ed.exportSummary(m).startsWith("2560×1440 MP4"), "the finished export says its own pixels");
+  // Coming back in the same visit the dialog opens on the size chosen; the list names a larger export's size
+  ed.modal = null; ed.update(["modal"]);
+  ed.openExport();
+  await settle();
+  assert.equal(ed.modal.size, "1440p");
+  assert.ok(modal().textContent.includes(`Export r9 · ${timecode(600)} · 16:9 · 1440p`), "a finished export of a larger size says so in the list");
+  // The Publish screen says the export's own pixels
+  server.exportFacts = { layout: "16:9", size: "1440p", width: 2560, height: 1440 };
+  await ed.openPublish(m.result);
+  assert.ok(root.textContent.includes("Export r9 · 2560×1440 MP4"), "the Publish screen's Render fact is the export's own size");
+  ed.closePublish();
+  server.exportFacts = null;
+  await ed.unmount();
+  // A later visit: the server says which size this edit's last export of each layout was made at
+  server.exportSize = { "16:9": "2160p" };
+  const ed2 = mountEditor(new El("div"), ctx);
+  await settle();
+  ed2.openExport();
+  assert.equal(ed2.modal.size, "2160p", "the choice is remembered with the edit");
+  assert.equal(ed2.exportSummary(ed2.modal).split(" · ")[0], "3840×2160 MP4");
+  server.exportSize = { "16:9": "8k" };   // (a size this app does not offer: the first one)
+  ed2.setPayload(payloadFor(server.doc));
+  assert.equal(ed2.exportSizeFor("16:9"), "1080p");
+  server.exportSize = null; server.job = null;
+  await ed2.unmount();
 });
 
 test("a character assembled from pictures: parts, a parent, poses set along the clip, and the paint", async () => {

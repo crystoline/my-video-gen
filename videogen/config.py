@@ -318,3 +318,10 @@ WORDS_PER_MINUTE = 150
 HTTP_TIMEOUT = 60
 MAX_CUE_WORDS, MAX_CUE_CHARS = 8, 42   # caption cue size
 ENCODE = ["-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", "-r", str(FPS)]
+CODECS = {"libx264": "h264", "libx265": "hevc"}   # an encoder, and what a file made with it says it holds
+
+
+def video_codec() -> str:
+    """The codec ENCODE writes, as a file names it ("h264")."""
+    encoder = ENCODE[ENCODE.index("-c:v") + 1] if "-c:v" in ENCODE else ""
+    return CODECS.get(encoder, encoder)

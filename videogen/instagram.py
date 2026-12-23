@@ -24,6 +24,7 @@ REEL_FILE = "instagram.json"
 # Meta's limits for a Reel (the Instagram Platform's media reference)
 REEL_MIN_SECONDS, REEL_MAX_SECONDS = 3, 15 * 60
 REEL_MAX_BYTES = 300 * 1024 * 1024
+REEL_MAX_WIDTH = 1920      # Meta's Reel specifications: "Maximum columns (horizontal pixels): 1920" (read 2026-12-23)
 REEL_CAPTION_MAX, REEL_HASHTAGS_MAX = 2200, 30
 REEL_POLL_SECONDS, REEL_POLL_LIMIT = 15, 20 * 60   # the container's status asked every 15 s, for up to 20 minutes
 REEL_UPLOAD_TIMEOUT = 3600
@@ -122,8 +123,13 @@ def reel_blocked(record: dict | None) -> str | None:
 
 
 def reel_problems(record: dict, video: Path) -> list[str]:
-    """Why Meta would refuse this export as a Reel: too short, too long, or too big a file."""
+    """Why Meta would refuse this export as a Reel: too short, too long, too wide (an export at 1440p or 4K), or
+    too big a file."""
     problems = []
+    width, height = editor.export_pixels(record)
+    if width > REEL_MAX_WIDTH:
+        problems.append(f"Instagram takes a video up to {REEL_MAX_WIDTH} pixels wide; this export is {width}×{height}. "
+                        "Export the edit at 1080p for a Reel.")
     seconds = float(record.get("seconds") or 0)
     if seconds < REEL_MIN_SECONDS:
         problems.append(f"A Reel is at least {REEL_MIN_SECONDS} seconds long; this export is {seconds:g} s.")

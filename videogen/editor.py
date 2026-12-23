@@ -34,6 +34,14 @@ EDITOR_DIR = "editor"
 DOC_FILE = "timeline.json"
 REVISIONS_DIR = "revisions"
 CANVASES = {"9:16": (1080, 1920), "16:9": (1920, 1080)}
+# The sizes an export is made at (docs/HIDEF_PLAN.md, D1). A level multiplies its layout's canvas; an edit holds
+# poses as percentages and times as frames, so it is the same edit at each. level: (its label, its scale as a
+# fraction). An upright video stays 1080×1920, the size Shorts and Reels are made for.
+EXPORT_SIZES = {"1080p": ("1080p", 1, 1), "1440p": ("1440p", 4, 3), "2160p": ("4K", 2, 1)}
+LAYOUT_SIZES = {"9:16": ("1080p",), "16:9": ("1080p", "1440p", "2160p")}
+EXPORT_SIZE = "1080p"      # the size of an export that names none
+THUMBNAIL_SIDE = 1280      # an export's thumbnail is at most this on its longer side (YouTube's own size for one)
+EXPORT_FRAME_SECONDS = 0.1   # a 1920×1080 frame of an export where none was timed yet (0.09 s measured for TASK-140: two characters, a title, a caption)
 # The seven tracks (id: name). Picture tracks draw in PICTURE_TRACKS order, so Titles are on top.
 TRACKS = {"title": "Titles", "char": "Characters", "bg": "Background", "cap": "Captions", "nar": "Narration",
           "sfx": "Sound effects", "mus": "Music"}
@@ -419,6 +427,35 @@ def timeline_length(doc: dict) -> int:
 
 def canvas_size(doc: dict) -> tuple[int, int]:
     return CANVASES[doc.get("canvas", "9:16")]
+
+
+def export_level(layout: str, level: str | None = None) -> str:
+    """The size level an export of a layout is asked at ("4k" is 2160p; none is 1080p), or why it cannot be."""
+    name = str(level or EXPORT_SIZE).strip().lower()
+    name = "2160p" if name == "4k" else name
+    offered = LAYOUT_SIZES.get(layout, (EXPORT_SIZE,))
+    labels = [EXPORT_SIZES[k][0] for k in offered]
+    if name not in EXPORT_SIZES:
+        raise ValueError(f"Unknown size {level!r}: choose {', '.join(labels[:-1])} or {labels[-1]}"
+                         if len(labels) > 1 else f"Unknown size {level!r}: a {layout} export is {labels[0]}")
+    if name not in offered:
+        w, h = CANVASES[layout]
+        raise ValueError(f"A {layout} export is {w}×{h}: {EXPORT_SIZES[name][0]} is for the 16:9 layout")
+    return name
+
+
+def export_size(layout: str, level: str | None = None) -> tuple[int, int]:
+    """The pixels of an export of a layout at a size level: the layout's canvas times the level's scale, each
+    side even (an encoder needs that)."""
+    _, num, den = EXPORT_SIZES[export_level(layout, level)]
+    w, h = CANVASES[layout]
+    return (w, h) if num == den else (int(round(w * num / den / 2)) * 2, int(round(h * num / den / 2)) * 2)
+
+
+def export_sizes() -> dict:
+    """The sizes each layout can be exported at, as the Export dialog offers them: the one table of sizes."""
+    return {layout: [dict(zip(("width", "height"), export_size(layout, level)), id=level, label=EXPORT_SIZES[level][0])
+                     for level in levels] for layout, levels in LAYOUT_SIZES.items()}
 
 
 # ----------------------------------------------------------------------------
@@ -1382,18 +1419,23 @@ def export_dir(project: Path, export_id: str) -> Path:
     return exports_dir(project) / export_id
 
 
-def new_export(project: Path, doc: dict, layout: str, first: int, last: int, captions: bool) -> dict:
-    """Start an export record: its folder, the snapshot and export.json with status "rendering"."""
+def new_export(project: Path, doc: dict, layout: str, first: int, last: int, captions: bool,
+               size: str | None = None) -> dict:
+    """Start an export record: its folder, the snapshot and export.json with status "rendering". The record says
+    what the file is: its size level, its pixels, its frames a second and its codec."""
     if layout not in CANVASES:
         raise ValueError(f"Unknown layout {layout!r}")
     if last <= first:
         raise ValueError("There is nothing to export: the range is empty")
+    level = export_level(layout, size)
+    width, height = export_size(layout, level)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    export_id = f"r{doc.get('rev', 0)}-{layout.replace(':', 'x')}-{stamp}"
+    export_id = f"r{doc.get('rev', 0)}-{layout.replace(':', 'x')}-{'' if level == EXPORT_SIZE else level + '-'}{stamp}"
     folder = export_dir(project, export_id)
     folder.mkdir(parents=True, exist_ok=True)
     common.save_json(folder / "snapshot.json", doc)
     record = {"id": export_id, "name": f"Export r{doc.get('rev', 0)}", "rev": doc.get("rev", 0), "layout": layout,
+              "size": level, "width": width, "height": height, "fps": config.FPS, "codec": config.video_codec(),
               "first": first, "last": last, "frames": last - first, "seconds": round((last - first) / config.FPS, 2),
               "captions": captions, "status": "rendering", "started": datetime.now().isoformat(timespec="seconds"),
               "finished": None, "error": None, "uses_ai": uses_ai_media(doc, first, last)}
@@ -1423,6 +1465,54 @@ def list_exports(project: Path) -> list[dict]:
         record["publish"] = common.load_json(publish) if publish.exists() else None
         out.append(record)
     return sorted(out, key=lambda r: r.get("started") or "", reverse=True)
+
+
+def last_export_sizes(project: Path) -> dict:
+    """The size level this edit's newest export of each layout was asked at (the Export dialog opens on it: the
+    choice is remembered with the edit, whatever became of that export)."""
+    out = {}
+    for record in list_exports(project):   # (newest first)
+        layout = record.get("layout")
+        if layout in LAYOUT_SIZES and layout not in out:
+            out[layout] = record.get("size") if record.get("size") in LAYOUT_SIZES[layout] else EXPORT_SIZE
+    return out
+
+
+def export_pixels(record: dict) -> tuple[int, int]:
+    """An export's width and height: as its record says, or for one made before records said it, its layout's."""
+    if record.get("width") and record.get("height"):
+        return int(record["width"]), int(record["height"])
+    return CANVASES.get(record.get("layout"), (0, 0))
+
+
+def timed_exports() -> list[dict]:
+    """Every finished export on this computer whose picture was timed (its record's "rendered" frames in
+    "render_seconds"), oldest first: what an estimate of the next one is made from."""
+    out = []
+    root = config.PROJECTS_DIR
+    for folder in sorted(root.glob(f"*/{EDITOR_DIR}/{EXPORTS_DIR}/*")) if root.is_dir() else []:
+        try:
+            record = common.load_json(folder / "export.json")
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict) and record.get("status") == "done" and record.get("rendered") and record.get("render_seconds"):
+            out.append(record)
+    return sorted(out, key=lambda r: r.get("finished") or "")
+
+
+def export_rate(size: tuple[int, int], timed: list[dict] | None = None) -> tuple[float, bool]:
+    """About how long one frame of an export's picture takes here at a size, and whether that was measured at
+    that size: the average of this computer's latest exports at it; else of its latest at any size, by their
+    pixels; else a guess by the pixels."""
+    timed = timed_exports() if timed is None else timed
+    pixels = size[0] * size[1]
+    same = [r for r in timed if export_pixels(r) == tuple(size)][-10:]
+    if same:
+        return sum(r["render_seconds"] for r in same) / sum(r["rendered"] for r in same), True
+    other = [r for r in timed if math.prod(export_pixels(r))][-10:]
+    if other:   # (a frame's time follows its pixels closely: it is drawn and encoded pixel by pixel)
+        return sum(r["render_seconds"] for r in other) / sum(r["rendered"] * math.prod(export_pixels(r)) for r in other) * pixels, False
+    return EXPORT_FRAME_SECONDS * pixels / (1920 * 1080), False
 
 
 def clips_between(doc: dict, first: int, last: int) -> list[dict]:

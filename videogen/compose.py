@@ -886,12 +886,13 @@ def chunk_ranges(first: int, last: int) -> list[tuple[int, int]]:
     return [(a, min(a + step, last)) for a in range(first, last, step)]
 
 
-def chunk_key(project: Path, doc: dict, size: tuple[int, int], first: int, last: int, captions: bool) -> str:
+def chunk_key(project: Path, doc: dict, size: tuple[int, int], first: int, last: int, captions: bool,
+              encode: list | None = None) -> str:
     """What frames first..last-1 are made of: the clips that shape them in their draw order (the document's
     order: a clip brought forward changes the picture), their files' signatures, the canvas size, the
-    compositor version, and the frames a second and encoder settings the chunk's file is written with (changed
-    settings make a chunk anew; a chunk of another size is kept beside this one). The same key means the same
-    file."""
+    compositor version, and the frames a second and encoder settings the chunk's file is written with (`encode`:
+    config.export_encode's for the export's size level and codec; none: ENCODE. Changed settings make a chunk
+    anew; a chunk of another size or codec is kept beside this one). The same key means the same file."""
     ids = chunk_clip_ids(doc, first, last, captions)
     clips = [c for c in doc["clips"] if c["id"] in ids]
     if any(c.get("mouth") for c in clips):   # a speaking rig: the narration playing shapes the picture too
@@ -902,8 +903,8 @@ def chunk_key(project: Path, doc: dict, size: tuple[int, int], first: int, last:
     for c in clips:
         if c.get("asset") and c["asset"] not in files:
             files[c["asset"]] = asset_signature(project, doc, c["asset"])
-    raw = json.dumps([COMPOSE_VERSION, list(size), first, last, captions, clips, files, config.FPS, config.ENCODE],
-                     sort_keys=True)
+    raw = json.dumps([COMPOSE_VERSION, list(size), first, last, captions, clips, files, config.FPS,
+                      config.ENCODE if encode is None else encode], sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
 
 
@@ -932,10 +933,19 @@ def asset_signature(project: Path, doc: dict, aid: str):
 # of a larger canvas gets its share of the processor's threads and no more, and fewer chunks are made at once where
 # the encoders would not fit the computer's memory. The frames are drawn far more slowly than they are encoded, so
 # this costs no time (measured). At the Editor's own sizes nothing changes.
+#
+# An H.265 encoder (TASK-143) always gets its share of the threads, at the Editor's own sizes too: no file of
+# its making is older than this, and left to itself it starts a pool of every thread the computer has for each
+# chunk. Measured with one encoder fed as fast as it takes frames: it holds about 66 frames whatever its threads and
+# one more for each (0.97 GB at 2560×1440 and 2.06 GB at 3840×2160 with 5 threads, which the numbers below give within
+# a tenth; an H.264 encoder fed the same way held 1.11 and 2.38 GB, 0.2 to 0.4 GB more than its numbers say).
 ENCODER_FRAME_BYTES = 4.0    # an encoder's memory for one frame it holds, in bytes a pixel
 ENCODER_FRAMES = 50          # the frames it holds whatever its threads (the 40 it looks ahead at, its references)
 ENCODER_THREAD_FRAMES = 3    # and for each thread
 ENCODER_MEMORY_SHARE = 0.5   # the share of the computer's memory an export's encoders may fill
+HEVC_FRAME_BYTES = 4.0       # the same three for an H.265 encoder
+HEVC_FRAMES = 66
+HEVC_THREAD_FRAMES = 1
 
 
 def physical_memory() -> int | None:
@@ -946,43 +956,52 @@ def physical_memory() -> int | None:
         return None
 
 
-def encoder_threads(size: tuple[int, int], workers: int) -> int | None:
+def encoder_threads(size: tuple[int, int], workers: int, codec: str | None = None) -> int | None:
     """The threads one encoder gets when `workers` chunks are made at once: on a canvas larger than the Editor's
-    own, its share of the processor's (2 at least). None at the Editor's own sizes: the encoder's own choice, as
-    always, so their files do not change."""
-    if not larger_canvas(*size):
+    own, and for H.265 on any canvas, its share of the processor's (2 at least). None for H.264 at the Editor's
+    own sizes: the encoder's own choice, as always, so their files do not change."""
+    if not larger_canvas(*size) and (codec or config.EXPORT_CODEC) == config.EXPORT_CODEC:
         return None
     return max(2, (os.cpu_count() or 2) // max(int(workers), 1))
 
 
-def encoder_memory(size: tuple[int, int], threads: int) -> float:
+def encoder_memory(size: tuple[int, int], threads: int, codec: str | None = None) -> float:
     """About how many bytes one encoder of a canvas holds at its fullest, with that many threads."""
+    if (codec or config.EXPORT_CODEC) != config.EXPORT_CODEC:
+        return size[0] * size[1] * HEVC_FRAME_BYTES * (HEVC_FRAMES + HEVC_THREAD_FRAMES * threads)
     return size[0] * size[1] * ENCODER_FRAME_BYTES * (ENCODER_FRAMES + ENCODER_THREAD_FRAMES * threads)
 
 
-def export_workers(size: tuple[int, int], chunks: int) -> int:
-    """How many chunks of an export are made at once: render_jobs, no more than there are chunks, and on a canvas
-    larger than the Editor's own no more than the encoders' memory allows (one at least)."""
+def export_workers(size: tuple[int, int], chunks: int, codec: str | None = None) -> int:
+    """How many chunks of an export are made at once: render_jobs, no more than there are chunks, and where its
+    encoders get a share of the threads (encoder_threads) no more than their memory allows (one at least)."""
     workers = max(1, min(render.render_jobs(), chunks))
     memory = physical_memory()
-    if larger_canvas(*size) and memory:
-        while workers > 1 and workers * encoder_memory(size, encoder_threads(size, workers)) > memory * ENCODER_MEMORY_SHARE:
+    if memory and encoder_threads(size, workers, codec):
+        while workers > 1 and workers * encoder_memory(size, encoder_threads(size, workers, codec), codec) > memory * ENCODER_MEMORY_SHARE:
             workers -= 1
     return workers
 
 
-def encode_args(threads: int | None = None) -> list:
-    """The encoder's settings, with its number of threads when one is given."""
-    return [*config.ENCODE, *(["-threads", str(int(threads))] if threads else [])]
+def encode_args(threads: int | None = None, encode: list | None = None) -> list:
+    """The encoder's settings (`encode`; none: ENCODE), with its number of threads when one is given: for H.264
+    FFmpeg's own -threads, for H.265 the size of the encoder's pool of threads (it has no other limit)."""
+    encode = list(config.ENCODE if encode is None else encode)
+    if not threads:
+        return encode
+    if "-x265-params" in encode:
+        at = encode.index("-x265-params") + 1
+        return [*encode[:at], f"{encode[at]}:pools={int(threads)}", *encode[at + 1:]]
+    return [*encode, "-threads", str(int(threads))]
 
 
-def encoder(out: Path, size: tuple[int, int], threads: int | None = None) -> subprocess.Popen:
-    """FFmpeg taking raw RGB frames on stdin and writing an H.264 chunk with the pipeline's encoder settings
-    and colour tags (bt709), so chunks join and match the scene renderer's output."""
+def encoder(out: Path, size: tuple[int, int], threads: int | None = None, encode: list | None = None) -> subprocess.Popen:
+    """FFmpeg taking raw RGB frames on stdin and writing a chunk with the encoder settings `encode` (none: the
+    pipeline's own, H.264) and colour tags (bt709), so chunks join and match the scene renderer's output."""
     W, H = size
     vf = f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,{render.TAG_BT709}"
     return subprocess.Popen(["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", RAW_FORMAT, "-s", f"{W}x{H}",
-                             "-r", str(config.FPS), "-i", "-", "-vf", vf, "-an", *encode_args(threads), str(out)],
+                             "-r", str(config.FPS), "-i", "-", "-vf", vf, "-an", *encode_args(threads, encode), str(out)],
                             stdin=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
@@ -1007,7 +1026,7 @@ def plain_background(doc: dict, first: int, last: int, captions: bool) -> dict |
 
 
 def render_plain(project: Path, doc: dict, clip: dict, first: int, last: int, size: tuple[int, int], out: Path,
-                 threads: int | None = None) -> None:
+                 threads: int | None = None, encode: list | None = None) -> None:
     """A chunk that is one full-frame Background clip, scaled and cropped by FFmpeg (the scene renderer's chain).
     Enlarged onto a canvas larger than the Editor's own it is scaled as the compositor scales it (enlarging)."""
     W, H = size
@@ -1024,23 +1043,24 @@ def render_plain(project: Path, doc: dict, clip: dict, first: int, last: int, si
         inputs = ["-ss", f"{start / config.FPS:.6f}", "-i", str(src)]
         vf = (f"fps={config.FPS},scale={W}:{H}:force_original_aspect_ratio=increase"
               f":in_color_matrix={render.source_matrix(src)}:flags={flags},{tail}")
-    common.run(["ffmpeg", "-y", "-v", "error", *inputs, "-vf", vf, "-an", "-frames:v", last - first, *encode_args(threads), out])
+    common.run(["ffmpeg", "-y", "-v", "error", *inputs, "-vf", vf, "-an", "-frames:v", last - first, *encode_args(threads, encode), out])
 
 
 def render_chunk(project: Path, doc: dict, size: tuple[int, int], first: int, last: int, captions: bool,
-                 out: Path, threads: int | None = None) -> Path:
-    """Frames first..last-1 as one H.264 file (video only), through FFmpeg alone when the chunk is a plain
-    Background clip, otherwise frame by frame through the compositor. `threads`: the encoder's (encoder_threads)."""
+                 out: Path, threads: int | None = None, encode: list | None = None) -> Path:
+    """Frames first..last-1 as one file (video only; H.264 unless `encode` says another codec), through FFmpeg
+    alone when the chunk is a plain Background clip, otherwise frame by frame through the compositor. `threads`:
+    the encoder's (encoder_threads); `encode`: its settings (config.export_encode; none: ENCODE)."""
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(out.stem + ".part.mp4")
     plain = plain_background(doc, first, last, captions)
     if plain is not None:
-        render_plain(project, doc, plain, first, last, size, tmp, threads)
+        render_plain(project, doc, plain, first, last, size, tmp, threads, encode)
         tmp.replace(out)
         return out
     sources = Sources(project, doc)
-    proc = encoder(tmp, size, threads)
+    proc = encoder(tmp, size, threads, encode)
     try:
         for n in range(first, last):
             proc.stdin.write(render_frame(doc, n, size, captions, sources).tobytes())
@@ -1182,30 +1202,52 @@ def thumbnail_frame(video: Path, out: Path, seconds: float, size: tuple[int, int
 
 
 def export_video(project: Path, doc: dict, layout_name: str, first: int, last: int, captions: bool, folder: Path,
-                 progress=None, size: str | None = None, report: dict | None = None) -> Path:
-    """A finished export in `folder`: video.mp4 (the picture from render_picture, at the size level `size`, with
-    the sound mixed on) and thumbnail.jpg from a third of the way in. Returns video.mp4."""
+                 progress=None, size: str | None = None, report: dict | None = None, codec: str | None = None) -> Path:
+    """A finished export in `folder`: video.mp4 (the picture from render_picture, at the size level `size` and
+    as `codec`, with the sound mixed on) and thumbnail.jpg from a third of the way in. Returns video.mp4."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    picture = render_picture(project, doc, layout_name, first, last, captions, folder / "picture.mp4", progress, size, report)
+    picture = render_picture(project, doc, layout_name, first, last, captions, folder / "picture.mp4", progress, size, report, codec)
     video = mix_audio(project, doc, picture, folder / "video.mp4", first, last)
     picture.unlink(missing_ok=True)
     thumbnail_frame(video, folder / "thumbnail.jpg", (last - first) / config.FPS / 3, editor.export_size(layout_name, size))
     return video
 
 
-def chunk_plan(project: Path, doc: dict, size: tuple[int, int], first: int, last: int, captions: bool) -> list[tuple]:
-    """The chunks frames first..last-1 are made of at a size, in order: ((a, b), its file in the cache)."""
+def chunk_plan(project: Path, doc: dict, size: tuple[int, int], first: int, last: int, captions: bool,
+               encode: list | None = None) -> list[tuple]:
+    """The chunks frames first..last-1 are made of at a size with the encoder settings `encode` (none: ENCODE),
+    in order: ((a, b), its file in the cache)."""
     cache = chunk_cache(project)
-    return [((a, b), cache / f"{chunk_key(project, doc, size, a, b, captions)}.mp4") for a, b in chunk_ranges(first, last)]
+    return [((a, b), cache / f"{chunk_key(project, doc, size, a, b, captions, encode)}.mp4") for a, b in chunk_ranges(first, last)]
+
+
+def export_encodes(level: str) -> dict:
+    """The encoder settings an export of a size level may be written with, by codec; and under "", the app's
+    working encode where no codec's is that one (what a chunk at this level was written with before TASK-143)."""
+    out = {codec: config.export_encode(level, codec) for codec in config.EXPORT_CODECS}
+    return out if list(config.ENCODE) in out.values() else out | {"": list(config.ENCODE)}
+
+
+def made_otherwise(project: Path, doc: dict, size: tuple[int, int], ranges: list, captions: bool, level: str, codec: str) -> int:
+    """How many frames of these chunks (their ranges) are in the cache at this size written with other encoder
+    settings: as another codec, or with the quality number the size level had before. Making them once more is
+    then no fault, and the export says why."""
+    encodes = export_encodes(level)
+    cache = chunk_cache(project)
+    others = [other for name, other in encodes.items() if name != codec and other != encodes[codec]]
+    return sum(b - a for a, b in ranges
+               if any((cache / f"{chunk_key(project, doc, size, a, b, captions, other)}.mp4").exists() for other in others))
 
 
 def export_estimate(project: Path, doc: dict, layout_name: str, first: int, last: int, captions: bool,
-                    size: str | None = None, scenes3d: bool = False) -> dict:
+                    size: str | None = None, scenes3d: bool = False, codec: str | None = None) -> dict:
     """What an export would take, said before it starts (its time is its price, docs/HIDEF_PLAN.md D4): its size
-    level and pixels, its frames, how many of them are still to be made ("todo": the rest are kept from an
-    earlier export at this size), about how many seconds that takes here, and whether that was measured at this
-    size on this computer ("measured") or worked out from another size or guessed.
+    level and pixels, its codec, its frames, how many of them are still to be made ("todo": the rest are kept
+    from an earlier export at this size and codec), about how many seconds that takes here, and whether that was
+    measured at this size on this computer ("measured") or worked out from another size or guessed. "again": how
+    many of the frames to make were made before at this size with other encoder settings (another codec, or the
+    quality number this size had before), so the dialog can say why they are made once more.
 
     And what it is made of (TASK-141, videogen/sized.py): "drawn", the charts, drawings and drawn characters drawn
     at a larger size (their frames count as still to be made until they are, and "draw_seconds" of the time is
@@ -1215,6 +1257,8 @@ def export_estimate(project: Path, doc: dict, layout_name: str, first: int, last
     from . import sized
     level = editor.export_level(layout_name, size)
     pixels = editor.export_size(layout_name, level)
+    codec = config.export_codec(codec)
+    encodes = export_encodes(level)
     parts = sized.export_parts(project, doc, layout_name, level, first, last, scenes3d)
     shown, pending = parts["document"], parts["pending"]
 
@@ -1222,10 +1266,17 @@ def export_estimate(project: Path, doc: dict, layout_name: str, first: int, last
         ids = chunk_clip_ids(shown, a, b, captions)
         return any(c.get("asset") in pending for c in shown["clips"] if c["id"] in ids)
 
-    todo = sum(b - a for (a, b), path in chunk_plan(project, shown, pixels, first, last, captions)
-               if not path.exists() or (pending and waits(a, b)))
-    rate, measured = editor.export_rate(pixels)
+    todo, missing = 0, []
+    for (a, b), path in chunk_plan(project, shown, pixels, first, last, captions, encodes[codec]):
+        if path.exists() and not (pending and waits(a, b)):
+            continue
+        todo += b - a
+        if not path.exists():
+            missing.append((a, b))
+    again = made_otherwise(project, shown, pixels, missing, captions, level, codec)
+    rate, measured = editor.export_rate(pixels, codec=codec)
     return {"size": level, "label": editor.EXPORT_SIZES[level][0], "width": pixels[0], "height": pixels[1],
+            "codec": codec, "codec_label": config.EXPORT_CODECS[codec][0], "again": again,
             "fps": config.FPS, "frames": last - first, "todo": todo,
             "seconds": round(todo * rate + parts["draw_seconds"], 1), "measured": measured,
             "drawn": parts["drawn"], "draw_seconds": parts["draw_seconds"], "scenes3d": parts["scenes3d"],
@@ -1233,10 +1284,11 @@ def export_estimate(project: Path, doc: dict, layout_name: str, first: int, last
 
 
 def render_picture(project: Path, doc: dict, layout_name: str, first: int, last: int, captions: bool, out: Path,
-                   progress=None, size: str | None = None, report: dict | None = None) -> Path:
-    """The picture of frames first..last-1 at a layout ("9:16" or "16:9") and a size level (editor.EXPORT_SIZES;
-    none: 1080p) as one video-only MP4: chunks rendered where missing from the cache (several at a time), then
-    joined without re-encoding. `progress` (done, total) is called as chunks finish. `report`, when given, is
+                   progress=None, size: str | None = None, report: dict | None = None, codec: str | None = None) -> Path:
+    """The picture of frames first..last-1 at a layout ("9:16" or "16:9"), a size level (editor.EXPORT_SIZES;
+    none: 1080p) and a codec (config.EXPORT_CODECS; none: H.264) as one video-only MP4, written with that level's
+    and codec's encoder settings (config.export_encode): chunks rendered where missing from the cache (several
+    at a time), then joined without re-encoding. `progress` (done, total) is called as chunks finish. `report`, when given, is
     told what was made: {"rendered": frames made now, "render_seconds": the time they took}.
 
     At a size larger than the Editor's own, what the app makes from data is made at that size first (charts,
@@ -1246,6 +1298,11 @@ def render_picture(project: Path, doc: dict, layout_name: str, first: int, last:
         raise ValueError("There is nothing to export: the timeline is empty")
     level = editor.export_level(layout_name, size)
     size = editor.export_size(layout_name, level)
+    codec = config.export_codec(codec)
+    encode = config.export_encode(level, codec)
+    if codec != config.EXPORT_CODEC and not common.ffmpeg_has_encoder(config.EXPORT_CODECS[codec][1]):
+        raise RuntimeError(f"This FFmpeg cannot make {config.EXPORT_CODECS[codec][0]} (it has no {config.EXPORT_CODECS[codec][1]} "
+                           f"encoder). Export as {config.EXPORT_CODECS[config.EXPORT_CODEC][0]} instead.")
     if larger_canvas(*size):
         from . import sized
         doc, parts = sized.sized_document(project, doc, layout_name, level, first, last)
@@ -1258,7 +1315,7 @@ def render_picture(project: Path, doc: dict, layout_name: str, first: int, last:
             report.update(drawn=drawn, scenes3d=scenes)
     cache = chunk_cache(project)
     cache.mkdir(parents=True, exist_ok=True)
-    plan = chunk_plan(project, doc, size, first, last, captions)
+    plan = chunk_plan(project, doc, size, first, last, captions, encode)
     ranges, paths = [r for r, _ in plan], [p for _, p in plan]
     todo = [(r, p) for r, p in plan if not p.exists()]
     done = len(ranges) - len(todo)
@@ -1266,12 +1323,17 @@ def render_picture(project: Path, doc: dict, layout_name: str, first: int, last:
     if progress:
         progress(done, len(ranges))
     if todo:
-        workers = export_workers(size, len(todo))
-        threads = encoder_threads(size, workers)
-        common.log(f"Rendering {len(todo)} of {len(ranges)} chunks ({size[0]}x{size[1]}, {last - first} frames)"
+        workers = export_workers(size, len(todo), codec)
+        threads = encoder_threads(size, workers, codec)
+        common.log(f"Rendering {len(todo)} of {len(ranges)} chunks ({size[0]}x{size[1]}, {last - first} frames"
+                   + ("" if codec == config.EXPORT_CODEC else f", {config.EXPORT_CODECS[codec][0]}") + ")"
                    + (f", {workers} at a time" if workers > 1 else ""))
+        again = made_otherwise(project, doc, size, [r for r, _ in todo], captions, level, codec)
+        if again:   # (an export made before is made again only where its settings changed, and then the reason is said)
+            common.log(f"{again} of these frames were made before at this size with other encoder settings (another format or "
+                       "quality number): they are made again with these")
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {pool.submit(render_chunk, project, doc, size, a, b, captions, p, threads): (a, b)
+            futures = {pool.submit(render_chunk, project, doc, size, a, b, captions, p, threads, encode): (a, b)
                        for (a, b), p in todo}
             try:
                 for future in as_completed(futures):

@@ -28,6 +28,19 @@ def render_jobs() -> int:
 RENDER_VERSION = 2   # bump when render_scene's output changes, so cached scenes are rendered again
 AUTOMATIC_VISUALS = 2   # how Automatic picks a scene's number of visuals (1: one, or one per SHOT_SECONDS, max 3)
 TAG_BT709 = "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv"
+# What a scene's clip was written with before its record said so (TASK-143, docs/HIDEF_PLAN.md D5): thirty frames a
+# second and the encoder's settings of then. A clip or a video whose record lacks them is taken as made with these,
+# so nothing made before is made again, or said to be out of date, for this alone.
+ENCODE_BEFORE = [30, "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", "-r", "30"]
+KEY_EXTRAS = ("split", "fade_out", "callout")   # what a scene's clip key holds only when the scene has it
+
+
+def scene_encode() -> list:
+    """What a scene's clip is written with, as its record keeps it: the frames a second, then the encoder's
+    settings."""
+    return [config.FPS, *config.ENCODE]
+
+
 _SCALE_MATRIX = {"bt709": "bt709", "bt470bg": "bt601", "smpte170m": "smpte170m", "bt601": "bt601",
                  "smpte240m": "smpte240m", "fcc": "fcc", "bt2020nc": "bt2020", "bt2020c": "bt2020"}
 
@@ -354,6 +367,7 @@ def render_segments(project: Path, timeline: list[dict], assets: list[dict], seg
     joins = scene_joins(scenes, n)
     index_path = seg_dir / "render.json"
     index = common.load_json(index_path) if index_path.exists() else {}
+    encode = scene_encode()
     todo = []
     for i, (tl, asset) in enumerate(zip(timeline, assets)):
         out = seg_dir / f"seg_{i:02d}.mp4"
@@ -372,9 +386,15 @@ def render_segments(project: Path, timeline: list[dict], assets: list[dict], seg
         if callout:   # (only in the key when there is one, so scenes without callouts keep their cache)
             key["callout"] = [callout["text"], callout["start"], callout["end"]]
         have = index.get(out.stem) or {}
-        if out.exists() and have.get("segment") == _file_sig(out) and all(have.get(k) == v for k, v in key.items()):
+        # (and nothing the clip was made with is gone: its on-screen text, its fade to black or its visuals' share
+        # are in a key only when the scene has them, so a clip that had one must not pass for a scene without)
+        same = (out.exists() and have.get("segment") == _file_sig(out) and all(have.get(k) == v for k, v in key.items())
+                and not any(k in have and k not in key for k in KEY_EXTRAS))
+        if same and have.get("encode", ENCODE_BEFORE) == encode:   # (kept apart from the key: a record from before has none)
             continue
-        if out.exists() and have.get("asset") and have["asset"] != key["asset"]:
+        if same:
+            common.log(f"Scene {i + 1} was made with other encoder settings, re-rendering")
+        elif out.exists() and have.get("asset") and have["asset"] != key["asset"]:
             common.log(f"Scene {i + 1} has a new visual, re-rendering")
         elif out.exists() and have.get("frames") and have["frames"] != want:
             common.log(f"Scene {i + 1} changed length ({have['frames']} -> {want} frames), re-rendering")
@@ -399,7 +419,7 @@ def render_segments(project: Path, timeline: list[dict], assets: list[dict], seg
                 for done, future in enumerate(as_completed(futures), start=1):
                     future.result()
                     i, out, key = futures[future]
-                    index[out.stem] = dict(key, segment=_file_sig(out))
+                    index[out.stem] = dict(key, segment=_file_sig(out), encode=encode)
                     common.save_json(index_path, index)   # saved after each scene so a crash loses nothing
                     if len(todo) > 1:
                         common.log(f"  {done}/{len(todo)} scenes rendered")
@@ -800,7 +820,8 @@ def video_inputs(project: Path, script: dict) -> dict:
         "scene_pause": config.SCENE_PAUSE, "end_pause": config.END_PAUSE,
         "voice_tone": config.VOICE_TONE, "music": [music.name, _version(music)] if music else None,
         "music_volume": config.MUSIC_VOLUME, "music_ducking": config.MUSIC_DUCKING, "callouts": config.CALLOUTS,
-        "shot_seconds": config.SHOT_SECONDS, "automatic_visuals": AUTOMATIC_VISUALS, "renderer": RENDER_VERSION}}
+        "shot_seconds": config.SHOT_SECONDS, "automatic_visuals": AUTOMATIC_VISUALS, "renderer": RENDER_VERSION,
+        "encode": scene_encode()}}
 
 
 def thumbnail_scene(script: dict, assets: list) -> int:
@@ -844,9 +865,11 @@ SETTING_CHANGES = {"crossfade": "Transition length changed", "transition": "Defa
                    "music_ducking": "Music ducking changed",
                    "shot_seconds": "Longest time a picture stays on screen changed",
                    "automatic_visuals": "Automatic now gives each scene as many visuals as fill it, without looping clips",
-                   "renderer": "MyVideoGen's renderer was updated"}
+                   "renderer": "MyVideoGen's renderer was updated",
+                   "encode": "The video encoder's settings changed"}
 # What a setting recorded before it existed was in effect, so older renders are not flagged for it
-SETTINGS_BEFORE = {"transition": "fade", "automatic_visuals": 1, "scene_pause": 0.35, "end_pause": 0}
+SETTINGS_BEFORE = {"transition": "fade", "automatic_visuals": 1, "scene_pause": 0.35, "end_pause": 0,
+                   "encode": ENCODE_BEFORE}
 
 
 def video_changes(old: dict, new: dict) -> list[str]:

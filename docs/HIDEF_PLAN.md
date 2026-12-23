@@ -1,6 +1,6 @@
 # Hi-def implementation plan
 
-Last updated: 2026-12-23 · Status: approved by the creator on 2026-12-23, every question as assumed; TASK-140 to TASK-142 are DONE (the creator has yet to choose the soft look's finish) · Tasks TASK-140 to TASK-146 for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-23 · Status: approved by the creator on 2026-12-23, every question as assumed; TASK-140 to TASK-143 are DONE (the creator has yet to choose the soft look's finish) · Tasks TASK-140 to TASK-146 for [BACKLOG.md](BACKLOG.md)
 
 Asked for by the creator on 2026-12-22, after their first 3D video: "I interest in more high quality, hi-def animation/output". Today every video is 1920×1080 at 30 frames a second, whatever it is made of. This plan lets a video be made at 2560×1440 or 3840×2160, makes what the app draws itself sharp at that size, says what will not be sharp before the wait, and gives the 3D picture itself a pass, because more pixels alone do not make a plain picture rich. It works as the Editor's and the 3D scenes' plans did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md when it is done. Points are the backlog's.
 
@@ -115,6 +115,8 @@ DONE on 2026-12-23: what was built, measured and left is in [BACKLOG.md](BACKLOG
 - Verification: the frames, looked at and shown to the creator; the time of each. A test that a level's passes reach the builder and that a scene rendered before is out of date only when its look changed.
 
 ### TASK-143: An encode that fits the size (3 points)
+
+DONE on 2026-12-23: what was measured, built and left is in [BACKLOG.md](BACKLOG.md), TASK-143. The files already said the High profile and BT.709. The quality number stayed 20 at each size, because a larger size is as near to its picture with it as 1080p is. H.265 is a choice of the Export dialog (**Format**), after YouTube's and Instagram's lists were read: about half the file for film and the soft look's 3D, little or nothing for the toon look and flat pictures. A scene workflow's clip keeps the encoder's settings and the frames a second in its record.
 
 - The encode says the High profile and BT.709 in the file. A size level has its own quality number, chosen from measured clips.
 - An export may be made as H.265 for a smaller file, when YouTube's list of what it takes has been read and has it.

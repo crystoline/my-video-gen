@@ -328,7 +328,62 @@ ENCODE = ["-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv
 CODECS = {"libx264": "h264", "libx265": "hevc"}   # an encoder, and what a file made with it says it holds
 
 
-def video_codec() -> str:
-    """The codec ENCODE writes, as a file names it ("h264")."""
-    encoder = ENCODE[ENCODE.index("-c:v") + 1] if "-c:v" in ENCODE else ""
+def video_codec(encode: list | None = None) -> str:
+    """The codec ENCODE (or another list of encoder settings) writes, as a file names it ("h264")."""
+    encode = ENCODE if encode is None else encode
+    encoder = encode[encode.index("-c:v") + 1] if "-c:v" in encode else ""
     return CODECS.get(encoder, encoder)
+
+
+# What a finished video is encoded with (docs/HIDEF_PLAN.md D8, TASK-143). ENCODE above is the app's working encode:
+# every clip the app keeps is written with it, and so is a finished video at 1080p as H.264, as always. A finished
+# video may be H.265 instead, for a smaller file: YouTube's list of the formats it takes has "HEVC (H.265)" and
+# Instagram's for a Reel says "HEVC or H264" (both read on 2026-12-23), but fewer players and browsers play it, so
+# H.264 stays what is made unless the creator chooses. codec: (its name as the creator reads it, its FFmpeg encoder).
+EXPORT_CODECS = {"h264": ("H.264", "libx264"), "hevc": ("H.265", "libx265")}
+EXPORT_CODEC = "h264"      # the codec of a video that names none
+# What the Export dialog says under a codec that is not the usual one
+CODEC_NOTES = {"hevc": "A smaller file where the picture has film grain or soft shading: about half the size for stock "
+                       "film and for 3D scenes in the soft look, a fifth smaller for a grainy photo, a little smaller "
+                       "or the same for the toon look, and no smaller for flat drawings and charts (measured on this "
+                       "app's own pictures). It takes longer to make. YouTube and Instagram take it; fewer players "
+                       "and browsers show it."}
+# A video's quality number (the encoder's CRF: lower is nearer to the picture it was given, and a larger file) by
+# its codec and its size level. Measured for TASK-143 (docs/BACKLOG.md) on five kinds of the app's pictures at the
+# three sizes: with one number, a larger size is as near to the picture the encoder was given as 1080p is (within a
+# tenth of a point by VMAF, or nearer), so H.264 keeps its 20 at every size and nothing made before is made again.
+# H.265 with the same number is within two points of H.264 on each of them, in a file of 0.4 to 1 times the size
+# (1.6 times for a chart, whose file is tiny either way). A level can still have a number of its own here.
+EXPORT_QUALITY = {"h264": {"1080p": 20, "1440p": 20, "2160p": 20},
+                  "hevc": {"1080p": 20, "1440p": 20, "2160p": 20}}
+# H.265 as the services ask for it and as Apple's players need it named: a closed GOP (the encoder's own choice is
+# an open one; YouTube and Instagram both say closed), and the tag "hvc1"
+HEVC_ENCODE = ["-tag:v", "hvc1", "-x265-params", "log-level=error:open-gop=0"]
+
+
+def export_codec(name=None) -> str:
+    """A video codec as the app names it ("h264" or "hevc"; none: H.264), from what a request says ("h265", "H.265"
+    and "hevc" are one), or why it is not one."""
+    said = str(name or EXPORT_CODEC).strip().lower().replace(".", "").replace("-", "")
+    said = {"h265": "hevc", "x265": "hevc", "avc": "h264", "x264": "h264"}.get(said, said)
+    if said not in EXPORT_CODECS:
+        labels = [label for label, _ in EXPORT_CODECS.values()]
+        raise ValueError(f"Unknown format {name!r}: choose {' or '.join(labels)}")
+    return said
+
+
+def export_encode(level: str | None = None, codec: str | None = None) -> list:
+    """The encoder's settings a finished video of a size level ("1080p", "1440p", "2160p"; none: 1080p) is written
+    with as a codec (none: H.264): ENCODE with that level's quality number, and for H.265 its encoder and what
+    HEVC_ENCODE adds. H.264 at 1080p is ENCODE itself, so what was made before this could be chosen is kept."""
+    codec, level = export_codec(codec), str(level or "1080p").lower()
+    out = list(ENCODE)
+    if codec == EXPORT_CODEC and level == "1080p":
+        return out
+    quality = EXPORT_QUALITY[codec]
+    if "-crf" in out:
+        out[out.index("-crf") + 1] = str(quality.get(level, quality["1080p"]))
+    if codec != EXPORT_CODEC and "-c:v" in out:
+        out[out.index("-c:v") + 1] = EXPORT_CODECS[codec][1]
+        out += HEVC_ENCODE
+    return out

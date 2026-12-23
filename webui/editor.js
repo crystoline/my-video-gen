@@ -185,6 +185,7 @@ class Editor {
     this.doc = null; this.rev = 0; this.urls = {}; this.payload = null;
     this.canvases = {}; this.sizes = {};   // the server's table of sizes: each layout's canvas, and the sizes an export of it can be made at
     this.chosenSize = {};                  // the export size chosen in this visit, by layout
+    this.codecs = []; this.chosenCodec = null;   // the codecs an export can be made as (the server's list), and the one chosen in this visit
     this.rigUi = {};          // per rig asset: which part and which pose the Inspector is on
     this.sel = null; this.frame = 0; this.playing = false; this.raf = 0;
     this.zoom = 36; this.snap = true; this.binTab = "media"; this.pane = "";
@@ -228,7 +229,7 @@ class Editor {
     this.doc = p.doc;
     this.rev = p.doc ? p.doc.rev : 0;
     this.urls = p.urls || {};
-    this.canvases = p.canvases || this.canvases; this.sizes = p.sizes || this.sizes;
+    this.canvases = p.canvases || this.canvases; this.sizes = p.sizes || this.sizes; this.codecs = p.codecs || this.codecs;
     this.mouths = p.mouths || {};   // a mouth track per narration with word timings
     this.drawn = new Set(p.drawn || []);   // what was drawn in the app: the drawing tool opens it again (TASK-101)
     this.charts = new Set(p.charts || []);   // the charts made for the edit: the chart's dialog opens them again (TASK-109)
@@ -552,7 +553,7 @@ class Editor {
   openExport(last = null) {   // `last`: a finished export to show at once (the bar's Last export)
     if (!last && (!this.doc || !this.doc.clips.length)) { this.ctx.toast("Add something to the timeline first"); return; }
     const sel = this.sel ? this.clip(this.sel) : null;
-    const m = { kind: "export", phase: "form", layout: this.doc.canvas, size: this.exportSizeFor(this.doc.canvas), range: sel ? "clip" : "all", captions: true, pct: 0, job: null, result: null, error: null, exports: null, est: null, asking: false,
+    const m = { kind: "export", phase: "form", layout: this.doc.canvas, size: this.exportSizeFor(this.doc.canvas), codec: this.exportCodec(), range: sel ? "clip" : "all", captions: true, pct: 0, job: null, result: null, error: null, exports: null, est: null, asking: false,
       scenes3d: false, stops: false, frames: null };   // (scenes3d: the 3D scenes are rendered at the export's size first; stops: that render is what runs now)
     this.modal = m;
     if (last) { this.openFinishedExport(m, last); return; }
@@ -575,7 +576,25 @@ class Editor {
 
   openFinishedExport(m, e) {
     m.result = e; m.layout = e.layout || m.layout; m.size = e.size || m.size; m.captions = !!e.captions; m.phase = "done"; m.error = null;
+    m.unplayable = false;
     this.update(["modal"]);
+  }
+
+  // The codecs an export can be made as (TASK-143), and the one the dialog opens on: the one chosen last in this
+  // visit, else the one this edit's last export was asked as, else H.264
+  exportCodec() {
+    const ids = this.codecs.map(c => c.id), kept = this.chosenCodec || (this.payload && this.payload.export_codec);
+    return ids.includes(kept) ? kept : "h264";
+  }
+  codecLabel(id) { return (this.codecs.find(c => c.id === id) || {}).label || (id === "hevc" ? "H.265" : "H.264"); }
+  // Whether this browser shows a codec's picture, asked of the browser itself (a browser that cannot be asked: yes).
+  // One that cannot show H.265 plays such a file as sound alone: the dialog says so before the export is made.
+  canShow(codec) {
+    if (codec !== "hevc") return true;
+    try {
+      const v = document.createElement("video");
+      return typeof v.canPlayType !== "function" || v.canPlayType('video/mp4; codecs="hvc1.1.6.L120.B0"') !== "";
+    } catch (e) { return true; }
   }
 
   // The sizes an export of a layout can be made at, and the one the dialog opens on: the one chosen last in this
@@ -594,7 +613,7 @@ class Editor {
   exportAsked(m) {
     const sel = this.sel ? this.clip(this.sel) : null;
     return { layout: m.layout, size: m.size, range: m.range === "clip" && sel ? `clip:${sel.id}` : "all", captions: m.captions,
-      ...(m.scenes3d ? { scenes3d: true } : {}) };
+      ...(m.codec && m.codec !== "h264" ? { codec: m.codec } : {}), ...(m.scenes3d ? { scenes3d: true } : {}) };
   }
   // What the export would take, asked before it starts and again when the form changes (its time is its price)
   async estimateExport() {
@@ -619,7 +638,9 @@ class Editor {
     const s = e.scenes3d, first = m.scenes3d && s && s.todo.length ? `Rendering the 3D scenes takes ${s.time} on this computer. Then the export: ` : "";
     if (!e.todo) return `${first}${first ? "its" : "The"} picture is kept from an earlier export at this size: only the sound is mixed again.`;
     const kept = e.todo < e.frames ? ` (${timecode(e.frames - e.todo)} of the picture is kept from an earlier export)` : "";
-    return `${first}${first ? "it takes" : "Takes"} ${e.time}${first ? "" : " on this computer"}${kept}.` + (e.measured ? "" : " A rough guess: no export at this size was timed here yet.");
+    // (TASK-143) frames made before at this size with other encoder settings: said, so that making them once more is no surprise
+    const again = e.again ? ` ${e.again >= e.todo ? "The picture" : `${timecode(e.again)} of the picture`} was made before at this size with other encoder settings${m.codec && m.codec !== "h264" ? ` (not as ${this.codecLabel(m.codec)})` : ""}, and is made again with these.` : "";
+    return `${first}${first ? "it takes" : "Takes"} ${e.time}${first ? "" : " on this computer"}${kept}.` + again + (e.measured ? "" : " A rough guess: no export at this size was timed here yet.");
   }
 
   // What an export at a larger size is made of (TASK-141): what the app draws again at that size, and its 3D scenes,
@@ -669,7 +690,8 @@ class Editor {
     const [W, H] = this.exportPixels(m);
     const sel = this.sel ? this.clip(this.sel) : null;
     const frames = m.phase === "done" && m.result && m.result.frames ? m.result.frames : m.range === "clip" && sel ? sel.len : this.length();
-    return `${W}×${H} MP4 · ${FPS} fps · ${timecode(frames)} · captions ${m.captions ? "burned in" : "off"}`;
+    const codec = m.phase === "done" && m.result ? m.result.codec : m.codec;   // (said when it is not H.264)
+    return `${W}×${H} MP4${codec && codec !== "h264" ? ` (${this.codecLabel(codec)})` : ""} · ${FPS} fps · ${timecode(frames)} · captions ${m.captions ? "burned in" : "off"}`;
   }
 
   exportDialog(m, close) {
@@ -680,6 +702,7 @@ class Editor {
           if (m[key] === v) return;
           m[key] = v;
           if (key === "size") this.chosenSize[m.layout] = v;      // (kept for this visit; an export's record keeps it for later ones)
+          if (key === "codec") this.chosenCodec = v;
           if (key === "layout") m.size = this.exportSizeFor(v);   // (each layout has its own sizes)
           this.estimateExport(); this.update(["modal"]);          // (asked first: the time of the form before is not shown for this one)
         } }, label)));
@@ -691,6 +714,10 @@ class Editor {
         h("div", {}, h("div", { class: "muted small" }, "Layout"), seg("layout", [["9:16", "9:16 vertical"], ["16:9", "16:9 landscape"]])),
         sizes.length > 1 ? h("div", { class: "ed-export-size" }, h("div", { class: "muted small" }, "Size"), seg("size", sizes.map(s => [s.id, s.label])),
           m.size !== sizes[0].id ? this.exportMadeOf(m) : null) : null,
+        this.codecs.length > 1 ? h("div", { class: "ed-export-codec" }, h("div", { class: "muted small" }, "Format"), seg("codec", this.codecs.map(c => [c.id, c.label])),
+          (this.codecs.find(c => c.id === m.codec) || {}).note ? h("div", { class: "muted small" }, this.codecs.find(c => c.id === m.codec).note) : null,
+          this.canShow(m.codec) ? null : h("div", { class: "muted small ed-export-noshow" },
+            `This browser does not show ${this.codecLabel(m.codec)}: the export can be downloaded and published from here, but not watched here.`)) : null,
         h("div", {}, h("div", { class: "muted small" }, "Range"), seg("range", [["all", "Whole timeline"], ["clip", "Selected clip range", !sel]])),
         h("label", { class: "row" }, h("input", { type: "checkbox", checked: m.captions, onchange: e => { m.captions = e.target.checked; this.estimateExport(); this.update(["modal"]); } }), "Burn in captions"),
         h("div", { class: "muted" }, this.exportSummary(m)),
@@ -701,7 +728,7 @@ class Editor {
         h("button", { class: "primary", disabled: this.setupProblems("export").length > 0, onclick: () => this.runExport() }, `Render revision ${this.rev}`),
         m.exports && m.exports.length ? h("div", { class: "ed-exports" }, h("div", { class: "muted small" }, "Finished exports"),
           ...m.exports.map(e => h("div", { class: "row between" },
-            h("span", { class: "small" }, `${e.name} · ${timecode(e.frames || 0)} · ${e.layout}${e.size && e.size !== "1080p" ? ` · ${this.sizeLabel(e.layout, e.size)}` : ""}${e.captions ? " · captions" : ""}`),
+            h("span", { class: "small" }, `${e.name} · ${timecode(e.frames || 0)} · ${e.layout}${e.size && e.size !== "1080p" ? ` · ${this.sizeLabel(e.layout, e.size)}` : ""}${e.codec && e.codec !== "h264" ? ` · ${this.codecLabel(e.codec)}` : ""}${e.captions ? " · captions" : ""}`),
             h("button", { class: "small", onclick: () => this.openFinishedExport(m, e) }, "Open")))) : null,
       ];
     } else if (m.phase === "busy") {
@@ -717,9 +744,15 @@ class Editor {
       ];
     } else {
       const r = m.result;
+      const unplayable = () => { if (!m.unplayable && this.modal === m) { m.unplayable = true; this.update(["modal"]); } };
       body = [
         h("div", { class: "muted" }, `${this.exportSummary(m)}. Later edits do not change this file.`),
-        r.video_url ? h("video", { class: "ed-export-video", controls: true, src: r.video_url, preload: "metadata" }) : null,
+        // (an H.265 file in a browser that cannot show it: it plays the sound alone, or nothing; said, so the file is not taken for broken)
+        r.video_url ? h("video", { class: "ed-export-video", controls: true, src: r.video_url, preload: "metadata",
+          onloadedmetadata: ev => { if (!ev.target.videoWidth) unplayable(); }, onerror: () => unplayable() }) : null,
+        m.unplayable ? h("p", { class: "muted small ed-export-unplayable" }, r.codec && r.codec !== "h264"
+          ? `This browser does not show ${this.codecLabel(r.codec)} video. The file is whole: download it, or open it in a player that does.`
+          : "This browser could not play the file here. Download it to play it.") : null,
         h("div", { class: "ed-export-actions" },
           r.publish && r.publish.status === "uploaded" ? h("a", { class: "btn", href: r.publish.url, target: "_blank", rel: "noopener" }, "On YouTube")
             : h("button", { class: "primary", onclick: () => this.openPublish(r) }, "Publish to YouTube"),
@@ -849,7 +882,7 @@ class Editor {
     const h = this.h, pub = this.pub, e = pub.export, [W, H] = e.width ? [e.width, e.height] : this.canvases[e.layout] || [0, 0];
     const ig = pub.to === "instagram";
     const format = ig ? (pub.reel ? pub.reel.format : "Reel") : pub.defaults ? pub.defaults.format : e.layout === "9:16" ? "YouTube Short" : "YouTube video";
-    const facts = [["Render", `${e.name} · ${W}×${H} MP4`], ["Duration", timecode(e.frames || 0)], ["Captions", e.captions ? "Burned in" : "Off"], ["Format", format]];
+    const facts = [["Render", `${e.name} · ${W}×${H} MP4${e.codec && e.codec !== "h264" ? ` (${this.codecLabel(e.codec)})` : ""}`], ["Duration", timecode(e.frames || 0)], ["Captions", e.captions ? "Burned in" : "Off"], ["Format", format]];
     const credits = e.credits || [];
     return h("div", { class: "ed-publish" },
       h("div", { class: "ed-publish-head" }, h("strong", {}, "MyVideoGen"), h("span", { class: "muted" }, `${this.ctx.project.title} · Publish`),

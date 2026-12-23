@@ -126,10 +126,13 @@ const clips = [
 const CANVASES = { "9:16": [1080, 1920], "16:9": [1920, 1080] };
 const SIZES = { "9:16": [{ id: "1080p", label: "1080p", width: 1080, height: 1920 }],
   "16:9": [{ id: "1080p", label: "1080p", width: 1920, height: 1080 }, { id: "1440p", label: "1440p", width: 2560, height: 1440 }, { id: "2160p", label: "4K", width: 3840, height: 2160 }] };
+// The codecs an export can be made as, as the payload sends them (editor.export_codecs())
+const CODECS = [{ id: "h264", label: "H.264" }, { id: "hevc", label: "H.265", note: "A smaller file with the same picture; fewer players play it." }];
 function payloadFor(doc) {
   const urls = {};
   for (const [aid, a] of Object.entries(doc.assets)) urls[aid] = a.kind === "rig" ? { file: null, proxy: null, waveform: null } : { file: `/files/x/${a.file}?v=1`, proxy: a.kind === "video" ? "/files/x/editor/proxies/clip.mp4" : null, waveform: a.kind === "audio" ? `/api/projects/x/editor/waveform/${aid}` : null };
   return { doc, urls, frames: doc.clips.reduce((m, c) => Math.max(m, c.start + c.len), 0), size: CANVASES[doc.canvas], canvases: CANVASES, sizes: SIZES, export_size: server.exportSize || {},
+    codecs: server.codecs || CODECS, export_codec: server.exportCodec || "h264",
     tracks: {}, state: { exists: true, rev: doc.rev, exports: server.exported || 0 }, preview: { scenes: 4, shots: 4, narration: 4, captions: "Linked to narration" },
     setup: server.setup || {}, ...(server.voices ? { voices: server.voices } : {}),
     mouths: Object.fromEntries(Object.entries(doc.assets).filter(([, a]) => a.align).map(([aid, a]) => [aid, "cso".repeat(Math.ceil((a.frames || 0) / 3)).slice(0, a.frames)])) };
@@ -317,6 +320,7 @@ const api = async (method, url, body, isForm) => {
   if (server.jobsApi && url.startsWith("/api/jobs/")) return server.jobsApi(method, url);   // (a test that follows several jobs answers for them itself)
   if (method === "GET" && url.startsWith("/api/jobs/")) { server.job.polls = (server.job.polls || 0) + 1; if (server.job.polls >= 2) server.job.status = server.job.fail ? "failed" : "done"; return server.job; }
   if (method === "GET" && path === "/exports") return [{ id: "r9-9x16-1", name: "Export r9", status: "done", layout: server.job.request.layout, size: server.job.request.size,
+    codec: server.job.request.codec || "h264",   // (a record says its codec; a request names it only when it is not H.264)
     ...(s => ({ width: s.width, height: s.height }))((SIZES[server.job.request.layout] || []).find(s => s.id === server.job.request.size) || {}), frames: 600, seconds: 20, captions: server.job.request.captions, video_url: "/files/x/editor/exports/r9/video.mp4", srt_url: "/files/x/editor/exports/r9/captions.srt", post_text: "Why is Mars red?\n\n#mars" }];
   throw new Error(`unexpected ${method} ${url}`);
 };
@@ -814,6 +818,92 @@ test("the Export dialog offers a 16:9 edit its sizes, says what the chosen one t
   ed2.setPayload(payloadFor(server.doc));
   assert.equal(ed2.exportSizeFor("16:9"), "1080p");
   server.exportSize = null; server.job = null;
+  await ed2.unmount();
+});
+
+test("an export can be asked as H.265, and says what it is from then on", async () => {
+  server.rev = 0; server.doc = null; server.calls = []; server.job = null; server.exportAsks = []; server.exportSize = null; server.exportFacts = null;
+  server.exportEstimate = null; server.codecs = null; server.exportCodec = null;
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  ed.startCanvas = "16:9";
+  await ed.openEditor();
+  const modal = () => root.querySelector("#ed-modal");
+  const press = label => modal().querySelectorAll("button").find(b => b.textContent === label).click();
+  ed.openExport();
+  await settle();
+  const m = ed.modal;
+  assert.equal(m.codec, "h264", "an edit never exported opens on H.264");
+  for (const s of ["Format", "H.264", "H.265"]) assert.ok(modal().textContent.includes(s), `the dialog offers ${s}`);
+  assert.ok(!modal().textContent.includes("fewer players play it"), "H.264 needs no note");
+  assert.equal(ed.exportSummary(m).split(" · ")[0], "1920×1080 MP4");
+  assert.deepEqual(server.exportAsks.at(-1), { action: "editor_export", layout: "16:9", size: "1080p", range: "all", captions: true }, "an H.264 export is asked as always");
+  press("H.265");
+  assert.ok(modal().textContent.includes("Working out how long it takes"), "the time is asked again for the other format");
+  await settle();
+  assert.equal(m.codec, "hevc");
+  assert.ok(modal().textContent.includes("A smaller file with the same picture; fewer players play it."), "what H.265 costs is said under it");
+  assert.equal(ed.exportSummary(m).split(" · ")[0], "1920×1080 MP4 (H.265)");
+  // A browser that cannot show H.265 says so here, before the export is made (asked of the browser itself)
+  assert.ok(!modal().querySelector(".ed-export-noshow"), "a browser that shows it, or cannot be asked, says nothing");
+  const shows = ed.canShow;
+  ed.canShow = codec => codec !== "hevc";
+  ed.update(["modal"]);
+  assert.equal(modal().querySelector(".ed-export-noshow").textContent, "This browser does not show H.265: the export can be downloaded and published from here, but not watched here.");
+  press("H.264");
+  assert.ok(!modal().querySelector(".ed-export-noshow"), "H.264 is shown everywhere");
+  press("H.265"); await settle();
+  ed.canShow = shows;
+  ed.update(["modal"]);
+  assert.deepEqual(server.exportAsks.at(-1), { action: "editor_export", layout: "16:9", size: "1080p", range: "all", captions: true, codec: "hevc" });
+  // Frames made before with other encoder settings are made again, and the dialog says why
+  server.exportEstimate = { frames: 600, todo: 600, again: 600, time: "about 2 minutes", measured: true };
+  press("1440p"); await settle();
+  assert.ok(modal().textContent.includes("Takes about 2 minutes on this computer. The picture was made before at this size with other encoder settings (not as H.265), and is made again with these."));
+  server.exportEstimate = { frames: 600, todo: 300, again: 150, time: "under a minute", measured: true };
+  press("H.264"); await settle();
+  assert.ok(modal().textContent.includes(`(${timecode(300)} of the picture is kept from an earlier export). ${timecode(150)} of the picture was made before at this size with other encoder settings, and is made again with these.`));
+  server.exportEstimate = null;
+  press("H.265"); await settle();
+  server.exportFacts = { layout: "16:9", size: "1440p", width: 2560, height: 1440, codec: "hevc" };
+  await ed.runExport();
+  assert.deepEqual([server.job.request.size, server.job.request.codec], ["1440p", "hevc"]);
+  assert.equal(m.phase, "done");
+  assert.equal(ed.exportSummary(m).split(" · ")[0], "2560×1440 MP4 (H.265)", "the finished export says its own codec");
+  // A browser that cannot show H.265 plays the sound alone (no picture size) or nothing: the dialog says the file is whole
+  assert.ok(!modal().querySelector(".ed-export-unplayable"));
+  modal().querySelector("video").fire("loadedmetadata", { target: { videoWidth: 1920 } });
+  assert.ok(!modal().querySelector(".ed-export-unplayable"), "a browser that shows it says nothing");
+  modal().querySelector("video").fire("loadedmetadata", { target: { videoWidth: 0 } });
+  assert.ok(modal().querySelector(".ed-export-unplayable").textContent.includes("This browser does not show H.265 video. The file is whole"));
+  modal().querySelector("video").fire("error");   // (said once: no second note)
+  assert.equal(modal().querySelectorAll(".ed-export-unplayable").length, 1);
+  // The list of finished exports and the Publish screen say it too
+  ed.modal = null; ed.update(["modal"]);
+  ed.openExport();
+  await settle();
+  assert.equal(ed.modal.codec, "hevc", "in the same visit the dialog opens on the format chosen");
+  assert.ok(modal().textContent.includes(`Export r9 · ${timecode(600)} · 16:9 · 1440p · H.265`));
+  await ed.openPublish(m.result);
+  assert.ok(root.textContent.includes("Export r9 · 2560×1440 MP4 (H.265)"), "the Publish screen's Render fact names the codec");
+  ed.closePublish();
+  server.exportFacts = null;
+  await ed.unmount();
+  // A later visit: the server says which codec this edit's last export was asked as
+  server.exportCodec = "hevc";
+  const ed2 = mountEditor(new El("div"), ctx);
+  await settle();
+  ed2.openExport();
+  assert.equal(ed2.modal.codec, "hevc", "the choice is remembered with the edit");
+  // An FFmpeg that cannot make H.265: no choice is shown, and an export is H.264 whatever the last one was
+  server.codecs = [CODECS[0]];
+  ed2.setPayload(payloadFor(server.doc));
+  assert.equal(ed2.exportCodec(), "h264");
+  ed2.modal = null; ed2.openExport(); ed2.update(["modal"]);
+  assert.equal(ed2.modal.codec, "h264");
+  assert.deepEqual(ed2.exportAsked(ed2.modal), { layout: "16:9", size: "1080p", range: "all", captions: true });
+  server.codecs = null; server.exportCodec = null; server.job = null;
   await ed2.unmount();
 });
 

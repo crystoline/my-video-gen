@@ -1974,7 +1974,7 @@ def estimate_summary(items: list[dict]) -> dict:
 RETRY_FIELDS = ("action", "scene", "minutes", "language", "kind", "prompt", "count", "candidate", "query", "shot",
                 "seconds", "privacy", "publish_at", "synthetic", "source", "layout", "range", "captions", "style", "takes",
                 "export", "title", "description", "confirm", "channel", "clip", "boxes", "text", "name", "speaker",
-                "voice", "library", "asset", "quality", "at", "size", "scenes3d")
+                "voice", "library", "asset", "quality", "at", "size", "scenes3d", "codec")
 
 
 def publish_time(value) -> str | None:
@@ -2785,6 +2785,8 @@ def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
             # be made at, and the size this edit's last export of each layout was made at (the dialog opens on it)
             "canvases": {k: list(v) for k, v in pl.CANVASES.items()}, "sizes": pl.export_sizes(),
             "export_size": pl.last_export_sizes(p),
+            # (TASK-143) the codecs an export can be made as, and the one this edit's last export was asked as
+            "codecs": pl.export_codecs(), "export_codec": pl.last_export_codec(p),
             "preview": pl.import_preview(p), "styles": pl.style_texts(doc),
             # What each of the editor's jobs still needs set up (the checks made before one is queued)
             "setup": {"export": setup_problems(p, "editor_export"), "generate": setup_problems(p, "editor_generate"),
@@ -3252,7 +3254,8 @@ def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
     if action == "editor_model_ai":
         return start_editor_model_ai(p, slug, doc, data, retry)
     layout, size, first, last, captions = export_request(doc, data)
-    asked = dict(slug=slug, layout=layout, first=first, last=last, captions=captions, size=size)
+    codec = asked_codec(data)
+    asked = dict(slug=slug, layout=layout, first=first, last=last, captions=captions, size=size, codec=codec)
     if data.get("scenes3d"):   # (TASK-141) the 3D scenes at the export's size first, on the renders' queue; the export follows
         scenes = pl.export_parts(p, doc, layout, size, first, last)["scenes3d"] or {}
         if scenes.get("todo"):
@@ -3264,11 +3267,21 @@ def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
             n, (w, h) = len(scenes["todo"]), scenes["size"]
             return enqueue_render(slug, action, f"Render {_count(n, '3D scene')} at {w}×{h}, then export revision {doc['rev']}",
                                   job_editor_export_scenes, retry=retry, asked_range=str(data.get("range") or "all"), **asked)
-    return enqueue(slug, action, export_label(doc, layout, size), job_editor_export, retry=retry, **asked)
+    return enqueue(slug, action, export_label(doc, layout, size, codec), job_editor_export, retry=retry, **asked)
 
 
-def export_label(doc: dict, layout: str, size: str) -> str:
-    return f"Export revision {doc['rev']} ({layout}" + ("" if size == pl.EXPORT_SIZE else f", {pl.EXPORT_SIZES[size][0]}") + ")"
+def export_label(doc: dict, layout: str, size: str, codec: str | None = None) -> str:
+    return (f"Export revision {doc['rev']} ({layout}" + ("" if size == pl.EXPORT_SIZE else f", {pl.EXPORT_SIZES[size][0]}")
+            + ("" if (codec or pl.EXPORT_CODEC) == pl.EXPORT_CODEC else f", {pl.EXPORT_CODECS[codec][0]}") + ")")
+
+
+def asked_codec(data: dict) -> str:
+    """The codec an export is asked as, checked (none: H.264): one the app names, and one this FFmpeg can make."""
+    codec = pl.export_codec(data.get("codec"))
+    if codec not in [c["id"] for c in pl.export_codecs()]:
+        label, encoder = pl.EXPORT_CODECS[codec]
+        raise ValueError(f"This FFmpeg cannot make {label} (it has no {encoder} encoder). Export as {pl.EXPORT_CODECS[pl.EXPORT_CODEC][0]} instead.")
+    return codec
 
 
 def export_rendering(slug: str) -> Job | None:
@@ -3309,7 +3322,11 @@ def export_card(p: Path, data: dict) -> dict:
         layout, size, first, last, captions = export_request(doc, data)
     except (OSError, ValueError):
         return {}
-    est = pl.export_estimate(p, doc, layout, first, last, captions, size, scenes3d=bool(data.get("scenes3d")))
+    try:
+        codec = asked_codec(data)
+    except ValueError:
+        return {}
+    est = pl.export_estimate(p, doc, layout, first, last, captions, size, scenes3d=bool(data.get("scenes3d")), codec=codec)
     out = dict(est, time=pl.minutes_text(est["seconds"]))
     if est["scenes3d"]:   # (a larger size: the 3D scenes it shows, the time of those not rendered at it, and whether Blender is ready)
         out["scenes3d"] = dict(est["scenes3d"], time=long_time(est["scenes3d"]["seconds"]),
@@ -3375,7 +3392,7 @@ def job_editor_scene3d(slug: str, asset: str, quality: str, at: float | None = N
 
 
 def job_editor_export_scenes(slug: str, layout: str, first: int, last: int, captions: bool, size: str | None = None,
-                             asked_range: str | None = None) -> None:
+                             asked_range: str | None = None, codec: str | None = None) -> None:
     """Render at an export's size the 3D scenes it shows (TASK-141, docs/HIDEF_PLAN.md D4), on the renders' queue
     with its Stop; then queue the export itself, which takes its turn among the video's other jobs. A stopped
     render keeps its frames, and the same request goes on from them. The video is free while its scenes render, so
@@ -3399,8 +3416,8 @@ def job_editor_export_scenes(slug: str, layout: str, first: int, last: int, capt
     if last <= first:
         raise RuntimeError("The 3D scenes are rendered, but there is nothing to export: the timeline is empty")
     retry = {k: v for k, v in ((job.retry if job else None) or {}).items() if k != "scenes3d"}
-    then = Job(slug, "editor_export", export_label(doc, layout, size), job_editor_export,
-               dict(slug=slug, layout=layout, first=first, last=last, captions=captions, size=size), retry or None)
+    then = Job(slug, "editor_export", export_label(doc, layout, size, codec), job_editor_export,
+               dict(slug=slug, layout=layout, first=first, last=last, captions=captions, size=size, codec=codec), retry or None)
     remember_job(then)   # (not through enqueue: the export waits its turn behind whatever this video is doing now)
     record_job(then)
     JOB_QUEUE.put(then)
@@ -3409,24 +3426,26 @@ def job_editor_export_scenes(slug: str, layout: str, first: int, last: int, capt
     pl.log(f"Rendered {_count(len(made), '3D scene')} at the export's size; queued: {then.label}")
 
 
-def job_editor_export(slug: str, layout: str, first: int, last: int, captions: bool, size: str | None = None) -> None:
-    """Render an export of the document as it is now, at a size level (none: 1080p): the picture in chunks, the
-    sound, the captions file and a thumbnail, in its own folder. The document is kept as a revision; the export
+def job_editor_export(slug: str, layout: str, first: int, last: int, captions: bool, size: str | None = None,
+                      codec: str | None = None) -> None:
+    """Render an export of the document as it is now, at a size level (none: 1080p) and as a codec (none: H.264):
+    the picture in chunks, the sound, the captions file and a thumbnail, in its own folder. The document is kept as a revision; the export
     never changes afterwards. Its record keeps how long its picture took, for the next export's estimate."""
     p = pl.PROJECTS_DIR / slug
     doc = pl.load_document(p)
     if not doc:
         raise RuntimeError("This video has no edit yet")
     pl.keep_revision(p, doc, "export")
-    record = pl.new_export(p, doc, layout, first, last, captions, size)
+    record = pl.new_export(p, doc, layout, first, last, captions, size, codec)
     folder = pl.export_dir(p, record["id"])
     pl.log(f"Export {record['id']}: frames {first} to {last} at {layout}, {record['width']}×{record['height']}"
+           + ("" if record["codec"] == pl.EXPORT_CODEC else f", as {pl.EXPORT_CODECS[record['codec']][0]}")
            + (", captions burned in" if captions else ""))
     made = {}
     try:
         video = pl.export_video(p, doc, layout, first, last, captions, folder,
                                 progress=lambda done, total: set_stage("Rendering the picture", done, total),
-                                size=record["size"], report=made)
+                                size=record["size"], report=made, codec=record["codec"])
         pl.write_export_srt(doc, first, last, folder / "captions.srt")
         record.update(status="done", finished=datetime.now().isoformat(timespec="seconds"),
                       duration=round(pl.media_duration(video), 2), **made)

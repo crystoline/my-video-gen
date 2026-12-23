@@ -62,6 +62,21 @@ def ffmpeg_has_filter(name: str) -> bool:
     return name in _FILTERS
 
 
+_ENCODERS: set | None = None
+
+
+def ffmpeg_has_encoder(name: str) -> bool:
+    """Whether this FFmpeg can encode with `name` (libx265 is left out of some builds)."""
+    global _ENCODERS
+    if _ENCODERS is None:
+        try:
+            out = run(["ffmpeg", "-hide_banner", "-encoders"])
+        except (RuntimeError, OSError):
+            out = ""
+        _ENCODERS = {parts[1] for parts in (line.split() for line in out.splitlines()) if len(parts) > 2}
+    return name in _ENCODERS
+
+
 _FILTER_OPTIONS: dict = {}
 
 

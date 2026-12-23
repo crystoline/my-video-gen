@@ -1420,22 +1420,26 @@ def export_dir(project: Path, export_id: str) -> Path:
 
 
 def new_export(project: Path, doc: dict, layout: str, first: int, last: int, captions: bool,
-               size: str | None = None) -> dict:
+               size: str | None = None, codec: str | None = None) -> dict:
     """Start an export record: its folder, the snapshot and export.json with status "rendering". The record says
-    what the file is: its size level, its pixels, its frames a second and its codec."""
+    what the file is: its size level, its pixels, its frames a second and its codec ("h264", or "hevc" when the
+    export is asked as H.265)."""
     if layout not in CANVASES:
         raise ValueError(f"Unknown layout {layout!r}")
     if last <= first:
         raise ValueError("There is nothing to export: the range is empty")
     level = export_level(layout, size)
     width, height = export_size(layout, level)
+    codec = config.export_codec(codec)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    export_id = f"r{doc.get('rev', 0)}-{layout.replace(':', 'x')}-{'' if level == EXPORT_SIZE else level + '-'}{stamp}"
+    export_id = (f"r{doc.get('rev', 0)}-{layout.replace(':', 'x')}-{'' if level == EXPORT_SIZE else level + '-'}"
+                 f"{'' if codec == config.EXPORT_CODEC else 'h265-'}{stamp}")
     folder = export_dir(project, export_id)
     folder.mkdir(parents=True, exist_ok=True)
     common.save_json(folder / "snapshot.json", doc)
     record = {"id": export_id, "name": f"Export r{doc.get('rev', 0)}", "rev": doc.get("rev", 0), "layout": layout,
-              "size": level, "width": width, "height": height, "fps": config.FPS, "codec": config.video_codec(),
+              "size": level, "width": width, "height": height, "fps": config.FPS,
+              "codec": config.video_codec(config.export_encode(level, codec)),
               "first": first, "last": last, "frames": last - first, "seconds": round((last - first) / config.FPS, 2),
               "captions": captions, "status": "rendering", "started": datetime.now().isoformat(timespec="seconds"),
               "finished": None, "error": None, "uses_ai": uses_ai_media(doc, first, last)}
@@ -1478,6 +1482,21 @@ def last_export_sizes(project: Path) -> dict:
     return out
 
 
+def last_export_codec(project: Path) -> str:
+    """The codec this edit's newest export was asked as (the Export dialog opens on it, as on its size)."""
+    for record in list_exports(project):   # (newest first)
+        return record.get("codec") if record.get("codec") in config.EXPORT_CODECS else config.EXPORT_CODEC
+    return config.EXPORT_CODEC
+
+
+def export_codecs() -> list[dict]:
+    """The codecs an export can be made as, as the Export dialog offers them: H.264, and H.265 where this FFmpeg
+    can make it."""
+    return [{"id": codec, "label": label} | ({"note": config.CODEC_NOTES[codec]} if codec in config.CODEC_NOTES else {})
+            for codec, (label, encoder) in config.EXPORT_CODECS.items()
+            if codec == config.EXPORT_CODEC or common.ffmpeg_has_encoder(encoder)]
+
+
 def export_pixels(record: dict) -> tuple[int, int]:
     """An export's width and height: as its record says, or for one made before records said it, its layout's."""
     if record.get("width") and record.get("height"):
@@ -1500,13 +1519,15 @@ def timed_exports() -> list[dict]:
     return sorted(out, key=lambda r: r.get("finished") or "")
 
 
-def export_rate(size: tuple[int, int], timed: list[dict] | None = None) -> tuple[float, bool]:
+def export_rate(size: tuple[int, int], timed: list[dict] | None = None, codec: str | None = None) -> tuple[float, bool]:
     """About how long one frame of an export's picture takes here at a size, and whether that was measured at
-    that size: the average of this computer's latest exports at it; else of its latest at any size, by their
-    pixels; else a guess by the pixels."""
+    that size: the average of this computer's latest exports at it (those of the same codec, where there are
+    some: an H.265 encoder is the slower one, and a real export took 1.1 to 1.4 times as long with it); else of
+    its latest at any size, by their pixels; else a guess by the pixels."""
     timed = timed_exports() if timed is None else timed
     pixels = size[0] * size[1]
-    same = [r for r in timed if export_pixels(r) == tuple(size)][-10:]
+    same = [r for r in timed if export_pixels(r) == tuple(size)]
+    same = ([r for r in same if (r.get("codec") or config.EXPORT_CODEC) == (codec or config.EXPORT_CODEC)] or same)[-10:]
     if same:
         return sum(r["render_seconds"] for r in same) / sum(r["rendered"] for r in same), True
     other = [r for r in timed if math.prod(export_pixels(r))][-10:]

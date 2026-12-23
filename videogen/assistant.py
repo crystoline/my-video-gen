@@ -862,6 +862,8 @@ def tool_editor_summary(host, slug, project):
         pub = r.get("publish") or {}
         exports.append({"id": r.get("id"), "name": r.get("name"), "layout": r.get("layout"), "seconds": r.get("seconds"),
                         "pixels": f"{r['width']}×{r['height']}" if r.get("width") else None,   # (what the file is: a larger export says so)
+                        **({"codec": config.EXPORT_CODECS[r["codec"]][0]} if r.get("codec") in config.EXPORT_CODECS   # (and one that is not H.264)
+                           and r["codec"] != config.EXPORT_CODEC else {}),
                         "status": r.get("status"), "started": r.get("started"), "error": r.get("error"),
                         "published": pub.get("status"), "youtube": pub.get("url") or pub.get("video_id")})
     charts = []   # (the charts made for this edit: editor_chart draws one again in place)
@@ -2261,10 +2263,14 @@ ASSIST_ACTIONS = {
     "editor_export": ("Export the edit", "free, and its time grows with its size; options.layout (9:16 or 16:9), "
                       "options.size for a 16:9 export (1080p, 1440p or 4k; 1080p when the creator names none, 1440p "
                       "when they ask for hi-def without naming a size; an upright export is always 1080×1920), "
-                      "options.captions. At a larger size the app draws titles, captions, charts, drawings and "
-                      "drawn characters at that size, and the result names what was scaled up instead (scaled_up, "
-                      "scenes3d): tell the creator. A 3D scene is rendered at a larger size only when the creator "
-                      "asks in the Editor's Export dialog; you cannot ask for that"),
+                      "options.captions, options.codec (h264, as always; h265 only when the creator asks for H.265 "
+                      "or for a smaller file: about half the size for film and for 3D scenes in the soft look, a "
+                      "little smaller for the toon look, no smaller for flat drawings and charts; YouTube and "
+                      "Instagram take it, but fewer players and browsers show it, and the creator's own browser may "
+                      "not play it in the Editor). At a larger size the app draws titles, captions, charts, drawings "
+                      "and drawn characters at that size, and the result names what was scaled up instead "
+                      "(scaled_up, scenes3d): tell the creator. A 3D scene is rendered at a larger size only when "
+                      "the creator asks in the Editor's Export dialog; you cannot ask for that"),
     "editor_generate": ("Generate in the Editor", "fal.ai; options.kind (still, clip, animate, or character: one "
                         "character from its description, drawn alone and cut out of its background), options.style, "
                         "options.prompt, options.takes (1 to 3; a character's default is 1), options.source (the "
@@ -2350,8 +2356,15 @@ def assist_title(action: str, data: dict, place: dict | None = None) -> str:
         from . import editor
         level = str(data.get("size") or "").strip().lower()
         level = "2160p" if level == "4k" else level
+        try:   # (TASK-143: and a codec that is not H.264)
+            codec = config.export_codec(data.get("codec"))
+        except ValueError:
+            codec = config.EXPORT_CODEC
+        as_codec = "" if codec == config.EXPORT_CODEC else f" as {config.EXPORT_CODECS[codec][0]}"
         if level in editor.EXPORT_SIZES and level != editor.EXPORT_SIZE:
-            return f"Export the edit at {editor.EXPORT_SIZES[level][0]}"
+            return f"Export the edit at {editor.EXPORT_SIZES[level][0]}{as_codec}"
+        if as_codec:
+            return f"Export the edit{as_codec}"
     if action == "editor_model_ai" and " ".join(str(data.get("name") or "").split()):
         return f"Make the 3D character {' '.join(str(data['name']).split())[:40]} from a picture"
     if action == "generate_visual":
@@ -2571,6 +2584,9 @@ def export_told(est: dict) -> dict:
                         + "; ".join(f"{s['name']}: {s['why']}" for s in scenes["stale"][:ASSIST_SCALED])
                         + f"): {'it is' if one else 'they are'} rendered in the Editor first")
         out["scenes3d"] = ". ".join(said) + "."
+    if est.get("again"):   # (TASK-143) frames an earlier export made at this size with other encoder settings
+        out["made_again"] = (f"{est['again']} of the picture's {est.get('frames') or est['again']} frames were made before at this size "
+                             "with other encoder settings (another format or quality number), so they were made again with these")
     return out
 
 

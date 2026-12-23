@@ -2802,7 +2802,7 @@ function exportsPanel(p) {
     box.replaceChildren(h("h2", { id: "exports-heading" }, "Editor exports"),
       list.length ? h("div", { class: "stack" }, list.map(e => h("div", { class: "row between" },
         h("div", {},
-          h("strong", {}, e.name), ` · ${e.layout}${e.size && e.size !== "1080p" && e.width ? ` · ${e.width}×${e.height}` : ""} · ${e.seconds} s · ${e.captions ? "captions burned in" : "no captions"} · `,
+          h("strong", {}, e.name), ` · ${e.layout}${e.size && e.size !== "1080p" && e.width ? ` · ${e.width}×${e.height}` : ""}${e.codec === "hevc" ? " · H.265" : ""} · ${e.seconds} s · ${e.captions ? "captions burned in" : "no captions"} · `,
           e.status === "done" ? chip("ready", "ok") : e.status === "failed" ? chip("failed", "bad") : chip(e.status, "warn"),
           e.in_library ? chip("in library", "ok") : null,
           e.publish && e.publish.status === "uploaded" ? h("a", { class: "chip ok", href: e.publish.url, target: "_blank", rel: "noopener" }, "on YouTube")

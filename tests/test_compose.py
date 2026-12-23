@@ -775,13 +775,13 @@ def test_the_encoders_threads_reach_ffmpeg_at_a_larger_size_only_and_do_not_name
     seen = []
     encoder, plain = compose.encoder, compose.render_plain
 
-    def spy_encoder(out, size, threads=None):
+    def spy_encoder(out, size, threads=None, encode=None):
         seen.append(("drawn", tuple(size), threads))
-        return encoder(out, size, threads)
+        return encoder(out, size, threads, encode)
 
-    def spy_plain(project, doc, clip, first, last, size, out, threads=None):
+    def spy_plain(project, doc, clip, first, last, size, out, threads=None, encode=None):
         seen.append(("plain", tuple(size), threads))
-        return plain(project, doc, clip, first, last, size, out, threads)
+        return plain(project, doc, clip, first, last, size, out, threads, encode)
 
     monkeypatch.setattr(compose, "encoder", spy_encoder)
     monkeypatch.setattr(compose, "render_plain", spy_plain)

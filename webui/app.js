@@ -2454,6 +2454,11 @@ async function openPicker(i, shot) {
       r.results.forEach(c => { const el = card(c); cards.set(c.id, el); grid.append(el); });
       lastIds = r.results.map(c => c.id).slice(0, 12);
       const shown = grid.children.length;
+      // (TASK-146) results that bring a file narrower than the video: said here and on each. An AI picture kept at
+      // the model's usual size and a file of your own are said the same way (TASK-150).
+      const narrow = r.results.filter(narrower).length;
+      const narrowNote = !narrow ? "" : `${narrow === r.results.length ? (narrow === 1 ? "This one is" : "All of these are") : `${narrow} of these ${narrow === 1 ? "is" : "are"}`} narrower than the video (${videoSize[0]} pixels wide) and would be scaled up, which looks softer. ${narrow === 1 ? "It is" : "Each is"} marked with its width.`;
+      const narrowLine = narrowNote ? [h("div", { class: "warn-text" }, narrowNote)] : [];
       if (src.value === "ai") {
         const filled = !aiPrompt.value;
         if (filled) aiPrompt.value = r.ai_prompt || "";
@@ -2466,7 +2471,7 @@ async function openPicker(i, shot) {
         const mine = r.results.filter(c => !c.project).length;
         status.replaceChildren(!shown ? (scope.value ? "Nothing generated for any of your videos yet." : "Nothing generated for this video yet.")
           : `${mine} generated for this video` + (scope.value ? `, ${shown - mine} for your other videos (free to use here)` : " so far")
-            + `. Click one to use it for scene ${i + 1}.`);
+            + `. Click one to use it for scene ${i + 1}.`, ...narrowLine);
         more.hidden = true;
         return;
       }
@@ -2477,7 +2482,7 @@ async function openPicker(i, shot) {
             : scope.value ? "Nothing uploaded for any of your videos yet: a file you upload for a scene appears here."
             : "Nothing uploaded for this video yet. Choose All my videos to see your other videos' files.")
           : `${own} uploaded for this video` + (scope.value ? `, ${shown - own} for your other videos (copied in when used)` : "")
-            + (filter ? `, matching “${filter}”` : "") + `. Click one to use it for scene ${i + 1}.`);
+            + (filter ? `, matching “${filter}”` : "") + `. Click one to use it for scene ${i + 1}.`, ...narrowLine);
         more.hidden = true;
         return;
       }
@@ -2486,16 +2491,15 @@ async function openPicker(i, shot) {
       if (src.value === "cartoon" && !r.providers.includes("Pixabay")) notes.push(r.providers.length
         ? "Animated clips come from Pixabay: add PIXABAY_API_KEY (free, pixabay.com/api/docs) to .env and switch Pixabay on in Settings → Visual sources. Until then only Openverse's illustrations are searched."
         : "No source for cartoons is on: switch on Pixabay (with PIXABAY_API_KEY) or Openverse in Settings → Visual sources.");
-      // (TASK-146) results that bring a file narrower than the video: said here and on each
-      const narrow = r.results.filter(narrower).length;
-      if (narrow) notes.push(`${narrow === r.results.length ? (narrow === 1 ? "This one is" : "All of these are") : `${narrow} of these ${narrow === 1 ? "is" : "are"}`} narrower than the video (${videoSize[0]} pixels wide) and would be scaled up, which looks softer. ${narrow === 1 ? "It is" : "Each is"} marked with its width.`);
+      if (narrowNote) notes.push(narrowNote);
       notes.push(...r.errors);
       const pickMode = (S.status && S.status.settings.AUTO_PICK) || "off";
-      status.replaceChildren(
+      // (what is not there is left out: the page's own replaceChildren writes a missing part as the word "null")
+      status.replaceChildren(...[
         shown ? `${shown} result(s). Click one to use it for scene ${i + 1}.` : "Nothing found. Try other or fewer words.",
         sceneSeconds ? ` The scene lasts ${Math.round(sceneSeconds)} s; shorter clips loop.` : "",
         r.results.length && pickMode === "off" ? h("button", { class: "small", style: "margin-left:.5rem", onclick: askClaude }, "Ask Claude to pick") : null,
-        ...notes.map(n => h("div", { class: "warn-text" }, n)));
+        ...notes.map(n => h("div", { class: "warn-text" }, n))].filter(Boolean));
       more.hidden = r.results.length === 0;
       if (r.results.length && pickMode !== "off" && p === 1) askClaude();
     } catch (e) { if (!closed) status.replaceChildren(h("span", { class: "warn-text" }, e.message)); }
@@ -4172,14 +4176,25 @@ function providersPanel(vals) {
 }
 
 // (TASK-146) Under the AI image price in Settings: what a scene's picture costs where the model charges more for one
-// as large as the video. Said again after each save: the Output size, the model and the price all change it.
+// as large as the video. Said again after each save: the Output size, the model, the price and the choice between
+// a picture as large as the video and the model's usual size (TASK-150) all change it.
 function aiImageNote(el = document.getElementById("ai-image-larger")) {
   if (!el) return el;
   const ai = (S.status && S.status.ai_image) || {};
-  const dearer = Number(ai.price) - Number(ai.usual) > 0.0005;
-  el.hidden = !dearer;
-  el.style.display = dearer ? "block" : "none";
-  el.textContent = !dearer ? "" : `This is the price of a picture at the model's usual size. A scene's picture is asked for as large as the video${ai.size ? ` (${ai.size})` : ""}, which this model charges more for: about $${Number(ai.price).toFixed(3)} each at the Output size chosen (Settings → Video).`;
+  const larger = ai.larger || { price: ai.price, size: ai.size };   // what "as large as the video" asks and costs
+  const dearer = Number(larger.price) - Number(ai.usual) > 0.0005;
+  const usual = ((S.status && S.status.settings) || {}).AI_IMAGE_SIZE === "usual";
+  let text = "";
+  if (usual) {
+    if (larger.size) text = `A scene's picture is made at the model's usual size, at this price, and the video scales it up (your choice below). As large as the video (${larger.size}) it would ${dearer ? `be about $${Number(larger.price).toFixed(3)} each` : "cost the same"}.`;
+  } else if (dearer) {
+    text = `This is the price of a picture at the model's usual size. A scene's picture is asked for as large as the video${larger.size ? ` (${larger.size})` : ""}, which this model charges more for: about $${Number(larger.price).toFixed(3)} each at the Output size chosen (Settings → Video).`;
+  } else if (larger.size) {
+    text = `A scene's picture is asked for as large as the video (${larger.size}), at the same price.`;
+  }
+  el.hidden = !text;
+  el.style.display = text ? "block" : "none";
+  el.textContent = text;
   return el;
 }
 
@@ -4205,6 +4220,12 @@ function aiPanel(vals) {
       h("label", {}, h("span", {}, "Price per background removed, USD"), money("AI_REMOVE_BG_COST")),
       h("label", {}, h("span", {}, "Picture-to-3D model, for the Editor's 3D character from a picture (Meshy gives a skeleton with a walk and a run; cheaper models give none)"), text("AI_MODEL3D_MODEL")),
       h("label", {}, h("span", {}, "Price per 3D character, USD"), money("AI_MODEL3D_COST"))),
+    // (TASK-150) a picture as large as the video, or the model's usual size at the price above
+    h("label", {}, h("span", {}, "A scene's AI picture in a video larger than 1080p (Settings → Video → Output size)"),
+      h("select", { id: "set-ai-image-size", onchange: e => { vals.AI_IMAGE_SIZE = e.target.value; } },
+        [["video", "As large as the video, where the model has the size (some models charge more for it)"],
+          ["usual", "The model's usual size, at the price above (the video scales it up)"]]
+          .map(([k, label]) => h("option", { value: k, selected: vals.AI_IMAGE_SIZE === k ? true : null }, label)))),
     h("label", {}, h("span", {}, "Takes per scene set to AI-generated: Claude looks at them all and keeps the best, leaving out garbled lettering or extra fingers (1-4; 1 = one image, no pick; every take is paid for and stays in the picker)"),
       h("input", { type: "number", min: 1, max: 4, step: 1, value: vals.AI_TAKES, style: "width:7rem",
         oninput: e => { vals.AI_TAKES = Number(e.target.value); } })),
@@ -4217,7 +4238,7 @@ function aiPanel(vals) {
     h("p", { class: "muted small" }, "Generate visuals from the picker's “AI-generated” source, or set a scene's source to AI-generated so “Fetch visuals” makes an image for it (never a video). ",
       "With video clips on, each AI image in the picker can be animated into a clip, which usually looks more real than a clip made from words alone. ",
       "Tuned for FLUX.2 (fal-ai/flux-2-pro, 1920×1080), Seedream 4.5 (2560×1440), Nano Banana Pro (16:9, 2K) and Kling clips without sound; other models get FLUX's standard 16:9 size. ",
-      "For a video larger than 1080p (Settings → Video → Output size) a scene's picture is asked for as large as the video where the model has the size: FLUX.2 up to 2560×1440, Seedream 4.5 up to 3840×2160, Nano Banana Pro in 4K for a 4K video. FLUX.2 and Nano Banana Pro charge more for that, and the price shown before each picture is that size's. ",
+      "For a video larger than 1080p (Settings → Video → Output size) a scene's picture is asked for as large as the video where the model has the size: FLUX.2 up to 2560×1440, Seedream 4.5 up to 3840×2160, Nano Banana Pro in 4K for a 4K video. FLUX.2 and Nano Banana Pro charge more for that, and the price shown before each picture is that size's. To keep the usual size and price, choose “The model's usual size” above: the picture is then scaled up by the video, and the Visuals tab marks it. ",
       "Every generation asks first and shows its price; check fal.ai's pricing page if you change models. Videos with AI visuals are always marked as containing synthetic media when uploaded."));
 }
 

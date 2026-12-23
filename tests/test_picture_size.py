@@ -296,7 +296,8 @@ def test_a_scenes_ai_picture_is_made_as_large_as_the_video_with_the_price_said_f
     on = dict(AI_VISUALS="images", FAL_KEY="fal-test", AI_IMAGE_MODEL=FLUX2, AI_IMAGE_COST="0.045", CLAUDE_IMAGE_PROMPTS="false")
 
     settings(OUTPUT_SIZE="1080p", **on)
-    assert client.get("/api/status").get_json()["ai_image"] == {"price": 0.045, "size": None, "usual": 0.045}
+    assert client.get("/api/status").get_json()["ai_image"] == {"price": 0.045, "size": None, "usual": 0.045,
+                                                                "larger": {"price": 0.045, "size": None}}
     assert estimate(action="generate_visual", scene=0, count=2)["usd"] == 0.09
     job = run_job(client, slug, action="generate_visual", scene=0, prompt="a lava river", count=1, shot=1)
     assert fal.posts[-1] == {"prompt": "a lava river", "image_size": {"width": 1920, "height": 1080}}
@@ -305,7 +306,8 @@ def test_a_scenes_ai_picture_is_made_as_large_as_the_video_with_the_price_said_f
     assert [c["usd"] for c in pl.load_costs(P)][-1] == pytest.approx(0.045)
 
     settings(OUTPUT_SIZE="1440p", **on)
-    assert client.get("/api/status").get_json()["ai_image"] == {"price": 0.075, "size": "2560×1440", "usual": 0.045}
+    assert client.get("/api/status").get_json()["ai_image"] == {"price": 0.075, "size": "2560×1440", "usual": 0.045,
+                                                                "larger": {"price": 0.075, "size": "2560×1440"}}
     assert estimate(action="generate_visual", scene=0, count=2)["usd"] == 0.15
     one = estimate(action="generate_visual", scene=0, count=1)
     assert one["usd"] == 0.08 and "about $0.08" in one["text"]   # (half a cent is said rounded up, never down)
@@ -348,6 +350,77 @@ def test_a_scenes_ai_picture_is_made_as_large_as_the_video_with_the_price_said_f
     fal.widest = 0
     job = run_job(client, slug, "failed", action="generate_visual", scene=0, prompt="a lava river", count=1)
     assert "422" in job["error"]
+
+
+def test_ai_pictures_stay_at_the_models_usual_size_and_price_where_the_creator_keeps_them_so(client, fakes, monkeypatch):
+    """Settings → AI visuals, AI_IMAGE_SIZE (TASK-150). "video", the default, asks for a scene's AI picture as large
+    as the video. "usual" keeps the model's usual size and the price in Settings whatever the Output size: the
+    status, the estimates, the request, the log and the cost kept are a 1080p video's, the status still says what
+    a picture as large as the video would be, and the picture is said to be smaller than the video."""
+    fal = Fal(monkeypatch)
+    slug, P = new_project(client)
+    estimate = lambda **body: client.post(f"/api/projects/{slug}/estimate", json=body, headers=H).get_json()   # noqa: E731
+    line = lambda job, word: next(ln for ln in job["lines"] if word in ln)   # noqa: E731
+    status = lambda: client.get("/api/status").get_json()   # noqa: E731
+    on = dict(OUTPUT_SIZE="1440p", AI_VISUALS="images", FAL_KEY="fal-test", AI_IMAGE_MODEL=FLUX2, AI_IMAGE_COST="0.045",
+              CLAUDE_IMAGE_PROMPTS="false")
+    larger = {"price": 0.075, "size": "2560×1440"}
+
+    settings(**on)   # (nothing said: as large as the video)
+    assert pl.AI_IMAGE_SIZE == "video" and pl.ai_scene_size() == (2560, 1440) and pl.AI_IMAGE_SIZES == ("video", "usual")
+    assert status()["settings"]["AI_IMAGE_SIZE"] == "video"
+    assert status()["ai_image"] == {"price": 0.075, "size": "2560×1440", "usual": 0.045, "larger": larger}
+
+    # Chosen and saved on the Settings page, with the page's other settings as it loaded them
+    r = client.put("/api/settings", json=dict(status()["settings"], AI_IMAGE_SIZE="usual"), headers=H)
+    assert r.status_code == 200, r.get_json()
+    assert pl.AI_IMAGE_SIZE == "usual" and pl.ai_scene_size() is None and (pl.W, pl.H) == (2560, 1440)
+    assert r.get_json()["settings"]["AI_IMAGE_SIZE"] == "usual"
+    assert r.get_json()["ai_image"] == {"price": 0.045, "size": None, "usual": 0.045, "larger": larger}
+    assert "AI_IMAGE_SIZE=usual" in wu.ENV_PATH.read_text(encoding="utf-8")
+    assert not [p for p in pl.settings_problems() if "AI_IMAGE_SIZE" in p]
+
+    # The picker's Generate: the usual request at the usual price, estimated first
+    assert estimate(action="generate_visual", scene=0, count=2)["usd"] == 0.09
+    job = run_job(client, slug, action="generate_visual", scene=0, prompt="a lava river", count=1, shot=1)
+    assert fal.posts[-1] == {"prompt": "a lava river", "image_size": {"width": 1920, "height": 1080}}
+    assert line(job, "Generating").endswith("Generating 1 AI image(s) with fal-ai/flux-2-pro (about $0.05)")
+    assert [c["usd"] for c in pl.load_costs(P)][-1] == pytest.approx(0.045)
+    # (it is smaller than the video, and that is said where it is put into the scene and on its card)
+    assert line(job, "Note:").endswith("Note: scene 1's picture is 1920×1080, smaller than the video (2560×1440): "
+                                       "it is shown at 1.3 times its size and looks softer")
+    state = project(client, slug)
+    assert state["video_size"] == [2560, 1440] and state["scene_info"][0]["asset"]["size"] == [1920, 1080]
+
+    # A scene set to AI-generated, fetched with the others: the same
+    script = pl.load_json(P / "script.json")
+    script["scenes"][1]["visual"].update(source="ai", prompt="a cold rock")
+    pl.save_json(P / "script.json", script)
+    e = estimate(action="find_visual", scene=1)
+    assert [(i["service"], i["usd"]) for i in e["items"]] == [("fal.ai", 0.05)]
+    job = run_job(client, slug, action="find_visual", scene=1)
+    assert fal.posts[-1]["image_size"] == {"width": 1920, "height": 1080}
+    assert [c["usd"] for c in pl.load_costs(P)][-1] == pytest.approx(0.045)
+
+    # With a model that charges twice for 4K, in a 4K video: its 2K at the usual price, and what 4K would be
+    settings(OUTPUT_SIZE="4k", AI_IMAGE_MODEL=NANO, AI_IMAGE_COST="0.15", AI_IMAGE_SIZE="usual")
+    assert status()["ai_image"] == {"price": 0.15, "size": None, "usual": 0.15, "larger": {"price": 0.30, "size": "4K"}}
+    assert pl.fal_image_request(NANO, "p", 1, pl.ai_scene_size())[0]["resolution"] == "2K"
+
+    # Back to a picture as large as the video
+    r = client.put("/api/settings", json={"AI_IMAGE_SIZE": "video"}, headers=H)
+    assert r.status_code == 200 and pl.ai_scene_size() == (3840, 2160)
+    assert r.get_json()["ai_image"] == {"price": 0.30, "size": "4K", "usual": 0.15, "larger": {"price": 0.30, "size": "4K"}}
+    # A choice the app does not know is refused by the page, and named by the setup check where .env holds it
+    r = client.put("/api/settings", json={"AI_IMAGE_SIZE": "huge"}, headers=H)
+    assert r.status_code == 400 and "AI_IMAGE_SIZE is video" in r.get_json()["error"] and pl.AI_IMAGE_SIZE == "video"
+    settings(AI_IMAGE_SIZE="huge")
+    assert [p for p in pl.settings_problems() if "AI_IMAGE_SIZE" in p] == [
+        "AI_IMAGE_SIZE is 'huge'; use video (a scene's AI picture as large as the video) or usual (the model's usual "
+        "size and price)"]
+    assert pl.ai_scene_size() == (3840, 2160)   # (and until it is put right, a picture is as large as the video)
+    # The Assistant reads the setting with the others of its section
+    assert "AI_IMAGE_SIZE" in dict((key, names) for key, _, names in pl.ASSIST_SETTING_SECTIONS)["ai"]
 
 
 def test_a_visual_smaller_than_the_video_is_said_where_it_is_picked(client, fakes, monkeypatch):

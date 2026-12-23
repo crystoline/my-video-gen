@@ -95,7 +95,7 @@ def configure() -> None:
     global VOICE_TONE, PEXELS_API_KEY, PIXABAY_API_KEY, MUSIC_PATH, MUSIC_VOLUME, MUSIC_DUCKING, CROSSFADE, TRANSITION
     global UNSPLASH_ACCESS_KEY, SMITHSONIAN_API_KEY, VISUAL_PROVIDERS, ALLOW_SHARE_ALIKE, AUTO_PICK, VISION_MODEL
     global FAL_KEY, AI_VISUALS, AI_IMAGE_MODEL, AI_VIDEO_MODEL, AI_IMAGE_COST, AI_VIDEO_COST, AI_ANIMATE_MODEL, AI_ANIMATE_COST
-    global AI_REMOVE_BG_MODEL, AI_REMOVE_BG_COST, AI_TAKES, AI_MODEL3D_MODEL, AI_MODEL3D_COST
+    global AI_REMOVE_BG_MODEL, AI_REMOVE_BG_COST, AI_TAKES, AI_MODEL3D_MODEL, AI_MODEL3D_COST, AI_IMAGE_SIZE
     global INSTAGRAM_ACCESS_TOKEN, INSTAGRAM_USER_ID, INSTAGRAM_API, INSTAGRAM_UPLOAD, INSTAGRAM_API_VERSION
     global CLAUDE_IMAGE_PROMPTS, CLAUDE_MOTION_CHECK, CLAUDE_DIRECTION, AUTO_AI_IMAGES, AUTO_AI_CLIPS, AUTO_APPLY_FIXES
     global SCENE_PAUSE, END_PAUSE, EDITOR_REVISIONS, EDITOR_PROXY_HEIGHT, EDITOR_CHUNK_SECONDS, EDITOR_DUCK_DB, LIBRARY_DIR
@@ -178,6 +178,9 @@ def configure() -> None:
     # Image-to-video: turns one of the video's AI images into a 5-second clip
     AI_ANIMATE_MODEL = (os.getenv("AI_ANIMATE_MODEL") or "fal-ai/kling-video/v2.5-turbo/pro/image-to-video").strip()
     AI_IMAGE_COST = float(os.getenv("AI_IMAGE_COST") or 0.045)   # USD per image, shown before generating
+    # A scene's AI picture in a video larger than 1080p: "video" asks for one as large as the video where the model
+    # has the size, at that size's price; "usual" keeps the model's usual size and the price above (TASK-150)
+    AI_IMAGE_SIZE = (os.getenv("AI_IMAGE_SIZE") or "video").strip().lower()
     AI_VIDEO_COST = float(os.getenv("AI_VIDEO_COST") or 0.35)    # USD per 5-second clip
     AI_ANIMATE_COST = float(os.getenv("AI_ANIMATE_COST") or 0.35)   # USD per animated 5-second clip
     # Takes of a scene's AI image: with 2 to 4, Claude looks at them all and keeps the best (each take is paid for)

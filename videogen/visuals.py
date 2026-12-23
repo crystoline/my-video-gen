@@ -1004,7 +1004,7 @@ def fetch_into(project: Path, manifest: list, i: int, scene: dict, used: set, mi
     if (scene.get("visual") or {}).get("source") == "ai":
         if ai_enabled():
             takes = ai_takes()
-            items = generate_ai_visual(project, ai_prompt(scene, style), "image", takes, size=(config.W, config.H))
+            items = generate_ai_visual(project, ai_prompt(scene, style), "image", takes, size=ai_scene_size())
             item = pick_take(project, scene, items) if takes > 1 else items[0]
             return use_visual(project, i, item, manifest=manifest, chosen="ai")
         common.log(f"  Scene {i + 1} is set to an AI image, but AI visuals are off in Settings; using a stock photo")
@@ -1287,6 +1287,16 @@ def ai_items(project: Path) -> list[dict]:
 # at least 1080p where the model allows it, and clips silent: the render drops their sound, which costs extra.
 AI_STANDARD = (1920, 1080)   # the size an AI picture is asked for where no larger one is wanted
 FLUX2_MOST = 4 * 1000 * 1000   # FLUX.2 makes pictures of four megapixels at the most: 2560×1440 is the largest 16:9 asked of it
+
+
+AI_IMAGE_SIZES = ("video", "usual")   # Settings, AI_IMAGE_SIZE: a scene's AI picture as large as the video, or the model's usual
+
+
+def ai_scene_size() -> tuple[int, int] | None:
+    """The size a scene's own AI picture is made for: the video's (Settings, Output size), or None where the
+    creator keeps AI pictures at the model's usual size and price (AI_IMAGE_SIZE "usual", TASK-150). The requests,
+    the estimates and the price shown all ask here, so they cannot differ."""
+    return None if config.AI_IMAGE_SIZE == "usual" else (config.W, config.H)
 
 
 def ai_image_size(model: str, size: tuple[int, int] | None = None) -> tuple[int, int] | None:

@@ -153,6 +153,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-147 | The Videos page's filters: by kind (from a script, animations), channel, stage, audience and language, with a search of the title and topic; each choice says how many videos it shows; the choice is kept in the browser | Videos page (FR-34) | P1 | 2 | DONE |
 | TASK-148 | Series: a named group of videos in an order, each an episode with its number. A limited series plans its number of episodes ("Episode 3 of 8", complete when all are there), a full series has no set end; a video of either kind is an episode of one series at a time; a Series page makes, renames, reorders and deletes (the videos are kept); a video's card and page name its series, the Videos page filters by it, and a new video can start as the next episode | Videos page, Series (FR-35) | P1 | 5 | DONE |
 | TASK-149 | An edit's own details and thumbnail: the Publish screen's title, description and tags are kept with the edit and start every export's upload; an export's thumbnail carries the edit's thumbnail text at a chosen moment, is made again with Save and update and is marked out of date, as a scripted video's is; an animation's card shows its newest export's thumbnail | Editor: Publishing (FR-E90 to FR-E92) | P1 | 3 | DONE |
+| TASK-150 | AI pictures kept at the model's usual size: **Settings → AI visuals → A scene's AI picture in a video larger than 1080p** (`AI_IMAGE_SIZE`) is "As large as the video" (as since TASK-146) or "The model's usual size", which keeps every request, estimate and cost at the usual size and price whatever the Output size. The picture is then smaller than the video and is marked as any smaller visual is | Creator, Assistant (hi-def) | P1 | 1 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -2912,7 +2913,7 @@ Known and left:
 
 - **No AI picture was asked of the real fal.ai** (nothing paid): FLUX.2 at 2560×1440 and Nano Banana Pro in "4K" are by fal.ai's own pages. Should fal.ai refuse a size, the picture is made at the usual size and price and the log says so.
 - **The factor for FLUX.2 is FLUX.2 [pro]'s.** Another FLUX.2 model set in Settings is estimated by the same factor, which may not be its own. The price field in Settings stays the price of a picture at the model's usual size.
-- **A larger AI picture is not a choice of its own**: it follows the Output size. A creator who wants a larger video with AI pictures at the usual size and price has no switch for that; one can be added.
+- **A larger AI picture is not a choice of its own**: it follows the Output size. A creator who wants a larger video with AI pictures at the usual size and price has no switch for that; one can be added. (Added as TASK-150: **Settings → AI visuals**.)
 - Pixabay's full-access copies are by its documentation; no key with full access was there to ask. Unsplash and the Smithsonian need the creator's keys and were not asked for real.
 - **Larger files are larger downloads**: a 3840-pixel clip in place of a 1920-pixel one, and a NASA original of up to 25 MB, on a connection that fetches slowly too.
 - NASA's results do not say their width in the picker: the library's search does not give it. The picture is noted in the log and on its card once it is in the scene.
@@ -3073,3 +3074,47 @@ Verification (2026-12-23; nothing paid, no Claude, no YouTube):
 - `webui/tests/editor.test.mjs` (the details test extended): a title and tags typed and not left are sent once when the form is drawn again, and not a second time; a moment of 99 seconds on a 20-second export reads "Taken at 0:20.0" and stays 99.
 - The files nearest to the change: 103 passed. The whole suite: 735 passed, none skipped (2026-12-23, 18 minutes, on a copy of this code).
 - Not seen in a browser: the Series page's note and the Publish screen's keeping were tried in the page tests only.
+
+## TASK-150: AI pictures kept at the model's usual size
+
+Asked for by the creator on 2026-12-23, when TASK-146 was reported ("yes, add the setting to keep AI pictures at usual size"). Since TASK-146 a scene's AI picture in a video larger than 1080p is asked for as large as the video where the model has the size, and FLUX.2 [pro] and Nano Banana Pro charge more for that. It followed the Output size, with no choice of its own ([PRD.md](PRD.md) FR-15a; [ASSISTANT_PRD.md](ASSISTANT_PRD.md) FR-A85).
+
+- [x] **A setting**, `AI_IMAGE_SIZE` in `.env`: `video` (the default, as since TASK-146) or `usual`. In **Settings → AI visuals** it is **A scene's AI picture in a video larger than 1080p**, with "As large as the video, where the model has the size (some models charge more for it)" and "The model's usual size, at the price above (the video scales it up)".
+- [x] **With `usual`, a scene's AI picture is asked for, priced, estimated and kept as in a 1080p video**, whatever the Output size: FLUX.2 [pro] 1920×1080 at the price in Settings, Nano Banana Pro its "2K" at the usual price in a 4K video. One place answers what size a scene's picture is made for (`visuals.ai_scene_size`), and the requests (the picker's **Generate**, a scene set to AI-generated and fetched, **Prepare the whole video**), every estimate and the status all ask it, so the price said cannot differ from the price paid.
+- [x] **The picture is then smaller than the video, and says so** as any smaller visual does (TASK-146): the note in the log, "1920 px wide" in the picker, "1920×1080 · scaled up" on the scene's card.
+- [x] **The note under the price says what the choice means at the Output size chosen**, and says it again after each save. With "As large as the video" it is TASK-146's. With "The model's usual size": "A scene's picture is made at the model's usual size, at this price, and the video scales it up (your choice below). As large as the video (2560×1440) it would be about $0.075 each." Where the larger size costs the same (Seedream 4.5 for a 4K video) the note says that.
+- [x] **A choice the app does not know** is refused by the page ("AI_IMAGE_SIZE is video (as large as the video) or usual (the model's usual size)") and named by the setup check where `.env` holds it; until it is put right a picture is as large as the video.
+- [x] **The Assistant** reads the setting with the others of the AI visuals section (`settings_values`, with what it does), and its cards carry the price the choice gives.
+
+Found and fixed on the way:
+
+- **The picker's AI-generated and My own lists marked a narrow result but did not say so above the results**, as the other sources do since TASK-146. They do now.
+- **The picker's line above the results could end in the word "null"**: where nothing was found, or where Claude picks by itself (`AUTO_PICK` rank or auto), the line was given a part that is not there, and the browser writes that as text (in the walkthrough's Edge, a line given "a" and nothing reads "anull"). What is not there is left out now. The line itself was not seen wrong on screen.
+
+Verification:
+
+- VERIFIED in `tests/test_picture_size.py` (one new test, 8 in the file), with a stand-in fal.ai and nothing paid. In a 1440p video with FLUX.2 [pro] at $0.045:
+  - **Nothing chosen**: `AI_IMAGE_SIZE` is `video`, and the status says a scene's picture is $0.075 at "2560×1440", as since TASK-146.
+  - **"usual" chosen and saved over the web with every other setting as the page loaded it**: the save is taken, the settings file holds `AI_IMAGE_SIZE=usual`, the video stays 2560×1440, and the status says a picture is $0.045 at the usual size and what a picture as large as the video would be ($0.075, "2560×1440").
+  - **The picker's Generate**: the estimate for two is $0.09, the request asks 1920×1080, the log says "Generating 1 AI image(s) with fal-ai/flux-2-pro (about $0.05)", the cost kept is $0.045, and the picture is noted: "Note: scene 1's picture is 1920×1080, smaller than the video (2560×1440): it is shown at 1.3 times its size and looks softer". The video's state holds its size beside the video's.
+  - **A scene set to AI-generated, fetched with the others**: the same estimate, request and cost.
+  - **Nano Banana Pro in a 4K video**: its "2K" at $0.15 with `usual`, and the status says what "4K" would be ($0.30); set back to `video` over the web, a picture is "4K" at $0.30 again.
+  - **A choice the app does not know** is refused by the page with "AI_IMAGE_SIZE is video (as large as the video) or usual (the model's usual size)", and named by the setup check where `.env` holds it; until then a picture is as large as the video.
+  - The Assistant's list of settings holds it in the AI visuals section.
+- The suites near the change (the pictures' sizes, the modules' names, estimates, AI visuals and their prompts, the setup checks and the web interface: 59 passed).
+- Walked through in a real browser (headless Edge) on a server of its own (port 8787, a copy of this task's code, a stand-in video, a stand-in fal.ai, a settings file of its own), 17 checks:
+  - **Settings → AI visuals** offers "As large as the video, where the model has the size (some models charge more for it)", chosen, and "The model's usual size, at the price above (the video scales it up)". At 1080p nothing is said under the price.
+  - **With the Output size at 1440p** the note under the price is TASK-146's: 2560×1440, about $0.075 each.
+  - **"The model's usual size" chosen and saved**: the server's answer holds the choice and $0.045 a picture, the stand-in settings file holds `AI_IMAGE_SIZE=usual`, and with no reload the note reads "A scene's picture is made at the model's usual size, at this price, and the video scales it up (your choice below). As large as the video (2560×1440) it would be about $0.075 each." After a reload the page shows the choice kept.
+  - **An AI picture generated** from the picker: the question was "Generate 1 image(s) with fal.ai for about $0.05?", the stand-in fal.ai was asked once, for 1920×1080, and the cost kept was $0.045. In the picker the new picture is marked "1920 px wide" under "This one is narrower than the video (2560 pixels wide) and would be scaled up, which looks softer. It is marked with its width." Used for scene 1, its card reads "1920×1080 · scaled up" (1.3 times), and the log names the usual price and no larger size.
+  - **Set back** to "As large as the video": $0.075 and 2560×1440 again, and the note with them; back at 1080p nothing is said.
+  - No page error, nothing blocked, the one question asked was the price, and the jobs started were the one generation and the one pick. The Settings panel was looked at as a picture.
+- The whole suite: 784 passed in 21 minutes on a copy of this task's code, none skipped.
+
+Known and left:
+
+- **The choice is one for every video made from a script**, as the Output size is, not a video's or a channel's own.
+- A picture already made is not made again when the choice changes: it stays as it is and is marked where it is smaller than the video.
+- With a model whose usual size is already as large as the video (Seedream 4.5 in a 1440p video, Nano Banana Pro's "2K" in a 1440p one) the two choices ask for the same picture.
+- No AI picture was asked of the real fal.ai, as in TASK-146.
+- The Settings page and the picker have no test of their own in Node: both were walked through in the browser.

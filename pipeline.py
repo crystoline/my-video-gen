@@ -84,6 +84,9 @@ def settings_problems() -> list[str]:
         problems.append(f"AUTO_PICK is '{config.AUTO_PICK}'; use off, rank or auto")
     if config.AI_VISUALS not in ("off", "images", "images_and_video"):
         problems.append(f"AI_VISUALS is '{config.AI_VISUALS}'; use off, images or images_and_video")
+    if config.AI_IMAGE_SIZE not in visuals.AI_IMAGE_SIZES:
+        problems.append(f"AI_IMAGE_SIZE is '{config.AI_IMAGE_SIZE}'; use video (a scene's AI picture as large as the "
+                        "video) or usual (the model's usual size and price)")
     if not 0 <= config.AUTO_AI_IMAGES <= 20 or not 0 <= config.AUTO_AI_CLIPS <= 10:
         problems.append("AUTO_AI_IMAGES must be 0 to 20 and AUTO_AI_CLIPS 0 to 10 (what preparing a video may spend on)")
     if not 5 <= config.EDITOR_REVISIONS <= 500:

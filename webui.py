@@ -1047,8 +1047,10 @@ def job_generate_visual(slug: str, prompt: str, kind: str, count: int, source: s
             prompt = pl.animation_prompt(move, still.get("prompt") or "")
     if describe and scene is not None and not source:
         prompt = described_prompt(p, scene, kind, prompt)
-    # (a scene's own picture is asked for as large as the video, at that size's price: TASK-146)
-    new = pl.generate_ai_visual(p, prompt, kind, count, source=source, size=(pl.W, pl.H) if kind == "image" else None)
+    # (a scene's own picture is asked for as large as the video, at that size's price: TASK-146; or at the model's
+    # usual size, where the creator keeps it so: TASK-150)
+    new = pl.generate_ai_visual(p, prompt, kind, count, source=source,
+                                size=pl.ai_scene_size() if kind == "image" else None)
     pl.log("Kept in the AI visuals: " + ", ".join(item["id"] for item in new))
     if not shot or scene is None:
         return
@@ -1870,7 +1872,7 @@ def prepare_costs(p: Path | None, script: dict | None, recorded: list[dict], min
         items.append(_cost("Claude", "write the AI image prompts", claude_cost("prompts", recorded)))
         items.append(_cost("fal.ai", f"up to {_count(images * takes, 'AI image')} where no real footage exists"
                            + (f" ({takes} takes of each)" if takes > 1 else ""),
-                           images * takes * pl.ai_image_price((pl.W, pl.H))))
+                           images * takes * pl.ai_image_price(pl.ai_scene_size())))
         if takes > 1:
             items.append(_cost("Claude", f"keeps the best take for up to {_count(images, 'scene')}",
                                images * claude_cost("pick", recorded)))
@@ -1895,7 +1897,7 @@ def visual_costs(script: dict, scenes: list[int], recorded: list[dict], shots: i
         takes = pl.ai_takes()
         out.append(_cost("fal.ai", f"{_count(len(ai) * takes, 'AI image')} for scenes set to AI-generated"
                          + (f" ({takes} takes each)" if takes > 1 else ""),
-                         len(ai) * takes * pl.ai_image_price((pl.W, pl.H))))
+                         len(ai) * takes * pl.ai_image_price(pl.ai_scene_size())))
         if takes > 1:
             out.append(_cost("Claude", f"keeps the best take for {_count(len(ai), 'scene')}",
                              len(ai) * claude_cost("pick", recorded)))
@@ -1979,7 +1981,7 @@ def estimate_costs(p: Path, script: dict, action: str, data: dict) -> list[dict]
                                    claude_cost("prompts", recorded)))
             items.append(_cost("fal.ai", (_count(count, "5-second AI video clip") if count > 1 else "a 5-second AI video clip")
                                if video else _count(count, "AI image"),
-                               count * (pl.AI_VIDEO_COST if video else pl.ai_image_price((pl.W, pl.H)))))
+                               count * (pl.AI_VIDEO_COST if video else pl.ai_image_price(pl.ai_scene_size()))))
     elif action == "animate_visual":
         if pl.motion_checked(asked_check(data)):
             items.append(_cost("Claude", f"look at scene {scene + 1}'s picture and write its move",
@@ -4601,6 +4603,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "AUTO_CHAPTERS": "bool", "CAPTION_LANGUAGES": "languages", "CALLOUTS": "bool",
     "VISUAL_PROVIDERS": "providers", "ALLOW_SHARE_ALIKE": "bool", "KEEP_UPLOADS": "bool", "AUTO_PICK": "choice",
     "AI_VISUALS": "choice", "AI_IMAGE_MODEL": "text", "AI_VIDEO_MODEL": "text", "AI_IMAGE_COST": "float",
+    "AI_IMAGE_SIZE": "choice",
     "AI_VIDEO_COST": "float", "AI_ANIMATE_MODEL": "text", "AI_ANIMATE_COST": "float", "CLAUDE_IMAGE_PROMPTS": "bool",
     "CLAUDE_MOTION_CHECK": "bool",
     "AI_REMOVE_BG_MODEL": "text", "AI_REMOVE_BG_COST": "float", "AI_TAKES": "float",
@@ -4657,7 +4660,7 @@ def current_settings() -> dict:
             "CAPTION_LANGUAGES": pl.CAPTION_LANGUAGES, "CALLOUTS": pl.CALLOUTS,
             "VISUAL_PROVIDERS": pl.VISUAL_PROVIDERS,
             "ALLOW_SHARE_ALIKE": pl.ALLOW_SHARE_ALIKE, "KEEP_UPLOADS": pl.KEEP_UPLOADS, "AUTO_PICK": pl.AUTO_PICK,
-            "AI_VISUALS": pl.AI_VISUALS,
+            "AI_VISUALS": pl.AI_VISUALS, "AI_IMAGE_SIZE": pl.AI_IMAGE_SIZE,
             "AI_IMAGE_MODEL": pl.AI_IMAGE_MODEL, "AI_VIDEO_MODEL": pl.AI_VIDEO_MODEL,
             "AI_IMAGE_COST": pl.AI_IMAGE_COST, "AI_VIDEO_COST": pl.AI_VIDEO_COST,
             "AI_ANIMATE_MODEL": pl.AI_ANIMATE_MODEL, "AI_ANIMATE_COST": pl.AI_ANIMATE_COST,
@@ -4882,8 +4885,11 @@ def api_status():
         "assistant": {"on": pl.ASSISTANT == "on", "model": pl.ASSISTANT_MODEL, "chips": pl.ASSISTANT_CHIPS},
         # (what one AI picture for a scene costs at the video's size, and the larger size it is asked for, in words,
         # where the model has one: TASK-146)
-        "ai_image": {"price": pl.ai_image_price((pl.W, pl.H)), "size": pl.ai_image_asked(pl.AI_IMAGE_MODEL, (pl.W, pl.H)),
-                     "usual": pl.AI_IMAGE_COST},
+        "ai_image": {"price": pl.ai_image_price(pl.ai_scene_size()), "size": pl.ai_image_asked(pl.AI_IMAGE_MODEL, pl.ai_scene_size()),
+                     "usual": pl.AI_IMAGE_COST,
+                     # (what "as large as the video" asks for and costs, whichever is chosen: TASK-150)
+                     "larger": {"price": pl.ai_image_price((pl.W, pl.H)),
+                                "size": pl.ai_image_asked(pl.AI_IMAGE_MODEL, (pl.W, pl.H))}},
         # (what Settings → Video offers as a scripted video's size, from the one table of sizes: TASK-145)
         "output_sizes": [{"id": k, "label": pl.SIZE_LEVELS[k][0], "width": pl.level_size(k)[0], "height": pl.level_size(k)[1]}
                          for k in pl.SIZE_LEVELS],
@@ -4925,6 +4931,8 @@ def api_save_settings():
                 raise ValueError("VOICE_TIMINGS is exact or even")
             if key == "CHART_THEME" and updates[key] not in pl.CHART_THEMES:
                 raise ValueError("CHART_THEME is dark or light")
+            if key == "AI_IMAGE_SIZE" and updates[key] not in pl.AI_IMAGE_SIZES:
+                raise ValueError("AI_IMAGE_SIZE is video (as large as the video) or usual (the model's usual size)")
             if key == "KOKORO_ENGINE" and updates[key] not in ("fal", "local"):
                 raise ValueError("KOKORO_ENGINE is fal (through fal.ai) or local (on this computer)")
             if key == "OUTPUT_SIZE":   # ("4k" is kept as 2160p, the name the table has)

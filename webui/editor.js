@@ -3588,8 +3588,10 @@ class Editor {
     return section("3D scene",
       h("p", { class: "muted small ed-scene3d-what" }, `${s.cast.join(", ") || "No characters"}${s.set ? ` · ${s.set}` : ""} · a shot rendered by Blender on this computer. Its lines, captions and music stay on their own tracks.`),
       s.state === "data" ? null : h("p", { class: "small ed-scene3d-made" },
-        `${s.quality === "draft" ? "Draft" : "Final"} render${s.from === "blend" ? " from its Blender file" : ""} · ${s.size[0]}×${s.size[1]} · ${s.samples} passes${took}.`
-        + (s.quality === "draft" ? " A draft is small and rough: Render again makes the final." : "")),
+        `${s.quality === "draft" ? "Draft" : s.level === "high" ? "High final" : "Final"} render${s.from === "blend" ? " from its Blender file" : ""} · ${s.size[0]}×${s.size[1]} · ${s.samples} passes${took}.`
+        + (s.quality === "draft" ? " A draft is small and rough: Render again makes the final."
+          // (a final's level is chosen in Settings; a scene rendered at another is not out of date, and may be rendered again)
+          : s.final && s.final.samples !== s.samples ? ` A final now has ${s.final.samples} passes${s.final.level === "high" ? " (High)" : ""}: Render again makes this one so.` : "")),
       s.state === "stale" ? h("p", { class: "ed-state bad ed-scene3d-stale" }, `Out of date: ${s.why}. Render again to show the shot as it is now.`) : null,
       job ? [
         h("p", { class: "small ed-scene3d-progress", role: "status" }, job.status === "queued" ? "Waiting for another render to finish…" : stage ? `Rendering: frame ${stage.step} of ${stage.of}` : "Starting Blender…"),

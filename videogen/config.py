@@ -81,6 +81,7 @@ def configure() -> None:
     global CHART_ANIMATE, CHART_SECONDS, CHART_THEME
     global DESCRIPTION_CLOSING, DESCRIPTION_HASHTAGS
     global SCENES_3D, BLENDER_PATH, SCENE3D_SAMPLES, SCENE3D_STEP, SCENE3D_STALL, SCENE3D_CARD_MINUTES
+    global SCENE3D_LEVEL, SCENE3D_FINISH
     global ASSISTANT, ASSISTANT_MODEL, ASSISTANT_EFFORT, ASSISTANT_MAX_STEPS, ASSISTANT_FRAMES, ASSISTANT_FALLBACK, ASSISTANT_DIR
     global ASSISTANT_CHIPS, ASSISTANT_SUGGESTIONS, ASSISTANT_SUGGESTIONS_AUTO, ASSISTANT_STREAM, KEEP_UPLOADS, ASSISTANT_LOOK, ASSISTANT_MAX_CHIPS
     global ASSISTANT_CACHE_HOUR, ASSISTANT_FILE_CHARS
@@ -237,6 +238,12 @@ def configure() -> None:
     SCENE3D_SAMPLES = int(float(os.getenv("SCENE3D_SAMPLES") or 16))
     SCENE3D_STEP = int(float(os.getenv("SCENE3D_STEP") or 1))
     SCENE3D_STALL = float(os.getenv("SCENE3D_STALL") or 5)
+    # A final's level (docs/HIDEF_PLAN.md, TASK-142): standard renders the passes above; high renders more
+    # (scene3d.HIGH_SAMPLES), for smoother edges and shadows in more time. And the soft look's
+    # finish, one of scene3d.FINISHES: classic is the look as it was, and a scene changes only when another is
+    # chosen here (its render is then out of date)
+    SCENE3D_LEVEL = (os.getenv("SCENE3D_LEVEL") or "standard").strip().lower()
+    SCENE3D_FINISH = (os.getenv("SCENE3D_FINISH") or "classic").strip().lower()
     # A render estimated to take longer than this many minutes waits for Confirm, as paid work does (0-120; 0 =
     # every render waits)
     SCENE3D_CARD_MINUTES = float(os.getenv("SCENE3D_CARD_MINUTES") or 2)

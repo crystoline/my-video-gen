@@ -286,6 +286,35 @@ TIMES = ("day", "sunset", "night")
 THINGS = ("ball", "balloon", "flower", "flag", "cup")   # small things a character holds in a hand (TASK-122)
 HANDS = ("left", "right")
 LOOKS = ("soft", "toon")   # toon: every surface in two flat tones of its colour, with a dark line around each shape
+# The soft look's finish (docs/HIDEF_PLAN.md, TASK-142): how its light, its surfaces and its bright parts are made.
+# "classic" is the look as it was, and what every shot has until the creator chooses another in Settings
+# (SCENE3D_FINISH); the others were settled on the same three shots rendered each way. A finish is what the builder
+# is given (build_scene.py: soften, surfaces): the renderer's own settings by their names, and the builder's own for
+# surfaces. The toon look has no finish.
+#   SOFT_LIGHT   a wider sun (softer shadow edges), its shadows drawn anew for each pass (no speckle in them), a
+#                little less sun and more of the sky's light, and light that surfaces pass on to one another
+#   SURFACES     cloth, fur, hair, ground and walls with fine bumps and faint patches; skin smooth, with light a
+#                little way into it
+#   "deep"       and the renderer's gentler way with bright colours: deeper colour, a glowing sun or lamp paler
+SOFT_LIGHT = {"eevee": {"fast_gi_method": "GLOBAL_ILLUMINATION"},
+              "sun": {"angle": 14, "use_shadow_jitter": True, "shadow_jitter_overblur": 50.0},
+              "light": {"sun": 0.92, "fill": 1.2}}
+SURFACES = {"bump": 0.5, "fine": 140.0, "coarse": 40.0, "vary": 0.03, "wide": 3.0, "glint": 0.3, "sheen": 0.25, "skin": 0.3}
+FINISHES: dict = {
+    "classic": {},
+    "soft": SOFT_LIGHT,
+    "rich": SOFT_LIGHT | {"surface": SURFACES},
+    "deep": SOFT_LIGHT | {"surface": SURFACES, "view": {"view_transform": "Khronos PBR Neutral", "exposure": 0.3}},
+}
+FINISH_NAMES = {"classic": "Classic (as it was)", "soft": "Soft light", "rich": "Soft light and surfaces",
+                "deep": "Soft light, surfaces and deeper colour"}
+LEVELS = ("standard", "high")   # a final render's level (SCENE3D_LEVEL)
+# The passes over each frame of a High final (a standard one has SCENE3D_SAMPLES). Measured for TASK-142 on three
+# shots at 1920x1080: 32 passes take 1.7 times the time of 16 and leave a third less grain; 48 take 2.3 times for
+# half. And a frame's time is that of its passes and of about PASS_BASE more (1.8, 3.1, 4.2 and 5.4 s at 16, 32, 48
+# and 64 passes: what does not grow with the passes is worth about eight of them).
+HIGH_SAMPLES = 32
+PASS_BASE = 8
 FRAMINGS = ("far", "wide", "medium", "close")   # far: the place, with those it frames small in it (TASK-137)
 ANGLES = ("front", "left", "right", "high", "low")
 MOVES = ("none", "push_in", "pull_back", "pan_left", "pan_right", "follow", "orbit_left", "orbit_right", "crane_up", "crane_down",
@@ -1358,6 +1387,13 @@ def clear_of_frame(shot: dict, camera: dict, sizes: dict, upright: bool, size: t
     return out
 
 
+def soft_finish(look: str) -> dict:
+    """The finish a shot of that look is rendered with now: the one the settings choose (FINISHES), its name with
+    it. Nothing for the classic finish, which is the soft look as it was, and for the toon look, which has none."""
+    values = FINISHES.get(config.SCENE3D_FINISH) or {}
+    return {"name": config.SCENE3D_FINISH, **values} if look == "soft" and values else {}
+
+
 def plan_shot(shot: dict, models: dict, size: tuple[int, int], fps: int | None = None, says: dict | None = None,
               pictures: dict | None = None) -> dict:
     """A checked shot (clean_shot) worked out for a frame of `size`: everything the builder places and keys, and
@@ -1397,10 +1433,11 @@ def plan_shot(shot: dict, models: dict, size: tuple[int, int], fps: int | None =
         file = Path(pictures[shot["stage"]["backdrop"]])
         with Image.open(file) as img:
             stage["backdrop"] = dict(backdrop_place(camera, size, img.size), file=str(file))
+    finish = soft_finish(shot["look"])
     return {"name": shot.get("name", ""), "size": list(size), "fps": fps,
             "frames": frame_at(shot["seconds"], fps) - 1, "seconds": shot["seconds"], "look": shot["look"],
             "stage": stage, "cast": cast, "camera": camera,
-            "on": shot["camera"]["on"], "reach": 2 * SPACING[upright], "warnings": warnings}
+            "on": shot["camera"]["on"], "reach": 2 * SPACING[upright], "warnings": warnings} | ({"finish": finish} if finish else {})
 
 
 # ---------------------------------------------------------------------------- the report
@@ -1486,10 +1523,13 @@ _signatures: dict = {}
 
 def render_quality(kind: str, size: tuple[int, int]) -> dict:
     """How a shot is rendered: "final" in the frame's own size with the settings' passes and step, or "draft",
-    small and rough, to see it in seconds."""
+    small and rough, to see it in seconds. A final has two levels (SCENE3D_LEVEL): standard, with the settings'
+    passes, and high, with HIGH_SAMPLES of them (never fewer than standard's); a high one says so ("level")."""
     if kind == "final":
-        return {"kind": "final", "size": [int(size[0]), int(size[1])], "samples": int(config.SCENE3D_SAMPLES),
-                "step": int(config.SCENE3D_STEP)}
+        high = config.SCENE3D_LEVEL == "high"
+        return {"kind": "final", "size": [int(size[0]), int(size[1])],
+                "samples": max(HIGH_SAMPLES, int(config.SCENE3D_SAMPLES)) if high else int(config.SCENE3D_SAMPLES),
+                "step": int(config.SCENE3D_STEP)} | ({"level": "high"} if high else {})
     grow = DRAFT_SIDE / max(size)
     return {"kind": "draft", "size": [max(2, round(size[0] * grow / 2) * 2), max(2, round(size[1] * grow / 2) * 2)],
             "samples": DRAFT_SAMPLES, "step": 1}
@@ -1523,7 +1563,8 @@ def shot_key(plan: dict, quality: dict) -> str:
     raw = json.dumps([model_signature(BLENDER_SCRIPTS / "build_scene.py"), stage, cast, plan["camera"], plan["frames"], plan["fps"], plan["look"],
                       quality["size"], quality["samples"], quality["step"],
                       ".".join(blender_status()["version"].split(".")[:2])]
-                     + ([model_signature(plan["blend"])] if plan.get("blend") else []), sort_keys=True)   # (from its own Blender file: what the file holds)
+                     + ([model_signature(plan["blend"])] if plan.get("blend") else [])   # (from its own Blender file: what the file holds)
+                     + ([plan["finish"]] if plan.get("finish") and not plan.get("blend") else []), sort_keys=True)   # (the soft look's finish, when it is not the one it had)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
 
 
@@ -1531,16 +1572,26 @@ def frame_seconds(size: tuple[int, int] | list, samples: int, entries: list[dict
     """About how long one frame takes to render here: the average of this computer's latest recorded renders at
     that size and number of passes; else of its latest at that number of passes at any other size, by their
     pixels (a frame's time follows its pixels closely: 1.7, 3.2 and 7.3 s at 1080p, 1440p and 4K, measured for
-    docs/HIDEF_PLAN.md); else a guess (a second for 1920x1080 at 16 passes, by pixels and passes)."""
+    docs/HIDEF_PLAN.md); else of its latest at the nearest other number of passes, by their pixels and by their
+    passes with PASS_BASE more (the first High final is estimated from the standard ones: TASK-142); else a guess
+    (a second for 1920x1080 at 16 passes, by pixels and passes)."""
     w, h = size
-    timed = [e for e in (costs.all_costs() if entries is None else entries)
-             if e.get("task") == COST_TASK and e.get("frames") and e.get("seconds") and e.get("samples") == samples]
-    found = [e for e in timed if e.get("size") == [w, h]][-10:]
+    known = [e for e in (costs.all_costs() if entries is None else entries)
+             if e.get("task") == COST_TASK and e.get("frames") and e.get("seconds") and e.get("samples")
+             and isinstance(e.get("size"), list) and len(e["size"]) == 2 and e["size"][0] * e["size"][1] > 0]
+    timed = [e for e in known if e["samples"] == samples]
+    found = [e for e in timed if e["size"] == [w, h]][-10:]
     if found:
         return sum(e["seconds"] for e in found) / sum(e["frames"] for e in found)
-    other = [e for e in timed if isinstance(e.get("size"), list) and len(e["size"]) == 2 and e["size"][0] * e["size"][1] > 0][-10:]
-    if other:
-        return max(0.05, sum(e["seconds"] for e in other) / sum(e["frames"] * e["size"][0] * e["size"][1] for e in other) * w * h)
+    if not timed and known:
+        near = min({e["samples"] for e in known}, key=lambda n: (abs(math.log(n / samples)), n))
+        timed = [e for e in known if e["samples"] == near]
+        timed = [e for e in timed if e["size"] == [w, h]] or timed
+    if timed:
+        timed = timed[-10:]
+        return max(0.05, sum(e["seconds"] for e in timed)
+                   / sum(e["frames"] * e["size"][0] * e["size"][1] * (e["samples"] + PASS_BASE) for e in timed)
+                   * w * h * (samples + PASS_BASE))
     return max(0.05, (w * h) / (1920 * 1080) * samples / 16)
 
 
@@ -1555,7 +1606,7 @@ def builder_plan(plan: dict) -> dict:
     if plan.get("blend"):
         return {"open": str(plan["blend"]), "fps": plan["fps"], "frames": plan["frames"],
                 "stage": {"clear": bool(plan["stage"].get("clear"))}}
-    return {k: plan[k] for k in ("fps", "frames", "stage", "cast", "camera", "look")}
+    return {k: plan[k] for k in ("fps", "frames", "stage", "cast", "camera", "look", "finish") if k != "finish" or plan.get(k)}
 
 
 def render_frames(plan: dict, folder: Path, quality: dict, which: list[int], what: str, on_progress=None,
@@ -2257,11 +2308,17 @@ def scene3d_state(project: Path, doc: dict | None, aid: str, models: dict | None
     elif changed:
         listed = changed[0] if len(changed) == 1 else f"{', '.join(changed[:-1])} and {changed[-1]}"
         out["why"] = f"its {listed} {'were' if len(changed) > 1 or changed[0] == 'acts' else 'was'} changed after it was rendered"
+    elif not done.get("blend") and soft_finish(shot["look"]) != (done.get("finish") or {}):
+        out["why"] = "the soft look's finish was changed in Settings after it was rendered"   # (TASK-142: its look changed)
     elif any(c["track"] in ("bg", "char") and c.get("asset") == aid for c in doc["clips"]) and \
             scene_lines(project, doc, aid, shot)["lines"] != (done.get("lines") or ""):
         out["why"] = "its characters' lines were voiced, moved or changed after it was rendered"   # (D7)
     out.update(state="stale" if out["why"] else "rendered", quality=done["quality"], frames=done["frames"],
                size=done["size"], samples=done["samples"], took=done["seconds"], at=done["at"])
+    # (a final's level is no part of its look: a scene rendered at another level than a final has now is not out
+    # of date; `final` says what Render again would make of it)
+    now = render_quality("final", done["size"])
+    out["level"], out["final"] = done.get("level") or "standard", {"level": now.get("level") or "standard", "samples": now["samples"]}
     return out
 
 
@@ -2519,12 +2576,14 @@ def render_scene3d(project: Path, aid: str, kind: str = "final", on_progress=Non
         done = {"key": key, "quality": kind, "size": quality["size"], "samples": quality["samples"],
                 "step": quality["step"], "frames": asset["frames"], "seconds": took, "shot": shot,
                 "lines": plan["lines"], "at": editor.now_stamp(), "renderer": made["renderer"],
-                **({"blend": model_signature(plan["blend"])} if plan.get("blend") else {})}   # (the file as it was rendered)
+                **({"blend": model_signature(plan["blend"])} if plan.get("blend") else {}),   # (the file as it was rendered)
+                **({"finish": plan["finish"]} if plan.get("finish") and not plan.get("blend") else {}),   # (the soft look's, when not the classic one)
+                **({"level": quality["level"]} if quality.get("level") else {})}   # (a High final says so)
         common.save_json(scene3d_path(project, aid), dict(read_scene3d(project, aid) or kept, render=done, took={key: took}))
     if old:
         editor.forget_proxy(project, aid)   # (the preview's small copy is of the scene as it was)
     editor.start_derived(project, aid, "video", background)
-    common.log(f"Rendered the {'draft' if kind == 'draft' else 'final'} of the 3D scene “{name}”{' from its Blender file' if plan.get('blend') else ''}: {plan['frames']} frames at "
+    common.log(f"Rendered the {'draft' if kind == 'draft' else 'High final' if quality.get('level') == 'high' else 'final'} of the 3D scene “{name}”{' from its Blender file' if plan.get('blend') else ''}: {plan['frames']} frames at "
                f"{quality['size'][0]}×{quality['size'][1]}"
                + (", kept from an earlier render" if made["cached"] else f", {took:.0f} s on this computer"))
     return asset, doc
@@ -2539,9 +2598,17 @@ def render_scene3d(project: Path, aid: str, kind: str = "final", on_progress=Non
 # ----------------------------------------------------------------------------
 def _sized_plan(project: Path, doc: dict | None, aid: str, size) -> tuple[dict, dict, dict, dict]:
     """A scene ready to render as a final at `size`, from what its clip in the edit was rendered from (its data,
-    or its own Blender file)."""
+    or its own Blender file), with that clip's own passes and frame step when it is a final: an export shows what
+    the edit shows, so a final's level or passes changed in Settings change nothing of a render at a size until the
+    scene itself is rendered again in the Editor (TASK-142). A scene that is a draft in the edit gets a final as
+    the settings say now."""
     done = (read_scene3d(project, aid) or {}).get("render") or {}
-    return _scene3d_plan(project, doc, aid, "final", source="blend" if done.get("blend") else "", size=size)
+    kept, shot, plan, quality = _scene3d_plan(project, doc, aid, "final", source="blend" if done.get("blend") else "", size=size)
+    if done.get("quality") == "final" and done.get("samples"):
+        quality = ({k: v for k, v in quality.items() if k != "level"}
+                   | {"samples": int(done["samples"]), "step": int(done.get("step") or quality["step"])}
+                   | ({"level": "high"} if done.get("level") == "high" else {}))
+    return kept, shot, plan, quality
 
 
 def sized_scene(project: Path, doc: dict | None, aid: str, size) -> dict | None:

@@ -229,7 +229,9 @@ then go nearer; from one shot to the next change the frame and the angle (left, 
 stand the cast at different depths and across the stage, not in a row at the centre, and let them walk, turn to one \
 another and sit; move the camera when the moment has a reason (an orbit or a crane shows depth best, a push_in a \
 feeling), and keep it still when it has none; a medium or close shot of someone takes a shallow focus well. The soft \
-look has light, shadow and air, and looks most like 3D; toon is flat on purpose. Never write a run of shots that are \
+look has light, shadow and air, and looks most like 3D; toon is flat on purpose. How fine a final render is (its \
+level: standard, or high with more passes over each frame) and the soft look's finish are the creator's own choices \
+in Settings → 3D scenes (settings_values shows them); a scene rendered before a change of finish says stale. Never write a run of shots that are \
 all wide, from the front and still, with one character at the centre. A character walks to a mark at its walking clip's own pace, \
 so its feet do not slide: give it the time (with less it steps faster, and a warning says when it would slide). A \
 clip eases into the next by itself. To sit, an act with the model's sit clip (roles.sit in editor_summary): it stays \
@@ -745,8 +747,8 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
     ("editor", "Editor", ("LIBRARY_DIR", "EDITOR_PROXY_HEIGHT", "EDITOR_REVISIONS", "EDITOR_CHUNK_SECONDS",
                           "EDITOR_DUCK_DB", "AI_STYLE_CARTOON", "AI_STYLE_ANIME", "AI_STYLE_REALISTIC",
                           "AI_CHARACTER_PROMPT", "CHARACTER_SIZE")),
-    ("scenes3d", "3D scenes (Blender)", ("SCENES_3D", "BLENDER_PATH", "SCENE3D_SAMPLES", "SCENE3D_STEP", "SCENE3D_STALL",
-                                       "SCENE3D_CARD_MINUTES")),
+    ("scenes3d", "3D scenes (Blender)", ("SCENES_3D", "BLENDER_PATH", "SCENE3D_SAMPLES", "SCENE3D_LEVEL", "SCENE3D_FINISH",
+                                       "SCENE3D_STEP", "SCENE3D_STALL", "SCENE3D_CARD_MINUTES")),
     ("instagram", "Instagram Reels (Editor)", ("INSTAGRAM_API", "INSTAGRAM_UPLOAD", "INSTAGRAM_API_VERSION")),
     ("assistant", "Assistant", ("ASSISTANT", "ASSISTANT_MODEL", "ASSISTANT_EFFORT", "ASSISTANT_MAX_STEPS", "ASSISTANT_MAX_CHIPS", "ASSISTANT_FILE_CHARS",
                                 "ASSISTANT_FRAMES", "ASSISTANT_LOOK", "ASSISTANT_CHIPS", "ASSISTANT_SUGGESTIONS", "ASSISTANT_SUGGESTIONS_AUTO", "ASSISTANT_FALLBACK", "ASSISTANT_STREAM", "ASSISTANT_CACHE_HOUR",

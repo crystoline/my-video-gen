@@ -47,6 +47,7 @@ TEST_ENV = {
     "ASSISTANT_FALLBACK": "", "ASSISTANT_STREAM": "", "ASSISTANT_DIR": str(TMP / "assistant"),
     # No test finds a Blender by accident: the ones that need one say where it is (helpers.fake_blender, needs_blender)
     "SCENES_3D": "", "BLENDER_PATH": str(TMP / "no-blender"), "SCENE3D_SAMPLES": "", "SCENE3D_STEP": "", "SCENE3D_STALL": "", "SCENE3D_CARD_MINUTES": "",
+    "SCENE3D_LEVEL": "", "SCENE3D_FINISH": "",
 }
 os.environ.update(TEST_ENV)
 sys.path.insert(0, str(ROOT))

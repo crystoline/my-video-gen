@@ -1,6 +1,6 @@
 # Hi-def implementation plan
 
-Last updated: 2026-12-23 · Status: approved by the creator on 2026-12-23, every question as assumed; TASK-140 and TASK-141 are DONE · Tasks TASK-140 to TASK-146 for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-23 · Status: approved by the creator on 2026-12-23, every question as assumed; TASK-140 to TASK-142 are DONE (the creator has yet to choose the soft look's finish) · Tasks TASK-140 to TASK-146 for [BACKLOG.md](BACKLOG.md)
 
 Asked for by the creator on 2026-12-22, after their first 3D video: "I interest in more high quality, hi-def animation/output". Today every video is 1920×1080 at 30 frames a second, whatever it is made of. This plan lets a video be made at 2560×1440 or 3840×2160, makes what the app draws itself sharp at that size, says what will not be sharp before the wait, and gives the 3D picture itself a pass, because more pixels alone do not make a plain picture rich. It works as the Editor's and the 3D scenes' plans did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md when it is done. Points are the backlog's.
 
@@ -106,6 +106,8 @@ DONE on 2026-12-23: what was built, measured and left is in [BACKLOG.md](BACKLOG
 - Verification: with the stand-in Blender, an export at 1440p renders its scenes at 2560×1440 and uses them, and a second export renders nothing; a chart's lettering at 4K has a sharper edge than the 1080p chart scaled up (drawn, not scaled; measured as in TASK-140); the list names an AI clip of 1280×720 and not a chart. With the real Blender, one scene at a small size of the same proportion. Looked at: the creator's own 3D video exported at 1440p.
 
 ### TASK-142: A cleaner and richer 3D picture (5 points)
+
+DONE on 2026-12-23: what was built, measured and left is in [BACKLOG.md](BACKLOG.md), TASK-142. High is 32 passes. The finishes are Classic (as it was, the default), Soft light, Soft light and surfaces, and these with deeper colour; the creator chooses from a page of frames on their computer, in Settings → 3D scenes.
 
 - The soft look's shading has no visible grain at the passes a final uses, by the renderer's own settings where they do it without more passes; what it costs in time is measured and written down.
 - A final has two levels: Standard (16 passes, as today) and High (more passes, measured first).

@@ -4506,7 +4506,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "ASSISTANT_STREAM": "bool",
     "ASSISTANT_DIR": "folder",
     "SCENES_3D": "bool", "BLENDER_PATH": "program", "SCENE3D_SAMPLES": "float", "SCENE3D_STEP": "float",
-    "SCENE3D_STALL": "float", "SCENE3D_CARD_MINUTES": "float",
+    "SCENE3D_STALL": "float", "SCENE3D_CARD_MINUTES": "float", "SCENE3D_LEVEL": "choice", "SCENE3D_FINISH": "choice",
 }
 FOLDER_DEFAULTS = {"LIBRARY_DIR": "library", "ASSISTANT_DIR": "assistant", "KOKORO_LOCAL_DIR": "models/kokoro"}
 
@@ -4580,7 +4580,8 @@ def current_settings() -> dict:
             "ASSISTANT_STREAM": pl.ASSISTANT_STREAM, "ASSISTANT_DIR": rel_to_app(Path(pl.ASSISTANT_DIR)),
             "SCENES_3D": pl.SCENES_3D, "BLENDER_PATH": pl.BLENDER_PATH, "SCENE3D_SAMPLES": pl.SCENE3D_SAMPLES,
             "SCENE3D_STEP": pl.SCENE3D_STEP, "SCENE3D_STALL": pl.SCENE3D_STALL,
-            "SCENE3D_CARD_MINUTES": pl.SCENE3D_CARD_MINUTES}
+            "SCENE3D_CARD_MINUTES": pl.SCENE3D_CARD_MINUTES,
+            "SCENE3D_LEVEL": pl.SCENE3D_LEVEL, "SCENE3D_FINISH": pl.SCENE3D_FINISH}
 
 
 def env_value(value: str) -> str:
@@ -4764,6 +4765,8 @@ def api_status():
         "voice_providers": [[k, pl.provider_label(k)] for k in pl.VOICE_PROVIDERS],   # (Kokoro says where it is read)
         "assistant": {"on": pl.ASSISTANT == "on", "model": pl.ASSISTANT_MODEL, "chips": pl.ASSISTANT_CHIPS},
         "scenes3d": pl.blender_status(),   # (Blender is asked for its version once, then when its file changes)
+        # (what Settings → 3D scenes offers: the soft look's finishes by name, and a High final's passes)
+        "scene3d_choices": {"finishes": [[k, pl.FINISH_NAMES[k]] for k in pl.FINISHES], "high": pl.HIGH_SAMPLES, "base": pl.PASS_BASE},
     })
 
 
@@ -4801,6 +4804,10 @@ def api_save_settings():
                 raise ValueError("CHART_THEME is dark or light")
             if key == "KOKORO_ENGINE" and updates[key] not in ("fal", "local"):
                 raise ValueError("KOKORO_ENGINE is fal (through fal.ai) or local (on this computer)")
+            if key == "SCENE3D_LEVEL" and updates[key] not in pl.LEVELS:
+                raise ValueError("SCENE3D_LEVEL is standard or high")
+            if key == "SCENE3D_FINISH" and updates[key] not in pl.FINISHES:
+                raise ValueError(f"SCENE3D_FINISH is one of {', '.join(pl.FINISHES)}")
         elif kind == "text":
             updates[key] = " ".join(str(value or "").split())[:200]
         elif kind == "voice":   # a voice as the pickers keep one, or "" for none

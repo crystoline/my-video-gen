@@ -751,6 +751,7 @@ def build_set(stage: dict) -> None:
         links.new(ramp.outputs["Color"], seen.inputs[0])
     lights.inputs[0].default_value = linear(light.get("ambient") or stage["sky"])
     lights.inputs[1].default_value = light["fill"]
+    lights.name = "fill"   # (a finish of the soft look may ask for more of it: soften)
     path, mix = nodes.new("ShaderNodeLightPath"), nodes.new("ShaderNodeMixShader")
     links.new(path.outputs["Is Camera Ray"], mix.inputs[0])
     links.new(lights.outputs[0], mix.inputs[1])
@@ -1065,26 +1066,124 @@ def haze(air: dict) -> None:
         links.new(mix.outputs[0], out.inputs["Surface"])
 
 
-def soften(light: dict) -> None:
+def settle(owner, values: dict) -> None:
+    """Set what this Blender has of `values` on `owner`, each by the renderer's own name (the names are EEVEE
+    Next's; one that an older Blender lacks is left out, and said)."""
+    for name, value in values.items():
+        try:
+            setattr(owner, name, value)
+        except (AttributeError, TypeError) as e:
+            print(f"MVG unset {type(owner).__name__}.{name}: {e}", flush=True)
+
+
+def soften(light: dict, finish: dict) -> None:
     """The soft look's own light: a second, weaker light from behind that draws a bright edge around a shape (it
     casts no shadow), and the dimness where two surfaces meet (under a chin, where feet stand), which this renderer
-    works out from what the frame shows."""
+    works out from what the frame shows. A `finish` (scene3d.FINISHES) changes it: the renderer's own settings by
+    their names ("eevee", "tracing", the "sun"'s, its angle in degrees), and how much of each light there is
+    ("light": the sun's, the sky's fill and the rim's, each as a share of what the set gives)."""
     scene = bpy.context.scene
+    share = finish.get("light") or {}
     rim = bpy.data.objects.new("rim", bpy.data.lights.new("rim", "SUN"))
-    rim.data.energy, rim.data.angle, rim.data.color = 0.28 * light["sun"], DEG(20), linear(light["colour"])[:3]
+    rim.data.energy, rim.data.angle, rim.data.color = 0.28 * light["sun"] * share.get("rim", 1.0), DEG(20), linear(light["colour"])[:3]
     rim.data.use_shadow = False
     rim.rotation_euler = (DEG(74), 0, DEG(light["turn"] + 180))
     scene.collection.objects.link(rim)
     eevee = scene.eevee
-    for name, value in (("use_raytracing", True), ("ray_tracing_method", "SCREEN"), ("fast_gi_method", "AMBIENT_OCCLUSION_ONLY"),
-                        ("fast_gi_distance", 1.5), ("shadow_ray_count", 2)):
-        try:   # (each as this Blender has it: the names are EEVEE Next's)
-            setattr(eevee, name, value)
-        except (AttributeError, TypeError):
-            pass
+    # (4 rays for each shadow, the most there are: a quarter less grain in a soft shadow than with 2, and the same
+    # shadow; measured for TASK-142, docs/HIDEF_PLAN.md)
+    settle(eevee, {"use_raytracing": True, "ray_tracing_method": "SCREEN", "fast_gi_method": "AMBIENT_OCCLUSION_ONLY",
+                   "fast_gi_distance": 1.5, "shadow_ray_count": 4} | (finish.get("eevee") or {}))
     options = getattr(eevee, "ray_tracing_options", None)
     if options is not None and hasattr(options, "trace_max_roughness"):
         options.trace_max_roughness = 0.0   # (no mirror-like surface is traced: every one is lit by the quick way)
+    if options is not None:
+        settle(options, finish.get("tracing") or {})
+    # (the set's own sun: the light that is not the rim; a sunset's set has a disc called "sun" too)
+    sun = next(o.data for o in scene.objects if o.type == "LIGHT" and o is not rim)
+    settle(sun, {k: DEG(v) if k == "angle" else v for k, v in (finish.get("sun") or {}).items()})
+    sun.energy *= share.get("sun", 1.0)
+    fill = scene.world.node_tree.nodes.get("fill")
+    if fill:
+        fill.inputs[1].default_value *= share.get("fill", 1.0)
+
+
+def surfaces(spec: dict) -> None:
+    """Surfaces that are not perfectly even (a finish's "surface"): every matte one (as rough as `from` or
+    rougher: cloth, fur, hair, ground, a wall) gets fine bumps that catch the light (`bump`: how far they turn the
+    way the surface faces; `fine`: how many to a metre on a small thing, a character or a prop; `coarse`: on one
+    longer than `large` metres, the ground or a wall) and patches a little lighter and darker than its colour
+    (`vary`: by what share; `wide`: how many to a metre), and may give back less of a light's own glint (`glint`)
+    and more of a soft edge (`sheen`). Skin stays smooth (`skin_bump`: what share of the bumps it has, none unless
+    given) and lets light a little way in (`skin`). What shines stays as it is: an eye, a nose, glass, water. The
+    bumps and patches lie on a shape as it was made, so they go with a limb that bends. (The bumps turn the facing
+    by a fine pattern's own three values, not by a height's slope: Blender's Bump node works that slope out from
+    the mesh's flat faces, and a round shape of few faces, a head of hair, then shows every face.)"""
+    bpy.context.view_layer.update()
+    longest = {}   # each material's largest shape, by the material's name
+    for obj in bpy.context.scene.objects:   # each shape's own lengths, as it stands on the stage (a bump is as large on each)
+        if obj.type == "MESH":
+            box = [Vector(c) for c in obj.bound_box]
+            grown = obj.matrix_world.to_scale()
+            lengths = [(max(c[k] for c in box) - min(c[k] for c in box)) * abs(grown[k]) for k in range(3)]
+            obj["mvg_lengths"] = lengths
+            for slot in obj.material_slots:
+                if slot.material:
+                    longest[slot.material.name] = max(longest.get(slot.material.name, 0.0), *lengths)
+    for mat in list(bpy.data.materials):
+        if mat.name not in longest or not mat.use_nodes or mat.get("as_it_is"):
+            continue
+        nodes, links = mat.node_tree.nodes, mat.node_tree.links
+        bsdf = next((n for n in nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if not bsdf or bsdf.inputs["Emission Strength"].default_value > 0:
+            continue
+        rough = bsdf.inputs["Roughness"]
+        if rough.is_linked or rough.default_value < spec.get("from", 0.4):
+            continue
+        skin = bool(re.match(r"skin", mat.name, re.I))
+        many = spec.get("coarse", 40.0) if longest[mat.name] > spec.get("large", 3.0) else spec.get("fine", 200.0)
+        strength = spec.get("bump", 0.0) * (spec.get("skin_bump", 0.0) if skin else 1.0)
+        # (where a point is on its shape before anything bends it, in metres: its place in the shape's box, by the box's lengths)
+        where, lengths, at = nodes.new("ShaderNodeTexCoord"), nodes.new("ShaderNodeAttribute"), nodes.new("ShaderNodeVectorMath")
+        lengths.attribute_type, lengths.attribute_name, at.operation = "OBJECT", "mvg_lengths", "MULTIPLY"
+        links.new(where.outputs["Generated"], at.inputs[0])
+        links.new(lengths.outputs["Vector"], at.inputs[1])
+        if strength:
+            fine = nodes.new("ShaderNodeTexNoise")
+            fine.inputs["Scale"].default_value, fine.inputs["Detail"].default_value = many, 2.0
+            off, by, add, unit = (nodes.new("ShaderNodeVectorMath") for _ in range(4))
+            off.operation, by.operation, add.operation, unit.operation = "SUBTRACT", "SCALE", "ADD", "NORMALIZE"
+            off.inputs[1].default_value, by.inputs["Scale"].default_value = (0.5, 0.5, 0.5), strength
+            normal = bsdf.inputs["Normal"]
+            facing = normal.links[0].from_socket if normal.is_linked else nodes.new("ShaderNodeNewGeometry").outputs["Normal"]
+            links.new(at.outputs["Vector"], fine.inputs["Vector"])
+            links.new(fine.outputs[1], off.inputs[0])   # (its three values, the output after its grey one)
+            links.new(off.outputs[0], by.inputs[0])
+            links.new(facing, add.inputs[0])
+            links.new(by.outputs[0], add.inputs[1])
+            links.new(add.outputs[0], unit.inputs[0])
+            links.new(unit.outputs[0], normal)
+        if spec.get("vary"):
+            patch, by, mix = nodes.new("ShaderNodeTexNoise"), nodes.new("ShaderNodeMapRange"), nodes.new("ShaderNodeMixRGB")
+            patch.inputs["Scale"].default_value, patch.inputs["Detail"].default_value = spec.get("wide", 3.0), 1.0
+            by.inputs["To Min"].default_value, by.inputs["To Max"].default_value = 1 - 2 * spec["vary"], 1 + 2 * spec["vary"]
+            mix.blend_type, mix.inputs["Fac"].default_value = "MULTIPLY", 1.0
+            base = bsdf.inputs["Base Color"]
+            if base.is_linked:
+                links.new(base.links[0].from_socket, mix.inputs["Color1"])
+            else:
+                mix.inputs["Color1"].default_value = base.default_value
+            links.new(at.outputs["Vector"], patch.inputs["Vector"])
+            links.new(patch.outputs[0], by.inputs["Value"])
+            links.new(by.outputs["Result"], mix.inputs["Color2"])
+            links.new(mix.outputs["Color"], base)
+        for key, name in (("glint", "Specular IOR Level"), ("sheen", "Sheen Weight")):
+            if key in spec and name in bsdf.inputs and not bsdf.inputs[name].is_linked:
+                bsdf.inputs[name].default_value = spec[key]
+        if spec.get("skin") and skin and "Subsurface Weight" in bsdf.inputs:
+            bsdf.inputs["Subsurface Weight"].default_value = spec["skin"]
+            bsdf.inputs["Subsurface Radius"].default_value = (1.0, 0.35, 0.2)
+            bsdf.inputs["Subsurface Scale"].default_value = spec.get("skin_deep", 0.02)
 
 
 # ---------------------------------------------------------------------------- the camera and the render
@@ -1164,10 +1263,13 @@ def build(plan: dict):
         if clear:
             shade(member)
     cam = camera(plan["camera"])
+    finish = plan.get("finish") or {}   # (the soft look's, when the creator chose another than it had: scene3d.FINISHES)
     if plan.get("look") == "toon":
         toon(plan["stage"]["light"])
     else:
-        soften(plan["stage"]["light"])
+        soften(plan["stage"]["light"], finish)
+        if finish.get("surface"):
+            surfaces(finish["surface"])
     if plan["stage"].get("haze"):
         haze(plan["stage"]["haze"])
     for engine in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"):   # (its name in Blender 4.2 to 4.5, then from 5.0)
@@ -1177,6 +1279,7 @@ def build(plan: dict):
         except TypeError:
             continue
     scene.view_settings.view_transform = "Standard"   # cartoon colours as given
+    settle(scene.view_settings, finish.get("view") or {})   # (a finish may bring bright parts down more gently)
     r.film_transparent = clear
     return cam
 

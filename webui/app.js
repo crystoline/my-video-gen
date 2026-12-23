@@ -4267,6 +4267,13 @@ function editorPanel(vals) {
 function scenes3dPanel(vals) {
   const num = (key, min, max, step) => h("input", { type: "number", min, max, step, value: vals[key], style: "width:6rem",
     oninput: e => { vals[key] = Number(e.target.value); } });
+  const pick = (key, options) => h("select", { id: "set-" + key.toLowerCase().replaceAll("_", "-"), onchange: e => { vals[key] = e.target.value; } },
+    options.map(([value, label]) => h("option", { value, selected: vals[key] === value }, label)));
+  const choices = S.status.scene3d_choices || { finishes: [["classic", "Classic (as it was)"]], high: 32, base: 8 };
+  // (a frame's time is that of its passes and of a few more that do not grow with them: the server's measured number)
+  const passes = Math.max(1, Number(vals.SCENE3D_SAMPLES) || 16), base = choices.base || 0;
+  const times = (Math.max(choices.high, passes) + base) / (passes + base);
+  const highTimes = times <= 1 ? "the same" : `${Math.round(times * 10) / 10} times`;
   const box = h("div", { class: "stack", id: "blender-status", style: "gap:.4rem" });
   const draw = s => {
     const again = h("button", { type: "button", class: "small", onclick: async e => {
@@ -4292,6 +4299,10 @@ function scenes3dPanel(vals) {
         h("input", { id: "blender-path", value: vals.BLENDER_PATH || "", maxlength: 300, style: "width:100%", placeholder: "found by itself",
           oninput: e => { vals.BLENDER_PATH = e.target.value.trim(); } })),
       h("label", {}, h("span", {}, "A final render: passes over each frame (4-64; more is smoother and slower, 16 suits most shots)"), num("SCENE3D_SAMPLES", 4, 64, 1)),
+      h("label", {}, h("span", {}, `A final render's level: Standard uses the passes beside this; High uses ${Math.max(choices.high, passes)}, for smoother edges and shadows in about ${highTimes} the time`),
+        pick("SCENE3D_LEVEL", [["standard", "Standard"], ["high", `High (${Math.max(choices.high, passes)} passes)`]])),
+      h("label", { style: "grid-column:1/-1" }, h("span", {}, "The soft look's finish: how its light and its surfaces are made (Soft light takes about 1.2 times Classic's time, the two with surfaces about 1.4 times). A scene rendered before keeps its clip and is marked out of date when this changes; Render again shows it in the new finish."),
+        pick("SCENE3D_FINISH", choices.finishes)),
       h("label", {}, h("span", {}, "Frames rendered: 1 = every frame; 2 = every second frame, each shown twice (half the time, a little less smooth)"), num("SCENE3D_STEP", 1, 2, 1)),
       h("label", {}, h("span", {}, "Minutes without a new frame before a render is ended as stuck (1-60)"), num("SCENE3D_STALL", 1, 60, 1)),
       h("label", {}, h("span", {}, "A render estimated longer than this many minutes waits for Confirm (0-120; 0 = every render waits)"), num("SCENE3D_CARD_MINUTES", 0, 120, 0.5))),

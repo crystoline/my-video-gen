@@ -145,6 +145,8 @@ What `scene3d` takes, and what a storyboard beat's `scene3d` holds with its stag
 | `SCENES_3D` | bool | `false` | `true` shows 3D scenes and 3D characters in the Editor and gives the Assistant its 3D tools |
 | `BLENDER_PATH` | program | empty | where Blender is (its program, or Blender.app on a Mac), and the only place looked in when set; empty looks on the PATH and in the usual places |
 | `SCENE3D_SAMPLES` | float | 16 | passes per frame of a final render, 4 to 64 (TASK-116) |
+| `SCENE3D_LEVEL` | choice | `standard` | a final render's level: `standard` has the passes above, `high` has 32, never fewer (TASK-142) |
+| `SCENE3D_FINISH` | choice | `classic` | the soft look's finish: `classic`, `soft`, `rich` or `deep`; a soft scene rendered before a change is out of date (TASK-142) |
 | `SCENE3D_STEP` | float | 1 | 1 renders every frame; 2 every second frame, shown twice (TASK-116) |
 | `SCENE3D_LOOK` | choice | `soft` | the look of a shot that names none (with TASK-123, when there is a second look) |
 | `SCENE3D_CARD_MINUTES` | float | 2 | a render estimated longer waits for Confirm, 0 to 120; 0 makes every render wait (TASK-118) |

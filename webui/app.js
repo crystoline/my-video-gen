@@ -3934,6 +3934,14 @@ function settingsPanels(voiced, vals, save, updateChannelTracks) {
       h("p", { class: "muted small" }, "These only affect narration generated after you save. To hear them on an existing scene, use Re-voice on the Script tab (it costs that scene's characters). A scene keeps the voice it was narrated in until it is narrated again.")),
     h("div", { class: "panel stack", id: "set-video" }, h("h2", {}, "Video"),
       h("div", { class: "field-grid" },
+        // (TASK-145) the size a scripted video is made at, from the one table of sizes the server sends
+        settingsField("Output size",
+          h("select", { id: "set-output-size", onchange: e => { vals.OUTPUT_SIZE = e.target.value; } },
+            (st.output_sizes || []).map(o => h("option", { value: o.id, selected: v.OUTPUT_SIZE === o.id ? true : null },
+              `${o.label} (${o.width}×${o.height})`))),
+          "The size a scripted video is made at. A larger video takes longer to make and to upload. "
+          + "A video made at another size is out of date, and its scenes are made again. "
+          + "A Short stays 1080×1920, and an Editor export chooses its own size."),
         h("label", {}, h("span", {}, "Transition between scenes (each scene can choose its own on the Visuals tab)"),
           h("select", { onchange: e => { vals.TRANSITION = e.target.value; } },
             (st.transitions || []).map(([k, name]) => h("option", { value: k, selected: v.TRANSITION === k ? true : null }, name)))),

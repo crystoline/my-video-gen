@@ -4577,7 +4577,7 @@ SETTINGS = {   # .env name -> kind; only sound, voice, video and visual settings
     "VOICE_SPEAKER_BOOST": "bool", "VOICE_SPEED": "float", "VOICE_PAUSE": "float", "CLAUDE_VOICE_PAUSES": "bool", "VOICE_PACE_LIMIT": "float",
     "CROSSFADE": "float", "TRANSITION": "choice",
     "SCENE_PAUSE": "float", "END_PAUSE": "float",
-    "SHOT_SECONDS": "float",
+    "SHOT_SECONDS": "float", "OUTPUT_SIZE": "choice",
     "AUTO_CHAPTERS": "bool", "CAPTION_LANGUAGES": "languages", "CALLOUTS": "bool",
     "VISUAL_PROVIDERS": "providers", "ALLOW_SHARE_ALIKE": "bool", "KEEP_UPLOADS": "bool", "AUTO_PICK": "choice",
     "AI_VISUALS": "choice", "AI_IMAGE_MODEL": "text", "AI_VIDEO_MODEL": "text", "AI_IMAGE_COST": "float",
@@ -4633,7 +4633,7 @@ def current_settings() -> dict:
             "VOICE_PAUSE": pl.VOICE_PAUSE, "CLAUDE_VOICE_PAUSES": pl.CLAUDE_VOICE_PAUSES,
             "VOICE_PACE_LIMIT": pl.VOICE_PACE_LIMIT,
             "CROSSFADE": pl.CROSSFADE, "TRANSITION": pl.TRANSITION, "SCENE_PAUSE": pl.SCENE_PAUSE, "END_PAUSE": pl.END_PAUSE,
-            "SHOT_SECONDS": pl.SHOT_SECONDS, "AUTO_CHAPTERS": pl.AUTO_CHAPTERS,
+            "SHOT_SECONDS": pl.SHOT_SECONDS, "OUTPUT_SIZE": pl.OUTPUT_SIZE, "AUTO_CHAPTERS": pl.AUTO_CHAPTERS,
             "CAPTION_LANGUAGES": pl.CAPTION_LANGUAGES, "CALLOUTS": pl.CALLOUTS,
             "VISUAL_PROVIDERS": pl.VISUAL_PROVIDERS,
             "ALLOW_SHARE_ALIKE": pl.ALLOW_SHARE_ALIKE, "KEEP_UPLOADS": pl.KEEP_UPLOADS, "AUTO_PICK": pl.AUTO_PICK,
@@ -4860,6 +4860,9 @@ def api_status():
         "languages": pl.LANGUAGES, "ages": list(pl.AGES.items()),   # (in order)
         "voice_providers": [[k, pl.provider_label(k)] for k in pl.VOICE_PROVIDERS],   # (Kokoro says where it is read)
         "assistant": {"on": pl.ASSISTANT == "on", "model": pl.ASSISTANT_MODEL, "chips": pl.ASSISTANT_CHIPS},
+        # (what Settings → Video offers as a scripted video's size, from the one table of sizes: TASK-145)
+        "output_sizes": [{"id": k, "label": pl.SIZE_LEVELS[k][0], "width": pl.level_size(k)[0], "height": pl.level_size(k)[1]}
+                         for k in pl.SIZE_LEVELS],
         "scenes3d": pl.blender_status(),   # (Blender is asked for its version once, then when its file changes)
         # (what Settings → 3D scenes offers: the soft look's finishes by name, and a High final's passes)
         "scene3d_choices": {"finishes": [[k, pl.FINISH_NAMES[k]] for k in pl.FINISHES], "high": pl.HIGH_SAMPLES, "base": pl.PASS_BASE},
@@ -4900,6 +4903,10 @@ def api_save_settings():
                 raise ValueError("CHART_THEME is dark or light")
             if key == "KOKORO_ENGINE" and updates[key] not in ("fal", "local"):
                 raise ValueError("KOKORO_ENGINE is fal (through fal.ai) or local (on this computer)")
+            if key == "OUTPUT_SIZE":   # ("4k" is kept as 2160p, the name the table has)
+                if not pl.size_level(updates[key]):
+                    raise ValueError("OUTPUT_SIZE is 1080p, 1440p or 4k")
+                updates[key] = pl.size_level(updates[key])
             if key == "SCENE3D_LEVEL" and updates[key] not in pl.LEVELS:
                 raise ValueError("SCENE3D_LEVEL is standard or high")
             if key == "SCENE3D_FINISH" and updates[key] not in pl.FINISHES:

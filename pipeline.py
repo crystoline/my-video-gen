@@ -123,6 +123,8 @@ def settings_problems() -> list[str]:
         problems.append(f"SCENE3D_SAMPLES is {config.SCENE3D_SAMPLES}; use 4 to 64 passes over each frame of a 3D render")
     if config.SCENE3D_STEP not in (1, 2):
         problems.append(f"SCENE3D_STEP is {config.SCENE3D_STEP}; use 1 (every frame) or 2 (every second frame, shown twice)")
+    if config.OUTPUT_SIZE not in config.SIZE_LEVELS:
+        problems.append(f"OUTPUT_SIZE is '{config.OUTPUT_SIZE}'; use 1080p, 1440p or 4k (the size a scripted video is made at)")
     if config.SCENE3D_LEVEL not in scene3d.LEVELS:
         problems.append(f"SCENE3D_LEVEL is '{config.SCENE3D_LEVEL}'; use standard or high (a final 3D render's level)")
     if config.SCENE3D_FINISH not in scene3d.FINISHES:

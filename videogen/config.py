@@ -59,6 +59,29 @@ TRANSITIONS = {
     "circleclose": "Circle close", "zoomin": "Zoom in", "hblur": "Blur", "pixelize": "Pixelate", "radial": "Radial",
 }
 
+# The one table of sizes (docs/HIDEF_PLAN.md D6): what a wide video is made at. A level multiplies the 1080p
+# canvas: level: (its label as the creator reads it, its scale as a fraction). The Editor's exports take their
+# sizes from it (editor.EXPORT_SIZES) and so does a scripted video (OUTPUT_SIZE, TASK-145).
+SIZE_LEVELS = {"1080p": ("1080p", 1, 1), "1440p": ("1440p", 4, 3), "2160p": ("4K", 2, 1)}
+SIZE_LEVEL = "1080p"       # the size of a video that names none
+WIDE_CANVAS = (1920, 1080)   # a wide video at 1080p
+
+
+def size_level(name=None) -> str | None:
+    """A size level as the table names it, from what a setting or a request says ("4k" is 2160p; none is 1080p).
+    None when it names no size."""
+    said = str(name or SIZE_LEVEL).strip().lower()
+    said = "2160p" if said == "4k" else said
+    return said if said in SIZE_LEVELS else None
+
+
+def level_size(level: str | None = None, canvas: tuple[int, int] = WIDE_CANVAS) -> tuple[int, int]:
+    """The pixels of a canvas at a size level: the canvas times the level's scale, each side even (an encoder
+    needs that)."""
+    _, num, den = SIZE_LEVELS[size_level(level) or SIZE_LEVEL]
+    w, h = canvas
+    return (w, h) if num == den else (int(round(w * num / den / 2)) * 2, int(round(h * num / den / 2)) * 2)
+
 
 def configure() -> None:
     """Read settings from the environment (.env). Called at import, and again by the web UI after it saves settings."""
@@ -86,6 +109,7 @@ def configure() -> None:
     global ASSISTANT_CHIPS, ASSISTANT_SUGGESTIONS, ASSISTANT_SUGGESTIONS_AUTO, ASSISTANT_STREAM, KEEP_UPLOADS, ASSISTANT_LOOK, ASSISTANT_MAX_CHIPS
     global ASSISTANT_CACHE_HOUR, ASSISTANT_FILE_CHARS
     global RENDER_JOBS, SHOT_SECONDS, AUTO_CHAPTERS, CAPTION_LANGUAGES, CALLOUTS, YT_CLIENT_SECRETS, YT_TOKEN, THUMB_FONT, PROJECTS_DIR, MAX_ATTEMPTS
+    global OUTPUT_SIZE, W, H
     ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
     FACTCHECK_MODEL = os.getenv("ANTHROPIC_FACTCHECK_MODEL", "claude-opus-5-5")
     FACTCHECK_SEARCHES = int(os.getenv("FACTCHECK_SEARCHES", "8"))
@@ -293,6 +317,12 @@ def configure() -> None:
     CROSSFADE = float(os.getenv("CROSSFADE", "0.5"))   # every transition's length in seconds; 0 = hard cuts
     TRANSITION = (os.getenv("TRANSITION") or "fade").strip().lower()   # for scenes without their own (TRANSITIONS)
     RENDER_JOBS = int(os.getenv("RENDER_JOBS") or 0)   # scenes rendered at once; 0 = automatic
+    # The size a scripted video is made at (docs/HIDEF_PLAN.md, TASK-145): one of SIZE_LEVELS ("4k" is 2160p).
+    # W and H are its pixels, worked out here each time the settings are read; a name that is no size is kept as
+    # it was written, so the setup check can say so, and the video is made at 1080p. A Short is always 1080×1920,
+    # and an Editor export chooses its own size in the Export dialog
+    OUTPUT_SIZE = size_level(os.getenv("OUTPUT_SIZE")) or os.getenv("OUTPUT_SIZE", "").strip().lower()
+    W, H = level_size(OUTPUT_SIZE)
     # Automatic number of visuals: a scene gets as many as fill it without playing a clip twice, and a picture on
     # screen for at most this many seconds (0 = one picture can fill a scene)
     SHOT_SECONDS = float(os.getenv("SHOT_SECONDS") or 0)
@@ -320,7 +350,7 @@ def configure() -> None:
 configure()
 
 VOICE_LUFS = -14.0         # narration loudness in the final mix (YouTube's reference level)
-W, H, FPS = 1920, 1080, 30
+FPS = 30                   # (the video's width and height, W and H, are set by configure: OUTPUT_SIZE)
 WORDS_PER_MINUTE = 150
 HTTP_TIMEOUT = 60
 MAX_CUE_WORDS, MAX_CUE_CHARS = 8, 42   # caption cue size

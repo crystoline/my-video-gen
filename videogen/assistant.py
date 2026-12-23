@@ -733,7 +733,7 @@ ASSIST_SETTING_SECTIONS = (   # the Settings page's sections (#/settings/<id>) a
                                    "CHARACTER_VOICES")),
     ("video", "Video", ("TRANSITION", "CROSSFADE", "SCENE_PAUSE", "END_PAUSE", "AUTO_AI_IMAGES", "AUTO_AI_CLIPS",
                         "AUTO_APPLY_FIXES", "CLAUDE_DIRECTION", "CLAUDE_VOICE_PAUSES", "CALLOUTS", "AUTO_CHAPTERS",
-                        "SHOT_SECONDS")),
+                        "SHOT_SECONDS", "OUTPUT_SIZE")),
     ("sources", "Visual sources", ("VISUAL_PROVIDERS", "AUTO_PICK", "ALLOW_SHARE_ALIKE", "KEEP_UPLOADS")),
     ("ai", "AI-generated visuals (fal.ai)", ("AI_VISUALS", "AI_IMAGE_MODEL", "AI_IMAGE_COST", "AI_VIDEO_MODEL",
                                             "AI_VIDEO_COST", "AI_ANIMATE_MODEL", "AI_ANIMATE_COST", "AI_REMOVE_BG_MODEL",

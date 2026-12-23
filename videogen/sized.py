@@ -13,12 +13,17 @@ files are kept by what they are made of in editor/cache/sized/, so each size kee
 A kept chart or drawing is the latest one, while the edit may show an earlier file (a revision restored). So data
 is used only where it draws the very picture the edit shows: it is drawn once at the asset's own size and compared
 with the file (`same_picture`); the answer is kept, so it is asked once.
+
+A scripted video has a size too (Settings, Output size: TASK-145). A scene's chart or drawing made when the video
+was smaller is drawn again at the video's size for the render in the same way (`scene_visual`), from what the
+scene keeps; the scene's own visual does not change.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import math
+import re
 from fractions import Fraction
 from pathlib import Path
 
@@ -82,11 +87,11 @@ def same_picture(a, b) -> bool:
     return apart(a, b) <= SAME_LEVELS
 
 
-def _checked(project: Path, name: str, key: str, check) -> dict:
+def _checked(project: Path, name: str, key: str, check, folder: Path | None = None) -> dict:
     """What `check()` found about kept data and the file the edit shows ({"same": whether the data draws that
-    picture, and what is needed to draw it larger}), kept under its key in the sized folder so it is worked out
-    once. A check that cannot be made (a file is gone, the data cannot be read) says no and is asked again."""
-    path = sized_dir(project) / f"{name}_{key}.json"
+    picture, and what is needed to draw it larger}), kept under its key in the sized folder (or `folder`) so it is
+    worked out once. A check that cannot be made (a file is gone, the data cannot be read) says no and is asked again."""
+    path = (folder or sized_dir(project)) / f"{name}_{key}.json"
     try:
         found = common.load_json(path)
         if isinstance(found, dict) and isinstance(found.get("same"), bool):
@@ -309,6 +314,99 @@ def sized_rig(project: Path, doc: dict, rid: str, scale: Fraction, make: bool) -
             out[pid] = dict(asset, file=file if not waits else asset["file"], width=box[2] - box[0], height=box[3] - box[1])
             waiting = waiting or waits
     return out, waiting
+
+
+# ----------------------------------------------------------------------------
+# A scripted video's scene (TASK-145): its chart or its drawing, drawn at the video's size
+# ----------------------------------------------------------------------------
+SCENE_SIZED = "assets/sized"   # in a video's folder: scenes' charts and drawings drawn at a size, and what was compared
+SCENE_MADE = ("chart", "drawing")   # the visuals (assets.json "source") a scene keeps the data of
+
+
+def visual_size(visual: dict) -> tuple[int, int] | None:
+    """The pixels of a scene's visual (a picture, or a clip), or None when its file cannot be read."""
+    path = Path(visual.get("path") or "")
+    try:
+        if visual.get("kind") == "video":
+            info = editor.probe_media(path)
+            return (int(info["width"]), int(info["height"])) if info["width"] and info["height"] else None
+        with Image.open(path) as img:
+            return img.size
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+        return None
+
+
+def scene_visual(project: Path, scene: dict | None, visual: dict, size: tuple[int, int], make: bool = True,
+                 what: str = "") -> dict:
+    """A scene's visual as a render at `size` takes it. A chart or a drawing the app made smaller than the video (it
+    was made when the video's size was another) and in the video's proportion is drawn again at the video's size,
+    from what the scene keeps of it, where that draws the very picture the visual shows; the larger file is kept by
+    what it is made of in assets/sized (each size keeps its own, D5; those of a visual since swapped out are
+    removed), and the scene's own visual stays as it is. With `make` off, only a file that is there already is
+    used; `what` names the visual in the log line of one drawn now ("Scene 3's chart"). Anything else is the visual
+    itself, which the render scales: a photo, a clip, a 3D shot (it is rendered at the video's size when it is used
+    again), a chart or drawing changed since it was used, and every visual of a Short (it is upright)."""
+    source = visual.get("source")
+    if source not in SCENE_MADE or not isinstance((scene or {}).get(source), dict):
+        return visual
+    project, src = Path(project), Path(visual.get("path") or "")
+    own = visual_size(visual)
+    if not own or own[0] >= size[0] or own[0] * size[1] != own[1] * size[0]:
+        return visual
+    moves, folder = visual.get("kind") == "video", project / SCENE_SIZED
+    try:
+        if source == "chart":
+            kept = chart.clean_chart(scene["chart"])
+            if not kept:
+                return visual
+            still_at = round((chart.CHART_REST + chart.chart_seconds(kept)) * config.FPS) + 3   # (the whole chart, still)
+            drawn = lambda at, larger=False: chart.chart_painter(kept, at, project)(1.0)   # noqa: E731
+        else:
+            kept = drawing.clean_picture(scene["drawing"])
+            if moves != bool(kept["seconds"]):
+                return visual
+            still_at = 0   # (a moving drawing rests on its first frame before it moves)
+            # (drawn as use_drawing drew it; a still larger than the Editor's canvas with a clip's supersampling,
+            # as an export's larger drawing is: four times 3840×2160 would be half a gigabyte of canvas)
+            drawn = lambda at, larger=False: drawing.picture_image(   # noqa: E731
+                kept, at, 0.0, drawing.PICTURE_SUPERSAMPLE if moves or larger else None, drawing.PICTURE_PAPER).convert("RGB")
+    except (ValueError, TypeError, KeyError):
+        return visual
+
+    def check() -> dict:
+        if moves:
+            frames = compose.FrameSource(src, still_at, *own)
+            try:
+                shown = frames.get(still_at).copy()
+            finally:
+                frames.close()
+        else:
+            shown = compose.load_image(src).convert("RGB")
+        return {"same": same_picture(shown, drawn(own).convert("RGB"))}
+
+    ckey = _key("scene", source, src.name, render._file_sig(src), kept, own)
+    same = _checked(project, src.stem, ckey, check, folder)["same"]
+    for old in folder.glob(f"{src.stem}_*") if folder.is_dir() else ():   # (what an earlier visual of this place left)
+        m = re.fullmatch(rf"{re.escape(src.stem)}_([0-9a-f]{{20}})(_[0-9a-f]{{20}})?\.(png|mp4|json)", old.name)
+        if m and m.group(1) != ckey:
+            old.unlink(missing_ok=True)
+    if not same:
+        return visual
+    skey = _key(ckey, list(size), [config.FPS, config.ENCODE] if moves else None)
+
+    def draw(out: Path) -> None:
+        if what:
+            common.log(f"{what} is drawn again at {size[0]}×{size[1]} (it was made at {own[0]}×{own[1]})")
+        if not moves:
+            drawn(tuple(size), max(size) > max(max(c) for c in editor.CANVASES.values())).save(out, "PNG")
+        elif source == "chart":
+            chart.chart_clip(kept, out, tuple(size), project=project)
+        else:
+            drawing.picture_clip(kept, out, tuple(size))
+
+    file, waits = _made(project, folder / f"{src.stem}_{ckey}_{skey}{'.mp4' if moves else '.png'}", make, draw)
+    # (a clip is as long at any size: its build and its rests are counted in frames a second, not in pixels)
+    return visual if waits else dict(visual, path=str(project / file))
 
 
 # ----------------------------------------------------------------------------

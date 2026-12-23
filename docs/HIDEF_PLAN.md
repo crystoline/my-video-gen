@@ -1,6 +1,6 @@
 # Hi-def implementation plan
 
-Last updated: 2026-12-23 · Status: approved by the creator on 2026-12-23, every question as assumed; TASK-140 to TASK-144 are DONE (the creator has yet to choose the soft look's finish) · Tasks TASK-140 to TASK-146 for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-23 · Status: approved by the creator on 2026-12-23, every question as assumed; TASK-140 to TASK-145 are DONE (the creator has yet to choose the soft look's finish) · Tasks TASK-140 to TASK-146 for [BACKLOG.md](BACKLOG.md)
 
 Asked for by the creator on 2026-12-22, after their first 3D video: "I interest in more high quality, hi-def animation/output". Today every video is 1920×1080 at 30 frames a second, whatever it is made of. This plan lets a video be made at 2560×1440 or 3840×2160, makes what the app draws itself sharp at that size, says what will not be sharp before the wait, and gives the 3D picture itself a pass, because more pixels alone do not make a plain picture rich. It works as the Editor's and the 3D scenes' plans did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md when it is done. Points are the backlog's.
 
@@ -132,6 +132,8 @@ DONE on 2026-12-23: what was built, verified and left is in [BACKLOG.md](BACKLOG
 - Verification: with a stand-in for YouTube that breaks after the second piece, the upload goes on and ends with one video; nothing is uploaded for real in a test.
 
 ### TASK-145: The scene workflow at a larger size (5 points)
+
+DONE on 2026-12-23: what was built, verified and left is in [BACKLOG.md](BACKLOG.md), TASK-145. **Settings → Video → Output size** (1080p, 1440p, 4K) is the size a video made from a script is made at, from the one table of sizes; a video made at another size is out of date with "Output size changed (made at 1920×1080, now 2560×1440)" and its scenes are made again; on-screen text keeps its share of the frame; a still's zoom works in a frame of 3840×2160 at the least and one and a half times the video where that is more; a scene's chart or drawing is drawn again at the video's size. Added on the way: at a larger size the scenes' encoders share the processor's threads (the same time, half the memory). Left: the scenes' clips are kept for one size at a time, and a 3D shot rendered smaller is scaled up until the creator renders it again.
 
 - Settings, Video: Output size (1080p, 1440p, 4K). The width, height and encode are worked out when settings are read, not once at start.
 - A video made at another size is out of date, and says why; its scenes are made again at the new size.

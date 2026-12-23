@@ -35,10 +35,42 @@ ENCODE_BEFORE = [30, "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix
 KEY_EXTRAS = ("split", "fade_out", "callout")   # what a scene's clip key holds only when the scene has it
 
 
-def scene_encode() -> list:
+def size_encode(size: tuple[int, int] | None = None) -> list:
+    """The encoder's settings a scripted video of `size` pixels is written with (none: the video's own size, W and
+    H): those of its size level (config.export_encode), worked out now from the settings as they are. A size that
+    is no level's (a Short) is written as a 1080p video is. Today each level has the same quality number, so every
+    list is ENCODE itself and nothing made before is made again."""
+    size = tuple(size or (config.W, config.H))
+    level = next((k for k in config.SIZE_LEVELS if config.level_size(k) == size), config.SIZE_LEVEL)
+    return config.export_encode(level)
+
+
+def scene_encode(size: tuple[int, int] | None = None) -> list:
     """What a scene's clip is written with, as its record keeps it: the frames a second, then the encoder's
-    settings."""
-    return [config.FPS, *config.ENCODE]
+    settings (size_encode)."""
+    return [config.FPS, *size_encode(size)]
+
+
+# A still's slow zoom (docs/HIDEF_PLAN.md, TASK-145). The picture is first scaled to a working frame, and each frame
+# of the zoom is a window cut out of it and scaled to the video's size. The working frame decides two things: how
+# sharp the picture stays (the window at the zoom's fullest, 1.2, must not be smaller than the video's frame), and
+# how steadily it moves (the window's corner sits on whole pixels of the working frame, so a finer one moves in
+# finer steps). It was always twice the video's size, 3840×2160 for a 1080p video. That stays the least, so a
+# larger video moves as steadily as a 1080p one does, by its share of the frame; and it is ZOOM_ROOM times the
+# video's size where that is more, so no picture loses sharpness as the zoom grows. Measured for TASK-145
+# (docs/BACKLOG.md) on a detailed picture of 6000 pixels. At 3840×2160, 1.5 times is as sharp as twice (within 2
+# percent by the measure used) in 5 to 8 percent less time, and 1.25 times is about 4.5 percent less sharp. At
+# 2560×1440 the least frame is 2 to 7 percent less sharp than twice with that picture, and exactly as sharp and 12
+# percent faster with one of 1920 pixels. The encoder's memory is the same whatever the working frame.
+ZOOM_FRAME = 3840 * 2160     # the working frame's pixels at least
+ZOOM_ROOM = 1.5              # and its sides as a multiple of the video's at least (the zoom's fullest is 1.2)
+
+
+def zoom_frame(w: int, h: int) -> tuple[int, int]:
+    """The working frame a still's zoom is cut out of, for a video of w×h pixels: in the video's proportion, each
+    side even, twice the video's size up to 1920×1080 (as it always was)."""
+    k = max(ZOOM_ROOM, min(2.0, math.sqrt(ZOOM_FRAME / (w * h))))
+    return int(round(w * k / 2)) * 2, int(round(h * k / 2)) * 2
 
 
 _SCALE_MATRIX = {"bt709": "bt709", "bt470bg": "bt601", "smpte170m": "smpte170m", "bt601": "bt601",
@@ -65,7 +97,8 @@ def _shot_chain(asset: dict, frames: int, w: int, h: int, index: int) -> str:
     if asset["kind"] == "image":
         step = 0.20 / max(frames, 1)
         z = f"1+{step:.7f}*on" if index % 2 == 0 else f"1.20-{step:.7f}*on"
-        return (f"scale={w * 2}:{h * 2}:force_original_aspect_ratio=increase,crop={w * 2}:{h * 2},"
+        zw, zh = zoom_frame(w, h)
+        return (f"scale={zw}:{zh}:force_original_aspect_ratio=increase,crop={zw}:{zh},"
                 f"zoompan=z='{z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
                 f":d={frames}:s={w}x{h}:fps={config.FPS},setsar=1,"
                 f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,{TAG_BT709}")
@@ -76,13 +109,16 @@ def _shot_chain(asset: dict, frames: int, w: int, h: int, index: int) -> str:
 
 def render_scene(asset: dict, frames: int, out: Path, index: int, size: tuple[int, int] | None = None,
                  keyframes: tuple[int, ...] | list[int] = (), shots: list[dict] | None = None,
-                 overlay: str | None = None, counts: list[int] | None = None, fade_out: int = 0) -> None:
+                 overlay: str | None = None, counts: list[int] | None = None, fade_out: int = 0,
+                 encode: list | None = None) -> None:
     """Render one scene's visual to exactly `frames` frames. `keyframes` are frame numbers where the
     segment will later be cut without re-encoding (where its cross-fades start and end). With `shots`
     (several visuals), the scene shows each in turn as one segment, for `counts` frames each (by default
     visuals.split_frames). `overlay` names a subtitle file in the segment's folder (the scene's on-screen
-    callout) to burn in. With `fade_out`, the last that many frames fade to black (the video's ending)."""
+    callout) to burn in. With `fade_out`, the last that many frames fade to black (the video's ending).
+    `encode` is the encoder's settings (none: those of the size, size_encode)."""
     w, h = size or (config.W, config.H)
+    encode = size_encode((w, h)) if encode is None else encode
     out = Path(out).resolve()   # FFmpeg runs in the segment folder when there is an overlay
     burn = f",subtitles={overlay}" if overlay else ""
     if fade_out:   # (after the callout, so its text fades with the picture)
@@ -100,7 +136,7 @@ def render_scene(asset: dict, frames: int, out: Path, index: int, size: tuple[in
         if keyframes:
             cmd += ["-force_key_frames", "expr:" + "+".join(f"eq(n,{k})" for k in keyframes), "-forced-idr", "1"]
         tmp = out.with_name(out.stem + ".part.mp4")
-        common.run([*cmd, "-frames:v", frames, *config.ENCODE, tmp], cwd=out.parent)
+        common.run([*cmd, "-frames:v", frames, *encode, tmp], cwd=out.parent)
         tmp.replace(out)
         return
     src = str(Path(asset["path"]).resolve())
@@ -108,7 +144,8 @@ def render_scene(asset: dict, frames: int, out: Path, index: int, size: tuple[in
         # Slow "Ken Burns" zoom; alternate zoom-in and zoom-out for variety.
         step = 0.20 / max(frames, 1)
         z = f"1+{step:.7f}*on" if index % 2 == 0 else f"1.20-{step:.7f}*on"
-        vf = (f"scale={w * 2}:{h * 2}:force_original_aspect_ratio=increase,crop={w * 2}:{h * 2},"
+        zw, zh = zoom_frame(w, h)
+        vf = (f"scale={zw}:{zh}:force_original_aspect_ratio=increase,crop={zw}:{zh},"
               f"zoompan=z='{z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
               f":d={frames}:s={w}x{h}:fps={config.FPS},setsar=1,"
               f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,{TAG_BT709}{burn}")
@@ -120,7 +157,7 @@ def render_scene(asset: dict, frames: int, out: Path, index: int, size: tuple[in
     if keyframes:
         cmd += ["-force_key_frames", "expr:" + "+".join(f"eq(n,{k})" for k in keyframes), "-forced-idr", "1"]
     tmp = out.with_name(out.stem + ".part.mp4")   # a half-written file must never look like a finished scene
-    common.run([*cmd, "-frames:v", frames, *config.ENCODE, tmp], cwd=out.parent)
+    common.run([*cmd, "-frames:v", frames, *encode, tmp], cwd=out.parent)
     tmp.replace(out)
 
 
@@ -215,7 +252,7 @@ def fade_cuts(frames: int, xf_in: int, xf_out: int) -> list[int]:
     return ([xf_in] if xf_in else []) + ([frames] if xf_out else [])
 
 
-def _join_chain(seg_dir: Path, timeline: list[dict], joins: list[dict], out: Path) -> None:
+def _join_chain(seg_dir: Path, timeline: list[dict], joins: list[dict], out: Path, encode: list | None = None) -> None:
     """Join every segment in one filter graph. Re-encodes the whole video; only used as a fallback."""
     n = len(timeline)
     inputs, chain = [], []
@@ -234,7 +271,7 @@ def _join_chain(seg_dir: Path, timeline: list[dict], joins: list[dict], out: Pat
             # (concat outputs a microsecond time base; xfade needs both of its inputs on the same one)
             chain.append(f"{prev}[s{i}]concat=n=2:v=1:a=0,settb=1/{config.FPS}{label}")
         prev = label
-    common.run(["ffmpeg", "-y", *inputs, "-filter_complex", ";".join(chain), "-map", "[v]", *config.ENCODE, out])
+    common.run(["ffmpeg", "-y", *inputs, "-filter_complex", ";".join(chain), "-map", "[v]", *(encode or config.ENCODE), out])
 
 
 def _split_segment(seg: Path, cuts: list[int], dests: list[Path], expect: list[int]) -> None:
@@ -256,16 +293,16 @@ def _split_segment(seg: Path, cuts: list[int], dests: list[Path], expect: list[i
             leftover.unlink()
 
 
-def _make_fade(tail: Path, head: Path, xf: int, out: Path, effect: str = "fade") -> None:
+def _make_fade(tail: Path, head: Path, xf: int, out: Path, effect: str = "fade", encode: list | None = None) -> None:
     tmp = out.with_name(out.stem + ".part.ts")
     common.run(["ffmpeg", "-y", "-i", tail, "-i", head, "-filter_complex",
          f"[0:v]settb=AVTB,fps={config.FPS}[a];[1:v]settb=AVTB,fps={config.FPS}[b];"
          f"[a][b]xfade=transition={effect}:duration={xf / config.FPS:.6f}:offset=0,{TAG_BT709}[v]",
-         "-map", "[v]", "-frames:v", xf, *config.ENCODE, "-f", "mpegts", tmp])
+         "-map", "[v]", "-frames:v", xf, *(encode or config.ENCODE), "-f", "mpegts", tmp])
     tmp.replace(out)
 
 
-def _join_pieces(seg_dir: Path, timeline: list[dict], joins: list[dict], out: Path) -> None:
+def _join_pieces(seg_dir: Path, timeline: list[dict], joins: list[dict], out: Path, encode: list | None = None) -> None:
     """Transitions without re-encoding the whole video: each segment is cut at its keyframes into
     head / body / tail, only the short transitions (tail of one scene + head of the next) are encoded, and
     everything is concatenated as is. Pieces are cached, so after changing one scene only its own
@@ -302,7 +339,7 @@ def _join_pieces(seg_dir: Path, timeline: list[dict], joins: list[dict], out: Pa
             sig["effect"] = j["effect"]
         keep.add(fade.name)
         if index.get(fade.stem) != sig or not fade.exists():
-            _make_fade(tail, head, j["frames"], fade, j["effect"])
+            _make_fade(tail, head, j["frames"], fade, j["effect"], encode)
             index[fade.stem] = sig
             common.save_json(index_path, index)
             made += 1
@@ -324,8 +361,9 @@ def _join_pieces(seg_dir: Path, timeline: list[dict], joins: list[dict], out: Pa
 JOIN_RECORD = "join.json"   # in the segments folder: the transitions the joined video was made with
 
 
-def join_segments(seg_dir: Path, timeline: list[dict], joins: list[dict], out: Path) -> None:
-    """Join the scenes' segments into one video with the transitions from scene_joins."""
+def join_segments(seg_dir: Path, timeline: list[dict], joins: list[dict], out: Path, encode: list | None = None) -> None:
+    """Join the scenes' segments into one video with the transitions from scene_joins. `encode` is what a
+    transition is written with (none: ENCODE): the settings of the scenes it joins."""
     n = len(timeline)
     common.save_json(seg_dir / JOIN_RECORD, None)   # until this join succeeds, the next render joins again
     if not any(j["frames"] for j in joins):
@@ -339,7 +377,7 @@ def join_segments(seg_dir: Path, timeline: list[dict], joins: list[dict], out: P
     # exactly those frames, so the result is as long as the narration.
     if all(t["frames"] > edge_frames(joins, i)[0] for i, t in enumerate(timeline)):
         try:
-            _join_pieces(seg_dir, timeline, joins, out)
+            _join_pieces(seg_dir, timeline, joins, out, encode)
             if common.video_frames(out) == sum(t["frames"] for t in timeline):
                 common.save_json(seg_dir / JOIN_RECORD, joins)
                 return
@@ -347,7 +385,7 @@ def join_segments(seg_dir: Path, timeline: list[dict], joins: list[dict], out: P
         except RuntimeError as e:
             common.log(f"Note: the quick join failed ({str(e).splitlines()[0][:200]}); joining the slow way")
     common.log(f"Joining {n} scenes with {describe_joins(joins)} (one re-encode of the whole video)")
-    _join_chain(seg_dir, timeline, joins, out)
+    _join_chain(seg_dir, timeline, joins, out, encode)
     common.save_json(seg_dir / JOIN_RECORD, joins)
 
 
@@ -367,13 +405,18 @@ def render_segments(project: Path, timeline: list[dict], assets: list[dict], seg
     joins = scene_joins(scenes, n)
     index_path = seg_dir / "render.json"
     index = common.load_json(index_path) if index_path.exists() else {}
-    encode = scene_encode()
-    todo = []
+    encode = scene_encode(size)
+    from . import compose, sized   # (they import this module)
+    todo, scaled = [], []
     for i, (tl, asset) in enumerate(zip(timeline, assets)):
         out = seg_dir / f"seg_{i:02d}.mp4"
         xf_in, xf_out = edge_frames(joins, i)
         want = tl["frames"] + xf_out   # the transition into the next scene shows this one's extra frames
-        shots = [trimmed(s) for s in visuals.scene_shots(asset, tl["duration"], settings[i])]
+        # (a chart or drawing the scene keeps the data of, made when the video was smaller, is drawn at its size:
+        # TASK-145; it never is for a Short)
+        shots = [trimmed(sized.scene_visual(project, scenes[i] if scenes else None, s, size,
+                                            what=f"Scene {i + 1}'s {s.get('source')}" + (f" (shot {k + 1})" if k else "")))
+                 for k, s in enumerate(visuals.scene_shots(asset, tl["duration"], settings[i]))]
         sigs = [[Path(s["path"]).name, *_file_sig(Path(s["path"]))] for s in shots]
         key = {"frames": want, "keyframes": fade_cuts(tl["frames"], xf_in, xf_out),
                "asset": sigs[0] if len(sigs) == 1 else sigs, "zoom": zoom[i] % 2, "size": list(size),
@@ -394,6 +437,8 @@ def render_segments(project: Path, timeline: list[dict], assets: list[dict], seg
             continue
         if same:
             common.log(f"Scene {i + 1} was made with other encoder settings, re-rendering")
+        elif out.exists() and have.get("size") and have["size"] != key["size"]:
+            common.log(f"Scene {i + 1} was made at {size_words(have['size'])}, re-rendering at {size_words(size)}")
         elif out.exists() and have.get("asset") and have["asset"] != key["asset"]:
             common.log(f"Scene {i + 1} has a new visual, re-rendering")
         elif out.exists() and have.get("frames") and have["frames"] != want:
@@ -401,8 +446,22 @@ def render_segments(project: Path, timeline: list[dict], assets: list[dict], seg
         else:
             common.log(f"Rendering scene {i + 1}/{n} ({asset['kind']}, {tl['duration']:.1f}s)")
         todo.append((i, shots[0], want, out, key, shots))   # (a trimmed main clip is rendered from its cut)
+        # (a 3D shot rendered when the video was smaller takes Blender's time to make larger, so it is not made
+        # again here: the clip is scaled up, and the log says how to render it at the video's size)
+        if any(s.get("source") == "scene3d" and (own := sized.visual_size(s)) and own[0] < size[0]
+               and own[0] * size[1] == own[1] * size[0] for s in shots):
+            scaled.append(i + 1)
+    if scaled:
+        one = len(scaled) == 1
+        common.log(f"Note: the 3D shot{'' if one else 's'} of {_scene_list(scaled)} {'was' if one else 'were'} rendered "
+                   f"smaller than the video and {'is' if one else 'are'} scaled up to {size_words(size)}. "
+                   f"\"Render 3D shot again\" on a scene's card renders its shot at this size.")
     if todo:
-        workers = min(render_jobs(), len(todo))
+        # (at a size larger than 1080p each scene's encoder gets its share of the processor's threads, and fewer
+        # scenes are made at once where their encoders would not fit the computer's memory, as an export's chunks
+        # are: compose.export_workers. At 1080p nothing changes.)
+        workers = compose.export_workers(size, len(todo))
+        written = compose.encode_args(compose.encoder_threads(size, workers), encode[1:])
         if workers > 1:
             common.log(f"Rendering {len(todo)} scene(s), {workers} at a time")
         with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -414,7 +473,7 @@ def render_segments(project: Path, timeline: list[dict], assets: list[dict], seg
                     overlay = write_callout_ass({"text": text, "start": start, "end": end},
                                                 seg_dir / f"callout_{i:02d}.ass", size).name
                 futures[pool.submit(render_scene, asset, want, out, zoom[i], size, key["keyframes"],
-                                    shots, overlay, key.get("split"), key.get("fade_out", 0))] = (i, out, key)
+                                    shots, overlay, key.get("split"), key.get("fade_out", 0), written)] = (i, out, key)
             try:
                 for done, future in enumerate(as_completed(futures), start=1):
                     future.result()
@@ -761,7 +820,7 @@ def assemble(project: Path, timeline: list[dict], assets: list[dict], script: di
                             ending=round(fade * config.FPS))
     video_only = project / "video_only.mp4"
     if join_needed(project / "segments", timeline, video_only, joins):
-        join_segments(project / "segments", timeline, joins, video_only)
+        join_segments(project / "segments", timeline, joins, video_only, size_encode())
     narration = concat_narration(project, n, project / "narration.wav")
     final = project / "final.mp4"
     music = project_music(project)
@@ -821,7 +880,7 @@ def video_inputs(project: Path, script: dict) -> dict:
         "voice_tone": config.VOICE_TONE, "music": [music.name, _version(music)] if music else None,
         "music_volume": config.MUSIC_VOLUME, "music_ducking": config.MUSIC_DUCKING, "callouts": config.CALLOUTS,
         "shot_seconds": config.SHOT_SECONDS, "automatic_visuals": AUTOMATIC_VISUALS, "renderer": RENDER_VERSION,
-        "encode": scene_encode()}}
+        "encode": scene_encode(), "size": [config.W, config.H]}}
 
 
 def thumbnail_scene(script: dict, assets: list) -> int:
@@ -869,7 +928,12 @@ SETTING_CHANGES = {"crossfade": "Transition length changed", "transition": "Defa
                    "encode": "The video encoder's settings changed"}
 # What a setting recorded before it existed was in effect, so older renders are not flagged for it
 SETTINGS_BEFORE = {"transition": "fade", "automatic_visuals": 1, "scene_pause": 0.35, "end_pause": 0,
-                   "encode": ENCODE_BEFORE}
+                   "encode": ENCODE_BEFORE, "size": [1920, 1080]}
+
+
+def size_words(size) -> str:
+    """A size as the creator reads it: 2560×1440."""
+    return f"{int(size[0])}×{int(size[1])}"
 
 
 def video_changes(old: dict, new: dict) -> list[str]:
@@ -895,6 +959,9 @@ def video_changes(old: dict, new: dict) -> list[str]:
         reasons.append(f"On-screen text was switched {'on' if ns['callouts'] else 'off'}")
     reasons += [label for key, label in SETTING_CHANGES.items()
                 if os_.get(key, SETTINGS_BEFORE.get(key)) != ns.get(key, SETTINGS_BEFORE.get(key))]
+    was, now = (list(s.get("size") or SETTINGS_BEFORE["size"]) for s in (os_, ns))
+    if was != now:   # (TASK-145: Settings → Video, Output size)
+        reasons.append(f"Output size changed (made at {size_words(was)}, now {size_words(now)})")
     return reasons
 
 
@@ -1027,9 +1094,13 @@ def scene_callouts(project: Path, script: dict, timeline: list[dict]) -> list[di
 
 
 def write_callout_ass(callout: dict, out: Path, size: tuple[int, int]) -> Path:
-    """A one-line subtitle file that pops the callout up with a short fade and scale-in."""
+    """A one-line subtitle file that pops the callout up with a short fade and scale-in. Its letters, its box and
+    its margins are given for a frame of 1080 pixels on its shorter side, and the file says the frame is that
+    (PlayResX, PlayResY), so they keep their share of a frame of any size (TASK-145): the renderer scales them."""
     w, h = size
     vertical = h > w
+    k = min(w, h) / 1080
+    w, h = (w, h) if k == 1 else (round(w / k), round(h / k))
     # BorderStyle 3 draws a box in the outline colour behind the text: near-black, slightly see-through
     style = ("Style: Callout,DejaVu Sans,{fs},&H00FFFFFF,&H00FFFFFF,&H40141414,&H64000000,-1,0,0,0,100,100,0,0,3,"
              "18,0,{align},{ml},{mr},{mv},1").format(fs=84 if vertical else 76, align=8 if vertical else 7,

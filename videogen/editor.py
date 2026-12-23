@@ -36,10 +36,11 @@ REVISIONS_DIR = "revisions"
 CANVASES = {"9:16": (1080, 1920), "16:9": (1920, 1080)}
 # The sizes an export is made at (docs/HIDEF_PLAN.md, D1). A level multiplies its layout's canvas; an edit holds
 # poses as percentages and times as frames, so it is the same edit at each. level: (its label, its scale as a
-# fraction). An upright video stays 1080×1920, the size Shorts and Reels are made for.
-EXPORT_SIZES = {"1080p": ("1080p", 1, 1), "1440p": ("1440p", 4, 3), "2160p": ("4K", 2, 1)}
+# fraction): the one table of sizes, which a scripted video's size is taken from too (config.SIZE_LEVELS, D6). An
+# upright video stays 1080×1920, the size Shorts and Reels are made for.
+EXPORT_SIZES = config.SIZE_LEVELS
 LAYOUT_SIZES = {"9:16": ("1080p",), "16:9": ("1080p", "1440p", "2160p")}
-EXPORT_SIZE = "1080p"      # the size of an export that names none
+EXPORT_SIZE = config.SIZE_LEVEL   # the size of an export that names none
 THUMBNAIL_SIDE = 1280      # an export's thumbnail is at most this on its longer side (YouTube's own size for one)
 EXPORT_FRAME_SECONDS = 0.1   # a 1920×1080 frame of an export where none was timed yet (0.09 s measured for TASK-140: two characters, a title, a caption)
 # The seven tracks (id: name). Picture tracks draw in PICTURE_TRACKS order, so Titles are on top.
@@ -431,11 +432,10 @@ def canvas_size(doc: dict) -> tuple[int, int]:
 
 def export_level(layout: str, level: str | None = None) -> str:
     """The size level an export of a layout is asked at ("4k" is 2160p; none is 1080p), or why it cannot be."""
-    name = str(level or EXPORT_SIZE).strip().lower()
-    name = "2160p" if name == "4k" else name
+    name = config.size_level(level)
     offered = LAYOUT_SIZES.get(layout, (EXPORT_SIZE,))
     labels = [EXPORT_SIZES[k][0] for k in offered]
-    if name not in EXPORT_SIZES:
+    if name is None:
         raise ValueError(f"Unknown size {level!r}: choose {', '.join(labels[:-1])} or {labels[-1]}"
                          if len(labels) > 1 else f"Unknown size {level!r}: a {layout} export is {labels[0]}")
     if name not in offered:
@@ -447,9 +447,7 @@ def export_level(layout: str, level: str | None = None) -> str:
 def export_size(layout: str, level: str | None = None) -> tuple[int, int]:
     """The pixels of an export of a layout at a size level: the layout's canvas times the level's scale, each
     side even (an encoder needs that)."""
-    _, num, den = EXPORT_SIZES[export_level(layout, level)]
-    w, h = CANVASES[layout]
-    return (w, h) if num == den else (int(round(w * num / den / 2)) * 2, int(round(h * num / den / 2)) * 2)
+    return config.level_size(export_level(layout, level), CANVASES[layout])
 
 
 def export_sizes() -> dict:

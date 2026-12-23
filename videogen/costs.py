@@ -133,7 +133,8 @@ def cost_summary(entries: list[dict]) -> dict:
 
 
 def usd_text(usd: float) -> str:
-    return "under $0.01" if 0 < usd < 0.005 else f"${usd:,.2f}"
+    # (to the cent, half a cent rounded up as an estimate says it: $0.075 is "$0.08", not "$0.07", TASK-146)
+    return "under $0.01" if 0 < usd < 0.005 else f"${usd + 1e-9:,.2f}"
 
 
 def describe_costs(summary: dict) -> str:

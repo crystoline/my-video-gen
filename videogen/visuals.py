@@ -39,6 +39,21 @@ PROVIDER_LICENSES = {"Pexels": "Pexels License", "Pixabay": "Pixabay Content Lic
 # upload (your own file, uploaded or picked from My own), ai (generated for a scene set to AI-generated), chart,
 # drawing (the scene's drawing, Claude's or the creator's own, rendered by the app)
 PER_PAGE = 15
+PICTURE_WIDTH = 1920   # how wide a picture was always asked for, and the least it is asked for
+
+
+def picture_width() -> int:
+    """How wide a picture is asked for where its source lets the width be chosen: as wide as the video (Settings,
+    Output size), and 1920 pixels at the least, as it always was (docs/HIDEF_PLAN.md, TASK-146)."""
+    return max(PICTURE_WIDTH, int(config.W))
+
+
+def file_for_video(files: list[dict]) -> dict:
+    """Of the files a source has of one clip, the one to fetch: the narrowest that is at least as wide as the
+    video, else the widest there is."""
+    width = lambda f: f.get("width") or 0   # noqa: E731
+    enough = [f for f in files if width(f) >= config.W]
+    return min(enough, key=width) if enough else max(files, key=width)
 
 
 def _https(url):
@@ -74,13 +89,37 @@ def nasa_candidates(query: str, per_page: int = PER_PAGE, page: int = 1) -> list
     return out
 
 
+NASA_ORIGINAL_BYTES = 25 * 1024 ** 2   # a NASA original larger than this is left for its 1920-pixel copy (some are whole mosaics)
+
+
+def _nasa_fits(url: str) -> bool:
+    """Whether a NASA original is small enough to fetch whole: its size is asked for, not its bytes. One whose
+    size cannot be asked counts as too large."""
+    try:
+        r = common.HTTP.head(url, timeout=config.HTTP_TIMEOUT, allow_redirects=True)
+        return r.status_code < 400 and 0 < int(r.headers.get("Content-Length") or 0) <= NASA_ORIGINAL_BYTES
+    except (requests.RequestException, ValueError, TypeError):
+        return False
+
+
 def nasa_image_url(collection_url: str) -> str | None:
-    """The best large JPEG or PNG listed in a NASA item's file list."""
+    """The picture of a NASA item to fetch, from its file list: its copy of 1920 pixels ("large"), else its
+    original, else a smaller copy. For a video wider than 1920 pixels the original comes first, where it is a
+    JPEG or PNG of at most NASA_ORIGINAL_BYTES: the library keeps no size between the two (TASK-146)."""
     files = common.HTTP.get(collection_url, timeout=config.HTTP_TIMEOUT).json()
+
+    def named(suffix):
+        return next((_https(u) for u in files if isinstance(u, str) and u.lower().endswith(suffix)), None)
+
+    if picture_width() > PICTURE_WIDTH:
+        for suffix in ("~orig.jpg", "~orig.png"):
+            url = named(suffix)
+            if url and _nasa_fits(url):
+                return url
     for suffix in ("~large.jpg", "~orig.jpg", "~medium.jpg", "~large.png", "~orig.png"):
-        url = next((u for u in files if isinstance(u, str) and u.lower().endswith(suffix)), None)
+        url = named(suffix)
         if url:
-            return _https(url)
+            return url
     return None
 
 
@@ -111,13 +150,13 @@ def pexels_video_candidates(query: str, per_page: int = PER_PAGE, page: int = 1)
         files = [f for f in mp4 if (f.get("width") or 0) >= 1280 and (f.get("width") or 0) > (f.get("height") or 0)]
         if not files:
             continue
-        best = min(files, key=lambda f: abs(f["width"] - config.W))
+        best = file_for_video(files)
         small = min(mp4, key=lambda f: f.get("width") or 10 ** 6)
         who = (v.get("user") or {}).get("name") or "a Pexels contributor"
         out.append({"kind": "video", "url": best["link"], "id": f"pexels-video:{v['id']}",
                     "credit": f"Video by {who} on Pexels", "thumb": v.get("image"), "preview": small["link"],
                     "duration": v.get("duration"), "width": best.get("width"), "height": best.get("height"),
-                    "provider": "Pexels", "source": "stock_video"})
+                    "wide": best.get("width"), "provider": "Pexels", "source": "stock_video"})
     return out
 
 
@@ -141,7 +180,7 @@ def pexels_photo_candidates(query: str, per_page: int = PER_PAGE, page: int = 1)
         out.append({"kind": "image", "url": src["original"], "id": f"pexels-photo:{p['id']}",
                     "credit": f"Photo by {p.get('photographer') or 'a Pexels contributor'} on Pexels",
                     "thumb": src.get("medium") or src.get("small"), "width": p.get("width"), "height": p.get("height"),
-                    "provider": "Pexels", "source": "stock_photo"})
+                    "wide": p.get("width"), "provider": "Pexels", "source": "stock_photo"})
     return out
 
 
@@ -163,7 +202,8 @@ def pixabay_video_candidates(query: str, per_page: int = PER_PAGE, page: int = 1
 
 
 def _pixabay_clips(hits: list, source: str) -> list[dict]:
-    """Pixabay's video results: each one's landscape file nearest 1080p (at least 1280 wide), a small preview."""
+    """Pixabay's video results: each one's landscape file for the video's size (file_for_video; at least 1280
+    wide), and a small preview."""
     out = []
     for v in hits:
         sizes = v.get("videos") or {}
@@ -171,7 +211,7 @@ def _pixabay_clips(hits: list, source: str) -> list[dict]:
                  and (f.get("width") or 0) > (f.get("height") or 0)]
         if not files:
             continue
-        best = min(files, key=lambda f: abs(f["width"] - config.W))
+        best = file_for_video(files)
         small = next((sizes[k] for k in ("tiny", "small", "medium") if (sizes.get(k) or {}).get("url")), best)
         thumb = next((sizes[k]["thumbnail"] for k in ("medium", "small", "large", "tiny")
                       if (sizes.get(k) or {}).get("thumbnail")), None)
@@ -181,7 +221,7 @@ def _pixabay_clips(hits: list, source: str) -> list[dict]:
         out.append({"kind": "video", "url": best["url"], "id": f"pixabay-video:{v['id']}",
                     "credit": f"{what} by {v.get('user') or 'a Pixabay contributor'} on Pixabay",
                     "thumb": thumb, "preview": small["url"], "duration": v.get("duration"),
-                    "width": best.get("width"), "height": best.get("height"),
+                    "width": best.get("width"), "height": best.get("height"), "wide": best.get("width"),
                     "provider": "Pixabay", "source": source})
     return out
 
@@ -190,8 +230,32 @@ def pixabay_video_search(query: str, used: set, min_seconds: float = 0):
     return _first_unused(pixabay_video_candidates(query), used, min_seconds)
 
 
+PIXABAY_LARGE, PIXABAY_FULL_HD = 1280, 1920   # the longer side of Pixabay's largeImageURL and fullHDURL, at most
+
+
+def _pixabay_picture(p: dict) -> tuple[str | None, int | None]:
+    """The file of a Pixabay picture to fetch, and how wide it is. Every key is given a copy of at most 1280
+    pixels (largeImageURL). A key Pixabay has approved for full access is also given one of at most 1920
+    (fullHDURL) and the original (imageURL): of those, the narrowest that is as wide as a picture is asked for
+    (picture_width), else the widest there is."""
+    own_w, own_h = p.get("imageWidth") or 0, p.get("imageHeight") or 0
+    longest = max(own_w, own_h)
+
+    def wide(cap: int):   # (a copy's width: the original scaled so that its longer side is the cap at most)
+        if not longest:
+            return cap or None
+        return own_w if not cap or longest <= cap else round(own_w * cap / longest)
+
+    files = [(p.get(key), wide(cap)) for key, cap in (("largeImageURL", PIXABAY_LARGE), ("fullHDURL", PIXABAY_FULL_HD),
+                                                      ("imageURL", 0)) if p.get(key)]
+    if not files:
+        return None, None
+    return next((x for x in files if (x[1] or 0) >= picture_width()), files[-1])
+
+
 def pixabay_photo_candidates(query: str, per_page: int = PER_PAGE, page: int = 1) -> list[dict]:
-    """Standard Pixabay keys get images up to 1280 px wide, so these are upscaled to 1080p."""
+    """Pixabay's photos. A standard key is given pictures of at most 1280 pixels, which a video scales up; the
+    picker says so on each (its "wide")."""
     if not config.PIXABAY_API_KEY:
         return []
     r = common.HTTP.get("https://pixabay.com/api/",
@@ -204,12 +268,13 @@ def pixabay_photo_candidates(query: str, per_page: int = PER_PAGE, page: int = 1
     r.raise_for_status()
     out = []
     for p in r.json().get("hits", []):
-        if not p.get("largeImageURL"):
+        url, wide = _pixabay_picture(p)
+        if not url:
             continue
-        out.append({"kind": "image", "url": p["largeImageURL"], "id": f"pixabay-photo:{p['id']}",
+        out.append({"kind": "image", "url": url, "id": f"pixabay-photo:{p['id']}",
                     "credit": f"Photo by {p.get('user') or 'a Pixabay contributor'} on Pixabay",
                     "thumb": p.get("webformatURL") or p.get("previewURL"),
-                    "width": p.get("imageWidth"), "height": p.get("imageHeight"),
+                    "width": p.get("imageWidth"), "height": p.get("imageHeight"), "wide": wide,
                     "provider": "Pixabay", "source": "stock_photo"})
     return out
 
@@ -241,12 +306,13 @@ def pixabay_cartoon_candidates(query: str, per_page: int = PER_PAGE, page: int =
         group = []
         for p in _pixabay_get("https://pixabay.com/api/", page, q=query[:100], image_type=image_type,
                               orientation="horizontal", min_width=1280, per_page=per_page):
-            if not p.get("largeImageURL"):
+            url, wide = _pixabay_picture(p)
+            if not url:
                 continue
-            group.append({"kind": "image", "url": p["largeImageURL"], "id": f"pixabay-photo:{p['id']}",
+            group.append({"kind": "image", "url": url, "id": f"pixabay-photo:{p['id']}",
                           "credit": f"Illustration by {p.get('user') or 'a Pixabay contributor'} on Pixabay",
                           "thumb": p.get("webformatURL") or p.get("previewURL"),
-                          "width": p.get("imageWidth"), "height": p.get("imageHeight"),
+                          "width": p.get("imageWidth"), "height": p.get("imageHeight"), "wide": wide,
                           "provider": "Pixabay", "source": "cartoon"})
         drawings.append(group)
     seen, out = set(), []
@@ -273,14 +339,33 @@ def _strip_html(s) -> str:
     return " ".join(re.sub(r"<[^>]+>", " ", html.unescape(s or "")).split())
 
 
-def _commons_files(query: str, filetype: str, per_page: int, page: int) -> list[dict]:
+COMMONS_PREVIEW = 500   # a preview's width. Wikimedia's file server makes only its own widths (500, 960, 1280, 1920
+#                         and 3840 among them) and answers 400 to any other, the 640 this app used to ask for too
+
+
+def _commons_preview(url: str) -> str | None:
+    """A small preview of a Commons file, from the file's own address:
+    …/commons/a/ab/Name.jpg → …/commons/thumb/a/ab/Name.jpg/500px-Name.jpg. None for an address of another form."""
+    m = re.match(r"(https://upload\.wikimedia\.org/wikipedia/commons)/(\w/\w\w/([^/?#]+))", url or "")
+    return f"{m.group(1)}/thumb/{m.group(2)}/{COMMONS_PREVIEW}px-{m.group(3)}" if m else None
+
+
+def _commons_files(query: str, filetype: str, per_page: int, page: int, width: int = COMMONS_PREVIEW) -> list[dict]:
+    """Commons' files for a search, each with its "thumburl": a copy `width` pixels wide, or the next of the
+    file server's own widths above it, or the file itself where it is narrower than that."""
     r = common.HTTP.get("https://commons.wikimedia.org/w/api.php", timeout=config.HTTP_TIMEOUT, params={
         "action": "query", "format": "json", "formatversion": 2, "generator": "search", "gsrnamespace": 6,
         "gsrsearch": f"{query[:200]} filetype:{filetype}", "gsrlimit": per_page, "gsroffset": (page - 1) * per_page,
-        "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata", "iiurlwidth": 1920,
+        "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata", "iiurlwidth": width,
         "iiextmetadatafilter": "LicenseShortName|Artist|ObjectName"})
     r.raise_for_status()
-    pages = r.json().get("query", {}).get("pages", [])
+    answer = r.json()
+    # (Commons answers 200 with an error inside, as when its search is too busy: that is a search that failed, not
+    # one that found nothing, and it was read as the second until TASK-146)
+    if isinstance(answer.get("error"), dict):
+        problem = answer["error"]
+        raise requests.RequestException(str(problem.get("info") or problem.get("code") or "an error")[:200])
+    pages = answer.get("query", {}).get("pages", [])
     out = []
     for p in sorted(pages, key=lambda p: p.get("index", 0)):
         info = (p.get("imageinfo") or [{}])[0]
@@ -297,16 +382,19 @@ def _commons_files(query: str, filetype: str, per_page: int, page: int) -> list[
 
 def commons_image_candidates(query: str, per_page: int = PER_PAGE, page: int = 1) -> list[dict]:
     out = []
-    for f in _commons_files(query, "bitmap", per_page, page):
+    for f in _commons_files(query, "bitmap", per_page, page, picture_width()):
         info = f["info"]
         w, h = info.get("width") or 0, info.get("height") or 0
         if info.get("mime") not in ("image/jpeg", "image/png", "image/webp") or w < 1000 or w < h:
             continue
-        full = info.get("thumburl") or info["url"]   # at most 1920 px wide
-        thumb = full.replace("/1920px-", "/640px-") if "/1920px-" in full else full
-        out.append({"kind": "image", "url": full, "id": f"commons:{f['pageid']}", "credit": f["credit"], "thumb": thumb,
-                    "width": w, "height": h, "title": f["title"], "provider": "Wikimedia Commons",
-                    "source": "archive", "license": f["license"]})
+        # (as wide as a picture is asked for where the file is: a copy of one of the file server's widths, which
+        # its address names, or the file itself)
+        full = info.get("thumburl") or info["url"]
+        scaled = re.search(r"/(\d+)px-[^/]*$", full.split("?")[0])
+        out.append({"kind": "image", "url": full, "id": f"commons:{f['pageid']}", "credit": f["credit"],
+                    "thumb": _commons_preview(info["url"]) or full, "width": w, "height": h,
+                    "wide": min(w, int(scaled.group(1))) if scaled else w, "title": f["title"],
+                    "provider": "Wikimedia Commons", "source": "archive", "license": f["license"]})
     return out
 
 
@@ -320,7 +408,7 @@ def commons_video_candidates(query: str, per_page: int = PER_PAGE, page: int = 1
             continue
         out.append({"kind": "video", "url": info["url"], "id": f"commons:{f['pageid']}", "credit": f["credit"],
                     "thumb": info.get("thumburl"), "duration": round(info.get("duration") or 0) or None,
-                    "width": w, "height": h, "title": f["title"], "provider": "Wikimedia Commons",
+                    "width": w, "height": h, "wide": w, "title": f["title"], "provider": "Wikimedia Commons",
                     "source": "stock_video", "license": f["license"]})
     return out
 
@@ -353,7 +441,7 @@ def _openverse(query: str, per_page: int, page: int, category: str = "", source:
             continue
         credit = x.get("attribution") or f"{x.get('title') or 'Image'} by {x.get('creator') or 'unknown'} ({lic})"
         out.append({"kind": "image", "url": x["url"], "id": f"openverse:{x['id']}", "credit": credit[:400],
-                    "thumb": x.get("thumbnail") or x["url"], "width": w or None, "height": h or None,
+                    "thumb": x.get("thumbnail") or x["url"], "width": w or None, "height": h or None, "wide": w or None,
                     "title": x.get("title") or "", "provider": f"Openverse ({x.get('source') or x.get('provider')})",
                     "source": source, "license": lic})
     return out
@@ -391,9 +479,11 @@ def smithsonian_candidates(query: str, per_page: int = PER_PAGE, page: int = 1) 
             continue
         title = _strip_html(row.get("title")) or "Smithsonian collection object"
         museum = dnr.get("data_source") or "Smithsonian Institution"
-        out.append({"kind": "image", "url": _si_sized(m, 1920), "id": f"si:{m.get('id') or row.get('id')}",
+        asked = picture_width()
+        out.append({"kind": "image", "url": _si_sized(m, asked), "id": f"si:{m.get('id') or row.get('id')}",
                     "credit": f"{title} ({museum}, Smithsonian Open Access, CC0)"[:400],
-                    "thumb": _si_sized(m, 640), "width": w or None, "height": h or None, "title": title,
+                    "thumb": _si_sized(m, 640), "width": w or None, "height": h or None,
+                    "wide": min(w, asked) if w else None, "title": title,
                     "provider": "Smithsonian", "source": "archive", "license": "CC0"})
     return out
 
@@ -414,9 +504,11 @@ def unsplash_candidates(query: str, per_page: int = PER_PAGE, page: int = 1) -> 
             continue
         name = (p.get("user") or {}).get("name") or "an Unsplash photographer"
         sep = "&" if "?" in urls["raw"] else "?"
-        out.append({"kind": "image", "url": f"{urls['raw']}{sep}w=1920&fm=jpg&q=85", "id": f"unsplash:{p['id']}",
+        asked = picture_width()
+        out.append({"kind": "image", "url": f"{urls['raw']}{sep}w={asked}&fm=jpg&q=85", "id": f"unsplash:{p['id']}",
                     "credit": f"Photo by {name} on Unsplash", "thumb": urls.get("small") or urls.get("thumb"),
-                    "width": p.get("width"), "height": p.get("height"), "title": p.get("alt_description") or "",
+                    "width": p.get("width"), "height": p.get("height"),
+                    "wide": min(p.get("width") or asked, asked), "title": p.get("alt_description") or "",
                     "provider": "Unsplash", "source": "stock_photo",
                     "track": (p.get("links") or {}).get("download_location")})
     return out
@@ -697,6 +789,22 @@ def clip_seconds(visual: dict | None) -> float | None:
     return used[1] - used[0] if used else None
 
 
+def scaled_note(asset: dict, i: int, shot: int = 1) -> None:
+    """Say in the log that a visual just stored is smaller than the video, so the render scales it up and it looks
+    softer than the rest: said where it is picked, and not only when the video is watched (TASK-146). A picture
+    fills the frame, so it is scaled up where it is narrower or lower than the frame by more than a twentieth."""
+    from . import sized   # (it imports this module's neighbours)
+    # (a chart or a drawing is not scaled: the render draws it again at the video's size, TASK-145)
+    own = None if asset.get("source") in sized.SCENE_MADE else sized.visual_size(asset)
+    if not own or not own[0] or not own[1]:
+        return
+    times = max(config.W / own[0], config.H / own[1])
+    if times > sized.SCALED_FROM:
+        what = "clip" if asset.get("kind") == "video" else "picture"
+        common.log(f"  Note: scene {i + 1}'s {what}{f' (shot {shot})' if shot > 1 else ''} is {own[0]}×{own[1]}, smaller than "
+                   f"the video ({config.W}×{config.H}): it is shown at {times:.1f} times its size and looks softer")
+
+
 def note_length(asset: dict) -> None:
     """Keep a stored clip's length with it (assets.json "seconds"), so Automatic knows it without measuring."""
     asset.pop("seconds", None)
@@ -817,6 +925,7 @@ def store_shot(project: Path, manifest: list, i: int, shot: int, asset: dict, do
             old.unlink()
     asset["path"] = str(dest)
     note_length(asset)
+    scaled_note(asset, i, shot)
     shots = manifest[i].setdefault("shots", [])
     while len(shots) < shot - 1:
         shots.append(None)
@@ -895,7 +1004,7 @@ def fetch_into(project: Path, manifest: list, i: int, scene: dict, used: set, mi
     if (scene.get("visual") or {}).get("source") == "ai":
         if ai_enabled():
             takes = ai_takes()
-            items = generate_ai_visual(project, ai_prompt(scene, style), "image", takes)
+            items = generate_ai_visual(project, ai_prompt(scene, style), "image", takes, size=(config.W, config.H))
             item = pick_take(project, scene, items) if takes > 1 else items[0]
             return use_visual(project, i, item, manifest=manifest, chosen="ai")
         common.log(f"  Scene {i + 1} is set to an AI image, but AI visuals are off in Settings; using a stock photo")
@@ -950,6 +1059,7 @@ def store_asset(project: Path, manifest: list, i: int, asset: dict, download_fro
             old.unlink()
     asset["path"] = str(dest)
     note_length(asset)
+    scaled_note(asset, i)
     while len(manifest) <= i:
         manifest.append(None)
     if manifest[i] and manifest[i].get("shots"):   # a new main visual keeps the scene's extra shots
@@ -1121,6 +1231,11 @@ def ensure_ai_prompts(project: Path, script: dict, scenes: list[int]) -> int:
     return written
 
 
+class FalInputRefused(RuntimeError):
+    """fal.ai would not take what a request asked for (HTTP 422, its answer to an input a model does not accept),
+    so nothing was made of it."""
+
+
 def fal_run(model: str, arguments: dict, timeout: float = 900) -> dict:
     """Run a fal.ai model through its queue and return its result."""
     if not config.FAL_KEY:
@@ -1136,7 +1251,8 @@ def fal_run(model: str, arguments: dict, timeout: float = 900) -> dict:
         raise RuntimeError(f"The request could not be sent to fal.ai ({type(e).__name__}: {str(e)[:160]}). Nothing "
                            "was generated; check the internet connection and try again") from e
     if r.status_code >= 400:
-        raise RuntimeError(f"fal.ai refused the request ({r.status_code}): {r.text[:300]}")
+        raise (FalInputRefused if r.status_code == 422 else RuntimeError)(
+            f"fal.ai refused the request ({r.status_code}): {r.text[:300]}")
     submitted = r.json()
     status_url, response_url = submitted["status_url"], submitted["response_url"]
     end, last = time.time() + timeout, None
@@ -1156,7 +1272,8 @@ def fal_run(model: str, arguments: dict, timeout: float = 900) -> dict:
         time.sleep(2)
     res = common.HTTP.get(response_url, headers=headers, timeout=60)
     if res.status_code >= 400:
-        raise RuntimeError(f"fal.ai result error {res.status_code}: {res.text[:300]}")
+        raise (FalInputRefused if res.status_code == 422 else RuntimeError)(
+            f"fal.ai result error {res.status_code}: {res.text[:300]}")
     return res.json()
 
 
@@ -1168,17 +1285,72 @@ def ai_items(project: Path) -> list[dict]:
 # fal.ai's models differ in how they take a picture's shape and how many pictures they make per request, so each
 # family gets its own input, matched on the model id; others get the original FLUX input. Stills come out 16:9 and
 # at least 1080p where the model allows it, and clips silent: the render drops their sound, which costs extra.
-def fal_image_request(model: str, prompt: str, count: int) -> tuple[dict, int]:
-    """The input that makes `count` 16:9 images with this model, and how many requests that takes (some models
-    make one image per request)."""
+AI_STANDARD = (1920, 1080)   # the size an AI picture is asked for where no larger one is wanted
+FLUX2_MOST = 4 * 1000 * 1000   # FLUX.2 makes pictures of four megapixels at the most: 2560×1440 is the largest 16:9 asked of it
+
+
+def ai_image_size(model: str, size: tuple[int, int] | None = None) -> tuple[int, int] | None:
+    """The pixels an AI picture is asked for with this model, for a video of `size` (none: 1920×1080, as it always
+    was): the video's size where the model takes one (Seedream from 2560×1440 up, FLUX.2 up to four megapixels),
+    or None where the model takes a named size and not pixels (TASK-146)."""
     m = model.lower()
+    w, h = size or AI_STANDARD
     if "nano-banana" in m or "gemini" in m:
-        return {"prompt": prompt, "aspect_ratio": "16:9", "resolution": "2K", "num_images": count}, 1
-    if "seedream" in m:   # (its sizes start at 2560 x 1440)
-        return {"prompt": prompt, "image_size": {"width": 2560, "height": 1440}, "num_images": count}, 1
+        return None
+    if "seedream" in m:   # (its sizes start at 2560 x 1440, and go up to 4096 a side)
+        return (max(2560, min(w, 4096)), max(1440, min(h, 4096)))
     if "flux-2" in m:
-        return {"prompt": prompt, "image_size": {"width": 1920, "height": 1080}}, count
+        return (w, h) if w * h <= FLUX2_MOST else (2560, 1440)
+    return None
+
+
+def ai_image_factor(model: str, size: tuple[int, int] | None = None) -> float:
+    """How many times its usual price (AI_IMAGE_COST, the price of a picture at 1920×1080) an AI picture for a
+    video of `size` costs with this model, by fal.ai's own pages as read on 2026-12-23. FLUX.2: $0.03 for the first
+    megapixel and $0.015 for each further one, a megapixel being 1024 × 1024 and rounded up. Nano Banana: "4K
+    outputs will be charged at double the standard rate". Seedream and the others: one price for every size."""
+    m = model.lower()
+    if not size or tuple(size) == AI_STANDARD:
+        return 1.0
+    if "flux-2" in m:
+        price = lambda w, h: 0.03 + 0.015 * (max(1, math.ceil(w * h / 1024 ** 2)) - 1)   # noqa: E731
+        return price(*ai_image_size(model, size)) / price(*AI_STANDARD)
+    if "nano-banana" in m or "gemini" in m:
+        return 2.0 if size[0] > 2560 else 1.0
+    return 1.0
+
+
+def ai_image_price(size: tuple[int, int] | None = None, model: str | None = None) -> float:
+    """What one AI picture for a video of `size` costs with the model set (or `model`), in USD: the price in
+    Settings times what the model charges for the larger size (ai_image_factor). None for the size: the usual
+    price."""
+    return round(config.AI_IMAGE_COST * ai_image_factor(model or config.AI_IMAGE_MODEL, size), 4)
+
+
+def fal_image_request(model: str, prompt: str, count: int, size: tuple[int, int] | None = None) -> tuple[dict, int]:
+    """The input that makes `count` 16:9 images with this model, and how many requests that takes (some models
+    make one image per request). `size` is the video's, where a picture as large as the video is wanted (a
+    scene's own picture): each model is asked for its size nearest above it (ai_image_size)."""
+    m = model.lower()
+    pixels = ai_image_size(model, size)
+    if "nano-banana" in m or "gemini" in m:   # (named sizes: 2K is wider than a 1440p video, 4K than a 4K one)
+        resolution = "4K" if size and size[0] > 2560 else "2K"
+        return {"prompt": prompt, "aspect_ratio": "16:9", "resolution": resolution, "num_images": count}, 1
+    if "seedream" in m:
+        return {"prompt": prompt, "image_size": {"width": pixels[0], "height": pixels[1]}, "num_images": count}, 1
+    if "flux-2" in m:
+        return {"prompt": prompt, "image_size": {"width": pixels[0], "height": pixels[1]}}, count
     return {"prompt": prompt, "image_size": "landscape_16_9", "num_images": count}, 1
+
+
+def ai_image_asked(model: str, size: tuple[int, int] | None = None) -> str | None:
+    """In words, the size an AI picture for a video of `size` is asked for with this model where that is larger
+    than the model's usual one ("2560×1440", or "4K" for a model with named sizes). None where it is the usual."""
+    args, usual = fal_image_request(model, "", 1, size)[0], fal_image_request(model, "", 1)[0]
+    if args == usual:
+        return None
+    pixels = args.get("image_size")
+    return args.get("resolution") or (f"{pixels['width']}×{pixels['height']}" if isinstance(pixels, dict) else None)
 
 
 def fal_video_request(model: str, prompt: str, image: str | None = None) -> dict:
@@ -1444,16 +1616,18 @@ AI_CLIP_SECONDS = 5  # how long a generated clip is
 
 
 def generate_ai_visual(project: Path, prompt: str, kind: str = "image", count: int = 1,
-                       source: str | None = None, picture: dict | None = None) -> list[dict]:
+                       source: str | None = None, picture: dict | None = None,
+                       size: tuple[int, int] | None = None) -> list[dict]:
     """Generate images (or one video clip) for a project and keep them in ai/. Returns the new items. `source` is
     the id of one of the project's AI images to animate into the clip (with AI_ANIMATE_MODEL); `picture` is any
     other picture to animate: a scene's visual with the URL fal.ai reads it from (`fal_url`), whose credit and
-    licence the clip carries on."""
+    licence the clip carries on. `size` is the video's, for an image that should be as large as the video (a
+    scene's own picture): the model's larger size is asked for, at that size's price (ai_image_price)."""
     if not ai_enabled(kind):
         raise RuntimeError("AI video clips are switched off in Settings" if kind == "video" and ai_enabled()
                            else "AI visuals are switched off in Settings, or FAL_KEY is not set in .env")
     prompt = " ".join(prompt.split())[:1500]
-    still = None
+    still = larger = None
     if source:
         still = next((x for x in ai_items(project) if x["id"] == source and x["kind"] == "image"), None)
         if kind != "video" or not still or not (project / "ai" / still["file"]).is_file():
@@ -1461,9 +1635,11 @@ def generate_ai_visual(project: Path, prompt: str, kind: str = "image", count: i
     if picture and kind != "video":
         raise RuntimeError("Only a video clip can be made from a picture")
     if kind == "image":
-        model, price = config.AI_IMAGE_MODEL, config.AI_IMAGE_COST
-        args, rounds = fal_image_request(model, prompt, count)
-        common.log(f"Generating {count} AI image(s) with {model} (about ${price * count:.2f})")
+        model, price = config.AI_IMAGE_MODEL, ai_image_price(size)
+        args, rounds = fal_image_request(model, prompt, count, size)
+        larger = ai_image_asked(model, size)
+        common.log(f"Generating {count} AI image(s) with {model}" + (f" at {larger}" if larger else "")
+                   + f" (about ${price * count + 1e-9:.2f})")
     elif still or picture:
         model, price = config.AI_ANIMATE_MODEL, config.AI_ANIMATE_COST
         common.log(f"Animating {'an AI image' if still else 'a picture'} into a 5-second clip with {model} "
@@ -1480,7 +1656,16 @@ def generate_ai_visual(project: Path, prompt: str, kind: str = "image", count: i
     folder.mkdir(parents=True, exist_ok=True)
     new = []
     for _ in range(rounds):   # each request's files are kept before the next one, so a failure loses nothing paid for
-        result = fal_run(model, args)
+        try:
+            result = fal_run(model, args)
+        except FalInputRefused:
+            if not larger:
+                raise
+            # (the model would not make a picture that large: its usual size, at its usual price)
+            common.log(f"  {model} did not take a picture of {larger}; asking for its usual size instead "
+                       f"(about ${config.AI_IMAGE_COST * count + 1e-9:.2f})")
+            args, price, larger = fal_image_request(model, prompt, count)[0], config.AI_IMAGE_COST, None
+            result = fal_run(model, args)
         urls = [im["url"] for im in result.get("images") or [] if im.get("url")] if kind == "image" else \
             [u for u in [(result.get("video") or {}).get("url")] if u]
         if urls:   # billed once generated, even if a download below fails

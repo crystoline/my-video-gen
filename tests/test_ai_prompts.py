@@ -63,7 +63,7 @@ def test_fetching_visuals_has_claude_write_the_missing_prompts_in_one_call(clien
     monkeypatch.setattr(pl, "AI_VISUALS", "images")
     made = []
 
-    def generate(project, prompt, kind="image", count=1, source=None):
+    def generate(project, prompt, kind="image", count=1, source=None, size=None):   # (size: the video's, TASK-146)
         made.append(prompt)
         folder = project / "ai"
         folder.mkdir(exist_ok=True)

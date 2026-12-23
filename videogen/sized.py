@@ -323,17 +323,32 @@ SCENE_SIZED = "assets/sized"   # in a video's folder: scenes' charts and drawing
 SCENE_MADE = ("chart", "drawing")   # the visuals (assets.json "source") a scene keeps the data of
 
 
+_VISUAL_SIZES: dict = {}   # a visual's pixels by its file (its path, when it changed, its bytes): measured once
+
+
 def visual_size(visual: dict) -> tuple[int, int] | None:
-    """The pixels of a scene's visual (a picture, or a clip), or None when its file cannot be read."""
+    """The pixels of a scene's visual (a picture, or a clip), or None when its file cannot be read. Measured once
+    for a file as it is: the Visuals tab asks for every visual each time it is drawn (TASK-146)."""
     path = Path(visual.get("path") or "")
     try:
-        if visual.get("kind") == "video":
-            info = editor.probe_media(path)
-            return (int(info["width"]), int(info["height"])) if info["width"] and info["height"] else None
-        with Image.open(path) as img:
-            return img.size
-    except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+        st = path.stat()
+    except OSError:
         return None
+    key = (str(path), st.st_mtime_ns, st.st_size, visual.get("kind") == "video")
+    if key not in _VISUAL_SIZES:
+        if len(_VISUAL_SIZES) > 5000:
+            _VISUAL_SIZES.clear()
+        try:
+            if visual.get("kind") == "video":
+                info = editor.probe_media(path)
+                found = (int(info["width"]), int(info["height"])) if info["width"] and info["height"] else None
+            else:
+                with Image.open(path) as img:
+                    found = img.size
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+            found = None
+        _VISUAL_SIZES[key] = found
+    return _VISUAL_SIZES[key]
 
 
 def scene_visual(project: Path, scene: dict | None, visual: dict, size: tuple[int, int], make: bool = True,

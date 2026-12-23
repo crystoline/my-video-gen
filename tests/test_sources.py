@@ -38,10 +38,16 @@ def http(monkeypatch):
     return install
 
 
+COMMONS, COMMONS_FROM = "wikipedia/commons", "utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content"
+
+
 def commons_page(pageid, title, lic, mime="image/jpeg", w=4000, h=3000, **info):
+    """A file as Commons answers for it (the forms of its addresses as read on 2026-12-23, TASK-146): the file itself
+    on upload.wikimedia.org, its 1920-pixel copy on thumb.wikimedia.org, each with what it was asked through."""
     return {"pageid": pageid, "title": f"File:{title}", "index": pageid, "imageinfo": [dict({
-        "url": f"https://upload.wikimedia.org/x/{title}?utm_content=original", "width": w, "height": h, "mime": mime,
-        "thumburl": f"https://upload.wikimedia.org/thumb/x/{title}/1920px-{title}",
+        "url": f"https://upload.wikimedia.org/{COMMONS}/a/ab/{title}?{COMMONS_FROM}=original",
+        "width": w, "height": h, "mime": mime,
+        "thumburl": f"https://thumb.wikimedia.org/{COMMONS}/thumb/a/ab/{title}/1920px-{title}?{COMMONS_FROM}=thumbnail",
         "descriptionurl": f"https://commons.wikimedia.org/wiki/File:{title}",
         "extmetadata": {"LicenseShortName": {"value": lic}, "ObjectName": {"value": title.rsplit('.', 1)[0]},
                         "Artist": {"value": '<a href="//x">Jane &amp; Co</a>'}}}, **info)]}
@@ -67,14 +73,33 @@ def test_wikimedia_commons_images_and_videos(http):
     images = pl.commons_image_candidates("volcano eruption")
     assert [c["id"] for c in images] == ["commons:2"]
     c = images[0]
-    assert c["url"].endswith("/1920px-Eruption.jpg") and c["thumb"].endswith("/640px-Eruption.jpg")
+    # (its 1920-pixel copy, and a preview of a width Wikimedia's file server makes: it refuses 640, which this
+    # app asked for until TASK-146)
+    assert c["url"].split("?")[0].endswith("/1920px-Eruption.jpg") and c["wide"] == 1920
+    assert c["thumb"] == "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Eruption.jpg/500px-Eruption.jpg"
     assert c["credit"].startswith("Eruption by Jane & Co (CC BY 4.0), via Wikimedia Commons: https://commons")
     assert c["source"] == "archive" and c["kind"] == "image"
     params = calls[-1][1]
     assert params["gsrsearch"] == "volcano eruption filetype:bitmap" and params["gsrnamespace"] == 6
+    assert params["iiurlwidth"] == 1920
     videos = pl.commons_video_candidates("lava")
     assert [(v["id"], v["kind"], v["duration"]) for v in videos] == [("commons:5", "video", 24)]
-    assert calls[-1][1]["gsrsearch"] == "lava filetype:video"
+    assert calls[-1][1]["gsrsearch"] == "lava filetype:video" and calls[-1][1]["iiurlwidth"] == 500   # (its poster)
+    assert videos[0]["wide"] == 3840 and videos[0]["thumb"] == "https://thumb/lava.jpg"
+
+
+def test_wikimedia_commons_says_when_its_search_is_too_busy(http, monkeypatch):
+    """Commons answers 200 with an error inside when its search is too busy (as it did on 2026-12-23). That is a
+    search that failed, and the picker says so; it was read as a search that found nothing."""
+    busy = {"error": {"code": "cirrussearch-too-busy-error", "info": "Search is currently too busy. Please try again later."},
+            "servedby": "mw-api-ext"}
+    http({"https://commons.wikimedia.org/w/api.php": busy})
+    with pytest.raises(requests.RequestException, match="too busy"):
+        pl.commons_image_candidates("volcano")
+    monkeypatch.setattr(pl, "VISUAL_PROVIDERS", ["wikimedia"])
+    results, errors = pl.search_candidates("archive", "volcano")
+    assert results == [] and errors == ["Wikimedia Commons search failed: Search is currently too busy. Please try again later."]
+    assert pl.archive_search("volcano", set()) is None   # (fetching by itself goes on to the next source)
 
 
 def test_openverse_filters_licences_and_uses_its_attribution(http, monkeypatch):

@@ -1,6 +1,6 @@
 # Hi-def implementation plan
 
-Last updated: 2026-12-23 · Status: approved by the creator on 2026-12-23, every question as assumed; TASK-140 to TASK-145 are DONE (the creator has yet to choose the soft look's finish) · Tasks TASK-140 to TASK-146 for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-23 · Status: approved by the creator on 2026-12-23, every question as assumed; TASK-140 to TASK-146 are DONE: every task of the plan is built (the creator has yet to choose the soft look's finish) · Tasks TASK-140 to TASK-146 for [BACKLOG.md](BACKLOG.md)
 
 Asked for by the creator on 2026-12-22, after their first 3D video: "I interest in more high quality, hi-def animation/output". Today every video is 1920×1080 at 30 frames a second, whatever it is made of. This plan lets a video be made at 2560×1440 or 3840×2160, makes what the app draws itself sharp at that size, says what will not be sharp before the wait, and gives the 3D picture itself a pass, because more pixels alone do not make a plain picture rich. It works as the Editor's and the 3D scenes' plans did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md when it is done. Points are the backlog's.
 
@@ -142,6 +142,8 @@ DONE on 2026-12-23: what was built, verified and left is in [BACKLOG.md](BACKLOG
 - Verification: a two-scene video rendered for real at 2560×1440; a callout's height as a share of the frame the same at both sizes; the final of a 1080p video shown as out of date after the setting changed.
 
 ### TASK-146: Pictures asked for at the size the video needs (3 points)
+
+DONE on 2026-12-23: what was built, verified and left is in [BACKLOG.md](BACKLOG.md), TASK-146. A picture is asked for as wide as the video (Wikimedia Commons, the Smithsonian and Unsplash asked for 1920 whatever the video; NASA's original and Pixabay's larger copies are taken where the video needs them), and a clip comes as the file as wide as the video. A scene's AI picture is asked for in the model's larger size (FLUX.2 [pro] 2560×1440 at about $0.075 in place of $0.045, Seedream 4.5 3840×2160 at the same price, Nano Banana Pro 4K at twice the price), with that price in every estimate and in the log first; at 1080p nothing changes (Q8). A picture or clip smaller than the video says so on the picker's results, in the log and on the scene's card. Found and fixed on the way: Commons' previews did not load, a Commons search that failed read as one that found nothing, and half a cent was said rounded down. Left: no AI picture was asked of the real fal.ai, and a larger AI picture follows the Output size with no switch of its own.
 
 - A stock picture is asked for as wide as the output where the source has it (three sources ask for 1920 today).
 - An AI picture is asked for in the model's larger size where it has one, with the price said first (Q8).

@@ -566,7 +566,9 @@ def project_state(slug: str, detail: bool = False) -> dict:
                       "pace": pace[i] if i < len(pace) else None},
             "asset": None if not asset else dict(
                 provenance(asset), query=asset.get("query"), url=file_url(slug, Path(asset["path"])), **clip_info(asset),
-                shots=[None if not s else dict(provenance(s), url=file_url(slug, Path(s["path"])), **clip_info(s))
+                size=shown_size(asset),   # (its own pixels: one smaller than the video says so, TASK-146)
+                shots=[None if not s else dict(provenance(s), url=file_url(slug, Path(s["path"])), size=shown_size(s),
+                                               **clip_info(s))
                        for s in asset.get("shots") or []]),
             # The visuals this scene shows (its own setting or Automatic), what Automatic would give, and how long
             # each one is on screen
@@ -610,6 +612,7 @@ def project_state(slug: str, detail: bool = False) -> dict:
                   (("script", "factcheck"), ("voiceover", "voiceover"), ("render", "render"), ("build", "build"),
                    ("upload", "upload"))},
         "video_changes": video_changes,
+        "video_size": [pl.W, pl.H],   # (what the video is made at: Settings, Output size)
         "thumbnail_changes": thumb_changes,
         "thumbnail_outdated": bool(thumb_changes) if record.get("thumbnail") and script
         else thumb.exists() and mtime(thumb) < mtime(p / "script.json"),
@@ -639,6 +642,12 @@ def clip_info(visual: dict) -> dict:
         return {}
     length = pl.clip_length(visual)
     return {"length": round(length, 2) if length else None, "start": visual.get("start"), "end": visual.get("end")}
+
+
+def shown_size(visual: dict) -> tuple[int, int] | None:
+    """A stored visual's own pixels, by which the Visuals tab says that the render scales it up (TASK-146). None for
+    a chart or a drawing: the render draws those again at the video's size from what the scene keeps (TASK-145)."""
+    return None if visual.get("source") in pl.SCENE_MADE else pl.visual_size(visual)
 
 
 def provenance(asset: dict) -> dict:
@@ -1038,7 +1047,8 @@ def job_generate_visual(slug: str, prompt: str, kind: str, count: int, source: s
             prompt = pl.animation_prompt(move, still.get("prompt") or "")
     if describe and scene is not None and not source:
         prompt = described_prompt(p, scene, kind, prompt)
-    new = pl.generate_ai_visual(p, prompt, kind, count, source=source)
+    # (a scene's own picture is asked for as large as the video, at that size's price: TASK-146)
+    new = pl.generate_ai_visual(p, prompt, kind, count, source=source, size=(pl.W, pl.H) if kind == "image" else None)
     pl.log("Kept in the AI visuals: " + ", ".join(item["id"] for item in new))
     if not shot or scene is None:
         return
@@ -1816,7 +1826,8 @@ def narration_usd(chars: int) -> float | None:
 
 
 def _cost(service: str, what: str, usd: float | None = None, chars: int = 0) -> dict:
-    return {"service": service, "what": what, "usd": round(usd, 2) if usd else None, "chars": chars}
+    # (to the cent, half a cent rounded up: a price of $0.075 is said as $0.08 and not as $0.07, TASK-146)
+    return {"service": service, "what": what, "usd": round(usd + 1e-9, 2) if usd else None, "chars": chars}
 
 
 def narration_cost(p: Path, chars: int, what: str, voice: dict | None = None) -> dict:
@@ -1858,7 +1869,8 @@ def prepare_costs(p: Path | None, script: dict | None, recorded: list[dict], min
         takes = pl.ai_takes()
         items.append(_cost("Claude", "write the AI image prompts", claude_cost("prompts", recorded)))
         items.append(_cost("fal.ai", f"up to {_count(images * takes, 'AI image')} where no real footage exists"
-                           + (f" ({takes} takes of each)" if takes > 1 else ""), images * takes * pl.AI_IMAGE_COST))
+                           + (f" ({takes} takes of each)" if takes > 1 else ""),
+                           images * takes * pl.ai_image_price((pl.W, pl.H))))
         if takes > 1:
             items.append(_cost("Claude", f"keeps the best take for up to {_count(images, 'scene')}",
                                images * claude_cost("pick", recorded)))
@@ -1882,7 +1894,8 @@ def visual_costs(script: dict, scenes: list[int], recorded: list[dict], shots: i
     if ai:
         takes = pl.ai_takes()
         out.append(_cost("fal.ai", f"{_count(len(ai) * takes, 'AI image')} for scenes set to AI-generated"
-                         + (f" ({takes} takes each)" if takes > 1 else ""), len(ai) * takes * pl.AI_IMAGE_COST))
+                         + (f" ({takes} takes each)" if takes > 1 else ""),
+                         len(ai) * takes * pl.ai_image_price((pl.W, pl.H))))
         if takes > 1:
             out.append(_cost("Claude", f"keeps the best take for {_count(len(ai), 'scene')}",
                              len(ai) * claude_cost("pick", recorded)))
@@ -1966,7 +1979,7 @@ def estimate_costs(p: Path, script: dict, action: str, data: dict) -> list[dict]
                                    claude_cost("prompts", recorded)))
             items.append(_cost("fal.ai", (_count(count, "5-second AI video clip") if count > 1 else "a 5-second AI video clip")
                                if video else _count(count, "AI image"),
-                               count * (pl.AI_VIDEO_COST if video else pl.AI_IMAGE_COST)))
+                               count * (pl.AI_VIDEO_COST if video else pl.ai_image_price((pl.W, pl.H)))))
     elif action == "animate_visual":
         if pl.motion_checked(asked_check(data)):
             items.append(_cost("Claude", f"look at scene {scene + 1}'s picture and write its move",
@@ -2553,7 +2566,8 @@ def api_project_music(slug):
 CANDIDATES: "OrderedDict[str, dict]" = OrderedDict()   # search results by id, with their download URLs
 _candidates_lock = threading.Lock()
 PUBLIC_FIELDS = ("id", "kind", "provider", "source", "thumb", "preview", "credit", "duration", "width", "height", "title",
-                 "project")   # (project: the other video an AI visual was made for)
+                 "project", "wide")   # (project: the other video an AI visual was made for; wide: the width of the
+#                                       file a result brings, where its source says: TASK-146)
 
 
 @app.get("/api/projects/<slug>/scenes/<int:scene>/candidates")
@@ -2574,6 +2588,9 @@ def api_candidates(slug, scene):
         page = 1
     titles: dict = {}
 
+    def own_width(f: Path, kind: str) -> int | None:   # (how wide a file kept on this computer is: TASK-146)
+        return (pl.visual_size({"path": str(f), "kind": kind}) or (None,))[0]
+
     def title_of(d: Path) -> str:   # (another video's title, read once per request)
         if d.name not in titles:
             try:
@@ -2589,6 +2606,7 @@ def api_candidates(slug, scene):
             f = d / pl.MINE / item["file"]
             thumb = file_url(d.name, d / pl.MINE / item["thumb"]) if item.get("thumb") else None
             return dict(item, thumb=thumb or (file_url(d.name, f) if item["kind"] == "image" else None),
+                        wide=own_width(f, item["kind"]),
                         preview=file_url(d.name, f) if item["kind"] == "video" else None, provider="Your file",
                         source="custom", title=item.get("name") or item.get("credit") or "Your file", project=origin)
 
@@ -2601,6 +2619,7 @@ def api_candidates(slug, scene):
     elif source == "ai":   # the images and clips generated for this video, newest first; with scope=all, then other videos'
         def ai_result(d: Path, item: dict, origin: str | None) -> dict:
             return dict(item, thumb=file_url(d.name, d / "ai" / item["thumb"]) if item.get("thumb") else None,
+                        wide=own_width(d / "ai" / item["file"], item["kind"]),
                         preview=file_url(d.name, d / "ai" / item["file"]) if item["kind"] == "video" else None,
                         title=item.get("prompt", "")[:120], project=origin)
 
@@ -2629,6 +2648,7 @@ def api_candidates(slug, scene):
         out.append(item)
     timeline = timeline_for(p, script)
     return jsonify({"query": query, "source": source, "page": page, "results": out, "errors": errors,
+                    "video_size": [pl.W, pl.H],   # (a result narrower than the video says so in the picker)
                     "scene_seconds": timeline[scene]["duration"] if scene < len(timeline) else None,
                     "stock_providers": pl.stock_providers(),
                     "providers": [name for name, _ in pl.providers_for(source)] if source in pl.SEARCHERS else [],
@@ -4860,6 +4880,10 @@ def api_status():
         "languages": pl.LANGUAGES, "ages": list(pl.AGES.items()),   # (in order)
         "voice_providers": [[k, pl.provider_label(k)] for k in pl.VOICE_PROVIDERS],   # (Kokoro says where it is read)
         "assistant": {"on": pl.ASSISTANT == "on", "model": pl.ASSISTANT_MODEL, "chips": pl.ASSISTANT_CHIPS},
+        # (what one AI picture for a scene costs at the video's size, and the larger size it is asked for, in words,
+        # where the model has one: TASK-146)
+        "ai_image": {"price": pl.ai_image_price((pl.W, pl.H)), "size": pl.ai_image_asked(pl.AI_IMAGE_MODEL, (pl.W, pl.H)),
+                     "usual": pl.AI_IMAGE_COST},
         # (what Settings → Video offers as a scripted video's size, from the one table of sizes: TASK-145)
         "output_sizes": [{"id": k, "label": pl.SIZE_LEVELS[k][0], "width": pl.level_size(k)[0], "height": pl.level_size(k)[1]}
                          for k in pl.SIZE_LEVELS],

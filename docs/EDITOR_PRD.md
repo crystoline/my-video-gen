@@ -242,6 +242,30 @@ FR-E1 to FR-E64 are new. Where an existing FR applies (FR-15 AI visuals, FR-19 c
 
   *Added on 2026-12-11: the creator asked "Gemerating youtube kind of description should also be available". An animation made in the Editor has no script, so its Publish screen opened with the credits only.*
 
+### An edit's own details and thumbnail (TASK-149)
+
+- **FR-E90** An edit keeps its own title, description and tags, as a script keeps a scripted video's.
+  - **Kept with the edit** (`editor/details.json`), not with one export: every export's Publish screen starts with them, and so does the text for a Reel or a TikTok (its title and its hashtags).
+  - **Kept as they change:** the Publish screen's Title, Description and Tags are kept when a field is left. Nothing is drawn again, so typing elsewhere goes on; a refusal is said in a toast and the field stays as typed. **Tags** is a new field: words with commas between them, read back as they were kept (tidied, none twice). A Short also gets the tag Shorts by itself, which the field does not show.
+  - **A kept description and the credits:** the box holds the whole description, the credits and disclosures included (FR-E66). The text is kept with the credits of the export it was typed on. On another export those lines give way to that export's own: taken out when it credits nothing, put before the hashtags when the kept text had none (`editor.with_credits`). Credits the creator rewrote by hand are no longer found, and stay as typed on every export.
+  - **Claude's description** of an export (FR-E66) becomes the edit's: the next export starts with it, with its own credits. Claude is told the edit's own title.
+  - **Emptied, each goes back** to what every export starts with: the video's name, FR-E66's description, the script's tags.
+  - **Limits, refused in words:** a title of 100 characters, a description of 4,900, thumbnail text of 60, tags that are not words, a moment that is not a number of seconds. A refused change keeps nothing of what came with it. A video with no edit yet is refused.
+  - **The upload** sends the form's title, description and tags; started without them, it sends the edit's kept ones.
+  - **An episode of a series** (PRD FR-35) is offered on the form as it is on the Script tab: **Add to the title** and **Add to the description**, added to the fields as they stand and kept like any other change.
+  - **Routes:** `PUT /api/projects/<slug>/editor/details` (any of `title`, `description`, `tags`, `thumbnail_text`, `thumbnail_at`; `export` names the export whose screen the change was made on, and the answer is then that export as the screen shows it). An export's `GET` carries `details` beside `defaults`. Job `editor_publish` takes `tags`.
+- **FR-E91** An export's thumbnail is made and changed as a scripted video's is.
+  - **The words:** the edit's thumbnail text is drawn on the frame as a scripted video's thumbnail carries its words (`render.thumbnail_words`, which both use: yellow capitals with a black outline over a dark fade, three lines at most), and the picture is 1280 pixels on its longer side. On an upright export the fade comes from the bottom and the words stand in the lower part, smaller when wide letters would not fit the width. Without text the thumbnail stays the export's own frame, at the export's size.
+  - **The moment:** a slider on the Publish screen chooses the second of the export the frame is read at. Without one it is a third of the way in, where an export takes its frame, and **A third of the way in** goes back to that. A moment past the end is read just before the end.
+  - **Kept with the edit:** the words and the moment are the edit's. When an export finishes, its thumbnail is made with them by itself and the log says so; a failure there is logged and leaves the export's own frame, and the export is finished all the same.
+  - **Save and update** on the Publish screen's **Thumbnail** card keeps the words and the moment and makes this export's thumbnail again. It is free and needs no job: FFmpeg reads one frame. The card shows the picture large enough to read the words.
+  - **Out of date:** `thumbnail.json` beside an export's thumbnail records the words and the moment it was made from. When the edit's differ, the card says "Update the thumbnail to include: Thumbnail text changed" or "The moment it is taken from changed", as a scripted video's thumbnail is marked. An export from before this task reads as made without words, a third of the way in, which it was.
+  - **Used:** the picture is the export's `thumbnail.jpg`: what the upload sets as the video's thumbnail, and what the library shows for a saved render. After an upload the card shows the picture and nothing to change, since YouTube has its copy.
+  - **Route:** `POST /api/projects/<slug>/editor/exports/<id>/thumbnail` (`text`, `at`; refused for an unknown or unfinished export and without FFmpeg). An export's `GET` carries `thumbnail` (`text`, `at`, `second`, `length`, `outdated`, `changes`).
+- **FR-E92** A video without a rendered thumbnail of its own shows its newest finished export's. An animation's card on the Videos page, its row on a series' page and a series' card have a picture from its first export on; a scripted video's own thumbnail still comes first.
+
+  *Added on 2026-12-23: the creator asked "In the editor mode, I want it to description and thumbnail like the creator mode video". An edit's title and description were typed anew on every export's Publish screen and were gone when the screen was left; it had no tags; its thumbnail was a bare frame with no words and no choice of moment; and an animation's card had no picture.*
+
 ### 3D scenes (TASK-115 onwards)
 
 Shots in 3D that Blender renders on the creator's computer and the Editor places as clips, planned in [SCENES_3D_PLAN.md](SCENES_3D_PLAN.md).

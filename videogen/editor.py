@@ -1558,9 +1558,10 @@ def post_text(project: Path, doc: dict, first: int, last: int) -> str:
     when there is one), the credits, the AI disclosure and the tags as hashtags."""
     script = _script(project)
     meta = common.load_meta(project)
-    title = (script.get("title") or meta.get("topic") or project.name).strip()
+    kept = edit_details(project)   # (TASK-149: the edit's own title and tags come first)
+    title = (kept["title"] or script.get("title") or meta.get("topic") or project.name).strip()
     sections = [[title], *_post_sections(doc, first, last, script)]
-    tags = [re.sub(r"[^A-Za-z0-9]", "", t) for t in script.get("tags") or []]
+    tags = [re.sub(r"[^A-Za-z0-9]", "", t) for t in (script.get("tags") or [] if kept["tags"] is None else kept["tags"])]
     tags = [t for t in tags if t][:10]
     if tags:
         sections.append([" ".join(f"#{t}" for t in tags)])
@@ -2254,6 +2255,222 @@ def publish_blocked(publish: dict | None) -> str | None:
     return None
 
 
+# ----------------------------------------------------------------------------
+# An edit's own details (TASK-149): its title, description, tags and thumbnail text, kept with the edit as a script
+# keeps a scripted video's, and the moment its thumbnail is taken from. Every export of the edit starts its Publish
+# screen with them, and an export's thumbnail carries the words.
+# ----------------------------------------------------------------------------
+DETAILS_FILE = "details.json"          # in the editor's folder
+THUMBNAIL_RECORD = "thumbnail.json"    # beside an export's thumbnail.jpg: the words and the moment it was made from
+DETAILS_LOCK = threading.Lock()
+DESCRIPTION_MAX = 4900
+
+
+def _details_file(project: Path) -> dict:
+    path = Path(project) / EDITOR_DIR / DETAILS_FILE
+    try:
+        data = common.load_json(path) if path.exists() else {}
+    except (OSError, ValueError):
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def _seconds(value) -> float | None:
+    ok = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+    return round(float(value), 2) if ok else None
+
+
+def edit_details(project: Path) -> dict:
+    """What is kept with the edit: "title" and "description" ('' when none is), "added" (the credits and disclosures
+    the description was kept with; None when that is not known), "tags" (None: none of its own), "thumbnail_text"
+    and "thumbnail_at" (seconds into an export; None: a third of the way in, where an export takes its frame)."""
+    data = _details_file(project)
+    tags = data.get("tags")
+    return {"title": str(data.get("title") or ""), "description": str(data.get("description") or ""),
+            "added": data["added"] if isinstance(data.get("added"), str) else None,
+            "tags": [str(t) for t in tags] if isinstance(tags, list) and tags else None,
+            "thumbnail_text": str(data.get("thumbnail_text") or ""), "thumbnail_at": _seconds(data.get("thumbnail_at"))}
+
+
+def added_block(project: Path, record: dict) -> str:
+    """The lines the app itself puts in an export's description: the credits of its media and its disclosures."""
+    snapshot = export_dir(project, record["id"]) / "snapshot.json"
+    doc = common.load_json(snapshot) if snapshot.exists() else None
+    return _join_sections(_post_sections(doc, record["first"], record["last"], {})) if doc else ""
+
+
+def with_credits(text: str, old: str | None, new: str) -> str:
+    """A kept description on another export's Publish screen: the credits and disclosures it was kept with (`old`)
+    give way to that export's own (`new`), before the hashtags when it had none. When the creator changed those
+    lines by hand they are no longer found, and the text stays as it was kept."""
+    from . import youtube
+    if old is None or old == new:
+        return text
+    if old and old in text:
+        return re.sub(r"\n{3,}", "\n\n", text.replace(old, new, 1)).strip()
+    if not old and new:
+        body, hashtags = youtube.split_hashtags(text)
+        return "\n\n".join(part for part in (body, new, hashtags) if part)
+    return text
+
+
+def save_details(project: Path, changes: dict, export_id: str | None = None) -> dict:
+    """Keep what `changes` names of the edit's details; the rest stays. "title" (100 characters; '' goes back to the
+    video's name), "description" (4,900; '' goes back to the one every export starts with), "tags" (a list, or a
+    line with commas; none goes back to the script's), "thumbnail_text" (60; '' for the frame alone) and
+    "thumbnail_at" (seconds from the start of an export; None: a third of the way in). A description is kept with
+    the credits and disclosures of the export it was written on (`export_id`), so another export shows its own."""
+    from . import youtube
+    project = Path(project)
+    new: dict = {}
+    if "title" in changes:
+        new["title"] = " ".join(str(changes["title"] or "").split())
+        if len(new["title"]) > 100:
+            raise ValueError("A title holds at most 100 characters")
+    if "description" in changes:
+        new["description"] = str(changes["description"] or "").strip()
+        if len(new["description"]) > DESCRIPTION_MAX:
+            raise ValueError(f"A description holds at most {DESCRIPTION_MAX:,} characters (this one has {len(new['description']):,})")
+        record = load_export(project, export_id) if export_id else None
+        new["added"] = added_block(project, record) if record and new["description"] else None
+    if "tags" in changes:
+        tags = changes["tags"]
+        tags = tags.split(",") if isinstance(tags, str) else [] if tags is None else tags
+        if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+            raise ValueError("Tags are words or short phrases, with commas between them")
+        new["tags"] = youtube.trim_tags(list(dict.fromkeys(" ".join(t.split()) for t in tags)))
+    if "thumbnail_text" in changes:
+        new["thumbnail_text"] = " ".join(str(changes["thumbnail_text"] or "").split())
+        if len(new["thumbnail_text"]) > 60:
+            raise ValueError("Thumbnail text holds at most 60 characters")
+    if "thumbnail_at" in changes:
+        at = changes["thumbnail_at"]
+        if at is not None and _seconds(at) is None:
+            raise ValueError("The thumbnail's moment is a number of seconds from the start of the export")
+        new["thumbnail_at"] = _seconds(at)
+    with DETAILS_LOCK:
+        kept = dict(_details_file(project), **new)
+        kept = {k: v for k, v in kept.items() if v not in ("", None, []) or (k == "added" and v == "" and kept.get("description"))}
+        path = project / EDITOR_DIR / DETAILS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        common.save_json(path, kept)
+    return edit_details(project)
+
+
+def publish_tags(tags, short: bool) -> list[str]:
+    """The tags an upload carries, from the Publish screen's line of them (a list, or words with commas): cleaned,
+    none twice, and a Short's own tag."""
+    from . import youtube
+    tags = tags.split(",") if isinstance(tags, str) else tags
+    if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+        raise ValueError("Tags are words or short phrases, with commas between them")
+    return youtube.trim_tags(list(dict.fromkeys([" ".join(t.split()) for t in tags] + (["Shorts"] if short else []))))
+
+
+def thumbnail_made(project: Path, export_id: str) -> dict:
+    """What an export's thumbnail was made from: its words and the moment, in seconds from the export's start. No
+    words and None: the frame an export takes by itself, a third of the way in."""
+    path = export_dir(project, export_id) / THUMBNAIL_RECORD
+    try:
+        data = common.load_json(path) if path.exists() else {}
+    except (OSError, ValueError):
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    return {"text": str(data.get("text") or ""), "at": _seconds(data.get("at"))}
+
+
+def export_seconds(record: dict) -> float:
+    """How long a finished export plays: its file's own length, else its frames at the frame rate."""
+    for key in ("duration", "seconds"):
+        if _seconds(record.get(key)):
+            return float(record[key])
+    return max(0.0, (record.get("frames") or 0) / config.FPS)
+
+
+def thumbnail_second(record: dict, at: float | None) -> float:
+    """The second of the export a thumbnail's frame is read at: the moment asked for, kept inside the export; a
+    third of the way in without one."""
+    length = export_seconds(record)
+    return round(length / 3 if at is None else min(at, max(0.0, length - 0.2)), 3)
+
+
+def thumbnail_state(project: Path, record: dict) -> dict:
+    """An export's thumbnail beside what the edit asks of one: the words and the moment it was made from, the second
+    that is, the export's length, and whether it is out of date, with what changed (as a scripted video's thumbnail
+    is marked)."""
+    made, kept = thumbnail_made(project, record["id"]), edit_details(project)
+    changes = (["Thumbnail text changed"] if made["text"] != kept["thumbnail_text"] else []) \
+        + (["The moment it is taken from changed"] if made["at"] != kept["thumbnail_at"] else [])
+    return {"text": made["text"], "at": made["at"], "second": thumbnail_second(record, made["at"]),
+            "length": round(export_seconds(record), 2), "outdated": bool(changes), "changes": changes}
+
+
+def export_thumbnail(project: Path, export_id: str) -> Path:
+    """Make a finished export's thumbnail from the edit's details: the frame at the kept moment (a third of the way
+    in without one) and, over it, the thumbnail text as a scripted video's thumbnail carries its words
+    (render.thumbnail_words), 1280 px on its longer side. Without text the frame stays as the export takes one.
+    thumbnail.json records what it was made from; the picture is what the Publish screen shows and the upload sets."""
+    from . import compose
+    project = Path(project)
+    record = load_export(project, export_id)
+    if not record or record.get("status") != "done":
+        raise ValueError("Only a finished export has a thumbnail")
+    folder = export_dir(project, export_id)
+    video = folder / "video.mp4"
+    if not video.is_file():
+        raise ValueError("The export's video file is missing")
+    kept = edit_details(project)
+    text, at = kept["thumbnail_text"], kept["thumbnail_at"]
+    new = folder / "thumbnail.new.jpg"
+    new.unlink(missing_ok=True)
+    compose.thumbnail_frame(video, new, thumbnail_second(record, at))
+    if not new.is_file():
+        raise RuntimeError("No frame could be read from the export for its thumbnail")
+    if text:
+        from PIL import Image
+        with Image.open(new) as frame:
+            img = frame.convert("RGB")
+        scale = 1280 / max(img.size)
+        img = img.resize((max(2, round(img.width * scale)), max(2, round(img.height * scale))))
+        render.thumbnail_words(img, text).save(new, "JPEG", quality=90)
+    new.replace(folder / "thumbnail.jpg")
+    common.save_json(folder / THUMBNAIL_RECORD, {"text": text, "at": at, "made": datetime.now().isoformat(timespec="seconds")})
+    return folder / "thumbnail.jpg"
+
+
+def dress_thumbnail(project: Path, export_id: str) -> bool:
+    """After an export: its thumbnail gets the edit's words and moment when the edit keeps some (True then). A
+    failure is logged and leaves the export's own frame: the export is finished all the same."""
+    kept = edit_details(project)
+    if not kept["thumbnail_text"] and kept["thumbnail_at"] is None:
+        return False
+    try:
+        export_thumbnail(project, export_id)
+        return True
+    except Exception as e:
+        common.log(f"The thumbnail stays the export's own frame ({type(e).__name__}: {str(e)[:200]})")
+        return False
+
+
+def newest_thumbnail(project: Path) -> Path | None:
+    """The thumbnail of the edit's newest finished export: the picture a video without a rendered thumbnail of its
+    own shows on its card (an animation has no other)."""
+    folder = exports_dir(Path(project))
+    best: tuple[str, Path] | None = None
+    for one in folder.iterdir() if folder.is_dir() else []:
+        thumb = one / "thumbnail.jpg"
+        if not thumb.is_file():
+            continue
+        try:
+            record = common.load_json(one / "export.json")
+        except (OSError, ValueError):
+            continue
+        started = str(record.get("started") or "") if isinstance(record, dict) else ""
+        if isinstance(record, dict) and record.get("status") == "done" and (best is None or started > best[0]):
+            best = (started, thumb)
+    return best[1] if best else None
+
+
 EXPORT_DESCRIPTION = "description.txt"   # the description Claude wrote for an export (TASK-110), in its folder
 
 
@@ -2300,31 +2517,49 @@ def describe_export(project: Path, export_id: str) -> str:
     if not said and not titles:
         raise ValueError("This export has no narration, captions or titles to write a description from")
     script, meta = _script(project), common.load_meta(project)
-    title = str(script.get("title") or meta.get("topic") or project.name).strip()
+    title = str(edit_details(project)["title"] or script.get("title") or meta.get("topic") or project.name).strip()
     text = writer.write_description(title, said, channels.project_channel(project), titles)
     (export_dir(project, export_id) / EXPORT_DESCRIPTION).write_text(text, encoding="utf-8")
+    # (TASK-149) It is the edit's description from now on, as Claude's takes the place of a script's: the next
+    # export starts with it too, with its own credits
+    snapshot = export_dir(project, export_id) / "snapshot.json"
+    sections = _post_sections(common.load_json(snapshot), record["first"], record["last"], {}) if snapshot.exists() else []
+    save_details(project, {"description": _described(text, sections)[:DESCRIPTION_MAX]}, export_id)
     return text
 
 
-def publish_defaults(project: Path, record: dict) -> dict:
-    """What the Publish screen starts with: the title (the script's, else the topic), the description (the one
-    Claude wrote for this export when it was asked to, else the script's first paragraph; then the export's
-    credits and disclosures, and the hashtags last), the tags, the format and whether the disclosure is locked on
-    (the export uses AI media)."""
-    from . import channels, youtube
-    script = _script(project)
-    meta = common.load_meta(project)
-    snapshot = export_dir(project, record["id"]) / "snapshot.json"
-    doc = common.load_json(snapshot) if snapshot.exists() else None
-    written = export_description(project, record["id"])
-    sections = _post_sections(doc, record["first"], record["last"], {} if written else script) if doc else []
+def _described(written: str, sections: list[list[str]]) -> str:
+    """A description Claude wrote with the app's own lines after it and its hashtags last, where they stay whole."""
+    from . import youtube
     body, hashtags = youtube.split_hashtags(written)
     description = _join_sections(([[body]] if body else []) + sections)
     if hashtags:   # (they stay last, and whole)
-        description = description[:4900 - len(hashtags) - 2].rstrip() + "\n\n" + hashtags
+        description = description[:DESCRIPTION_MAX - len(hashtags) - 2].rstrip() + "\n\n" + hashtags
+    return description
+
+
+def publish_defaults(project: Path, record: dict) -> dict:
+    """What the Publish screen starts with. The edit's own details come first (TASK-149): its kept title,
+    description (with this export's credits and disclosures in the place of the ones it was kept with) and tags.
+    Without them: the title is the script's, else the topic; the description is the one Claude wrote for this export
+    when it was asked to, else the script's first paragraph, then the export's credits and disclosures, and the
+    hashtags last; the tags are the script's. Then the format and whether the disclosure is locked on (the export
+    uses AI media)."""
+    from . import channels, youtube
+    script = _script(project)
+    meta = common.load_meta(project)
+    kept = edit_details(project)
+    snapshot = export_dir(project, record["id"]) / "snapshot.json"
+    doc = common.load_json(snapshot) if snapshot.exists() else None
+    written = export_description(project, record["id"])
+    if kept["description"]:
+        added = _join_sections(_post_sections(doc, record["first"], record["last"], {})) if doc else ""
+        description = with_credits(kept["description"], kept["added"], added)
+    else:
+        description = _described(written, _post_sections(doc, record["first"], record["last"], {} if written else script) if doc else [])
     short = record.get("layout") == "9:16"
-    title = youtube.clean_text(str(script.get("title") or meta.get("topic") or project.name)).strip()
-    tags = youtube.trim_tags(list(script.get("tags") or []) + (["Shorts"] if short else []))
+    title = youtube.clean_text(str(kept["title"] or script.get("title") or meta.get("topic") or project.name)).strip()
+    tags = youtube.trim_tags(list(script.get("tags") or [] if kept["tags"] is None else kept["tags"]) + (["Shorts"] if short else []))
     return {"title": title[:100], "description": description[:4900], "written": bool(written), "tags": tags,
             "format": "YouTube Short" if short else "YouTube video", "synthetic_locked": bool(record.get("uses_ai")),
             "kids": channels.made_for_kids(project)}   # (YouTube's "made for kids" starts ticked under 13)

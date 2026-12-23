@@ -1035,6 +1035,150 @@ test("post to Instagram: the export dialog's button, the Reel screen's account, 
   server.job = null;
 });
 
+test("an edit's own details: the Publish screen keeps the title, the description and the tags as they change, sends the tags with the upload, makes the thumbnail again with its words at its moment, and offers the episode of a series", async () => {
+  server.rev = 0; server.doc = null; server.calls = []; server.publish = null; server.instagram = null; server.job = null; server.publishOutcome = null;
+  const E = await import("../series.js");
+  const { tagList, tagLine, momentText } = await import("../editor.js");
+  assert.deepEqual(tagList(" mars, red planet , ,rover,"), ["mars", "red planet", "rover"]);
+  assert.equal(tagLine(["mars", "Shorts"], "9:16"), "mars", "a Short's own tag is not in the line");
+  assert.equal(tagLine(["Shorts", "mars"], "9:16"), "Shorts, mars");
+  assert.equal(tagLine(["mars", "Shorts"], "16:9"), "mars, Shorts");
+  assert.deepEqual([momentText(0), momentText(6.67), momentText(72.5)], ["0:00.0", "0:06.7", "1:12.5"]);
+  // The stand-in server keeps the details with the edit and makes the thumbnail from them, as the app's does
+  const kept = { title: "", description: "", added: null, tags: null, thumbnail_text: "", thumbnail_at: null }, made = { text: "", at: null }, sent = [];
+  const base = ctx.api;
+  const shown = e => {
+    const changes = [made.text !== kept.thumbnail_text ? "Thumbnail text changed" : null, made.at !== kept.thumbnail_at ? "The moment it is taken from changed" : null].filter(Boolean);
+    return { ...e, thumbnail_url: `/files/x/editor/exports/r9/thumbnail.jpg?v=${sent.length}`, details: { ...kept },
+      defaults: { ...e.defaults, title: kept.title || e.defaults.title, description: kept.description || e.defaults.description, tags: [...(kept.tags || ["mars"]), "Shorts"] },
+      thumbnail: { text: made.text, at: made.at, second: made.at ?? 6.67, length: 20, outdated: changes.length > 0, changes } };
+  };
+  const one = () => base("GET", "/api/projects/x/editor/exports/r9-9x16-1");
+  const episode = { id: "leo", name: "Leo and the Moon", kind: "limited", episode: 2, planned: 3, count: 2, label: "Episode 2 of 3" };
+  const mine = { ...ctx, episode: () => episode, seriesLogic: () => E, toast: (m, bad) => toasts.push(bad ? `! ${m}` : m),
+    api: async (method, url, body, isForm) => {
+      const path = url.replace(/^\/api\/projects\/x\/editor/, "");
+      if (method === "PUT" && path === "/details") {
+        sent.push(body);
+        if (body.title && body.title.length > 100) throw new Error("A title holds at most 100 characters");
+        for (const k of Object.keys(kept)) if (k in body) kept[k] = body[k];
+        return shown(await one());
+      }
+      if (method === "POST" && path === "/exports/r9-9x16-1/thumbnail") {
+        sent.push(body);
+        kept.thumbnail_text = made.text = body.text; kept.thumbnail_at = made.at = body.at;
+        return shown(await one());
+      }
+      const r = await base(method, url, body, isForm);
+      return method === "GET" && path === "/exports/r9-9x16-1" ? shown(r) : r;
+    } };
+  const root = new El("div");
+  const ed = mountEditor(root, mine);
+  await settle();
+  ed.startCanvas = "9:16";
+  await ed.openEditor();
+  ed.openExport();
+  const m = ed.modal;
+  await ed.runExport();
+  await ed.openPublish(m.result);
+  let text = root.textContent;
+  for (const s of ["Thumbnail text (2-5 words; empty for the frame alone)", "Taken at 0:06.7 (a third of the way in)", "Save and update",
+    "Tags (comma separated; a Short also gets the tag Shorts)", "are kept with this edit as you change them",
+    "This video is Episode 2 of 3 of “Leo and the Moon”."]) assert.ok(text.includes(s), `the Publish screen says ${s}`);
+  assert.ok(!text.includes("Update the thumbnail to include"), "a thumbnail made from what the edit keeps is not marked");
+  assert.equal(root.querySelector(".ed-pub-tags").value, "mars");
+  assert.equal(root.querySelector(".ed-thumb-big").getAttribute("src"), "/files/x/editor/exports/r9/thumbnail.jpg?v=0");
+  assert.ok(root.querySelector(".ed-thumb-big")._cls.has("tall"), "a Short's thumbnail stands tall");
+  assert.ok(!root.querySelector(".ed-thumb-third"), "nothing to go back to while the moment is the usual one");
+  // A field that is left is kept with the edit, and the form is not drawn again (the typing elsewhere goes on)
+  const leave = (sel, value) => { const el = root.querySelector(sel); el.value = value; el.fire("input"); el.fire("change"); return el; };
+  const title = leave(".ed-pub-title", "Mars, explained");
+  await settle();
+  assert.deepEqual(sent.pop(), { title: "Mars, explained", export: "r9-9x16-1" });
+  assert.equal(ed.pub.details.title, "Mars, explained");
+  assert.equal(root.querySelector(".ed-pub-title"), title, "the same field is still there");
+  leave(".ed-pub-description", "Why the planet is red.\n\nCredits:\n- Your drawing · original");
+  leave(".ed-pub-tags", "mars, red planet , ,rover");
+  await settle();
+  assert.deepEqual(sent.splice(0), [{ description: "Why the planet is red.\n\nCredits:\n- Your drawing · original", export: "r9-9x16-1" },
+    { tags: ["mars", "red planet", "rover"], export: "r9-9x16-1" }]);
+  assert.deepEqual(ed.pub.details.tags, ["mars", "red planet", "rover"]);
+  assert.equal(root.querySelector(".ed-pub-tags").value, "mars, red planet, rover", "the line reads as it was kept");
+  // What the server refuses is said, and the field keeps what was typed
+  leave(".ed-pub-title", "x".repeat(101));
+  await settle();
+  assert.equal(toasts.at(-1), "! Not kept with the edit: A title holds at most 100 characters");
+  assert.equal(ed.pub.title, "x".repeat(101));
+  leave(".ed-pub-title", "Mars, explained");
+  await settle();
+  sent.length = 0;
+  // The thumbnail: its words and its moment, then Save and update makes it again and the picture is the new one
+  const words = root.querySelector(".ed-thumb-text");
+  words.value = "Red planet"; words.fire("input");
+  const at = root.querySelector(".ed-thumb-at");
+  assert.deepEqual([at.getAttribute("type"), at.getAttribute("min"), at.getAttribute("max"), at.getAttribute("step"), at.value], ["range", "0", "20", "0.1", 6.7]);
+  at.value = "12.5"; at.fire("input");
+  assert.equal(ed.pub.thumbAt, 12.5);
+  assert.equal(root.querySelector(".ed-thumb-when").textContent, "0:12.5", "the moment follows the slider without a redraw");
+  const update = root.querySelector(".ed-thumb-update");
+  assert.ok(update && !update.hasAttribute("disabled"));
+  update.click();
+  assert.equal(root.querySelector(".ed-thumb-update").textContent, "Updating…");
+  await settle();
+  assert.deepEqual(sent.pop(), { text: "Red planet", at: 12.5 });
+  assert.equal(toasts.at(-1), "Thumbnail updated");
+  assert.deepEqual([ed.pub.export.thumbnail.text, ed.pub.export.thumbnail.at, ed.pub.thumbText, ed.pub.thumbAt], ["Red planet", 12.5, "Red planet", 12.5]);
+  assert.equal(root.querySelector(".ed-thumb-big").getAttribute("src"), "/files/x/editor/exports/r9/thumbnail.jpg?v=1", "the picture is the one just made");
+  assert.equal(root.querySelector(".ed-pub-title").value, "Mars, explained", "the redraw keeps what the form holds");
+  assert.ok(root.textContent.includes("Taken at 0:12.5") && !root.textContent.includes("(a third of the way in)"));
+  root.querySelector(".ed-thumb-third").click();
+  assert.equal(ed.pub.thumbAt, null);
+  assert.ok(root.textContent.includes("Taken at 0:06.7 (a third of the way in)"), "the slider is back where an export takes its frame");
+  assert.ok(!root.querySelector(".ed-thumb-third"));
+  // An episode of a series: added to the title and the description when asked, and kept like any other change. It
+  // is added to the title as it stands now, typed since the form was drawn
+  ed.pub.title = "Another title"; ed.render();
+  leave(".ed-pub-title", "Mars, explained");
+  await settle();
+  sent.length = 0;
+  root.querySelector(".ed-episode-title").click();
+  assert.equal(ed.pub.title, "Mars, explained | Leo and the Moon, Episode 2");
+  root.querySelector(".ed-episode-description").click();
+  assert.ok(ed.pub.description.includes("Episode 2 of 3 of the series “Leo and the Moon”."));
+  await settle();
+  assert.deepEqual(sent.splice(0).map(b => Object.keys(b)), [["title", "export"], ["description", "export"]]);
+  assert.ok(root.textContent.includes("Its title and its description say so."));
+  assert.ok(!root.querySelector(".ed-episode-title") && !root.querySelector(".ed-episode-description"), "nothing is offered twice");
+  // The upload carries the tags as the line holds them; afterwards the card shows the picture and nothing to change
+  await ed.runPublish();
+  assert.deepEqual(server.job.request.tags, ["mars", "red planet", "rover"]);
+  assert.equal(server.job.request.title, "Mars, explained | Leo and the Moon, Episode 2");
+  assert.equal(ed.pub.phase, "done");
+  assert.ok(root.querySelector(".ed-pub-thumbnail") && root.querySelector(".ed-thumb-big") && !root.querySelector(".ed-thumb-update") && !root.querySelector(".ed-thumb-text"));
+  ed.closePublish();
+  // The edit's words changed since this export's thumbnail was made: the next visit says what to update, and starts
+  // with what the edit keeps; a Reel has no thumbnail card
+  server.publish = null;
+  kept.thumbnail_text = "Why Mars is red";
+  await ed.openPublish(m.result);
+  assert.ok(root.textContent.includes("Update the thumbnail to include: Thumbnail text changed"));
+  assert.deepEqual([root.querySelector(".ed-thumb-text").value, root.querySelector(".ed-pub-title").value, root.querySelector(".ed-pub-tags").value],
+    ["Why Mars is red", "Mars, explained | Leo and the Moon, Episode 2", "mars, red planet, rover"]);
+  ed.closePublish();
+  await ed.openPublish(m.result, "instagram");
+  assert.ok(!root.querySelector(".ed-pub-thumbnail"), "the Reel screen has no thumbnail card");
+  ed.closePublish();
+  // Outside a series, and in an app that gives no series, nothing is offered
+  episode.none = true;
+  const alone = mountEditor(new El("div"), { ...mine, episode: () => null });
+  await settle();
+  await alone.openPublish(m.result);
+  assert.ok(!alone.root.querySelector(".ed-pub-episode") && alone.root.querySelector(".ed-pub-tags"));
+  alone.unmount();
+  ed.unmount();
+  server.publish = null; server.job = null;
+});
+
 test("sounds on any audio track: the bin's \u266a adds as music, the Inspector's Track moves a clip, a narration that captions follow stays, undo", async () => {
   server.rev = 1; server.doc = { version: 1, rev: 1, saved: "", canvas: "9:16", style: { preset: "cartoon", custom: "" }, muted: {}, assets: structuredClone(assets), clips: structuredClone(clips) };
   server.doc.assets.s1 = { kind: "audio", file: "editor/media/hum.wav", name: "Motor hum", frames: 60, meta: "Imported audio \u00b7 0:02", prov: { text: "Your file" } };

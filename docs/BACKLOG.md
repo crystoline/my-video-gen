@@ -145,6 +145,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-139 | 3D scenes: things in a set. Any 3D model of the edit stands in a set as an item (`stage.items`: `model`, with `size` and `turn`), still, behind its mark; and the Assistant builds a thing a place lacks out of basic shapes (`build_object`: a fountain, a snowman, a cake), free, as a 3D item | Editor, Assistant (3D scenes) | P1 | 3 | DONE |
 | TASK-147 | The Videos page's filters: by kind (from a script, animations), channel, stage, audience and language, with a search of the title and topic; each choice says how many videos it shows; the choice is kept in the browser | Videos page (FR-34) | P1 | 2 | DONE |
 | TASK-148 | Series: a named group of videos in an order, each an episode with its number. A limited series plans its number of episodes ("Episode 3 of 8", complete when all are there), a full series has no set end; a video of either kind is an episode of one series at a time; a Series page makes, renames, reorders and deletes (the videos are kept); a video's card and page name its series, the Videos page filters by it, and a new video can start as the next episode | Videos page, Series (FR-35) | P1 | 5 | DONE |
+| TASK-149 | An edit's own details and thumbnail: the Publish screen's title, description and tags are kept with the edit and start every export's upload; an export's thumbnail carries the edit's thumbnail text at a chosen moment, is made again with Save and update and is marked out of date, as a scripted video's is; an animation's card shows its newest export's thumbnail | Editor: Publishing (FR-E90 to FR-E92) | P1 | 3 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -2550,10 +2551,69 @@ Verification (2026-12-23, on the creator's Windows computer, the app in WSL; not
 - Known and left.
   - No YouTube playlist is made or changed for a series, and nothing of a series goes to YouTube by itself: the episode's place reaches a title or a description only when the creator adds it.
   - A title or a description that already says an episode's number is not changed when the order changes: it is the creator's text. The offer comes back when the text no longer matches.
-  - The offer is on a scripted video's Script tab. The Editor's Publish screen does not have it yet.
+  - The offer is on a scripted video's Script tab. The Editor's Publish screen did not have it yet; TASK-149 added it there.
   - The Assistant does not know of series: no tool of it reads or makes one, and it cannot open the Series page. The command line (`pipeline.py`) and the topic queue start videos outside any series.
   - A version of a video in another language is a video of its own: it does not join its original's series.
   - Episodes are moved one step at a time with the arrows; there is no dragging.
   - A series has no picture of its own (its card shows its first episode's thumbnail when there is one) and no statistics of its own.
   - One video that holds a whole series (its episodes joined end to end) is not made.
+  - Seen only in headless Edge with stand-in videos, not with the creator's own.
+
+## TASK-149: An edit's own details and thumbnail
+
+Asked by the creator on 2026-12-23: "In the editor mode, I want it to description and thumbnail like the creator mode video" ([EDITOR_PRD.md](EDITOR_PRD.md) FR-E90 to FR-E92).
+
+What was found, with both sides read first:
+
+- **A video made from a script** keeps a title, a thumbnail text, tags and a description with its script (Script tab, Video details; "Write with Claude" writes the description). Its thumbnail (Video tab) is a frame of a chosen scene with the thumbnail text on it in yellow, made when the video renders; "Save and update" makes it again, "Choose background scene" changes the frame, and it is marked out of date with what changed. The upload sends all of them, and the video's card shows the thumbnail.
+- **An edit** had this only on the Publish screen of one export, and less of it. The title and the description started from the video's name and the export's credits (or Claude's text: TASK-110), and whatever was typed was gone when the screen was left. There was no field for tags. The thumbnail was a bare frame a third of the way in: no words, no choice of moment, no way to make it again. An animation's card had no picture.
+
+What was assumed (the creator was not asked):
+
+- "Like the creator mode video" means the same things, made and changed the same way, in the Editor's own place for them: the Publish screen. An animation did not get a Video tab.
+- The details belong to the edit, not to one export, as a script's belong to its video: one title, one description, one set of tags, one thumbnail text and one moment, and every export starts with them. Two exports that should differ (a Short and the whole video) are changed on their Publish screens before each upload; what is kept is the last change.
+- The description box goes on holding the whole text, the credits included (TASK-110's design), so the creator still sees and can change every line that goes to YouTube.
+- The thumbnail text is drawn only when the creator gives one. A scripted video's thumbnail falls back on its title; an edit's stays the plain frame until words are asked for, so no edit's thumbnail changes unasked.
+- The frame is chosen by its moment in the export, in seconds. That stands for a scripted video's "Choose background scene".
+- Making a thumbnail again is free and takes about a second, so it happens at once: no job, no confirmation.
+- A thumbnail that is on YouTube already is not changed from here.
+
+- [x] **The edit's own details** (`videogen/editor.py`: `edit_details`, `save_details`; kept in `editor/details.json`): title, description, tags, thumbnail text and the thumbnail's moment. Each is kept alone, tidied, and refused in words past its limit (100, 4,900 and 60 characters; tags that are not words; a moment that is not a number of seconds). Emptied, each goes back to what every export starts with.
+- [x] **Every export starts with them** (`publish_defaults`): the kept title, description and tags come before the script's and the video's name. The text for a Reel or a TikTok starts with the kept title and ends with the kept tags.
+- [x] **A kept description shows each export's own credits** (`with_credits`). It is kept with the credits and disclosures of the export it was typed on; on another export those lines give way to that export's, are taken out when it credits nothing, and go before the hashtags when the kept text had none. Lines the creator rewrote by hand are left alone.
+- [x] **Claude's description of an export becomes the edit's** (`describe_export`), as Claude's takes the place of a script's. Claude is told the edit's own title.
+- [x] **The Publish screen** (`webui/editor.js`): Title, Description and the new **Tags** field are kept when left, without the form being drawn again; a refusal is said and the field stays as typed; the tags read back as kept. A line under them says they are kept with the edit. The upload sends the tags (job `editor_publish`, `tags`), and a Short still gets its own tag.
+- [x] **The thumbnail's words** (`videogen/render.py`: `thumbnail_words`, taken out of `make_thumbnail`, which draws the same picture as before): yellow capitals with a black outline over a dark fade, three lines at most. A tall picture is new: the fade comes from the bottom, the words stand in the lower part, and wide letters shrink to fit the width.
+- [x] **An export's thumbnail** (`export_thumbnail`): the frame at the edit's moment (a third of the way in without one; just before the end when the moment is past it), with the words on it at 1280 pixels on the longer side; without words, the export's own frame. `thumbnail.json` beside it records what it was made from.
+- [x] **Made by itself for the next export** (`dress_thumbnail`, one line in the export's job): when the edit keeps words or a moment, a finished export's thumbnail is made with them and the log says so. A failure is logged and leaves the export's own frame.
+- [x] **The Thumbnail card** on the Publish screen: the picture large, "Thumbnail text", a slider "Taken at 0:06.0", **Save and update**, **A third of the way in**, and "Update the thumbnail to include: …" when the edit's words or moment differ from what this export's thumbnail was made from. After an upload it shows the picture only. A Reel's screen has no card.
+- [x] **An episode of a series** is offered on the Publish form as on the Script tab (TASK-148): "Add to the title", "Add to the description", worked out from the fields as they stand at the click.
+- [x] **A card's picture** (`newest_thumbnail`, `webui.py` `project_state`): a video without a rendered thumbnail of its own shows its newest finished export's, so an animation has a picture on the Videos page and on a series' page.
+- [x] **Routes** (`webui.py`): `PUT /api/projects/<slug>/editor/details`, `POST /api/projects/<slug>/editor/exports/<id>/thumbnail`; an export's `GET` carries `details` and `thumbnail`.
+
+Verification (2026-12-23, on the creator's Windows computer, the app in WSL; nothing paid, no Claude, no YouTube, no Instagram):
+
+- `tests/test_edit_details.py` (8 tests).
+  - Kept and shown: the fields tidied and kept; one field changed leaves the others; a second export with no media and a third with another picture show their own credits in the kept description; a Short's tag; a description kept on an export that credits nothing; credits rewritten by hand left alone; the Reel text's title and hashtags; everything emptied goes back; nine refusals in words, with nothing kept from a refused change; 400, 403, 404 and 409 where due.
+  - `with_credits` alone, in twelve cases; a details file that is missing, not a record or unreadable reads as nothing kept.
+  - Claude's description (a stand-in for Claude): it becomes the edit's, with the edit's title in what Claude is asked, and the next export starts with it.
+  - The upload (a stand-in for YouTube): nothing typed sends the kept title, description and tags with a Short's tag and sets the thumbnail; the form's tags are sent tidied; an emptied line sends none; tags that are not words are refused before anything is uploaded.
+  - The words on a wide and on a tall picture: where the fade is, that wide letters stay inside a tall picture, and that the words are in its lower half.
+  - With FFmpeg, on real exports of a small edit: no words and no moment leave the export's own frame and record nothing; the animation's page and card show that picture; Save and update gives a 1280 by 720 picture with yellow words and a new address for the browser; a change of the words or the moment marks it out of date; the next export, an upright one, is made with the words by itself (720 by 1280) and the log says so; a moment past the end is read just before it; without words the frame is the export's again; five refusals; a thumbnail that cannot be made leaves the export finished.
+  - A scripted video's own thumbnail comes before an export's; an unfinished export and a folder without a record show nothing.
+- `webui/tests/editor.test.mjs` (27 tests, one new): the tags' line; a field left is kept and the same field is still on the page; a refusal is said and the typing stays; the slider's label follows without a redraw; Save and update sends the words and the moment and shows the new picture; "A third of the way in"; the episode added to a title typed since the form was drawn (the first version added it to the title as first drawn: found in the browser, fixed, and now tested); the upload carries the tags; after the upload the card has nothing to change; the out-of-date line on the next visit; no card on a Reel's screen; no offer outside a series.
+- Walked through in headless Edge against a second server on stand-in videos (three runs; the last after the fix): an animation in a series given a drawn picture, two titles and a caption, and exported from the Editor (the one job let through: free and local). Its Publish screen showed the Thumbnail card with the export's frame at 1920 by 1080. "To the Moon" at 0:06.0 and Save and update: "Thumbnail updated", the picture 1280 by 720 with the words. Title, tags and description typed one after another: all three kept, the focus still in the field gone to. "Add to the title" gave "Leo's rocket to the Moon | Leo and the Moon, Episode 2" and "Add to the description" its line before the hashtags; the offer then said both name it. After a reload the form started with all of it and nothing was marked out of date. A second export had the words at the moment by itself and started with the kept title, tags and description. The words changed elsewhere: "Update the thumbnail to include: Thumbnail text changed"; "A third of the way in" and Save and update cleared it. At 390 pixels wide the screen is one column with no sideways scroll. The Videos page's card and the series' page showed the animation's picture. No page errors; no job but the two exports was asked for; nothing went to the Assistant. Six of its screenshots were looked at.
+- The tests nearest to the change, run together before the whole suite: 68 passed (`test_edit_details`, `test_description`, `test_editor_ui`, `test_editor_export`, `test_modules`, `test_age`, `test_instagram`, `test_videos_page`, `test_series`).
+- The whole suite: SUITE-149.
+- Known and left.
+  - An animation still has no Video tab: its details and its thumbnail are on the Publish screen (Editor, then Export or Last export, then Publish to YouTube).
+  - One title, description and set of tags for an edit, shared by its exports. A Short and the whole video of one edit do not each keep their own.
+  - A kept description gets another export's credits only while the app's own lines stand in it as the app wrote them.
+  - The slider shows no picture while it moves: the frame is seen after Save and update.
+  - The words sit at the left of a wide picture and in the lower part of a tall one, and can cover a title that is in the frame at that moment (the walkthrough's picture has "To the Moon!" under "TO THE MOON"). The creator chooses another moment; the words cannot be moved or coloured.
+  - Nothing was uploaded. YouTube takes a custom thumbnail only from a verified channel, as before; whether it shows one for a Short was not checked. A thumbnail on YouTube is not changed after the upload.
+  - A Reel's cover is not set from the thumbnail.
+  - The Assistant is not told of an edit's details and cannot set them; an upload it starts sends the kept ones.
+  - Seen in the walkthrough, and not from this task: a click on "Publish to YouTube" just after the Export dialog opens from "Last export" did nothing in two of five tries, and worked when repeated. The likely cause is the dialog's video taking its size as it loads, which moves the buttons. The Export dialog is being changed by TASK-140, so it was left for that work.
+  - Built on the code as it was at 4369cd0, before TASK-140's export sizes. This task touches three places that work also changes: one line after "Export ready" in `job_editor_export`, the answer of an export's `GET` (now built in `export_shown`; `export_payload` itself is unchanged), and `compose.thumbnail_frame`, which is called as it is (video, picture, second).
   - Seen only in headless Edge with stand-in videos, not with the creator's own.

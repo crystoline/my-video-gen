@@ -507,7 +507,8 @@ def project_state(slug: str, detail: bool = False) -> dict:
         "voice_todo": todo, "voice_todo_chars": todo_chars,
         "voice": voice_now, "channel_voice": pl.channel_voice(channel),
         "visuals_ready": sum(have_asset), "video": video, "approved": approved,
-        "thumbnail_url": file_url(slug, thumb),
+        # (TASK-149: a video without a rendered thumbnail of its own, as an animation is, shows its newest export's)
+        "thumbnail_url": file_url(slug, thumb if thumb.exists() else pl.newest_thumbnail(p) or thumb),
         "youtube": youtube,
         "short_youtube": pl.load_json(short_yt) if short_yt.exists() else None,
         "stats": pl.load_json(stats_path) if stats_path.exists() else None,
@@ -3325,6 +3326,8 @@ def job_editor_export(slug: str, layout: str, first: int, last: int, captions: b
                       duration=round(pl.media_duration(video), 2))
         pl.save_export(p, record)
         pl.log(f"Export ready: {video}")
+        if pl.dress_thumbnail(p, record["id"]):   # (TASK-149) the edit's thumbnail text and moment, when it keeps some
+            pl.log("Thumbnail made with the edit's thumbnail text and moment")
     except BaseException as e:
         record.update(status="failed", finished=datetime.now().isoformat(timespec="seconds"),
                       error=(str(e) or type(e).__name__)[:300])
@@ -3524,7 +3527,9 @@ def start_editor_publish(p: Path, slug: str, data: dict, retry: dict) -> Job:
     defaults = pl.publish_defaults(p, record)
     title = " ".join(str(data.get("title") or "").split()) or defaults["title"]
     description = str(data["description"]) if data.get("description") is not None else defaults["description"]
-    meta = {"title": title[:100], "description": description[:4900], "tags": defaults["tags"], "privacy": privacy,
+    # (TASK-149) the tags as the screen's line holds them; without the line, the edit's kept ones or the script's
+    tags = defaults["tags"] if data.get("tags") is None else pl.publish_tags(data["tags"], record.get("layout") == "9:16")
+    meta = {"title": title[:100], "description": description[:4900], "tags": tags, "privacy": privacy,
             "publish_at": publish_at, "synthetic": bool(data.get("synthetic")) or defaults["synthetic_locked"],
             "kids": defaults["kids"] if data.get("kids") is None else bool(data["kids"]),
             "channel": " ".join(str(data.get("channel") or "").split())[:100] or None}
@@ -3630,10 +3635,65 @@ def api_editor_export(slug, export_id):
     record = pl.load_export(p, export_id)
     if not record:
         abort(404, "Unknown export")
+    return jsonify(export_shown(slug, p, record))
+
+
+def export_shown(slug: str, p: Path, record: dict) -> dict:
+    """An export as its Publish screen shows it: the form's defaults, the Reel's, what the edit keeps as its own
+    details (TASK-149) and what the export's thumbnail was made from, with whether that is out of date."""
+    done = record.get("status") == "done"
     out = export_payload(slug, p, record)
-    out["defaults"] = pl.publish_defaults(p, record) if record.get("status") == "done" else None
-    out["reel"] = pl.reel_defaults(p, record) if record.get("status") == "done" else None
-    return jsonify(out)
+    out["defaults"] = pl.publish_defaults(p, record) if done else None
+    out["reel"] = pl.reel_defaults(p, record) if done else None
+    out["details"] = pl.edit_details(p)
+    out["thumbnail"] = pl.thumbnail_state(p, record) if done else None
+    return out
+
+
+@app.put("/api/projects/<slug>/editor/details")
+def api_editor_details(slug):
+    """Keep the edit's own details (TASK-149), as a script keeps a scripted video's: any of "title", "description",
+    "tags", "thumbnail_text" and "thumbnail_at"; the rest stays. "export" names the export whose Publish screen the
+    change was made on: a description is kept with that export's credits, and the answer is that export as its
+    screen shows it. Nothing is spent and no job is needed."""
+    p = project_dir(slug)
+    if not pl.load_document(p):
+        abort(409, "This video has no edit yet. Open the Editor tab first.")
+    data = body()
+    export_id = str(data.get("export") or "")
+    record = pl.load_export(p, export_id) if export_id else None
+    if export_id and not record:
+        abort(404, "Unknown export")
+    details = pl.save_details(p, {k: data[k] for k in ("title", "description", "tags", "thumbnail_text", "thumbnail_at")
+                                  if k in data}, export_id or None)
+    return jsonify(export_shown(slug, p, record) if record else {"details": details})
+
+
+@app.post("/api/projects/<slug>/editor/exports/<export_id>/thumbnail")
+def api_editor_thumbnail(slug, export_id):
+    """Make a finished export's thumbnail again (TASK-149), as Save and update does for a scripted video: "text" and
+    "at" are kept with the edit first when given, then the frame at that moment gets the words. Free: FFmpeg reads
+    one frame of the export. The answer is the export as its Publish screen shows it."""
+    p = project_dir(slug)
+    record = pl.load_export(p, export_id)
+    if not record:
+        abort(404, "Unknown export")
+    if record.get("status") != "done":
+        raise ValueError("Only a finished export has a thumbnail")
+    data = body()
+    changes = {key: data[given] for key, given in (("thumbnail_text", "text"), ("thumbnail_at", "at")) if given in data}
+    problems = setup_problems(p, "editor_export")   # (FFmpeg)
+    if problems:
+        abort(409, " ".join(problems))
+    if changes:
+        pl.save_details(p, changes)
+    try:
+        pl.export_thumbnail(p, export_id)
+    except ValueError:
+        raise
+    except Exception as e:   # FFmpeg could not read the frame
+        abort(500, f"The thumbnail could not be made ({type(e).__name__}: {str(e)[:200]})")
+    return jsonify(export_shown(slug, p, record))
 
 
 @app.post("/api/projects/<slug>/editor/exports/<export_id>/resolve")

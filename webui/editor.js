@@ -169,6 +169,12 @@ function roundedBox(ctx, x, y, w, h, r) {
 const descriptionRows = text => Math.min(24, Math.max(6,
   String(text || "").split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(line.length / 56)), 0) + 1));
 
+// The Publish screen's line of tags (TASK-149): the words between its commas; and the tags as that line shows them,
+// without the tag a Short gets by itself. A thumbnail's moment reads as minutes, seconds and tenths.
+export const tagList = text => String(text || "").split(",").map(t => t.trim()).filter(Boolean);
+export const tagLine = (tags, layout) => (tags || []).filter((t, i, all) => !(layout === "9:16" && t === "Shorts" && i === all.length - 1)).join(", ");
+export const momentText = s => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
+
 class Editor {
   constructor(root, ctx) {
     this.root = root;
@@ -684,6 +690,7 @@ class Editor {
       pub.export = e;
       pub.defaults = e.defaults || { title: "", description: "", format: e.layout === "9:16" ? "YouTube Short" : "YouTube video", synthetic_locked: false };
       pub.title = pub.defaults.title; pub.description = pub.defaults.description;
+      this.keptDetails(pub, e);   // (TASK-149) the tags' line, the thumbnail's words and its moment
       pub.synthetic = pub.synthetic || pub.defaults.synthetic_locked;
       pub.kids = !!pub.defaults.kids;   // (ticked for a video under 13)
       pub.reel = e.reel || { caption: e.post_text || "", ai_locked: false, upload: "link", format: "Reel", problems: [] };
@@ -714,6 +721,7 @@ class Editor {
           h("div", { class: "ed-pub-card ed-pub-render" },
             h("div", { class: "ed-pub-thumb" + (e.layout === "9:16" ? " tall" : "") }, e.thumbnail_url ? h("img", { src: e.thumbnail_url, alt: "" }) : null, h("span", { class: "ed-tag" }, `export r${e.rev}`)),
             h("div", { class: "ed-facts" }, facts.map(([a, b]) => h("div", { class: "ed-fact" }, h("span", { class: "muted" }, a), h("span", {}, b))))),
+          ig ? null : this.thumbnailCard(pub),
           h("div", { class: "ed-pub-card" }, h("div", { class: "ed-pub-heading" }, "Credits and provenance for media in this export"),
             credits.length ? credits.map(c => h("div", { class: "ed-credit" }, h("span", {}, c.name), h("span", { class: "muted" }, c.credit || c.provenance || "—")))
               : h("p", { class: "muted small" }, "This export uses no media files (titles and captions only)."))),
@@ -807,8 +815,10 @@ class Editor {
       h("div", {}, h("div", { class: "muted small" }, "Channel"),
         h("div", { class: "ed-channel" }, ok ? [h("strong", {}, ch.title), h("span", { class: "muted" }, "Connected")]
           : h("span", { class: "ed-state bad" }, ch ? ch.message : "Checking the YouTube sign-in…"))),
-      h("label", {}, h("div", { class: "muted small" }, "Title"), h("input", { value: pub.title, maxlength: 100, oninput: ev => { pub.title = ev.target.value; } })),
-      h("label", {}, h("div", { class: "muted small" }, "Description"), h("textarea", { class: "ed-pub-description", rows: descriptionRows(pub.description), oninput: ev => { pub.description = ev.target.value; } }, pub.description)),
+      h("label", {}, h("div", { class: "muted small" }, "Title"), h("input", { class: "ed-pub-title", value: pub.title, maxlength: 100, oninput: ev => { pub.title = ev.target.value; },
+        onchange: () => this.keepDetails({ title: pub.title }) })),
+      h("label", {}, h("div", { class: "muted small" }, "Description"), h("textarea", { class: "ed-pub-description", rows: descriptionRows(pub.description), oninput: ev => { pub.description = ev.target.value; },
+        onchange: () => this.keepDetails({ description: pub.description }) }, pub.description)),
       // TASK-110: Claude writes it as YouTube shows one, from what this export says and shows (paid: it asks first)
       h("div", { class: "row" },
         h("button", { type: "button", class: "ed-describe", disabled: !!pub.describing,
@@ -816,6 +826,10 @@ class Editor {
           onclick: () => this.describeExport() }, pub.describing ? "Writing…" : pub.defaults && pub.defaults.written ? "Write again with Claude" : "Write with Claude"),
         h("span", { class: "muted small", style: "flex:1;min-width:0" },
           "From what this export says and shows, as YouTube shows a description: a first line, what it covers, its points, your closing line and hashtags (Settings → Description). The credits and disclosures stay.")),
+      h("label", {}, h("div", { class: "muted small" }, e.layout === "9:16" ? "Tags (comma separated; a Short also gets the tag Shorts)" : "Tags (comma separated)"),
+        h("input", { class: "ed-pub-tags", value: pub.tags || "", oninput: ev => { pub.tags = ev.target.value; }, onchange: ev => this.keepTags(ev.target) })),
+      this.episodeOffer(pub),
+      h("p", { class: "muted small ed-pub-kept" }, "The title, the description and the tags are kept with this edit as you change them: its next export starts with them."),
       h("div", {}, h("div", { class: "muted small" }, "Visibility"), seg),
       pub.vis === "scheduled" ? h("label", {}, h("div", { class: "muted small" }, "Goes public at (your local time)"),
         h("input", { type: "datetime-local", value: pub.when, onchange: ev => { pub.when = ev.target.value; this.render(); } })) : null,
@@ -837,7 +851,7 @@ class Editor {
     const body = ig
       ? { action: "editor_instagram", export: pub.export.id, caption: pub.caption, share_to_feed: pub.feed, ai: pub.ai,
         account: pub.account && pub.account.status === "ok" ? pub.account.username : null }
-      : { action: "editor_publish", export: pub.export.id, title: pub.title, description: pub.description,
+      : { action: "editor_publish", export: pub.export.id, title: pub.title, description: pub.description, tags: tagList(pub.tags),
         privacy: pub.vis === "scheduled" ? "public" : pub.vis, confirm: pub.confirmed, synthetic: pub.synthetic, kids: pub.kids,
         channel: pub.channel && pub.channel.status === "ok" ? pub.channel.title : null };
     if (!ig && pub.vis === "scheduled") {
@@ -891,12 +905,110 @@ class Editor {
           const e = await this.ctx.api("GET", `${this.base}/exports/${encodeURIComponent(pub.export.id)}`);
           if (this.pub !== pub) return;
           if (e.defaults) { pub.defaults = e.defaults; pub.description = e.defaults.description; }
+          if (e.details) pub.details = e.details;   // (it is the edit's description from now on: TASK-149)
           this.ctx.toast("Claude wrote the description: read it before you upload");
           break;
         }
       }
     } catch (err) { pub.error = err.message; }
     finally { pub.describing = false; if (this.pub === pub) this.render(); }
+  }
+
+  // ---------------------------------------------------------------- an edit's own details (TASK-149): the title, the
+  // description, the tags and the thumbnail's words and moment are kept with the edit, as a script keeps a scripted
+  // video's, so every export's Publish screen starts with them
+  keptDetails(pub, e) {
+    pub.details = e.details || pub.details || {};
+    pub.tags = tagLine(e.defaults ? e.defaults.tags : [], e.layout);
+    pub.thumbText = pub.details.thumbnail_text || "";
+    pub.thumbAt = pub.details.thumbnail_at ?? null;
+  }
+
+  // Kept as the field is left; nothing is drawn again, so the typing elsewhere goes on. True when it was kept
+  async keepDetails(changes) {
+    const pub = this.pub;
+    if (!pub || pub.phase !== "form") return false;
+    try {
+      const r = await this.ctx.api("PUT", `${this.base}/details`, { ...changes, export: pub.export.id });
+      if (this.pub === pub && r && r.details) pub.details = r.details;
+      return true;
+    } catch (err) { this.ctx.toast(`Not kept with the edit: ${err.message}`, true); return false; }
+  }
+
+  // The line of tags reads as it was kept (tidied, none twice) once the field is left
+  async keepTags(field) {
+    const pub = this.pub, typed = pub.tags;
+    const kept = await this.keepDetails({ tags: tagList(typed) });
+    if (!kept || this.pub !== pub || pub.tags !== typed) return;   // (refused, left, or typed in again meanwhile)
+    pub.tags = (pub.details.tags || []).join(", ");
+    field.value = pub.tags;
+  }
+
+  // The export's thumbnail, made and changed as a scripted video's is: the picture the upload sets, the words on it
+  // and the moment it is taken from; Save and update makes it again (free: FFmpeg reads one frame)
+  thumbnailCard(pub) {
+    const h = this.h, e = pub.export, th = e.thumbnail;
+    if (!th || pub.phase === "loading") return null;
+    const form = pub.phase === "form";
+    const at = pub.thumbAt ?? Math.round(th.length / 3 * 10) / 10;   // (None: a third of the way in, where an export takes its frame)
+    const when = h("span", { class: "ed-mono ed-thumb-when" }, momentText(at));
+    return h("div", { class: "ed-pub-card ed-pub-thumbnail" },
+      h("div", { class: "ed-pub-heading" }, "Thumbnail"),
+      e.thumbnail_url ? h("img", { class: "ed-thumb-big" + (e.layout === "9:16" ? " tall" : ""), src: e.thumbnail_url, alt: "This export's thumbnail" })
+        : h("p", { class: "muted small" }, "This export has no thumbnail picture yet."),
+      form && th.outdated ? h("div", { class: "ed-state ed-thumb-outdated" }, `Update the thumbnail to include: ${th.changes.join(" · ")}`) : null,
+      form ? [
+        h("label", {}, h("div", { class: "muted small" }, "Thumbnail text (2-5 words; empty for the frame alone)"),
+          h("input", { class: "ed-thumb-text", value: pub.thumbText || "", maxlength: 60, oninput: ev => { pub.thumbText = ev.target.value; } })),
+        h("label", {}, h("div", { class: "muted small" }, "Taken at ", when, pub.thumbAt == null ? " (a third of the way in)" : ""),
+          h("input", { class: "ed-thumb-at", type: "range", min: 0, max: th.length, step: 0.1, value: at,
+            oninput: ev => { pub.thumbAt = Number(ev.target.value); when.textContent = momentText(pub.thumbAt); } })),
+        h("div", { class: "row" },
+          h("button", { type: "button", class: "ed-thumb-update", disabled: !!pub.thumbBusy || this.setupProblems("export").length > 0,
+            onclick: () => this.updateThumbnail() }, pub.thumbBusy ? "Updating…" : "Save and update"),
+          pub.thumbAt != null ? h("button", { type: "button", class: "small ed-thumb-third", disabled: !!pub.thumbBusy,
+            onclick: () => { pub.thumbAt = null; this.render(); } }, "A third of the way in") : null),
+        h("p", { class: "muted small" }, "Kept with this edit: its next export gets the same words at the same moment. The upload sets it as the video's thumbnail."),
+      ] : null);
+  }
+
+  async updateThumbnail() {
+    const pub = this.pub;
+    if (!pub || pub.phase !== "form" || pub.thumbBusy) return;
+    pub.thumbBusy = true; pub.error = null;
+    this.render();
+    try {
+      const e = await this.ctx.api("POST", `${this.base}/exports/${encodeURIComponent(pub.export.id)}/thumbnail`, { text: pub.thumbText || "", at: pub.thumbAt ?? null });
+      if (this.pub !== pub) return;
+      pub.export = e;
+      pub.details = e.details || pub.details;
+      pub.thumbText = pub.details.thumbnail_text || ""; pub.thumbAt = pub.details.thumbnail_at ?? null;
+      this.ctx.toast("Thumbnail updated");
+    } catch (err) { pub.error = err.message; }
+    finally { pub.thumbBusy = false; if (this.pub === pub) this.render(); }
+  }
+
+  // An episode of a series can be named in the title and the description when the creator asks (the Script tab's
+  // offer for a scripted video: TASK-148), and what is added is kept with the edit like any other change
+  episodeOffer(pub) {
+    const h = this.h, s = this.ctx.episode ? this.ctx.episode() : null, E = this.ctx.seriesLogic ? this.ctx.seriesLogic() : null;
+    if (!s || !E) return null;
+    const title = E.episodeTitle(pub.title, s), description = E.withEpisodeLine(pub.description, s);
+    const titled = E.namesEpisode(pub.title, s);
+    const note = titled && description == null ? " Its title and its description say so."
+      : !title && !titled ? " With it the title would be longer than 100 characters." : "";
+    // (what is added is worked out at the click: the fields may have been typed in since the form was drawn)
+    const add = (key, to) => () => {
+      const text = to(pub[key], s);
+      if (text != null) { pub[key] = text; this.keepDetails({ [key]: text }); }
+      this.render();
+    };
+    return h("div", { class: "row ed-pub-episode" },
+      h("span", { class: "muted small", style: "flex:1;min-width:0" }, `This video is ${s.label} of “${s.name}”.${note}`),
+      title ? h("button", { type: "button", class: "small ed-episode-title", title: `Adds to the title: ${title.slice(pub.title.length)}`,
+        onclick: add("title", E.episodeTitle) }, "Add to the title") : null,
+      description != null ? h("button", { type: "button", class: "small ed-episode-description", title: `Adds the line: ${E.episodeLine(s)}`,
+        onclick: add("description", E.withEpisodeLine) }, "Add to the description") : null);
   }
 
   async resolvePublish(link) {

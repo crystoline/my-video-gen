@@ -280,3 +280,11 @@
   .ed { height: calc(100dvh - 15rem); }
   .ed-start { padding-inline: 0; }
 }
+
+/* The Publish screen's thumbnail card, the tags and the episode's offer (TASK-149) */
+.ed-thumb-big { display: block; width: 100%; border-radius: 8px; background: var(--code); }
+.ed-thumb-big.tall { width: auto; max-width: 100%; max-height: 320px; align-self: center; }
+.ed-pub-thumbnail label { display: flex; flex-direction: column; gap: .3rem; }
+.ed-pub-thumbnail input { width: 100%; font: inherit; }
+.ed-thumb-outdated { color: var(--warn); }
+.ed-pub-episode { align-items: center; gap: .5rem; flex-wrap: wrap; }

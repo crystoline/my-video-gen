@@ -1038,28 +1038,47 @@ def load_font(size: int):
     return ImageFont.load_default(size=size)
 
 
-def make_thumbnail(project: Path, script: dict, timeline: list[dict], assets: list[dict]) -> Path:
+def thumbnail_words(img, text: str):
+    """A thumbnail's words on its picture, as every thumbnail of the app carries them (a scripted video's, and an
+    Editor export's since TASK-149): a dark fade under them so they stay readable on any picture (from the left on
+    a wide one, from the bottom on a tall one), then the words in yellow capitals with a black outline, three lines
+    at most. The picture comes at its final size, 1280 px on its longer side; a new picture is returned."""
     from PIL import Image, ImageDraw
+    wide = img.width >= img.height
+    mask = Image.new("L", img.size, 0)
+    md = ImageDraw.Draw(mask)
+    if wide:
+        for x in range(img.width):
+            md.line([(x, 0), (x, img.height)], fill=int(210 * max(0.0, 1 - x / 850)))
+    else:
+        for y in range(img.height):
+            md.line([(0, y), (img.width, y)], fill=int(210 * max(0.0, 1 - (img.height - y) / 850)))
+    img = Image.composite(Image.new("RGB", img.size, "black"), img, mask)
+
+    draw = ImageDraw.Draw(img)
+    size, step, width = (104, 118, 12) if wide else (88, 100, 11)
+    font = load_font(size)
+    lines = textwrap.wrap(text.upper(), width=width)[:3]
+    room = img.width - 120
+    widest = max((draw.textlength(line, font=font) for line in lines), default=0)
+    if not wide and widest > room:   # (a tall picture is narrow: wide letters get a smaller size, so no line is cut)
+        size = max(40, int(size * room / widest))
+        font, step = load_font(size), round(size * 1.14)
+    y = (img.height - len(lines) * step) // 2 if wide else img.height - 150 - len(lines) * step
+    for line in lines:
+        draw.text((60, y), line, font=font, fill=(255, 214, 0), stroke_width=6, stroke_fill="black")
+        y += step
+    return img
+
+
+def make_thumbnail(project: Path, script: dict, timeline: list[dict], assets: list[dict]) -> Path:
+    from PIL import Image
     idx = thumbnail_scene(script, assets)
     frame = project / "thumb_frame.jpg"
     common.run(["ffmpeg", "-y", "-ss", f"{timeline[idx]['duration'] / 2:.2f}",
          "-i", project / "segments" / f"seg_{idx:02d}.mp4", "-frames:v", "1", "-q:v", "2", frame])
 
-    img = Image.open(frame).convert("RGB").resize((1280, 720))
-    # Dark gradient on the left so the text stays readable on any image
-    mask = Image.new("L", img.size, 0)
-    md = ImageDraw.Draw(mask)
-    for x in range(img.width):
-        md.line([(x, 0), (x, img.height)], fill=int(210 * max(0.0, 1 - x / 850)))
-    img = Image.composite(Image.new("RGB", img.size, "black"), img, mask)
-
-    draw = ImageDraw.Draw(img)
-    font = load_font(104)
-    lines = textwrap.wrap((script.get("thumbnail_text") or script["title"]).upper(), width=12)[:3]
-    y = (720 - len(lines) * 118) // 2
-    for line in lines:
-        draw.text((60, y), line, font=font, fill=(255, 214, 0), stroke_width=6, stroke_fill="black")
-        y += 118
+    img = thumbnail_words(Image.open(frame).convert("RGB").resize((1280, 720)), script.get("thumbnail_text") or script["title"])
     path = project / "thumbnail.jpg"
     img.save(path, "JPEG", quality=90)
     save_render_record(project, "thumbnail", thumbnail_inputs(project, script))

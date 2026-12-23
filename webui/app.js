@@ -3088,6 +3088,8 @@ function editorTab(p) {
     if (S.view !== "project" || S.slug !== slug || S.tab !== "editor" || S.editor) return;
     S.editor = m.mountEditor(root, { slug, project: p, api, h, toast, status: S.status, voicePicker: openVoicePicker, voiceLabel,
       chartDialog: openChartDialog,
+      // (TASK-149) the video's episode of a series as it is now, and the series' arithmetic: the Publish screen's offer
+      episode: () => (S.project && S.project.slug === slug ? S.project : p).series || null, seriesLogic: () => S.seriesLogic || null,
       openAssistant: S.status.assistant?.on ? async opener => {
         await syncAssistant();
         assistant?.toggle(true, opener);

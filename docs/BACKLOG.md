@@ -143,6 +143,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-137 | 3D scenes: a far frame and a camera that flies in. `camera.frame: far` shows the place with the cast small in it; `fly_in` comes down from far away and above to where a still camera stands, and `fly_out` leaves the same way. The Assistant is told to stage a shot as a place: the place first, then nearer, a new frame and angle from shot to shot, the cast at different depths | Editor, Assistant (3D scenes) | P1 | 3 | DONE |
 | TASK-138 | 3D scenes: postures and a livelier cast. A clip that gets into a posture goes on in the posture's own clip (sat, it sits about) and knows the clip that gets it up; a talk clip plays beside a mouth that opens; skipping, marching and sneaking go to a mark at their own pace; a clip's own face plays (a laugh), and the shot's feeling makes way for it; a sofa and a bed are seats | Editor, Assistant (3D scenes) | P1 | 3 | DONE |
 | TASK-139 | 3D scenes: things in a set. Any 3D model of the edit stands in a set as an item (`stage.items`: `model`, with `size` and `turn`), still, behind its mark; and the Assistant builds a thing a place lacks out of basic shapes (`build_object`: a fountain, a snowman, a cake), free, as a 3D item | Editor, Assistant (3D scenes) | P1 | 3 | DONE |
+| TASK-147 | The Videos page's filters: by kind (from a script, animations), channel, stage, audience and language, with a search of the title and topic; each choice says how many videos it shows; the choice is kept in the browser | Videos page (FR-34) | P1 | 2 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -2481,3 +2482,35 @@ Verification (2026-12-23, on the creator's Windows computer, the app in WSL, Win
   - A ready-made model from a pack was not tried as an item: built things, the sample robot and a character's model were.
   - The Editor has no way to stand a model in a set by hand: it is asked of the Assistant, as a shot is. A thing is listed with the 3D characters, as a 3D item, and the log says "3D character … added: 0 clips".
   - A model that is not built stands 2 units tall unless `size` says otherwise, whatever it is.
+
+## TASK-147: The Videos page's filters
+
+Asked by the creator on 2026-12-23: "I want to have filters on video page to filter base on channel, video type e.t.c". Until now the Videos page showed every video in one grid, newest first, with nothing to narrow it by ([PRD.md](PRD.md) FR-34).
+
+What was assumed (the creator was not asked):
+
+- "Video type" is how a video is made: **From a script** (written, narrated and built by the app: the "creator mode") and **Animations** (made in the Editor only: the "editor mode"). The page's own word for the second, "New animation", is kept.
+- "e.t.c": where a video is in its making (its step, with "Working now" and "Failed or interrupted" before the steps), who it is for (its age range), its language, and a search of its title, topic and folder name.
+- The choice is kept in this browser (its `localStorage`, under `mvg-videos`): it is still there after a reload and after a visit to another page, and it is not shared with another browser or computer.
+- No way to sort was added: the newest change is first, as before.
+
+- [x] **Kinds.** "All", "From a script" and "Animations", each with the number of videos it would show, shown when the videos are of both kinds.
+- [x] **Lists** for the channel, the stage, the audience and the language. A list is offered only when the videos differ in it (one channel: no channel list), and each of its values says how many videos it would show with the other filters as they are.
+- [x] **A search** of the title, the topic and the folder's name: every word must be found, in any order and any case. The box keeps the focus while the cards change under it.
+- [x] **The count and the way back.** "3 of 12 videos" (with no filter, "12 videos"); "Clear filters" beside the lists while any filter is on; and when nothing matches, "No video matches these filters." with its own "Clear filters".
+- [x] **Kept.** The filters are stored as they change and read once when the page is first opened; a stored value no video has any more (a channel removed since) is dropped then. While the page is open a chosen value stays chosen and on offer though it stops matching (a video that was "Working now" finishes: the list says "Working now (0)"), so the page never hides why it is empty.
+- [x] **A card says "Animation"** after its channel and audience, so the two kinds can be told apart in the grid.
+- [x] **With one video or none** there is nothing to filter: no bar is shown and no stored filter applies.
+- [x] **Where it is.** The choosing is in `webui/videos.js`, with no page in it, so it is tested on its own; the page (`webui/app.js`) draws the bar. `/api/projects` already sent each video's kind, channel, step, audience and language: the server was not changed. If the filters' file does not load, the page lists every video as before.
+
+Verification (2026-12-23, on the creator's Windows computer, the app in WSL; nothing paid, no Claude, no YouTube):
+
+- `webui/tests/videos.test.mjs` (9 tests, Node 24): a video's stage; each filter alone and together; the search; a list's values, counts and order; a chosen value stays on offer; stored filters are cleaned; the count's words.
+- `tests/test_videos_page.py` (4 tests): the node tests run; the filters' file is served and the page asks for it; `/api/projects` gives a scripted video and an animation on a second channel the facts the filters read.
+- Walked through in headless Edge against a second server on a copy with nine stand-in videos (five from a script, four animations, two channels, two audiences): 9 cards and "9 videos"; "Animations" shows 4 ("4 of 9 videos"); with the kids' channel 3; with "crater" typed 1, the focus still in the box; after a reload and after a visit to the Library the same one video and the same choices; "Clear filters" shows 9 again; a search that finds nothing shows the note and its button; "Needs review" shows 5, with ages 4 to 7 also 2, and the channel list then reads "Fav Science Kids (2)" and "Science & space (0)"; at 390 px wide nothing scrolls sideways. No page errors. Five screenshots were looked at.
+- The whole suite: 680 passed, none skipped (2026-12-23, 18 minutes, on a copy of this task's code, with Node 24 on the path so that the tests of the page's scripts ran).
+- Known and left.
+  - The filters are not in the page's address: a filtered page cannot be bookmarked or sent to someone.
+  - There is no sort order to choose, and no filter by date, by length or by what a video cost.
+  - Seen only in headless Edge with stand-in videos: not with the creator's own videos, and not in another browser.
+  - The series a video belongs to is TASK-148's.

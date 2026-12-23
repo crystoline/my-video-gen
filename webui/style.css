@@ -383,6 +383,11 @@ table.kv td:first-child { color: var(--muted); width: 40%; }
   .spinner { animation: none; }
 }
 
+/* ---------- The Videos page's filters (TASK-147): the kinds, a search, and a list for each thing videos differ in ---------- */
+.video-filters .lib-bar { margin-bottom: .5rem; }
+.video-lists { margin-bottom: .5rem; gap: .5rem; }
+.video-lists select { background: var(--panel); max-width: 100%; }
+
 /* ---------- The Library page (TASK-133): the shared library outside of an editor ---------- */
 .lib-page { border-radius: var(--radius); }
 .lib-page.lib-drop { outline: 2px dashed var(--accent); outline-offset: 6px; }

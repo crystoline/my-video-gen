@@ -131,6 +131,7 @@ FR-1 through FR-32 describe existing pipeline capabilities.
 - **FR-31** Suggest new topics from the channel's subject, past performance and the current queue.
 - **FR-32** Group settings by task, make fields searchable, and preserve unsaved edits while navigating between sections. Save changed settings from the web interface to `.env` so the command line uses them too. Channel profiles are saved separately to `channels.json`. Show the remaining ElevenLabs characters when requested in Setup. The ElevenLabs voice and speech-to-text models are configured in `.env`. (Fixed in TASK-102.) A value `.env` would read wrongly (a `#` after a space starts a comment there; a quote or a `#` at its start) is written in double quotes, so it comes back whole. (Fixed in TASK-110.)
 - **FR-33** Check the services live from the command line (`--smoke`): the plan of one smallest call to each service with its price first, the calls only with `--yes`, each recorded, a failure never stopping the others; the tests never make them.
+- **FR-34** Filter the Videos page: by kind (from a script, or an animation made in the Editor), channel, stage (working now, failed, or its step), audience and language, and by a search of the title, topic and folder name. A list is offered only when the videos differ in it, and each value says how many videos it would show. Show "3 of 12 videos", clear all filters in one click, and keep the choice in the browser across reloads.
 
 ## Non-functional requirements
 

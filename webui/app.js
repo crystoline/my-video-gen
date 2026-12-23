@@ -297,9 +297,92 @@ async function showProjects() {
       h("div", { class: "row between" }, h("h2", { id: "library-heading" }, "Your projects"),
         h("a", { href: "#/queue" }, "Open topic queue")),
       h("p", { id: "spendtotal", class: "muted small", hidden: true }),
+      h("div", { id: "video-filters", class: "video-filters", hidden: true }),
+      h("p", { id: "video-count", class: "muted small lib-count", role: "status", hidden: true }),
       h("div", { id: "cards", class: "cards" }, h("p", { class: "muted" }, "Loading…"))),
     h("div", { id: "perf" }));
   await refreshProjectCards();
+}
+
+// The Videos page's filters (TASK-147). What they show is worked out in webui/videos.js; the choice is kept in the
+// browser, so it is there again after a reload.
+const VIDEO_FILTERS_KEY = "mvg-videos";
+let videosModule = null;
+function storedVideoFilters() { try { return JSON.parse(localStorage.getItem(VIDEO_FILTERS_KEY) || "null"); } catch (e) { return null; } }
+function keepVideoFilters(f) { try { localStorage.setItem(VIDEO_FILTERS_KEY, JSON.stringify(f)); } catch (e) { /* private mode */ } }
+const VIDEO_FILTERS = [   // [key, what "no choice" reads, the label of a value]
+  ["channel", "Any channel", (v, projects) => ((projects.find(p => p.channel && p.channel.id === v) || {}).channel || {}).name || v],
+  ["stage", "Any stage", v => ({ working: "Working now", failed: "Failed or interrupted" })[v] || STEP_LABELS[v] || v],
+  ["age", "Any audience", v => ageLabel(v)],
+  ["language", "Any language", v => ((S.status && S.status.languages) || {})[v] || v],
+];
+
+// The bar above the cards: the kinds as buttons, a search, and a list for each thing the videos differ in. The
+// search box is made once, so typing in it is never interrupted by the page drawing itself again.
+function drawVideoFilters(bar, projects, f, V) {
+  const set = (key, value) => { f[key] = value; keepVideoFilters(f); drawVideos(); };
+  let ui = bar._ui;
+  if (!ui) {
+    ui = bar._ui = {
+      q: h("input", { type: "search", class: "grow", placeholder: "Search by title or topic", "aria-label": "Search the videos",
+        value: f.q, oninput: e => set("q", e.target.value) }),
+      kinds: h("div", { class: "seg lib-kinds", role: "group", "aria-label": "Kind of video" }),
+      lists: h("div", { class: "row video-lists" }),
+    };
+    bar.replaceChildren(h("div", { class: "row lib-bar" }, ui.kinds, ui.q), ui.lists);
+  }
+  if (ui.q.value !== f.q) ui.q.value = f.q;
+  // (the control just used keeps the focus, though the lists are drawn again)
+  const focused = ui.used || (document.activeElement && bar.contains(document.activeElement) ? document.activeElement.dataset.filter : "");
+  ui.used = "";
+  const kinds = V.choices(projects, f, "kind", V.KINDS.map(k => k[0]));
+  ui.kinds.hidden = kinds.length < 2;
+  const all = projects.filter(p => V.matches(p, { ...f, kind: "" })).length;
+  ui.kinds.replaceChildren(...[{ value: "", count: all }, ...kinds].map(k => h("button", { type: "button", "data-filter": `kind:${k.value}`,
+    class: f.kind === k.value ? "active" : "", "aria-pressed": String(f.kind === k.value), onclick: () => set("kind", k.value) },
+    k.value ? (V.KINDS.find(x => x[0] === k.value) || [0, k.value])[1] : "All", h("span", { class: "lib-n" }, k.count))));
+  const lists = VIDEO_FILTERS.map(([key, any, label]) => {
+    const rows = V.choices(projects, f, key, key === "stage" ? V.STAGES : key === "age" ? (S.status.ages || []).map(a => a[0]) : null);
+    if (rows.length < 2 && !f[key]) return null;   // (nothing to choose between)
+    return h("select", { "data-filter": key, "aria-label": any.replace("Any ", "Filter by "), title: any.replace("Any ", "Filter by "),
+      onchange: e => { ui.used = key; set(key, e.target.value); } },
+      h("option", { value: "" }, any),
+      rows.map(r => h("option", { value: r.value, selected: r.value === f[key] ? true : null }, `${label(r.value, projects)} (${r.count})`)));
+  }).filter(Boolean);
+  if (V.filtering(f)) lists.push(h("button", { type: "button", class: "small", "data-filter": "clear", onclick: () => clearVideoFilters() }, "Clear filters"));
+  ui.lists.replaceChildren(...lists);
+  ui.lists.hidden = !lists.length;
+  if (focused) { const el = [...bar.querySelectorAll("[data-filter]")].find(x => x.dataset.filter === focused); if (el) el.focus(); }
+}
+function clearVideoFilters() {
+  const st = S.videos;
+  if (!st || !st.V) return;
+  Object.assign(st.f, st.V.NO_FILTERS);
+  keepVideoFilters(st.f);
+  drawVideos();
+}
+
+// The cards of the videos the filters show, with the bar and the count ("3 of 12 videos"). With one video or none
+// there is nothing to filter: the bar is hidden and no filter applies.
+function drawVideos() {
+  const box = document.getElementById("cards"), bar = document.getElementById("video-filters"), count = document.getElementById("video-count");
+  const st = S.videos;
+  if (!box || !bar || !count || !st || !st.all) return;
+  const projects = st.all, V = projects.length > 1 ? st.V : null;
+  bar.hidden = count.hidden = !V;
+  if (!projects.length) {
+    box.replaceChildren(h("p", { class: "library-empty muted" }, "Create a video above or start with an idea from your topic queue."));
+    return;
+  }
+  if (V) drawVideoFilters(bar, projects, st.f, V);
+  const shown = V ? V.filterVideos(projects, st.f) : projects;
+  if (V) count.textContent = V.countText(shown.length, projects.length);
+  if (!shown.length) {
+    box.replaceChildren(h("p", { class: "library-empty muted" }, "No video matches these filters. ",
+      h("button", { type: "button", class: "small", onclick: () => clearVideoFilters() }, "Clear filters")));
+    return;
+  }
+  box.replaceChildren(...shown.map(videoCard));
 }
 
 // A channel dropdown (only when there is more than one channel). onPick(id) is called on change.
@@ -563,30 +646,33 @@ async function refreshProjectCards() {
   const perf = document.getElementById("perf");
   const panel = perfPanel(projects);
   if (perf) perf.replaceChildren(...(panel ? [panel] : []));
-  if (!projects.length) {
-    box.replaceChildren(h("p", { class: "library-empty muted" }, "Create a video above or start with an idea from your topic queue."));
-    return;
-  }
-  box.replaceChildren(...projects.map(p => {
-    const f = !p.job && p.failure;
-    const [tab, label] = f ? [f.tab, "Fix and try again"] : RESUME[p.step] || ["script", "Open project"];
-    const state = p.job ? jobTitle(p.job) : f ? `${f.stage} ${f.status === "interrupted" ? "interrupted" : "failed"}`
-      : STEP_LABELS[p.step] || p.step;
-    const tone = f ? "bad" : p.step === "uploaded" ? "ok" : ["review", "voiceover"].includes(p.step) ? "warn" : "accent";
-    return h("a", { class: "card", href: `#/p/${p.slug}/${tab}` },
-      h("div", { class: "row card-status" }, p.job ? h("span", { class: "spinner", "aria-hidden": "true" }) : null, chip(state, tone)),
-      h("div", { class: "card-summary" },
-        h("div", {},
-          h("h3", { class: "title" }, p.title),
-          p.channel ? h("div", { class: "muted small" }, p.channel.name,
-            p.age && p.age !== "18+" ? ` · ${ageLabel(p.age)}` : "") : null,
-          p.scenes ? h("div", { class: "muted small" }, `${p.scenes} scenes · ~${p.minutes} min`) : null,
-          p.costs && p.costs.calls ? h("div", { class: "muted small" }, `Spent ${spendShort(p.costs)}`) : null),
-        p.thumbnail_url ? h("div", { class: "thumb" }, h("img", { src: p.thumbnail_url, alt: "", loading: "lazy" })) : null),
-      h("div", { class: "card-footer" },
-        h("span", { class: "card-action" }, p.job ? "View progress" : label, h("span", { "aria-hidden": "true" }, " →")),
-        h("span", { class: "muted small" }, ago(p.updated))));
-  }));
+  let V = null;   // (without the filters' module the page still lists every video)
+  try { V = await (videosModule ||= import("/static/videos.js")); } catch (e) { videosModule = null; }
+  const st = S.videos ||= { f: null };
+  st.all = projects; st.V = V;
+  if (V && !st.f) st.f = V.cleanFilters(storedVideoFilters(), projects);
+  drawVideos();
+}
+
+function videoCard(p) {
+  const f = !p.job && p.failure;
+  const [tab, label] = f ? [f.tab, "Fix and try again"] : RESUME[p.step] || ["script", "Open project"];
+  const state = p.job ? jobTitle(p.job) : f ? `${f.stage} ${f.status === "interrupted" ? "interrupted" : "failed"}`
+    : STEP_LABELS[p.step] || p.step;
+  const tone = f ? "bad" : p.step === "uploaded" ? "ok" : ["review", "voiceover"].includes(p.step) ? "warn" : "accent";
+  return h("a", { class: "card", href: `#/p/${p.slug}/${tab}` },
+    h("div", { class: "row card-status" }, p.job ? h("span", { class: "spinner", "aria-hidden": "true" }) : null, chip(state, tone)),
+    h("div", { class: "card-summary" },
+      h("div", {},
+        h("h3", { class: "title" }, p.title),
+        p.channel ? h("div", { class: "muted small" }, p.channel.name,
+          p.age && p.age !== "18+" ? ` · ${ageLabel(p.age)}` : "", p.kind === "animation" ? " · Animation" : "") : null,
+        p.scenes ? h("div", { class: "muted small" }, `${p.scenes} scenes · ~${p.minutes} min`) : null,
+        p.costs && p.costs.calls ? h("div", { class: "muted small" }, `Spent ${spendShort(p.costs)}`) : null),
+      p.thumbnail_url ? h("div", { class: "thumb" }, h("img", { src: p.thumbnail_url, alt: "", loading: "lazy" })) : null),
+    h("div", { class: "card-footer" },
+      h("span", { class: "card-action" }, p.job ? "View progress" : label, h("span", { "aria-hidden": "true" }, " →")),
+      h("span", { class: "muted small" }, ago(p.updated))));
 }
 
 // ---------------------------------------------------------------- project view

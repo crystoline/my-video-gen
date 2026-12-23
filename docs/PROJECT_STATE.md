@@ -8,6 +8,8 @@
 
 **Verification:** server behaviour is covered by automated tests with faked paid services and real FFmpeg renders. On 2026-12-03 a session drove the web UI in headless Edge (Playwright on Windows against a second server in WSL on copies of three projects: `docs/BACKLOG.md`, TASK-054): every page and every Editor screen and dialog rendered and behaved; nothing paid was confirmed. The Assistant's walkthroughs (from TASK-066) run the same way, with the second server's `ANTHROPIC_BASE_URL` pointing at a local fake Claude endpoint, so no Claude call is real. The YouTube channel lookup and the Instagram post have not run against the real APIs.
 
+**On the branch `series`** (2026-12-23, beside TASK-140's work on `improvements`): TASK-147, the Videos page's filters (kind, channel, stage, audience, language and a search, kept in the browser; `webui/videos.js`).
+
 ## Working agreements
 
 - One commit per finished task (one per module for the split) on `improvements`, after its tests pass; nothing is pushed.

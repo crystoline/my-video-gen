@@ -197,8 +197,8 @@ its file, adds it to a video and removes it), #/settings (a section: #/settings/
 video", "this scene" and "here" refer to it.
 - When this thread belongs to a video, the tools' `project` argument may be left empty for that video."""
 
-# What is added while 3D scenes are on (SCENES_3D), with the tools scene3d, look_at_scene3d, build_character and
-# set_scene3d
+# What is added while 3D scenes are on (SCENES_3D), with the tools scene3d, look_at_scene3d, build_character,
+# build_object and set_scene3d
 ASSIST_SYSTEM_3D = """
 - 3D scenes (Blender on the creator's computer, in the Editor). Make a shot in 3D only when the creator asks for 3D \
 (or for a 3D character of theirs to act); everything else stays as it is made today. A shot is data you write with \
@@ -211,6 +211,12 @@ cast it. A 3D character made from a picture of the edit is run_action editor_mod
 price) and a few minutes long, for a character the creator wants to look like its picture (drawn alone, whole, \
 facing the viewer). Its outcome says its clips: a walk and a run when the service gave it a skeleton, none when it \
 did not (it then stands, and slides when it moves). Offer it when they ask for it; build_character is the free way. \
+A thing a place lacks (a fountain, a snowman, a cake on a table, a boat, a castle) is build_object: shapes again, \
+free, one piece that stands still. It, and any other 3D model of the edit, stands in a set as an item: \
+stage.items takes {model: its asset id, at: a mark} in place of a kind, with size (how tall, in units) and turn \
+(degrees) when it needs them. Build what the story names and the kit does not have, look at its picture, and build \
+it again when it is wrong; it is simple shapes in plain colours, so say so when the creator expects a detailed \
+model: a ready-made .glb of theirs (Add a 3D character in the Editor, or the Library page) stands in a set the same way. \
 Places are \
 marks, never coordinates: [across, depth], across from far_left to far_right as the camera sees it (off_left and \
 off_right are outside the frame, for entrances and exits), depth front, middle or back. The camera frames far (the \
@@ -476,7 +482,7 @@ def tool_project(host, slug: str | None, project: str) -> str:
     return name
 
 
-ASSIST_3D = ("scene3d", "look_at_scene3d", "build_character", "set_scene3d")   # the tools given only while 3D scenes are on (SCENES_3D)
+ASSIST_3D = ("scene3d", "look_at_scene3d", "build_character", "build_object", "set_scene3d")   # the tools given only while 3D scenes are on (SCENES_3D)
 
 
 def assist_definitions() -> list[dict]:
@@ -4509,6 +4515,13 @@ SHOT_PROPS = {"name": {"type": "string", "description": "The shot's name, as the
                    "kind": {"type": "string", "description": "One of " + ", ".join(scene3d.ITEMS) + ". It stands just behind its "
                             "mark, so a character at that mark is in front of it (at a desk, by a rocket), and one who sits there sits on a "
                             "chair, a bench, a sofa or a bed put at the same mark"},
+                   "model": {"type": "string", "description": "In place of kind: a 3D model of the edit by its asset id (one "
+                             "you built with build_object, or any 3D character or item editor_summary lists). It stands still, "
+                             "just behind its mark, its front to the camera"},
+                   "size": {"type": "number", "description": f"For a model: how tall it stands, in units, {scene3d.ITEM_TALL[0]:g} to "
+                            f"{scene3d.ITEM_TALL[1]:g} (a grown character is 2). Left out, a built one stands as tall as it was built, "
+                            "any other 2 units"},
+                   "turn": {"type": "number", "description": "For a model: degrees it is turned, as seen from above (0: its front to the camera)"},
                    "at": MARK_PROP}}},
      "ground": {"type": "string", "description": "The ground's colour as #rrggbb, or '' for the kit's"},
      "sky": {"type": "string", "description": "The sky's or backdrop's colour as #rrggbb, or '' for the kit's"},
@@ -4821,6 +4834,45 @@ def tool_build_character(host, slug, project, name, parts):
            "holds_in": made["hands"] or "nothing: it has no arms",
            "next": "Cast it in scene3d or a storyboard's 3D beat by its asset id (model). Not as you meant it? undo "
                    "this change, then build it again."}
+    portrait = scene3d.model_files(config.PROJECTS_DIR / video, asset)[2]
+    if config.ASSISTANT_LOOK and portrait.is_file():
+        return ToolImages(res, [(f"{asset['name']} as built, from the front, a little above and to its left",
+                                 small_jpeg(portrait, ASSIST_LOOK_EDIT))])
+    return res
+
+
+OBJECT_HELP = SOLID_HELP.split("; mouth:")[0] + "."
+
+
+@assist_tool("build_object", "Build a thing for a 3D set yourself out of basic shapes, when the place lacks it (a "
+             "fountain, a snowman, a cake, a boat, a signpost, a castle): into the video's Editor as a 3D item (free; "
+             "Blender on the creator's computer makes it in some seconds, and you get its picture back). It is one "
+             "piece that stands still. Write it as it is seen from its front: x is to the right, y is up from the "
+             "ground at 0, z is towards you. It stands on the stage as tall as you build it, in units: a grown "
+             f"character is about 2 ({scene3d.OBJECT_TALL[0]:g} to {scene3d.OBJECT_TALL[1]:g}). Give it the parts and "
+             "colours that make it that thing: several small shapes read better than a few large ones. " + OBJECT_HELP,
+             {"project": PROJECT_PROP,
+              "name": {"type": "string", "description": "What it is called"},
+              "shapes": {"type": "array", "items": {"type": "object"},
+                         "description": f"1 to {scene3d.MAX_OBJECT_SOLIDS} shapes. " + OBJECT_HELP}},
+             kind="edit", says=lambda a: f"Building {' '.join(str(a.get('name') or 'a thing').split())[:40]} in 3D")
+def tool_build_object(host, slug, project, name, shapes):
+    video = tool_project(host, slug, project)
+    edit_guard(video, editor=True)
+    doc = host.call("GET", f"/api/projects/{video}/editor").get("doc")
+    if not doc:
+        raise AssistantError(f"{video} has no edit yet: import_to_editor or the Editor tab starts one")
+    before = json.loads(json.dumps(doc))
+    out = host.call("POST", f"/api/projects/{video}/editor/build", {"object": {"name": name, "shapes": shapes}})
+    aid = out["asset"]
+    asset = out["doc"]["assets"][aid]
+    tall = (scene3d.project_models(config.PROJECTS_DIR / video, out["doc"]).get(aid) or {}).get("height")
+    what = f"the edit: {asset['name']} built in 3D, a thing for a set"
+    cid = record_change(video, "editor", what, before=before, after_rev=out["doc"]["rev"])
+    res = {"change": cid, "done": what, "editor_changed": video, "asset": aid,
+           "stands": f"{tall:g} units tall" if tall else "as tall as it was built",
+           "next": "Stand it in a 3D shot's set by its asset id: stage.items takes {model: this id, at: [across, depth]}, "
+                   "with size and turn when it needs them. Not as you meant it? undo this change, then build it again."}
     portrait = scene3d.model_files(config.PROJECTS_DIR / video, asset)[2]
     if config.ASSISTANT_LOOK and portrait.is_file():
         return ToolImages(res, [(f"{asset['name']} as built, from the front, a little above and to its left",

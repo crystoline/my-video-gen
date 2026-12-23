@@ -1,6 +1,6 @@
 # 3D scenes implementation plan
 
-Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 are done (TASK-125 with one real request to fal.ai, confirmed by the creator, which worked and showed two defects, both fixed; TASK-129 written and tested with a stand-in, and not tried on a Windows computer: there was none); TASK-131, asked for by the creator on 2026-12-17, is done too, and TASK-136 (places with depth) and TASK-137 (a far frame, a camera that flies in), after the creator's first 3D video on 2026-12-22 · Tasks TASK-115 to TASK-121 (the first release), TASK-122 to TASK-129 (later) and TASK-131 (asked for afterwards) for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-17 · Status: approved by the creator on 2026-12-16, every question as assumed; TASK-115 to TASK-121 (the first release) and TASK-122 to TASK-129 are done (TASK-125 with one real request to fal.ai, confirmed by the creator, which worked and showed two defects, both fixed; TASK-129 written and tested with a stand-in, and not tried on a Windows computer: there was none); TASK-131, asked for by the creator on 2026-12-17, is done too, and TASK-136 (places with depth) TASK-137 (a far frame, a camera that flies in) and TASK-139 (things in a set), after the creator's first 3D video on 2026-12-22 · Tasks TASK-115 to TASK-121 (the first release), TASK-122 to TASK-129 (later) and TASK-131 (asked for afterwards) for [BACKLOG.md](BACKLOG.md)
 
 3D scenes let the Assistant make a shot in 3D: a set, ready-made characters with skeletons that walk, wave and speak, and a camera. The Assistant writes the shot as data, Blender renders it on this computer, and the clip lands on the Editor's Background track at its beat, under the lines, captions and music the Editor already handles. This plan works as the Editor's and the Assistant's did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md (and its requirements into [ASSISTANT_PRD.md](ASSISTANT_PRD.md) and [EDITOR_PRD.md](EDITOR_PRD.md)) when it is done. Points are the backlog's (1 is a small change; 8 is the size of TASK-027).
 
@@ -42,6 +42,7 @@ Not measured: a detailed, textured character; a render long enough to heat the c
 | 4. Asked for afterwards | TASK-131 | 3 | The camera goes around what it frames, rises over it, and may have a shallow focus |
 | 5. After the first 3D video | TASK-136 | 5 | Seven more places with layouts of their own, a sky, air, ground near the camera, rounder shapes and a rim light: details in [BACKLOG.md](BACKLOG.md) |
 | 5. After the first 3D video | TASK-137 | 3 | A far frame that shows the place, a camera that flies in and out, and the Assistant told how to stage a shot as a place |
+| 5. After the first 3D video | TASK-139 | 3 | Any 3D model stands in a set as an item, and the Assistant builds a thing out of basic shapes (`build_object`) |
 
 The first release is milestones 1 and 2, 36 points.
 
@@ -360,7 +361,7 @@ Verification: a draft of a close shot with `"move": "orbit_right", "focus": "sha
 
 ## What the first release does not do
 
-- Claude does not write Blender code. The app opens Blender's window only when the creator asks for it (Open in Blender, TASK-127).
+- Claude does not write Blender code. (A thing it builds, TASK-139, is data: shapes the app's own script makes.) The app opens Blender's window only when the creator asks for it (Open in Blender, TASK-127).
 - There is no 3D editor in the browser: a shot is changed by asking the Assistant, or by rendering it again from the Inspector.
 - A 3D character stays inside its 3D shot. (Since TASK-126 a shot with no place is a layer over a 2D background; a 3D character still does not act beside a drawn one as one cast.)
 - Models are `.glb` only; no FBX and no `.blend`.

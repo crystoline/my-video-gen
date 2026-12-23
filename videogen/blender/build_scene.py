@@ -213,9 +213,31 @@ def building(root, v: int, lit: float, far: bool = False) -> None:
         shape("tube", METAL, (-0.8, 0.3, h + 1.7), (0.04, 0.04, 0.8), root, sides=6)
 
 
+def prop(item: dict) -> None:
+    """A 3D model as a piece of the set (TASK-139): its file imported under a root that stands it on the ground at
+    its place, as tall as the plan says and turned. It plays none of its clips: it stands as its file gives it."""
+    had = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=item["file"], guess_original_bind_pose=False)
+    new = [o for o in bpy.data.objects if o not in had]
+    root = empty("model", (item["x"], item["y"], item.get("z", 0)))
+    lo, hi = item["box"]["min"], item["box"]["max"]
+    for o in new:
+        if o.animation_data:
+            o.animation_data_clear()
+        if helper(o):
+            o.hide_render = True
+        elif o.parent is None:   # (the model's own middle over the root, its foot on the ground)
+            o.parent = root
+            o.location = Vector(o.location) - Vector(((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]))
+    root.scale = (item["height"] / (hi[2] - lo[2]),) * 3
+    root.rotation_euler = (0, 0, DEG(item.get("turn", 0)))
+
+
 def piece(item: dict, kit: str, dim: float = 1.0, sky: str = "#7dbcff") -> None:
     """One piece of the set, built from basic shapes under a root that places, turns and sizes it. `dim` is how
     much of a day's light there is: at night a window is lit and a cloud is dull."""
+    if item["kind"] == "model":
+        return prop(item)
     root = empty(item["kind"], (item["x"], item["y"], item.get("z", 0)))
     root.rotation_euler = (0, 0, DEG(item.get("turn", 0)))
     root.scale = (item.get("size", 1),) * 3

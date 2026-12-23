@@ -141,6 +141,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-135 | An export made earlier is found again. The Editor's bar shows **Last export** once the edit has a finished export, and opens the newest at once; each export on the Video tab has **Play** | Editor export | P1 | 1 | DONE |
 | TASK-136 | 3D scenes: places with depth. Seven more places (city, school, classroom, playground, space_station, farm, bedroom), each with a layout of its own, and twenty more items; outdoors a sky that pales to the horizon, a sun or a moon, air that pales what is far, and grass, flowers and stones near the camera; rounder shapes, and a rim light and contact shade in the soft look | Editor (3D scenes) | P1 | 5 | DONE |
 | TASK-137 | 3D scenes: a far frame and a camera that flies in. `camera.frame: far` shows the place with the cast small in it; `fly_in` comes down from far away and above to where a still camera stands, and `fly_out` leaves the same way. The Assistant is told to stage a shot as a place: the place first, then nearer, a new frame and angle from shot to shot, the cast at different depths | Editor, Assistant (3D scenes) | P1 | 3 | DONE |
+| TASK-139 | 3D scenes: things in a set. Any 3D model of the edit stands in a set as an item (`stage.items`: `model`, with `size` and `turn`), still, behind its mark; and the Assistant builds a thing a place lacks out of basic shapes (`build_object`: a fountain, a snowman, a cake), free, as a 3D item | Editor, Assistant (3D scenes) | P1 | 3 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
 
@@ -2407,3 +2408,33 @@ Verification (2026-12-23, on the creator's Windows computer, the app in WSL, Win
   - The real Claude has not been asked for a 3D cartoon since: whether it stages shots as told is seen only when one is asked for.
   - The creator's seven shots are data and stay as they were written. Ask the Assistant to restage them, or to write them again.
   - The camera frames the cast, never an item: a far frame of a place with nobody in it is `on` left empty, which frames the whole stage.
+
+## TASK-139: Things in a set
+
+Asked by the creator on 2026-12-22: "can the AI assistance create an high quality object from blender on the fly to use in the video?" Until now it could not make a thing at all: a set's items came from a list (35 kinds since TASK-136), the Assistant could build a character out of shapes (TASK-124) but not a thing, and a `.glb` in the edit could only be cast as a character. This task lets any 3D model stand in a set, and lets the Assistant build a thing ([SCENES_3D_PLAN.md](SCENES_3D_PLAN.md), TASK-139; [EDITOR_PRD.md](EDITOR_PRD.md) FR-E82; [ASSISTANT_PRD.md](ASSISTANT_PRD.md) FR-A77).
+
+- [x] **A 3D model stands in a set.** An item of `stage.items` is a `kind` from the list or a `model`: the id of a 3D model of the edit (in a scene's shot: of the library), with `size` (how tall it stands, 0.1 to 8 units; left out, as tall as it is cast: a built one as built, any other 2 units) and `turn` (degrees, 0 its front to the camera). It stands still, whatever clips it has, its foot on the ground, behind its mark by half its own depth and 0.45 of a unit, never more than 3, so one who stands at the mark is in front of it.
+- [x] **The builder** (`build_scene.py`, `prop`) imports the model's file as a piece of the set, in the shot's light, air and look.
+- [x] **A thing built from shapes** (`scene3d.build_object`; the app's `/editor/build` with `object`): a name and 1 to 60 shapes (ball, box, tube, cone, as a character's), written as it is seen from its front. Blender writes it as a `.glb` with one piece and no clips, in some seconds, free, and it joins the edit as a 3D item, 0.1 to 8 units tall as built: "3D item · built from shapes by Claude · AI-generated".
+- [x] **The Assistant** has the tool `build_object` (while 3D scenes are on): it gets the thing's picture back, and Undo takes it out. Its instructions say to build what the story names and the kit does not have, to stand it in a set as an item, and to say that it is simple shapes in plain colours when the creator expects a detailed model.
+- [x] **What a shot shows is what it is made of.** A scene's clip is kept by what its items' model files hold, not by where they are. A shot with a built thing in its set is AI media once rendered, and carries the credits of the models in its set as it does its cast's. A scene whose item's model left the edit says "a 3D model that stands in its set is no longer in the edit", and a render of it is refused with the item's place.
+- [x] **Refused with what is wrong:** an item that is both or neither, `size` or `turn` on a kind, a model that is not of this edit, a size out of range; a thing with no shapes, more than 60, or a shape that does not exist.
+
+How good is a thing made this way? It is clean and toy-like, in the look of the app's own places: a few dozen plain-coloured shapes, no textures, no fine detail. That suits a children's cartoon and is free and takes seconds. It is not what a modeller makes in Blender by hand. A detailed object comes into a set the other way this task opens: as a ready-made `.glb` (a free pack's, or one bought), added with **Add a 3D character** in the Editor or on the Library page and then stood in a set by its id.
+
+Verification (2026-12-23, on the creator's Windows computer, the app in WSL, Windows' Blender 5.3; nothing paid, no Claude):
+
+- `tests/test_scene3d_objects.py` (4 tests).
+  - By arithmetic: a model stands behind its mark by half its depth and 0.45, as tall as cast or as `size` says, turned as told, never more than 3 behind; with no place it is all the set there is; each refusal names its place; the clip's key is the same for the same file elsewhere and another for another file.
+  - A thing is checked and planned as one piece on one bone with no clips, in Blender's axes.
+  - Through the app with a stand-in Blender: `build_object` builds a cake, answers with its id and how to stand it in a set, and Blender was given three shapes and no clips; it is a 3D item made by Claude; `scene3d` stands it in a park; the rendered clip is AI media though its cast is not; with the thing taken out of the edit the scene says why it is out of date and a render is refused; with 3D scenes off the tool is not offered.
+  - With the real Blender (about 25 s): a snowman of eight shapes is built and read back with no clips, 2.14 units tall, its foot on the ground; in two frames of a plain place, one with it and one without, the frame is white where the app says its belly and head are, dark where its hat is, only with it, and unchanged on the other side of the stage.
+- Looked at, as pictures: three things built through the app's own code with the real Blender, written by hand in this session as the Assistant would write them (a fountain of 15 shapes, a snowman of 15, a table with a birthday cake of 25), each with its portrait; and seven frames (960 x 540) with them in sets: the fountain in a park, close and far at sunset; the table in a bedroom and, in the toon look, in a playground with a small snowman; the snowman in the snow, turned; and a city with the sample robot as a statue 3.2 units tall, a character's own model as a doll 1 unit tall, and the fountain. Each stands on the ground where the app says, lit and shaded as the set is.
+- The whole suite: 663 passed in the whole run (2026-12-23, 16 minutes, on a copy of this task's code).
+- Known and left.
+  - The real Claude has not built a thing: how good its things look is not known. The three looked at were written by hand.
+  - A model in a set plays none of its clips: a windmill's sails do not turn.
+  - The camera frames the cast, never a thing: one that stands far from the cast may be outside the frame (the first frame of the snowman was, until the whole stage was framed).
+  - A ready-made model from a pack was not tried as an item: built things, the sample robot and a character's model were.
+  - The Editor has no way to stand a model in a set by hand: it is asked of the Assistant, as a shot is. A thing is listed with the 3D characters, as a 3D item, and the log says "3D character … added: 0 clips".
+  - A model that is not built stands 2 units tall unless `size` says otherwise, whatever it is.

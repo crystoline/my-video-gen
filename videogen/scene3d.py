@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from . import common, compose, config, costs, editor, render, visuals
 
@@ -297,6 +297,8 @@ MAX_CAST, MIN_SECONDS, MAX_SECONDS, MAX_ACTS, MAX_ITEMS = 6, 1.0, 20.0, 24, 40
 SAMPLE_MODEL = "robot"       # the built-in sample character's id
 ASSETS = BLENDER_SCRIPTS / "assets"
 COLOUR = r"^#[0-9a-fA-F]{6}$"
+ITEM_TALL = (0.1, 8.0)       # how tall a 3D model may stand in a set, in units (a grown character is 2)
+MODEL_BEHIND = (0.45, 3.0)   # a model in a set stands this far behind its mark past its own half depth, and no further than this
 
 
 def check_mark(value, off: bool) -> list[str]:
@@ -313,8 +315,19 @@ class _Part(BaseModel):
 
 
 class Item(_Part):
-    kind: Literal[ITEMS]
+    kind: Literal[ITEMS] | None = None
+    model: str | None = Field(None, min_length=1, max_length=40)           # a 3D model of the edit, in place of a kind (TASK-139)
     at: list
+    size: float | None = Field(None, ge=ITEM_TALL[0], le=ITEM_TALL[1])    # how tall a model stands, in units (none: as it is cast)
+    turn: float | None = Field(None, ge=-360, le=360)                      # degrees a model is turned (0: its front to the camera)
+
+    @model_validator(mode="after")
+    def _one(self):
+        if (self.kind is None) == (self.model is None):
+            raise ValueError("an item is a kind (one of the list) or a model (a 3D model's id), one of the two")
+        if self.kind is not None and (self.size is not None or self.turn is not None):
+            raise ValueError("size and turn are for an item that is a model; a kind has its own size")
+        return self
 
     @field_validator("at")
     @classmethod
@@ -478,6 +491,10 @@ def clean_shot(data: dict, models: dict, pictures: dict | None = None) -> dict:
     elif shot.stage.backdrop and shot.stage.backdrop not in (pictures or {}):
         problems.append(f"stage.backdrop: {shot.stage.backdrop!r} is not a picture of this edit (a backdrop is a still "
                         "picture in the edit's media, by its id from editor_summary)")
+    for i, item in enumerate(shot.stage.items):
+        if item.model is not None and item.model not in models:
+            problems.append(f"stage.items.{i}.model: there is no 3D model {item.model!r} here (there "
+                            f"{'is' if len(models) == 1 else 'are'}: {', '.join(sorted(models)) or 'none'})")
     for i, m in enumerate(shot.cast):
         key = m.name.strip().lower()
         if key in names:
@@ -692,10 +709,12 @@ def at_frame(keys: list, frame: float) -> list:
     return keys[-1][1:]
 
 
-def set_pieces(stage: dict, upright: bool) -> dict:
+def set_pieces(stage: dict, upright: bool, models: dict | None = None) -> dict:
     """The set as built: the kit's colours, its scenery scattered behind the acting area by the seed, the shot's
     own items standing just behind their marks, and the light of its time of day. With a backdrop picture the
-    kit's own scenery is left out: the picture is the scenery (plan_shot puts it up)."""
+    kit's own scenery is left out: the picture is the scenery (plan_shot puts it up). An item that is a 3D model
+    (`models`: those the shot may use, by id) stands behind its mark too, its feet on the ground, as tall as it is
+    cast or as its `size` says, and its file is what the builder reads."""
     look, light = KIT_LOOKS[stage["kit"]], LIGHTS[stage.get("time") or "day"]
     rng = random.Random(stage["seed"] * 31 + KITS.index(stage["kit"]))
     # (a draw of its own for what TASK-136 added, so that what a seed laid out before it stands where it stood)
@@ -744,7 +763,14 @@ def set_pieces(stage: dict, upright: bool) -> dict:
                           "turn": 0 if kind in BUILT else round(rng.uniform(0, 360))})
     for item in stage["items"]:
         x, y = mark_xy(item["at"], upright, {})
-        if item["kind"] == "cloud":
+        if item.get("model"):   # (TASK-139) a model of the edit: far enough behind its mark for one who stands there
+            model = (models or {})[item["model"]]
+            lo, hi = model["box"]["min"], model["box"]["max"]
+            tall = item.get("size") or model["height"]
+            deep = (hi[1] - lo[1]) * tall / max(1e-6, hi[2] - lo[2])
+            items.append({"kind": "model", "file": str(model["file"]), "box": model["box"], "height": round(tall, 3), "x": x,
+                          "y": round(y + min(MODEL_BEHIND[1], deep / 2 + MODEL_BEHIND[0]), 2), "turn": item.get("turn") or 0})
+        elif item["kind"] == "cloud":
             items.append({"kind": "cloud", "x": x, "y": y + 12, "z": 7.5, "size": 1.2})
         elif item["kind"] == "mountain":   # (far behind its mark, as a mountain is)
             items.append({"kind": "mountain", "x": x * 3, "y": y + 36, "size": 1.0, "turn": 0})
@@ -1267,7 +1293,7 @@ def plan_shot(shot: dict, models: dict, size: tuple[int, int], fps: int | None =
                      "walks": [{"to": " ".join(w["to"]), "from": round((w["start"] - 1) / fps, 2),
                                 "until": round((w["end"] - 1) / fps, 2)} for w in moved[m["name"]]["walks"]],
                      "feels": feelings(shot, m, fps) + keys, "says": letters, "bone": bone})
-    stage = set_pieces(shot["stage"], upright)
+    stage = set_pieces(shot["stage"], upright, models)
     if shot["stage"].get("backdrop"):
         file = Path(pictures[shot["stage"]["backdrop"]])
         with Image.open(file) as img:
@@ -1390,6 +1416,9 @@ def shot_key(plan: dict, quality: dict) -> str:
     cast = [{k: v for k, v in m.items() if k not in ("file", "walks")} | {"model": model_signature(m["file"])}
             for m in plan["cast"]]
     stage, behind = plan["stage"], plan["stage"].get("backdrop")
+    if any(i.get("file") for i in stage["items"]):   # (a model that stands in the set: what its file holds, not where it is)
+        stage = dict(stage, items=[{k: v for k, v in i.items() if k != "file"} | {"model": model_signature(i["file"])} if i.get("file") else i
+                                   for i in stage["items"]])
     if behind:
         stage = dict(stage, backdrop={k: v for k, v in behind.items() if k != "file"} | {"picture": model_signature(behind["file"])})
     raw = json.dumps([model_signature(BLENDER_SCRIPTS / "build_scene.py"), stage, cast, plan["camera"], plan["frames"], plan["fps"], plan["look"],
@@ -1574,11 +1603,12 @@ def model_files(project: Path, asset: dict) -> tuple[Path, Path, Path]:
 
 
 def add_model(project: Path, src: Path | None, name: str = "", licence: str = "own", credit: str = "",
-              built: bool = False, prov: dict | None = None) -> tuple[str, dict]:
+              built: bool = False, prov: dict | None = None, item: bool = False) -> tuple[str, dict]:
     """A .glb file added to the project's edit as a 3D character (a new revision): copied into editor/models/,
     read by Blender (its clips, expressions and size) and given a portrait. Without `src`, the sample robot that
     comes with the app, which needs no reading. `built`: the file is one Claude built from shapes (build_model),
-    so it is AI-generated. `prov`: what its provenance says in place of "your file" (a character made from a
+    so it is AI-generated; with `item` it is a thing for a set (build_object), which may be smaller and larger
+    than a character. `prov`: what its provenance says in place of "your file" (a character made from a
     picture, picture_model). Returns the asset id and the saved document; ValueError says what is wrong with the
     file."""
     project = Path(project)
@@ -1603,14 +1633,15 @@ def add_model(project: Path, src: Path | None, name: str = "", licence: str = "o
             raise ValueError("there is no shape in it")
         if built:   # it stands as tall as it was built, so a small character is small beside a grown one
             tall = inspected["box"]["max"][2] - inspected["box"]["min"][2]
-            inspected["height"] = round(min(SHAPED_TALL[1], max(SHAPED_TALL[0], tall)), 3)
+            low, high = OBJECT_TALL if item else SHAPED_TALL
+            inspected["height"] = round(min(high, max(low, tall)), 3)
             common.save_json(details, inspected)
         with editor.editor_lock(project):
             doc = editor.load_document(project)
             if doc is None:
                 raise ValueError("this video has no edit yet; open the editor first")
             text = ("Sample character · " + SAMPLE_CREDIT if sample
-                    else f"3D character · built from shapes by {SHAPED_BY} · AI-generated" if built
+                    else f"3D {'item' if item else 'character'} · built from shapes by {SHAPED_BY} · AI-generated" if built
                     else licence_text(licence, credit))
             doc["assets"][aid] = {
                 "kind": "model", "added": editor.now_stamp(), "file": glb.relative_to(project).as_posix(), "name": shown,
@@ -1839,6 +1870,62 @@ def build_model(project: Path, spec) -> tuple[str, dict]:
 
 
 # ----------------------------------------------------------------------------
+# Things made of basic shapes (TASK-139): what a place lacks (a fountain, a cake, a boat), built as a character is
+# (the same shapes, Blender, a .glb) but as one piece with no clips, so it stands still: a 3D item, which a shot
+# stands in its set by its id (stage.items: model). Any other 3D model of the edit stands in a set the same way.
+# ----------------------------------------------------------------------------
+MAX_OBJECT_SOLIDS = 60       # shapes in one thing
+OBJECT_TALL = ITEM_TALL      # how tall a built thing may stand on the stage, in its units
+
+
+class ShapedObject(_Part):
+    name: str = Field(min_length=1, max_length=80)
+    shapes: list[Solid] = Field(min_length=1, max_length=MAX_OBJECT_SOLIDS)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _name(cls, v):
+        return " ".join(v.split()) if isinstance(v, str) else v
+
+
+def clean_object(data) -> dict:
+    """A thing made of shapes as it is built, every default filled in, or ValueError naming what is wrong and
+    where. (It has no mouth: a shape marked as one is a shape like the others.)"""
+    if not isinstance(data, dict):
+        raise ValueError("A thing to build is an object with name and shapes")
+    try:
+        made = ShapedObject.model_validate(_unset(data)).model_dump()
+    except ValidationError as e:
+        problems = [f"{'.'.join(str(p) for p in err['loc']) or 'object'}: {err['msg'].removeprefix('Value error, ')}"
+                    for err in e.errors()[:6]]
+        raise ValueError("The object was not built: " + "; ".join(problems)) from None
+    for s in made["shapes"]:
+        s["mouth"] = False
+    return made
+
+
+def plan_object(d: dict) -> dict:
+    """What make_model.py builds for a thing made of shapes (clean_object): its shapes as one part on one bone,
+    as a character's body is laid (plan_shaped), and no clips."""
+    return dict(plan_shaped({"name": d["name"], "parts": {"body": {"shapes": d["shapes"], "joint": None}}}), clips=[])
+
+
+def build_object(project: Path, spec) -> tuple[str, dict]:
+    """A thing made of basic shapes (clean_object) built by Blender and added to the project's edit as a 3D item
+    (add_model: a new revision). Returns the asset id and the saved document; ValueError says what is wrong with
+    it."""
+    d = clean_object(spec)
+    with tempfile.TemporaryDirectory() as tmp:
+        plan, glb = Path(tmp) / "plan.json", Path(tmp) / "built.glb"
+        common.save_json(plan, plan_object(d))
+        try:
+            run_blender("make_model.py", [plan, glb], timeout=300)
+        except RuntimeError as e:
+            raise ValueError(f"Could not build {d['name']} ({str(e)[-300:]})") from None
+        return add_model(project, glb, d["name"], built=True, item=True)
+
+
+# ----------------------------------------------------------------------------
 # A 3D character from a picture (TASK-125): a picture of the edit goes to one of fal.ai's picture-to-3D models
 # (config.AI_MODEL3D_MODEL, priced at AI_MODEL3D_COST) and its answer joins the edit as a 3D character. Only some
 # models give a skeleton (Meshy), and then its walk and its run come as files of their own, which Blender joins to
@@ -2013,6 +2100,11 @@ def save_scene3d(project: Path, shot: dict, aid: str | None = None) -> tuple[str
     return aid, plan
 
 
+def shot_models(shot: dict) -> list[str]:
+    """The ids of the 3D models a shot shows: its cast's, then those that stand in its set (TASK-139)."""
+    return [m["model"] for m in shot["cast"]] + [i["model"] for i in shot["stage"].get("items") or [] if i.get("model")]
+
+
 def set_words(shot: dict, doc: dict | None = None) -> str:
     """A shot's set in a few words, as the Inspector and the Assistant's summary say it: "park at night, in front
     of the picture Castle, toon look"."""
@@ -2044,6 +2136,7 @@ def scene3d_state(project: Path, doc: dict | None, aid: str, models: dict | None
         return out
     models = project_models(project, doc) if models is None else models
     gone = [m["name"] for m in shot["cast"] if m["model"] not in models]
+    lost = [i["model"] for i in shot["stage"].get("items") or [] if i.get("model") and i["model"] not in models]
     changed = [word for part, word in PARTS.items() if shot.get(part) != done["shot"].get(part)]
     if done.get("blend"):   # rendered from its Blender file: the file is what it shows
         out["from"] = "blend"
@@ -2053,6 +2146,8 @@ def scene3d_state(project: Path, doc: dict | None, aid: str, models: dict | None
         out["why"] = "its Blender file was changed after it was rendered"
     elif gone:
         out["why"] = f"its character {gone[0]} is no longer in the edit"
+    elif lost:
+        out["why"] = "a 3D model that stands in its set is no longer in the edit"
     elif shot["stage"].get("backdrop") and shot["stage"]["backdrop"] not in project_pictures(project, doc):
         out["why"] = "its backdrop picture is no longer in the edit"
     elif changed:
@@ -2286,7 +2381,7 @@ def render_scene3d(project: Path, aid: str, kind: str = "final", on_progress=Non
             raise
         asset["file"], asset["alpha"] = dest.relative_to(project).as_posix(), layer
         asset["meta"] = f"3D {'layer' if layer else 'scene'} · {'draft · ' if kind == 'draft' else ''}{editor.clock_text(asset['frames'])}"
-        cast = [doc["assets"].get(m["model"], {}).get("prov") or {} for m in shot["cast"]]
+        cast = [doc["assets"].get(m, {}).get("prov") or {} for m in shot_models(shot)]   # (and what stands in its set)
         credits = list(dict.fromkeys(p["credit"] for p in cast if p.get("credit")))
         ai = next((p["ai"] for p in cast if p.get("ai")), None)   # (a character Claude built: its clip is AI media, as a drawn character's is)
         asset["prov"] = {"provider": "Blender", "chosen": "scene3d", "credit": "; ".join(credits),
@@ -2405,7 +2500,7 @@ def use_scene3d(project: Path, i: int, data, shot: int = 1, on_progress=None, st
         raise RuntimeError(f"Scene {i + 1} needs its main visual before extra shots")
     name = kept.get("name") or f"Scene {i + 1} in 3D"
     made = render_shot(dict(plan, name=name), project / SCENE_SHOTS, quality, on_progress, stop)
-    cast = [provs.get(m["model"]) or {} for m in kept["cast"]]
+    cast = [provs.get(m) or {} for m in shot_models(kept)]
     ai = any(p.get("ai") for p in cast)   # (a character Claude built or fal.ai made: the clip is AI media)
     asset = {"kind": "video", "url": "", "id": f"scene3d:{made['key']}", "query": name, "source": "scene3d",
              "credit": "; ".join(dict.fromkeys(p["credit"] for p in cast if p.get("credit"))),

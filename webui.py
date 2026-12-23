@@ -2905,14 +2905,16 @@ def api_editor_draw(slug):
 
 @app.post("/api/projects/<slug>/editor/build")
 def api_editor_build(slug):
-    """A 3D character Claude built from basic shapes (the Assistant's build_character): Blender writes it as a
-    .glb and reads it back, and it joins the edit as a 3D character. Free: Blender on this computer, some seconds."""
+    """A 3D character Claude built from basic shapes (the Assistant's build_character), or with `object` a thing
+    for a set (build_object, TASK-139): Blender writes it as a .glb and reads it back, and it joins the edit as a
+    3D character or a 3D item. Free: Blender on this computer, some seconds."""
     p = project_dir(slug)
     problems = setup_problems(p, "editor_model")
     if problems:
         abort(409, " ".join(problems))
     require_idle(slug)
-    aid, doc = pl.build_model(p, body().get("character"))
+    data = body()
+    aid, doc = pl.build_object(p, data["object"]) if data.get("object") is not None else pl.build_model(p, data.get("character"))
     return jsonify(dict(editor_payload(slug, p, doc), asset=aid))
 
 

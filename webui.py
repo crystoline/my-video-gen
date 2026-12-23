@@ -493,6 +493,7 @@ def project_state(slug: str, detail: bool = False) -> dict:
     # (the parts of a narration with pauses that are kept from an earlier reading are not read again: TASK-113)
     todo_chars = sum(pl.unread_chars(scenes[i]["narration"], pl.kept_parts(p), voice_now) for i in todo)
     thumb = p / "thumbnail.jpg"
+    newest = None if thumb.exists() else pl.newest_thumbnail(p)
     age = pl.video_age(meta, channel)
     state = {
         "slug": slug,
@@ -510,8 +511,9 @@ def project_state(slug: str, detail: bool = False) -> dict:
         "voice_todo": todo, "voice_todo_chars": todo_chars,
         "voice": voice_now, "channel_voice": pl.channel_voice(channel),
         "visuals_ready": sum(have_asset), "video": video, "approved": approved,
-        # (TASK-149: a video without a rendered thumbnail of its own, as an animation is, shows its newest export's)
-        "thumbnail_url": file_url(slug, thumb if thumb.exists() else pl.newest_thumbnail(p) or thumb),
+        # (TASK-149: a video without a rendered thumbnail of its own, as an animation is, shows its newest export's.
+        # "thumbnail_of_export" says so: the Video tab's Thumbnail panel shows only the video's own as its thumbnail)
+        "thumbnail_url": file_url(slug, newest or thumb), "thumbnail_of_export": bool(newest),
         "youtube": youtube,
         "short_youtube": pl.load_json(short_yt) if short_yt.exists() else None,
         "stats": pl.load_json(stats_path) if stats_path.exists() else None,
@@ -1459,8 +1461,7 @@ def api_create_project():
     p.mkdir(parents=True, exist_ok=True)
     pl.save_json(p / "project.json", {"topic": topic, "minutes": minutes, "channel": channel, "age": age,
                                       "created": datetime.now().isoformat(), **({"brief": brief} if brief else {})})
-    if series:
-        pl.set_series(slug, series)
+    pl.set_series(slug, series or None)   # (None: out of the place a removed video of the same name had in a series)
     if data.get("auto"):   # the whole preparation, up to the review
         job = enqueue(slug, "create", "Prepare the whole video", job_prepare, slug=slug, topic=topic, minutes=minutes)
     else:
@@ -1546,8 +1547,7 @@ def create_animation_project(data: dict):
     series = wanted_series(data)
     doc = pl.new_animation(p, title, canvas, channel)
     pl.save_meta(p, dict(pl.load_meta(p), age=age, **({"brief": brief} if brief else {})))
-    if series:
-        pl.set_series(slug, series)
+    pl.set_series(slug, series or None)   # (None: out of the place a removed video of the same name had in a series)
     if template:   # the Videos page's "Template": the edit starts as the template's, on the template's canvas
         doc = pl.apply_template(p, template)
     return jsonify({"slug": slug, "job": None, "editor": editor_payload(slug, p, doc)})
@@ -1580,8 +1580,7 @@ def create_manual_project(data: dict):
         abort(409, " ".join(problems) + " Or turn off both Claude options to create the project without it.")
     series = wanted_series(data)
     p.mkdir(parents=True, exist_ok=True)
-    if series:
-        pl.set_series(slug, series)
+    pl.set_series(slug, series or None)   # (None: out of the place a removed video of the same name had in a series)
     (p / MANUAL_TEXT).write_text(text, encoding="utf-8")   # kept, so nothing is lost if preparing it fails
     words = len(" ".join(pl.without_pauses(s["narration"]) for s in scenes).split())
     pl.save_meta(p, {"topic": title, "minutes": round(words / pl.WORDS_PER_MINUTE, 1), "source": "manual",
@@ -2283,9 +2282,10 @@ def api_project_channel(slug):
 # at a time. Nothing here changes a video's own files: a series is kept beside them (videogen/series.py).
 # ----------------------------------------------------------------------------
 def series_payload(**more) -> dict:
+    problem = pl.series_problem()   # (the file of the series is there and cannot be read: the page says so)
     return dict({"series": [dict(s, kind_label=pl.SERIES_KINDS[s["kind"]], full=pl.series_full(s)) for s in pl.load_series()],
                  "kinds": [[k, label] for k, label in pl.SERIES_KINDS.items()], "max_episodes": pl.SERIES_MAX_EPISODES},
-                **more)
+                **({"problem": problem} if problem else {}), **more)
 
 
 def need_series(series_id: str) -> dict:
@@ -3788,6 +3788,12 @@ def api_editor_thumbnail(slug, export_id):
         abort(404, "Unknown export")
     if record.get("status") != "done":
         raise ValueError("Only a finished export has a thumbnail")
+    publish = pl.load_publish(p, export_id) or {}
+    if publish.get("status") == "uploaded":   # (made again here, it would no longer be the picture YouTube shows)
+        abort(409, "This export is on YouTube with the thumbnail it was uploaded with. Change that one in YouTube Studio, "
+                   "or export the edit again for a new thumbnail.")
+    if publish.get("status") in pl.PUBLISH_BLOCKED:
+        abort(409, f"{pl.PUBLISH_BLOCKED[publish['status']]}: its thumbnail stays as it is until that is settled. {pl.RECONCILE}")
     data = body()
     changes = {key: data[given] for key, given in (("thumbnail_text", "text"), ("thumbnail_at", "at")) if given in data}
     problems = setup_problems(p, "editor_export")   # (FFmpeg)

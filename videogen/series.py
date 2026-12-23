@@ -28,17 +28,35 @@ def series_path() -> Path:
     return Path(config.PROJECTS_DIR) / SERIES_FILE
 
 
+def _series_file(path: Path) -> tuple[list, bool]:
+    """The list of series the file holds, and whether the file could be read as one: no file is an empty list that
+    was read; a file that is not JSON, or that holds no list of series, is an empty list that was not."""
+    if not path.exists():
+        return [], True
+    try:
+        data = common.load_json(path)
+    except (ValueError, OSError):
+        return [], False
+    items = data.get("series") if isinstance(data, dict) else None
+    return (items, True) if isinstance(items, list) else ([], False)
+
+
+def series_problem() -> str | None:
+    """What the Series page says when the file of the series is there and cannot be read (None: nothing is wrong)."""
+    if _series_file(series_path())[1]:
+        return None
+    return (f"{SERIES_FILE} in the folder of your videos could not be read, so the series it holds are not shown. "
+            "When a series is next made or changed it is kept under another name beside it, not written over. "
+            "Your videos are not touched.")
+
+
 def load_series() -> list[dict]:
     """Every series, in the order they were made: {"id", "name", "kind", "planned", "about", "episodes", "created"}.
-    [] when there is none or the file cannot be read. A file changed by hand is made safe as it is read: a video
-    is an episode once (of the first series that names it), and a limited series plans at least what it has."""
-    path = series_path()
-    try:
-        data = common.load_json(path) if path.exists() else {}
-    except (ValueError, OSError):
-        data = {}
+    [] when there is none or the file cannot be read (series_problem says so, and save_series keeps such a file). A
+    file changed by hand is made safe as it is read: a video is an episode once (of the first series that names
+    it), and a limited series plans at least what it has."""
     out, taken, ids = [], set(), set()
-    for s in (data.get("series") if isinstance(data, dict) else None) or []:
+    for s in _series_file(series_path())[0]:
         if not isinstance(s, dict) or not s.get("id") or not str(s.get("name") or "").strip() or str(s["id"]) in ids:
             continue
         ids.add(str(s["id"]))
@@ -58,8 +76,12 @@ def load_series() -> list[dict]:
 
 
 def save_series(items: list[dict]) -> None:
+    """Write the series. A file that is there and could not be read is kept under another name first: it may hold
+    series that a mistake in it hides, and writing over it would lose them."""
     path = series_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    if not _series_file(path)[1]:
+        common.log(f"{SERIES_FILE} could not be read and is kept as {common.set_aside(path).name}")
     common.save_json(path, {"series": items})
 
 

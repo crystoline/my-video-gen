@@ -279,7 +279,9 @@ async function showProjects() {
   S.slug = null; S.project = null; S.draft = null;
   // (TASK-148) The series a new video can join. "New episode" on a series' page comes here with its series chosen.
   let seriesList = [];
+  const requested = location.hash;
   try { seriesList = (await api("GET", "/api/series")).series; } catch (e) { /* the forms then offer no series */ }
+  if (S.view !== "projects" || location.hash !== requested) return;   // (the creator went elsewhere meanwhile)
   const joining = seriesList.some(x => x.id === S.newSeries && !x.full) ? S.newSeries : "";
   S.newSeries = null;
   const box = h("section", { class: "panel stack create-panel", "aria-labelledby": "create-heading" });
@@ -808,6 +810,7 @@ function drawSeries() {
     location.hash = `#/series/${encodeURIComponent(r.id)}`;
   });
   $app.replaceChildren(h("h1", { class: "workspace-heading" }, "Series"),
+    ...(st.data.problem ? [h("div", { class: "callout warn panel series-problem" }, st.data.problem)] : []),
     h("section", { class: "panel stack create-panel", "aria-labelledby": "series-new-heading" },
       h("h2", { id: "series-new-heading" }, "New series"),
       h("p", { class: "muted small" }, "A series is a group of your videos in an order: each one is an episode with its number. ",
@@ -2941,7 +2944,8 @@ function thumbnailPanel(p) {
   if (!d) return null;
   return h("section", { class: "panel stack thumbnail-panel" },
     h("h2", {}, "Thumbnail"),
-    p.thumbnail_url ? media("img", { class: "thumbimg", src: p.thumbnail_url, alt: "Current video thumbnail" })
+    // (a picture that is an Editor export's is shown on the video's card, and is not this video's own thumbnail)
+    p.thumbnail_url && !p.thumbnail_of_export ? media("img", { class: "thumbimg", src: p.thumbnail_url, alt: "Current video thumbnail" })
       : h("p", { class: "muted small" }, "The thumbnail is made when the video renders."),
     p.thumbnail_outdated ? (changesNote("Update the thumbnail to include:", p.thumbnail_changes)
       || chip("Review after script changes", "warn")) : null,

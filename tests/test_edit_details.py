@@ -250,6 +250,13 @@ def test_an_exports_thumbnail_gets_the_edits_words_at_its_moment(client, monkeyp
         assert r.status_code == 200, r.get_json()
         with Image.open(thumb) as image:
             assert image.size == (1280, 720) and (yellow(image) > 5000) is bool(words), words
+    # An export that is on YouTube keeps the thumbnail it was uploaded with, and so does one whose upload is not settled
+    for status, says in (("uploaded", "on YouTube with the thumbnail it was uploaded with"), ("unknown", "answer never came")):
+        pl.save_publish(p, tall["id"], {"status": status, "url": "https://youtu.be/abc"})
+        r = client.post(f"{url}/exports/{tall['id']}/thumbnail", headers=H, json={"text": "Later words"})
+        assert r.status_code == 409 and says in r.get_json()["error"], r.get_json()
+    pl.publish_path(p, tall["id"]).unlink()
+    assert pl.edit_details(p)["thumbnail_text"] == "", "a refused request keeps nothing"
     # Refused: an unknown export, one that is not finished, a moment that is no number; and a change needs the header
     assert client.post(f"{url}/exports/r1-16x9-nope/thumbnail", headers=H, json={}).status_code == 404
     pl.save_export(p, dict(pl.load_export(p, e["id"]), status="rendering"))
@@ -280,10 +287,25 @@ def test_a_scripted_videos_own_thumbnail_comes_first(client, fakes):
     Image.new("RGB", (64, 36), "maroon").save(newer / "thumbnail.jpg")
     pl.save_json(newer / "export.json", {"id": newer.name, "status": "done", "started": "2026-01-02T00:00:00"})
     assert pl.newest_thumbnail(p) == newer / "thumbnail.jpg"
-    assert f"/editor/exports/{newer.name}/thumbnail.jpg" in client.get(f"/api/projects/{slug}").get_json()["thumbnail_url"]
+    state = client.get(f"/api/projects/{slug}").get_json()
+    assert f"/editor/exports/{newer.name}/thumbnail.jpg" in state["thumbnail_url"]
+    assert state["thumbnail_of_export"] is True, "the Video tab's Thumbnail panel does not show it as the video's own"
     # Once the video has a rendered thumbnail of its own, that is the one shown
     Image.new("RGB", (64, 36), "green").save(p / "thumbnail.jpg")
-    assert client.get(f"/api/projects/{slug}").get_json()["thumbnail_url"].startswith(f"/files/{slug}/thumbnail.jpg")
+    state = client.get(f"/api/projects/{slug}").get_json()
+    assert state["thumbnail_url"].startswith(f"/files/{slug}/thumbnail.jpg") and state["thumbnail_of_export"] is False
+
+
+def test_details_that_cannot_be_read_are_kept_and_never_written_over(client):
+    slug, p = animation(client, "Details kept aside")
+    path = p / "editor" / "details.json"
+    for text in ("{ not json", "[1, 2]"):
+        path.write_text(text, encoding="utf-8")
+        assert pl.edit_details(p)["title"] == ""
+        assert pl.save_details(p, {"title": "A new title"})["title"] == "A new title"
+        [aside] = path.parent.glob("details.unreadable-*.json")
+        assert aside.read_text(encoding="utf-8") == text and pl.load_json(path) == {"title": "A new title"}
+        aside.unlink()
 
 
 def test_the_publish_screen_keeps_the_details_and_makes_the_thumbnail():
@@ -292,7 +314,8 @@ def test_the_publish_screen_keeps_the_details_and_makes_the_thumbnail():
     for text in ("keepDetails({ title: pub.title })", "keepDetails({ description: pub.description })", "keepDetails({ tags: tagList(typed) })",
                  'class: "ed-pub-tags"', "tags: tagList(pub.tags),", "this.thumbnailCard(pub)", 'class: "ed-thumb-text"', 'class: "ed-thumb-at"',
                  "async updateThumbnail()", "/thumbnail`", "`${this.base}/details`", "Save and update", "Update the thumbnail to include:",
-                 "episodeOffer(pub)", "are kept with this edit as you change them"):
+                 "episodeOffer(pub)", "are kept with this edit as you change them", "this.keepTyped(this.pub)"):
         assert text in editor_js, text
+    assert "p.thumbnail_url && !p.thumbnail_of_export" in app_js and "st.data.problem" in app_js
     assert "episode: () =>" in app_js and "seriesLogic: () => S.seriesLogic" in app_js
     assert ".ed-thumb-big" in css and ".ed-pub-thumbnail" in css

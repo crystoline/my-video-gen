@@ -134,6 +134,28 @@ def test_a_file_changed_by_hand_is_read_safely():
     assert pl.load_series() == []
 
 
+def test_a_file_that_cannot_be_read_is_kept_and_never_written_over(client):
+    folder = pl.series_path().parent
+    for text in ("{ not json", '{"series": 7}', "[1, 2]", '{"name": "another file"}'):
+        pl.series_path().write_text(text, encoding="utf-8")
+        assert pl.load_series() == [] and "could not be read" in pl.series_problem()
+        assert "could not be read" in client.get("/api/series").get_json()["problem"], "the Series page says so"
+        sid = make(client, name="Kept aside")
+        [aside] = folder.glob("series.unreadable-*.json")
+        assert aside.read_text(encoding="utf-8") == text, "what was there is kept as it was"
+        assert [s["id"] for s in pl.load_series()] == [sid] and pl.series_problem() is None
+        assert "problem" not in client.get("/api/series").get_json()
+        aside.unlink()
+        pl.series_path().unlink()
+    # Two kept in the same second do not replace each other
+    for text in ("one", "two"):
+        pl.series_path().write_text(text, encoding="utf-8")
+        pl.save_series([])
+    assert sorted(f.read_text(encoding="utf-8") for f in folder.glob("series.unreadable-*.json")) == ["one", "two"]
+    for f in folder.glob("series.unreadable-*.json"):
+        f.unlink()
+
+
 # ---------------------------------------------------------------------------- through the app
 def make(client, **data):
     r = client.post("/api/series", json=data, headers=H)
@@ -254,6 +276,21 @@ def test_a_new_video_joins_a_series_as_its_next_episode(client, fakes):
     for job_id in jobs:   # (the two videos' own jobs end as they would have: being an episode changes nothing of them)
         wait(client, job_id)
     assert client.get(f"/api/projects/{written}").get_json()["step"] == "review"
+
+
+def test_a_new_video_does_not_take_the_place_of_a_removed_one(client, fakes):
+    sid = make(client, name="Series place: lessons", kind="ongoing")
+    for slug in ("series-place-the-first", "series-place-in-my-words"):   # (episodes whose folders were removed since)
+        pl.set_series(slug, sid)
+    r = client.post("/api/projects", json={"kind": "animation", "title": "Series place: the first", "canvas": "16:9"}, headers=H)
+    assert r.status_code == 200 and r.get_json()["slug"] == "series-place-the-first", r.get_json()
+    assert listed(client)[sid]["episodes"] == ["series-place-in-my-words"], "a new video is in no series unless asked"
+    assert client.get("/api/projects/series-place-the-first").get_json()["series"] is None
+    r = client.post("/api/projects", json={"mode": "manual", "title": "Series place: in my words", "script": "One line of my own.",
+                                           "suggest": False, "factcheck": False, "series": sid}, headers=H)
+    assert r.status_code == 200 and r.get_json()["slug"] == "series-place-in-my-words", r.get_json()
+    wait(client, r.get_json()["job"]["id"])
+    assert listed(client)[sid]["episodes"] == ["series-place-in-my-words"], "asked for, it is the series' next episode"
 
 
 def test_an_episode_whose_folder_is_gone_can_still_be_taken_out(client):

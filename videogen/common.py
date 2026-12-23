@@ -93,6 +93,20 @@ def save_json(path: Path, data) -> None:
     tmp.replace(path)
 
 
+def set_aside(path: Path) -> Path:
+    """Keep a file that could not be read under another name beside it (series.json as
+    series.unreadable-<when>.json), so that what is written in its place does not replace it: a mistake in it may
+    hide what it holds. Returns where it is kept."""
+    path = Path(path)
+    stamp, n = f"{datetime.now():%Y%m%d-%H%M%S}", 1
+    aside = path.with_name(f"{path.stem}.unreadable-{stamp}{path.suffix}")
+    while aside.exists():
+        n += 1
+        aside = path.with_name(f"{path.stem}.unreadable-{stamp}-{n}{path.suffix}")
+    path.replace(aside)
+    return aside
+
+
 def make_session() -> requests.Session:
     """HTTP session that retries transient failures (429 and 5xx) with backoff."""
     retry = Retry(total=4, backoff_factor=1.5, status_forcelist=(429, 500, 502, 503, 504),

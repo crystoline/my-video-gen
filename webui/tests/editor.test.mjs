@@ -1312,6 +1312,23 @@ test("an edit's own details: the Publish screen keeps the title, the description
   leave(".ed-pub-title", "Mars, explained");
   await settle();
   sent.length = 0;
+  // Typed and not yet left when the form is drawn again (the channel's answer arrives, a thumbnail is made): the
+  // field goes with the redraw, so what was typed is kept first, once
+  const typed = root.querySelector(".ed-pub-title");
+  typed.value = "Mars, explained again"; typed.fire("input");
+  const line = root.querySelector(".ed-pub-tags");
+  line.value = "mars, rover"; line.fire("input");
+  ed.render();
+  await settle();
+  assert.deepEqual(sent.splice(0), [{ title: "Mars, explained again", tags: ["mars", "rover"], export: "r9-9x16-1" }]);
+  assert.equal(root.querySelector(".ed-pub-title").value, "Mars, explained again");
+  ed.render();
+  await settle();
+  assert.equal(sent.length, 0, "kept once");
+  leave(".ed-pub-title", "Mars, explained");
+  leave(".ed-pub-tags", "mars, red planet, rover");
+  await settle();
+  sent.length = 0;
   // The thumbnail: its words and its moment, then Save and update makes it again and the picture is the new one
   const words = root.querySelector(".ed-thumb-text");
   words.value = "Red planet"; words.fire("input");
@@ -1335,6 +1352,11 @@ test("an edit's own details: the Publish screen keeps the title, the description
   assert.equal(ed.pub.thumbAt, null);
   assert.ok(root.textContent.includes("Taken at 0:06.7 (a third of the way in)"), "the slider is back where an export takes its frame");
   assert.ok(!root.querySelector(".ed-thumb-third"));
+  // A moment the edit keeps for a longer export is shown at this export's end, where its picture is taken
+  ed.pub.thumbAt = 99; ed.render();
+  assert.ok(root.textContent.includes("Taken at 0:20.0") && !root.textContent.includes("1:39"));
+  assert.equal(ed.pub.thumbAt, 99, "what is kept stays until the slider moves");
+  ed.pub.thumbAt = null; ed.render();
   // An episode of a series: added to the title and the description when asked, and kept like any other change. It
   // is added to the title as it stands now, typed since the form was drawn
   ed.pub.title = "Another title"; ed.render();

@@ -2356,13 +2356,20 @@ DETAILS_LOCK = threading.Lock()
 DESCRIPTION_MAX = 4900
 
 
-def _details_file(project: Path) -> dict:
+def _details_read(project: Path) -> tuple[dict, bool]:
+    """What the edit's details file holds, and whether it could be read (no file is nothing, read)."""
     path = Path(project) / EDITOR_DIR / DETAILS_FILE
+    if not path.exists():
+        return {}, True
     try:
-        data = common.load_json(path) if path.exists() else {}
+        data = common.load_json(path)
     except (OSError, ValueError):
-        data = {}
-    return data if isinstance(data, dict) else {}
+        return {}, False
+    return (data, True) if isinstance(data, dict) else ({}, False)
+
+
+def _details_file(project: Path) -> dict:
+    return _details_read(project)[0]
 
 
 def _seconds(value) -> float | None:
@@ -2439,9 +2446,12 @@ def save_details(project: Path, changes: dict, export_id: str | None = None) -> 
             raise ValueError("The thumbnail's moment is a number of seconds from the start of the export")
         new["thumbnail_at"] = _seconds(at)
     with DETAILS_LOCK:
-        kept = dict(_details_file(project), **new)
-        kept = {k: v for k, v in kept.items() if v not in ("", None, []) or (k == "added" and v == "" and kept.get("description"))}
+        was, read = _details_read(project)
         path = project / EDITOR_DIR / DETAILS_FILE
+        if not read:   # (kept under another name, never written over: a mistake in it may hide what it holds)
+            common.log(f"{DETAILS_FILE} could not be read and is kept as {common.set_aside(path).name}")
+        kept = dict(was, **new)
+        kept = {k: v for k, v in kept.items() if v not in ("", None, []) or (k == "added" and v == "" and kept.get("description"))}
         path.parent.mkdir(parents=True, exist_ok=True)
         common.save_json(path, kept)
     return edit_details(project)

@@ -346,7 +346,7 @@ class Editor {
   render() {
     const h = this.h;
     if (!this.doc || this.showStart) { this.root.replaceChildren(this.startScreen()); return; }
-    if (this.screen === "publish" && this.pub) { this.root.replaceChildren(this.publishScreen()); return; }
+    if (this.screen === "publish" && this.pub) { this.keepTyped(this.pub); this.root.replaceChildren(this.publishScreen()); return; }
     const scroll = this.timelineScroll();
     this.root.replaceChildren(h("div", { class: "ed" },
       h("div", { id: "ed-bar", class: "ed-bar" }),
@@ -954,10 +954,10 @@ class Editor {
       h("div", {}, h("div", { class: "muted small" }, "Channel"),
         h("div", { class: "ed-channel" }, ok ? [h("strong", {}, ch.title), h("span", { class: "muted" }, "Connected")]
           : h("span", { class: "ed-state bad" }, ch ? ch.message : "Checking the YouTube sign-in…"))),
-      h("label", {}, h("div", { class: "muted small" }, "Title"), h("input", { class: "ed-pub-title", value: pub.title, maxlength: 100, oninput: ev => { pub.title = ev.target.value; },
-        onchange: () => this.keepDetails({ title: pub.title }) })),
-      h("label", {}, h("div", { class: "muted small" }, "Description"), h("textarea", { class: "ed-pub-description", rows: descriptionRows(pub.description), oninput: ev => { pub.description = ev.target.value; },
-        onchange: () => this.keepDetails({ description: pub.description }) }, pub.description)),
+      h("label", {}, h("div", { class: "muted small" }, "Title"), h("input", { class: "ed-pub-title", value: pub.title, maxlength: 100, oninput: ev => { pub.title = ev.target.value; this.typing(pub, "title"); },
+        onchange: () => { this.typing(pub, "title", false); this.keepDetails({ title: pub.title }); } })),
+      h("label", {}, h("div", { class: "muted small" }, "Description"), h("textarea", { class: "ed-pub-description", rows: descriptionRows(pub.description), oninput: ev => { pub.description = ev.target.value; this.typing(pub, "description"); },
+        onchange: () => { this.typing(pub, "description", false); this.keepDetails({ description: pub.description }); } }, pub.description)),
       // TASK-110: Claude writes it as YouTube shows one, from what this export says and shows (paid: it asks first)
       h("div", { class: "row" },
         h("button", { type: "button", class: "ed-describe", disabled: !!pub.describing,
@@ -966,7 +966,8 @@ class Editor {
         h("span", { class: "muted small", style: "flex:1;min-width:0" },
           "From what this export says and shows, as YouTube shows a description: a first line, what it covers, its points, your closing line and hashtags (Settings → Description). The credits and disclosures stay.")),
       h("label", {}, h("div", { class: "muted small" }, e.layout === "9:16" ? "Tags (comma separated; a Short also gets the tag Shorts)" : "Tags (comma separated)"),
-        h("input", { class: "ed-pub-tags", value: pub.tags || "", oninput: ev => { pub.tags = ev.target.value; }, onchange: ev => this.keepTags(ev.target) })),
+        h("input", { class: "ed-pub-tags", value: pub.tags || "", oninput: ev => { pub.tags = ev.target.value; this.typing(pub, "tags"); },
+          onchange: ev => { this.typing(pub, "tags", false); this.keepTags(ev.target); } })),
       this.episodeOffer(pub),
       h("p", { class: "muted small ed-pub-kept" }, "The title, the description and the tags are kept with this edit as you change them: its next export starts with them."),
       h("div", {}, h("div", { class: "muted small" }, "Visibility"), seg),
@@ -1043,7 +1044,7 @@ class Editor {
         if (j.status === "done") {
           const e = await this.ctx.api("GET", `${this.base}/exports/${encodeURIComponent(pub.export.id)}`);
           if (this.pub !== pub) return;
-          if (e.defaults) { pub.defaults = e.defaults; pub.description = e.defaults.description; }
+          if (e.defaults) { pub.defaults = e.defaults; pub.description = e.defaults.description; this.typing(pub, "description", false); }
           if (e.details) pub.details = e.details;   // (it is the edit's description from now on: TASK-149)
           this.ctx.toast("Claude wrote the description: read it before you upload");
           break;
@@ -1061,6 +1062,18 @@ class Editor {
     pub.tags = tagLine(e.defaults ? e.defaults.tags : [], e.layout);
     pub.thumbText = pub.details.thumbnail_text || "";
     pub.thumbAt = pub.details.thumbnail_at ?? null;
+  }
+
+  // A field is kept as it is left. When the form is drawn again before that (the channel's answer arrives, a
+  // thumbnail is made), the field goes and its `change` never comes: so what is typed and not yet kept is marked,
+  // and kept before a redraw
+  typing(pub, key, on = true) { pub.typed = { ...(pub.typed || {}), [key]: on }; }
+  keepTyped(pub) {
+    const t = pub.typed;
+    if (!t || pub.phase !== "form" || !(t.title || t.description || t.tags)) return;
+    pub.typed = null;
+    this.keepDetails({ ...(t.title ? { title: pub.title } : {}), ...(t.description ? { description: pub.description } : {}),
+      ...(t.tags ? { tags: tagList(pub.tags) } : {}) });
   }
 
   // Kept as the field is left; nothing is drawn again, so the typing elsewhere goes on. True when it was kept
@@ -1089,7 +1102,9 @@ class Editor {
     const h = this.h, e = pub.export, th = e.thumbnail;
     if (!th || pub.phase === "loading") return null;
     const form = pub.phase === "form";
-    const at = pub.thumbAt ?? Math.round(th.length / 3 * 10) / 10;   // (None: a third of the way in, where an export takes its frame)
+    // (None: a third of the way in, where an export takes its frame. A moment the edit keeps for a longer export
+    // is shown where this one has it, at its end, as its picture is taken; what is kept stays until the slider moves)
+    const at = Math.min(pub.thumbAt ?? Math.round(th.length / 3 * 10) / 10, th.length);
     const when = h("span", { class: "ed-mono ed-thumb-when" }, momentText(at));
     return h("div", { class: "ed-pub-card ed-pub-thumbnail" },
       h("div", { class: "ed-pub-heading" }, "Thumbnail"),

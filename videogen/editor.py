@@ -2513,14 +2513,15 @@ def export_thumbnail(project: Path, export_id: str) -> Path:
     text, at = kept["thumbnail_text"], kept["thumbnail_at"]
     new = folder / "thumbnail.new.jpg"
     new.unlink(missing_ok=True)
-    compose.thumbnail_frame(video, new, thumbnail_second(record, at))
+    # (the export's own pixels are given, so a 1440p or 4K export's frame comes at most THUMBNAIL_SIDE wide: TASK-140)
+    compose.thumbnail_frame(video, new, thumbnail_second(record, at), export_pixels(record))
     if not new.is_file():
         raise RuntimeError("No frame could be read from the export for its thumbnail")
     if text:
         from PIL import Image
         with Image.open(new) as frame:
             img = frame.convert("RGB")
-        scale = 1280 / max(img.size)
+        scale = THUMBNAIL_SIDE / max(img.size)
         img = img.resize((max(2, round(img.width * scale)), max(2, round(img.height * scale))))
         render.thumbnail_words(img, text).save(new, "JPEG", quality=90)
     new.replace(folder / "thumbnail.jpg")

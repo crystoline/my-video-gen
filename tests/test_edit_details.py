@@ -234,6 +234,22 @@ def test_an_exports_thumbnail_gets_the_edits_words_at_its_moment(client, monkeyp
     assert r.get_json()["thumbnail"]["text"] == "" and r.get_json()["details"]["thumbnail_text"] == ""
     with Image.open(pl.export_dir(p, tall["id"]) / "thumbnail.jpg") as image:
         assert image.size == (360, 640) and yellow(image) < 50
+    # A larger export (TASK-140): its thumbnail is at most 1280 pixels on its longer side, with words and without.
+    # A "4K" export of the tests' small canvas is 1280 by 720, and gets the edit's words by itself
+    assert client.put(f"{url}/details", headers=H, json={"thumbnail_text": "Big picture"}).status_code == 200
+    earlier = {x["id"] for x in client.get(f"{url}/exports").get_json()}
+    run_job(client, slug, action="editor_export", layout="16:9", size="4K", range="all", captions=False)
+    big = next(x for x in client.get(f"{url}/exports").get_json() if x["id"] not in earlier)
+    assert (big["size"], big["width"], big["height"]) == ("2160p", 1280, 720) and pl.thumbnail_made(p, big["id"])["text"] == "Big picture"
+    with Image.open(pl.export_dir(p, big["id"]) / "thumbnail.jpg") as image:
+        assert image.size == (1280, 720) and yellow(image) > 5000
+    # An export whose record says more pixels than 1280 has its frame brought down, with words and as its own frame
+    pl.save_export(p, dict(pl.load_export(p, e["id"]), width=2560, height=1440))
+    for words in ("Big picture", ""):
+        r = client.post(f"{url}/exports/{e['id']}/thumbnail", headers=H, json={"text": words, "at": None})
+        assert r.status_code == 200, r.get_json()
+        with Image.open(thumb) as image:
+            assert image.size == (1280, 720) and (yellow(image) > 5000) is bool(words), words
     # Refused: an unknown export, one that is not finished, a moment that is no number; and a change needs the header
     assert client.post(f"{url}/exports/r1-16x9-nope/thumbnail", headers=H, json={}).status_code == 404
     pl.save_export(p, dict(pl.load_export(p, e["id"]), status="rendering"))

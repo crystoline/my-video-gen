@@ -67,7 +67,8 @@ def side(name: str) -> str:
                  if word in low or re.search(rf"(^|[._\- ]){letter}($|[._\- ])", low)), "")
 
 
-MOVING = ("walk", "run", "jog", "sprint")   # the clips a character goes somewhere with (scene3d.ROLES: walk and run)
+# the clips a character goes somewhere with (scene3d.ROLES: walk and run, and others an act may name for a walk)
+MOVING = ("walk", "run", "jog", "sprint", "skip", "march", "sneak", "tiptoe")
 
 
 def paces() -> dict:
@@ -114,9 +115,30 @@ def paces() -> dict:
     return out
 
 
+def face_of(action) -> dict:
+    """What a clip does to the face (a laugh): how far it takes each shape key at its most, for those it moves."""
+    curves = []
+    try:
+        for slot in action.slots:   # (Blender 4.4 on: one action, a slot for the bones and one for the shape keys)
+            if slot.target_id_type == "KEY":
+                for layer in action.layers:
+                    for strip in layer.strips:
+                        bag = strip.channelbag(slot)
+                        curves += list(bag.fcurves) if bag else []
+    except AttributeError:   # (before: the shape keys' curves are an action of their own, which is no clip of the bones)
+        curves = []
+    most = {}
+    for c in curves:
+        name = re.match(r'key_blocks\["(.+)"\]\.value$', c.data_path)
+        peak = max((abs(k.co[1]) for k in c.keyframe_points), default=0.0)
+        if name and peak > 0.01:
+            most[name.group(1)] = round(max(peak, most.get(name.group(1), 0.0)), 3)
+    return most
+
+
 pace = paces()
 clips = [{"name": a.name, "seconds": round((a.frame_range[1] - a.frame_range[0]) / FPS, 3)}
-         | ({"pace": pace[a.name]} if a.name in pace else {})
+         | ({"pace": pace[a.name]} if a.name in pace else {}) | ({"face": face_of(a)} if face_of(a) else {})
          for a in bpy.data.actions if a.frame_range[1] > a.frame_range[0]]
 details = {
     "clips": sorted(clips, key=lambda c: c["name"].lower()), "expressions": expressions,

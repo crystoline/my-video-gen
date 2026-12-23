@@ -292,15 +292,18 @@ def test_the_real_blender_builds_a_character_that_walks_waves_speaks_and_holds(c
     assert walks["warnings"] == [] and walks["cast"][0]["walks"][0]["until"] == pytest.approx(4.4 / pace, abs=0.02), "4.4 units at its own pace"
     talks = pl.plan_shot(pl.clean_shot({"cast": [{"name": "Pip", "model": aid, "at": ["centre", "front"]}], "seconds": 4,
                                         "camera": {"frame": "close", "on": ["Pip"]}, "acts": []}, models), models, (320, 180),
-                         says={"Pip": "c" * 70 + "o" * 20 + "c" * 30})
-    assert talks["cast"][0]["bone"] is None and [k for k in talks["cast"][0]["feels"] if k[0] == 80] == [[80, "open", 1.0], [80, "round", 0.0]]
+                         says={"Pip": "c" * 40 + "o" * 10 + "c" * 5 + "o" * 40 + "c" * 25})
+    assert talks["cast"][0]["bone"] is None and [k for k in talks["cast"][0]["feels"] if k[0] in (53, 83)] == [
+        [53, "open", 0.0], [83, "open", 1.0], [53, "round", 0.0], [83, "round", 0.0]], "shut for a breath in the line, open on a vowel"
+    # (TASK-138) While it speaks and stands about it plays its Talk clip, beside the mouth that opens
+    assert [(s["clip"], s["start"], s["end"]) for s in talks["cast"][0]["strips"]] == [("Idle", 1, 41), ("Talk", 41, 96), ("Idle", 96, 121)]
     job, shut, opened = tmp_path / "built.json", tmp_path / "shut.png", tmp_path / "open.png"
     common = {"size": [320, 180], "samples": 4, "had": 0}
     pl.save_json(job, pl.for_blender({"plans": [   # (its paths as the Blender in use reads them: TASK-129)
         {k: walks[k] for k in ("fps", "frames", "stage", "cast", "camera", "look")} | common
         | {"render": [], "check": list(range(1, 176)), "watch": ["Foot.L", "Foot.R", "Hand.R", "Head"]},
         {k: talks[k] for k in ("fps", "frames", "stage", "cast", "camera", "look")} | common
-        | {"render": [[20, str(shut)], [80, str(opened)]]}]}))
+        | {"render": [[53, str(shut)], [83, str(opened)]]}]}))
     [seen] = [json.loads(line) for line in re.findall(r"^MVG check (.*)$", pl.run_blender("build_scene.py", [job]), re.M)]
     rows = {row["frame"]: row for row in seen}
     # While a foot is down it stays where it is on the ground, and the body goes at the walk's pace
@@ -317,7 +320,7 @@ def test_the_real_blender_builds_a_character_that_walks_waves_speaks_and_holds(c
     assert hand(120) < neck(120) - 0.3 and hand(150) > neck(150) + 0.2
     assert all(rows[f]["held"][0] < 0.01 for f in (1, 40, 120, 150))
     assert rows[150]["held"][1] == pytest.approx(0.7, abs=0.03), "at its hand's middle, where it was built"
-    # Speaking opens its mouth and moves nothing else: the two frames (one turn of its idle apart) differ only there
+    # A vowel opens its mouth and moves nothing else: the two frames (one turn of its Talk clip apart) differ only there
     with Image.open(shut) as a, Image.open(opened) as b:
         changed = ImageChops.difference(a.convert("RGB"), b.convert("RGB")).convert("L").point(lambda v: 255 if v > 40 else 0)
     left, top, right, bottom = changed.getbbox()

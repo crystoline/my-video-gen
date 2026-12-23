@@ -410,17 +410,24 @@ def _unset(data):
 
 # How a clip plays when an act does not say for how long, guessed from its name: over and over (a walk, a dance),
 # once and then held (sitting down stays sat), or once and then back to standing about
-LOOPING = ("idle", "walk", "run", "jog", "danc", "fly", "swim", "talk", "crawl", "breath", "loop")
-HOLDING = ("sit", "death", "die", "dead", "sleep", "lie", "lying", "fall", "kneel")
+LOOPING = ("idle", "walk", "run", "jog", "danc", "fly", "swim", "talk", "crawl", "breath", "loop", "skip", "march", "sneak", "tiptoe")
+HOLDING = ("sit", "death", "die", "dead", "sleep", "lie", "lying", "fall", "kneel", "crouch", "squat")
 ROLES = {"idle": ("idle", "breath", "stand"), "walk": ("walk",), "run": ("run", "jog", "sprint"), "talk": ("talk", "speak"),
          "sit": ("sit",), "stand": ("standing", "standup", "stand_up", "stand up", "getup", "get_up", "get up", "rise")}
 
 
 def clip_kind(name: str) -> str:
     low = name.lower()
+    if "idle" in low or "loop" in low:   # ("SittingIdle" is sat in, over and over: it does not sit down)
+        return "loop"
     if any(w in low for w in HOLDING) and not any(w in low for w in ROLES["stand"]):   # ("Sit_Chair_StandUp" gets up: it does not stay sat)
         return "hold"
     return "loop" if any(w in low for w in LOOPING) else "once"
+
+
+def _flat(name: str) -> str:
+    """A clip's name as its letters and digits only ("Sit_Chair_Down" is "sitchairdown")."""
+    return re.sub(r"[^a-z0-9]", "", name.lower())
 
 
 def model_details(inspected: dict, file: Path, name: str = "") -> dict:
@@ -428,15 +435,36 @@ def model_details(inspected: dict, file: Path, name: str = "") -> dict:
     name with their seconds and how each plays, its expressions, its box, and the guesses a creator may change (its
     height on the stage; which clips are its idle, walk, run and talk; the material a cast's colour tints)."""
     clips = {c["name"]: {"seconds": float(c["seconds"]), "plays": clip_kind(c["name"])}
-             | ({"pace": float(c["pace"])} if c.get("pace") else {}) for c in inspected.get("clips") or []}
+             | ({"pace": float(c["pace"])} if c.get("pace") else {})
+             | ({"face": {k: float(v) for k, v in c["face"].items()}} if isinstance(c.get("face"), dict) and c["face"] else {})   # (what it does to the face itself: TASK-138)
+             for c in inspected.get("clips") or []}
+    # A posture (TASK-138): a clip that gets into a pose which a clip of its own then goes on in ("Kneel" and
+    # "KneelIdle", "Sit_Chair_Down" and "Sit_Chair_Idle") is held, and says so ("then"); the clip that gets up from a
+    # held pose is the one named after it ("KneelGetUp", "Sit_Chair_StandUp": "up")
+    flat = {c: _flat(c) for c in clips}
+    for c, d in clips.items():
+        stems = [flat[c]] + [flat[c][:-len(end)] for end in ("down", "start") if flat[c].endswith(end) and len(flat[c]) > len(end) + 2]
+        then = next((o for o in clips if o != c and flat[o] in [s + "idle" for s in stems]), "")
+        if then and d["plays"] != "loop":
+            d["plays"], d["then"] = "hold", then
+        if d["plays"] == "hold":
+            ups = sorted((o for o in clips if clip_kind(o) == "once" and any(w in o.lower() for w in ROLES["stand"])
+                          and any(flat[o].startswith(s) and flat[o] != s for s in stems)), key=len)
+            d.update({"up": ups[0]} if ups else {})
+    thens, claimed = {d["then"] for d in clips.values() if d.get("then")}, {d["up"] for d in clips.values() if d.get("up")}
     roles = {}
     for role, words in ROLES.items():   # the shortest name that has the word ("Walking" before "WalkJump")
         named = sorted((c for c in clips if any(w in c.lower() for w in words)
-                        and (role != "idle" or (clip_kind(c) == "loop" or "idle" in c.lower()) and "sit" not in c.lower())
-                        and (role != "stand" or clip_kind(c) == "once")), key=len)   # (getting up, not standing about)
-        if role == "stand":   # (the one named most like its sit clip: "Sit_Chair_StandUp" after "Sit_Chair_Down", not "Lie_StandUp")
-            named.sort(key=lambda c: -len(os.path.commonprefix([c.lower(), roles["sit"].lower()])))
+                        and (role != "idle" or (clips[c]["plays"] == "loop" or "idle" in c.lower()) and "sit" not in c.lower() and c not in thens)
+                        and (role != "sit" or clips[c]["plays"] == "hold")   # (sitting down, not sitting about or getting up)
+                        and (role != "stand" or clips[c]["plays"] == "once")), key=len)   # (getting up, not standing about)
+        if role == "stand":   # (its sit clip's own; else the one named most like it, that no other posture gets up with)
+            own = clips.get(roles["sit"], {}).get("up")
+            named = [own] if own else sorted((c for c in named if c not in claimed),
+                                             key=lambda c: -len(os.path.commonprefix([c.lower(), roles["sit"].lower()])))
         roles[role] = named[0] if named else ""
+    if roles["sit"] and roles["stand"]:
+        clips[roles["sit"]].setdefault("up", roles["stand"])
     plain = [m["name"] for m in inspected.get("materials") or [] if not m.get("textured")]
     return {"name": name or Path(file).stem, "file": str(file), "clips": clips, "roles": roles,
             "expressions": list(inspected.get("expressions") or []), "box": inspected.get("box"),
@@ -452,6 +480,13 @@ def model_details(inspected: dict, file: Path, name: str = "") -> dict:
 # bone; else its talk clip; else its head nods; else nothing moves
 MOUTH_KEYS = {"open": ("open", "mouthopen", "jawopen", "aa", "ah", "a", "visemeaa", "talk"),
               "round": ("round", "mouthround", "mouthfunnel", "mouthpucker", "oh", "o", "ou", "u", "visemeo", "visemeou")}
+def speaks_how(model: dict) -> str:
+    """How a model shows that it speaks, in words (MOUTH_WAYS), with its talk clip when it has one beside a mouth."""
+    way = mouth_way(model)
+    return MOUTH_WAYS[way] + (f", and it plays its {model['roles']['talk']} clip while it speaks and stands about"
+                              if way in ("keys", "jaw") and model["roles"].get("talk") else "")
+
+
 MOUTH_WAYS = {"keys": "its mouth opens with its own lines", "jaw": "its jaw opens with its own lines",
               "clip": "it plays its talk clip while it speaks", "nod": "it has no mouth, so it nods while it speaks",
               "": "it has no mouth and no head to nod, so nothing moves while it speaks"}
@@ -577,6 +612,7 @@ HURRY = 1.6                                   # a walk this many times faster th
 WALK_SPEED, RUN_SPEED = 1.5, 3.6              # a character two units tall, in units a second, when its clip's pace is not known
 RATES = (0.5, 2.0)                            # how much slower or faster than it is a walking clip may be played; past that its feet slide
 TURN, EASE = 0.3, 0.2                         # seconds a quarter turn takes, and an expression to come or go
+OWN_FACE = 0.5                                # a clip that takes an expression this far has a face of its own (own_faces)
 BLEND = 0.2                                   # seconds a clip takes to ease into the next
 HELD = 0.16                                   # a held thing's size, as a share of its holder's height
 LENS = {"far": 28.0, "wide": 35.0, "medium": 50.0, "close": 70.0}
@@ -980,15 +1016,24 @@ def strips(shot: dict, member: dict, model: dict, walks: list, fps: int, talks: 
                        key=lambda a: a["at"])
     for act in clip_acts:
         start = frame_at(act["at"], fps)
-        plays, once = model["clips"][act["clip"]]["plays"], max(1, round(model["clips"][act["clip"]]["seconds"] * fps))
-        if act.get("for"):
-            events.append((start, frame_at(act["at"] + act["for"], fps), act["clip"], True, {}))
+        details = model["clips"][act["clip"]]
+        plays, once = details["plays"], max(1, round(details["seconds"] * fps))
+        until = frame_at(act["at"] + act["for"], fps) if act.get("for") else None
+        if details.get("then"):   # a posture: got into once, then gone on in with the clip of its own (sat, it sits about)
+            events.append((start, min(start + once, until or last), act["clip"], False, {"once": True}))
+            events.append((start + once, until or last, details["then"], bool(until), {"after": start}))
+        elif until:
+            events.append((start, until, act["clip"], True, {}))
         elif plays == "loop":
             events.append((start, last, act["clip"], False, {}))   # (until the next act cuts it)
         else:   # (once, never again from its start: sitting down stays sat)
             events.append((start, start + once, act["clip"], plays == "once", {"once": True}))
-    for start, end, clip, then_idle, how in sorted(events, key=lambda e: e[0]):
-        put(start, min(end, last), clip, then_idle, **how)
+    events.sort(key=lambda e: e[0])
+    for start, end, clip, then_idle, how in events:
+        # (a posture is not gone on in when another act began before it was reached)
+        if "after" in how and any(how["after"] < e[0] <= start and "after" not in e[4] for e in events):
+            continue
+        put(start, min(end, last), clip, then_idle, **{k: v for k, v in how.items() if k != "after"})
     out = [s for s in out if s["end"] > s["start"]]
     talk = model["roles"].get("talk")
     if not talks or not talk:
@@ -1021,20 +1066,24 @@ def eased(laid: list[dict], last: int, fps: int) -> list[dict]:
 
 
 def sitting(shot: dict, models: dict) -> list[str]:
-    """What to warn of when a character that sat down (its model's sit clip) walks or plays another clip without
-    getting up first (its stand clip)."""
+    """What to warn of when a character that sat down (its model's sit clip), or got into another posture that has
+    a clip for getting up (knelt, lying), walks or plays another clip without getting up first."""
     out = []
     for m in shot["cast"]:
         model = models[m["model"]]
-        sit, stand, sat = model["roles"].get("sit"), model["roles"].get("stand"), False
+        clips, sit, held = model["clips"], model["roles"].get("sit"), ""
         for act in sorted((a for a in shot["acts"] if a["who"] == m["name"] and (a.get("clip") or a.get("to"))), key=lambda a: a["at"]):
             clip = None if act.get("to") else act.get("clip")
-            if sat and clip not in (sit, stand):
+            # (the clip that gets it up: its sit clip's is the model's stand clip, which a creator may change)
+            up = ((model["roles"].get("stand") or None) if held == sit else clips[held].get("up")) if held else None
+            if held and (not clip or clip not in (held, clips[held].get("then"), up)):   # (a walk has no clip)
                 does = f"walks to {act['to'][0]} {act['to'][1]}" if act.get("to") else f"plays {clip}"
-                out.append(f"{m['name']} is sitting when it {does} at {act['at']:g} s, so it is on its feet at once: "
-                           + (f"give it its {stand} clip first ({model['clips'][stand]['seconds']:.1f} s), then this act"
-                              if stand else "its model has no clip for getting up"))
-            sat = bool(sit) and clip == sit
+                pose = "sitting" if "sit" in held.lower() else f"in its {held} pose"
+                out.append(f"{m['name']} is {pose} when it {does} at {act['at']:g} s, so it is on its feet at once: "
+                           + (f"give it its {up} clip first ({clips[up]['seconds']:.1f} s), then this act"
+                              if up else "its model has no clip for getting up"))
+            if not (held and clip and clip == clips[held].get("then")):   # (going on in its posture, it stays in it)
+                held = clip if clip and clips[clip]["plays"] == "hold" and (clips[clip].get("up") or clip == sit) else ""
     return out
 
 
@@ -1091,6 +1140,55 @@ def feelings(shot: dict, member: dict, fps: int) -> list:
             end = max(min(ends), start + ease)
             keys += [[end, act["feels"], 1.0], [end + ease, act["feels"], 0.0]]
     return keys
+
+
+def own_face(model: dict, clip: str) -> float:
+    """How strong the face is that a clip brings with it, 0 to 1: the furthest it takes an expression (a laugh's
+    "Laugh": 1). Where its eyes look and how its mouth opens are no expression."""
+    quiet = {str(v).lower() for v in (model.get("mouth") or {}).values()}
+    moved = (model["clips"].get(clip) or {}).get("face") or {}
+    return min(1.0, max((v for k, v in moved.items() if k.lower() not in quiet and not k.lower().startswith("look")), default=0.0))
+
+
+def own_faces(keys: list, laid: list[dict], model: dict, fps: int) -> list:
+    """A character's expressions (feelings) beside the clips that bring a face of their own (TASK-138): while a
+    clip with a strong face plays (a laugh, a sob: OWN_FACE or more), that much of the shot's own feeling goes,
+    over EASE seconds, and it comes back as the clip ends (not when the next clip has a face too, nor at the
+    shot's end). Two faces at once are not a face: a laugh over a happy face shut the eyes twice. A clip with a
+    hint of a face (a smile as it waves) leaves the feeling whole."""
+    spans = [(s["start"], s["end"], round(1 - own_face(model, s["clip"]), 3)) for s in laid
+             if s["end"] > s["start"] and own_face(model, s["clip"]) >= OWN_FACE]
+    if not spans or not keys:
+        return keys
+    ease, out = max(1, round(EASE * fps)), []
+    begins, ends = {a: low for a, _b, low in spans}, {b: low for _a, b, low in spans}
+    last = max(s["end"] for s in laid)   # (the shot's end: a face that lasts until then is not given back)
+    kept = {b for _a, b, _low in spans if b in begins or b >= last}
+
+    def share(f: int) -> float:   # how much of the feeling shows at a frame
+        for a, b, low in spans:
+            if a <= f < b:
+                if f < a + ease:   # (from what showed before it: the clip before it, when that one had a face too)
+                    return ends.get(a, 1.0) + (low - ends.get(a, 1.0)) * (f - a) / ease
+                if b not in kept and f > b - ease:
+                    return low + (1.0 - low) * (f - (b - ease)) / ease
+                return low
+        return 1.0
+
+    for name in dict.fromkeys(k[1] for k in keys):
+        own = sorted((k[0], k[2]) for k in keys if k[1] == name)
+
+        def at(f: int) -> float:   # the feeling at a frame, as its keys say
+            before, after = [k for k in own if k[0] <= f], [k for k in own if k[0] > f]
+            if not before or not after:
+                return (before or after)[-1 if before else 0][1]
+            (f0, v0), (f1, v1) = before[-1], after[0]
+            return v0 + (v1 - v0) * (f - f0) / (f1 - f0)
+
+        frames = sorted({f for f, _ in own} | {max(1, x) for a, b, _low in spans
+                                               for x in (a, a + ease) + (() if b in kept else (b - ease, b))})
+        out += [[f, name, round(at(f) * share(f), 3)] for f in frames]
+    return out
 
 
 # ---------------------------------------------------------------------------- the camera
@@ -1281,18 +1379,19 @@ def plan_shot(shot: dict, models: dict, size: tuple[int, int], fps: int | None =
         model = models[m["model"]]
         letters = (says or {}).get(m["name"]) or ""
         keys, bone = mouth_keys(model, letters, fps)
-        talks = speaking(letters, fps) if mouth_way(model) == "clip" else None
+        talks = speaking(letters, fps) if model["roles"].get("talk") else None   # (its talk clip, beside a mouth that opens: TASK-138)
         holds = m.get("holds") and {"thing": m["holds"]["thing"], "bone": model["hands"][m["holds"]["hand"]],
                                     "colour": m["holds"].get("colour"), "size": round(HELD * model["height"], 3)}
+        laid = strips(shot, m, model, moved[m["name"]]["walks"], fps, talks)
         cast.append({"name": m["name"], "file": model["file"], "height": model["height"], "box": model["box"],
                      "size": sizes[m["name"]], "clips": list(model["clips"]), "tint": model["tint"],
                      "colour": m.get("colour"), "pos": [[k[0], round(k[1], 3), round(k[2], 3)] for k in moved[m["name"]]["pos"]],
                      "yaw": turns(shot, m, moved, fps),
-                     "strips": eased(strips(shot, m, model, moved[m["name"]]["walks"], fps, talks), frame_at(shot["seconds"], fps), fps),
+                     "strips": eased(laid, frame_at(shot["seconds"], fps), fps),
                      "holds": holds or None,
                      "walks": [{"to": " ".join(w["to"]), "from": round((w["start"] - 1) / fps, 2),
                                 "until": round((w["end"] - 1) / fps, 2)} for w in moved[m["name"]]["walks"]],
-                     "feels": feelings(shot, m, fps) + keys, "says": letters, "bone": bone})
+                     "feels": own_faces(feelings(shot, m, fps), laid, model, fps) + keys, "says": letters, "bone": bone})
     stage = set_pieces(shot["stage"], upright, models)
     if shot["stage"].get("backdrop"):
         file = Path(pictures[shot["stage"]["backdrop"]])

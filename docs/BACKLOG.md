@@ -141,6 +141,7 @@ Work items for the open rows of the PRD's "Creator workflow and priorities" tabl
 | TASK-135 | An export made earlier is found again. The Editor's bar shows **Last export** once the edit has a finished export, and opens the newest at once; each export on the Video tab has **Play** | Editor export | P1 | 1 | DONE |
 | TASK-136 | 3D scenes: places with depth. Seven more places (city, school, classroom, playground, space_station, farm, bedroom), each with a layout of its own, and twenty more items; outdoors a sky that pales to the horizon, a sun or a moon, air that pales what is far, and grass, flowers and stones near the camera; rounder shapes, and a rim light and contact shade in the soft look | Editor (3D scenes) | P1 | 5 | DONE |
 | TASK-137 | 3D scenes: a far frame and a camera that flies in. `camera.frame: far` shows the place with the cast small in it; `fly_in` comes down from far away and above to where a still camera stands, and `fly_out` leaves the same way. The Assistant is told to stage a shot as a place: the place first, then nearer, a new frame and angle from shot to shot, the cast at different depths | Editor, Assistant (3D scenes) | P1 | 3 | DONE |
+| TASK-138 | 3D scenes: postures and a livelier cast. A clip that gets into a posture goes on in the posture's own clip (sat, it sits about) and knows the clip that gets it up; a talk clip plays beside a mouth that opens; skipping, marching and sneaking go to a mark at their own pace; a clip's own face plays (a laugh), and the shot's feeling makes way for it; a sofa and a bed are seats | Editor, Assistant (3D scenes) | P1 | 3 | DONE |
 | TASK-139 | 3D scenes: things in a set. Any 3D model of the edit stands in a set as an item (`stage.items`: `model`, with `size` and `turn`), still, behind its mark; and the Assistant builds a thing a place lacks out of basic shapes (`build_object`: a fountain, a snowman, a cake), free, as a 3D item | Editor, Assistant (3D scenes) | P1 | 3 | DONE |
 
 ## TASK-001: Persistent job history and failure recovery
@@ -2408,6 +2409,47 @@ Verification (2026-12-23, on the creator's Windows computer, the app in WSL, Win
   - The real Claude has not been asked for a 3D cartoon since: whether it stages shots as told is seen only when one is asked for.
   - The creator's seven shots are data and stay as they were written. Ask the Assistant to restage them, or to write them again.
   - The camera frames the cast, never an item: a far frame of a place with nobody in it is `on` left empty, which frames the whole stage.
+
+## TASK-138: Postures and a livelier cast
+
+Said by the creator on 2026-12-22, of their first 3D video: "The characters has limited range of movement and flexibilty", "There should be more type of movement, posture, postion (standing, seating e.t.c), facial expression e.t.c. to make the character more lively and realistic", and "Laughing results to awkward head movement". Two things were behind it. The characters are the creator's own, written by a generator outside this repository (`C:\Users\cryst\projects\kids-characters`): they had a dozen clips on a stiff rig, and are reworked there (more bones, 56 clips, 22 expressions). And the app used little of what a model has: it knew one posture (sat) and held it as a frozen last frame, played a talk clip only for a model with no mouth, and threw away whatever a clip did to the face. This task is the app's side ([SCENES_3D_PLAN.md](SCENES_3D_PLAN.md), TASK-138; [EDITOR_PRD.md](EDITOR_PRD.md) FR-E83; [ASSISTANT_PRD.md](ASSISTANT_PRD.md) FR-A78).
+
+- [x] **A posture has clips of its own.** When a model is read, a clip that gets into a pose is paired with the clip named after it with "Idle" (`Kneel` and `KneelIdle`, `Sit_Chair_Down` and `Sit_Chair_Idle`): the first plays once and the character goes on in the second (`then`) until its next act. Sat, it breathes and looks about; before, it froze in the last frame. The clip that gets up from a held pose is the one named after it (`KneelGetUp`, `Sit_Chair_StandUp`: `up`). A name with crouch or squat holds as one with sit, kneel or lie does; a name with "idle" or "loop" plays over and over.
+- [x] **Warned of until it gets up.** The warning for a character that walks or plays another clip while it sits covers every posture that has a way up (knelt, lying, crouched), and names that posture's own clip.
+- [x] **It talks with its body.** A model with a mouth that opens and a talk clip plays that clip while it speaks and stands about, beside its mouth (before: only a model with no mouth did). In a posture or in an act's clip it is not cut into.
+- [x] **More ways to go to a mark.** A clip named skip, march, sneak or tiptoe plays over and over and its pace is read from the model as a walk's is, so an act that goes to a mark with it steps at its own pace.
+- [x] **A clip's own face.** A clip may move the face too: a laugh shuts the eyes and opens the mouth. The builder lays the clips on the face's shape keys as it does on the bones, and the shot's feelings and speech are added to them. When a model is read, how far each clip takes each shape key is kept (`face`). While a clip whose own expression is strong plays (half or more: a laugh, a sob), that much of the shot's feeling goes, over 0.2 s, and comes back as the clip ends; not at the shot's end, nor between a posture and its own idle. A laugh over a happy face had shut the eyes twice. A hint of a face (a smile as it waves), eyes that look about and a mouth that opens leave the feeling whole.
+- [x] **A sofa and a bed are seats.** Their tops are half a unit up, as a chair's and a bench's seat, so a character that sits back with its chair-sitting clip lands on them.
+- [x] **The Assistant is told** (its instructions for 3D): what "hold", "then" and "up" say of a clip; how to seat a character on a chair, a bench, a sofa or a bed (the item at the character's own mark, and its chair-sitting clip); to use what a model has, since "a cast that only stands and waves is dull" (point, shrug, think, clap, crouch, look around, skip or sneak to a mark, and feelings that fit the lines); and that a clip may bring a face of its own. The Editor's data gives each clip's `then` and `up`, and how a model speaks names its talk clip.
+- [x] **A model read earlier.** Its clips are paired by their names at once, with nothing read again, and its talk clip plays as it speaks. What is read from its file is not known until the model is read again (**Replace file** on the Library page, or added again): how far its clips move the face, so a feeling stays whole under a clip's own face, and the pace of a skip, a march or a sneak, which goes at a walk's usual pace. A model with no such clips acts as before.
+
+Verification (2026-12-23, on the creator's Windows computer, the app in WSL, Windows' Blender 5.3; nothing paid, no Claude):
+
+- `tests/test_scene3d_postures.py` (6 tests), by arithmetic, with the clip names of the reworked kids and of a pack that names them another way (`Sit_Chair_Down`, `Sit_Floor_StandUp`).
+  - Each name plays as it should; each posture has its idle and its way up, and no posture takes another's; the model's sit and stand clips are the plain ones.
+  - A posture is got into once and gone on in until the next act, or for the act's "for"; an act that begins before the posture is reached is not followed by the posture's idle.
+  - Off its feet, a character is warned of until it gets up with its posture's own clip; going on in its posture is no warning.
+  - It speaks from 2 s to 4 s: its talk clip there and its mouth's keys; sat, it speaks sat; it skips, sneaks and marches to a mark at each clip's own pace, with no warning.
+  - The builder lays the clips on the shape keys and adds the shot's; the instructions say the above.
+  - A clip's own face, in numbers: a laugh takes a happy face to nothing in 6 frames and gives it back in the last 6; a shrug that is 0.7 confused leaves 0.3 of it; a wave, a yawn and a clap leave it whole; a feeling that begins during the laugh shows when it is over; a slump and its idle hold it down to the shot's end without a flash between the two.
+- `tests/test_scene3d_built.py`, with the real Blender: a built character speaks, and two frames one turn of its Talk clip apart, a breath and a vowel, differ only at its mouth. (Before, the two were one turn of its idle apart: it stood about while it spoke.)
+- `tests/test_scene3d_acting.py`: as before; the warning for one who walks while sat is kept when the model has no stand clip.
+- Looked at, as frames (960 x 540, 8 passes) built with the real Blender from trial builds of the reworked kids, read by the app as any model is (56 clips with their pairs: `Sitting` then `SittingIdle` up with `Standing`; `SitChair` then `SitChairIdle` up with `SitChairStandUp`; `Kneel`, `Crouch` and `LieDown` likewise; `CrossArms`, `HandsOnHips`, `Think` and `Slump` with idles; a pace for `Walking`, `Running`, `Marching`, `Skipping` and `Sneaking`):
+  - a laugh in a park, six frames: eyes shut in arcs, mouth open, hands at the belly, the head tilting a little;
+  - a laugh after a happy face while speaking, in a city, close: first with both faces at once (the eyes bulged and the lash lines were gone, which is what the last point above mends), then mended: the laugh reads as a laugh;
+  - sitting back onto a chair, a sofa, a bed and a bench, and getting up; kneeling, lying down and getting up from each; arms crossed, thinking; pointing, a shrug, "ta-da", hands on hips, a crouch;
+  - six feelings, close: excited, scared, a wink, a pout, crying, proud;
+  - skipping to a mark on a farm in a far frame as the camera flies in, to another who waves, then a giggle.
+- The whole suite: 669 passed in the whole run (2026-12-23, 14 minutes, on a copy of this task's code).
+- Known and left.
+  - Nobody watched a clip play: frames of it were looked at.
+  - The real Claude has not been asked for a 3D cartoon since: whether it uses postures and gestures as told is seen only when one is asked for.
+  - The creator's library holds the kids as they were until the reworked files are put in (**Replace file** on the Library page reads them again). The frames above are of trial builds.
+  - A closed eyelid of the reworked kids is a large skin-coloured bulge in a close frame. That is the generator's, not the app's.
+  - Before Blender 4.4 a clip's face is its own action, apart from its bones': there a clip's own face is neither read nor played, and the face is the shot's feelings alone, as before this task. The Mac's Blender is 4.5; this task was not run there.
+  - A character sits back by its clip alone. The kids' chair-sitting clip was made for a seat half a unit up; another model's may not meet the seat.
+  - The Editor's dialog of a 3D character lists each clip with its seconds and how it plays, as before: it does not show `then` and `up`. With 56 clips the list is long.
+  - The Assistant's instructions say "while it plays it is the face" of any clip that moves the face; in fact only a clip whose own expression is strong takes the feeling away.
 
 ## TASK-139: Things in a set
 

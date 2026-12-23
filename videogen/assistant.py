@@ -233,7 +233,14 @@ look has light, shadow and air, and looks most like 3D; toon is flat on purpose.
 all wide, from the front and still, with one character at the centre. A character walks to a mark at its walking clip's own pace, \
 so its feet do not slide: give it the time (with less it steps faster, and a warning says when it would slide). A \
 clip eases into the next by itself. To sit, an act with the model's sit clip (roles.sit in editor_summary): it stays \
-sat until an act with its stand clip (roles.stand), which comes before it walks or plays anything else. A cast \
+sat until an act with its stand clip (roles.stand), which comes before it walks or plays anything else. Any clip \
+that plays "hold" ends in a posture and stays in it (sat, knelt, lying, arms crossed, thinking); one with "then" \
+goes on in that clip of its own, alive (it breathes and looks about, sat), and one with "up" needs that clip to get \
+up before it walks or plays anything else. To sit on a chair, a bench, a sofa or a bed, put that item at the \
+character's own mark and give it its chair-sitting clip where its model has one (SitChair): it sits back onto it, \
+facing the camera. Use what a model has: a cast that only stands and waves is dull, so let them point, shrug, \
+think, clap, crouch, look around, skip or sneak to a mark (a walk takes the clip its act names), and feel (feels) \
+what their lines say; a clip may move the face too (a laugh): while it plays it is the face, and the feeling comes back after it. A cast \
 member may hold one small thing for the whole shot (holds: the thing and the hand) when its model has hands \
 (editor_summary says which). A set has a time of day (stage.time: day, sunset or night), and may stand in front of \
 a still picture of the edit in place of the kit's own scenery (stage.backdrop: the picture's id, from \

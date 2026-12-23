@@ -595,23 +595,23 @@ def piece(item: dict, kit: str, dim: float = 1.0, sky: str = "#7dbcff") -> None:
                   plain=True, bevel=0)
     # ---- a home
     elif kind == "bed":
-        cover = pick(PAINTS, v)
-        shape("box", WOOD, (0, 0, 0.25), (3.4, 1.75, 0.3), root)
-        shape("box", WHITE, (0, 0, 0.56), (3.25, 1.62, 0.34), root, bevel=0.1)
-        shape("box", cover, (0.55, 0, 0.6), (2.2, 1.68, 0.36), root, bevel=0.1)
-        shape("box", WHITE, (-0.5, 0, 0.78), (0.24, 1.68, 0.05), root, bevel=0.02)
-        shape("ball", WHITE, (-1.15, 0, 0.83), (0.38, 0.6, 0.15), root)
-        shape("box", WOOD, (-1.72, 0, 0.85), (0.16, 1.8, 1.5), root, bevel=0.06)
-        shape("box", WOOD, (1.72, 0, 0.5), (0.14, 1.8, 0.8), root, bevel=0.06)
+        cover = pick(PAINTS, v)   # (its top is half a unit up: where one who sits back onto it sits, as on a chair)
+        shape("box", WOOD, (0, 0, 0.2), (3.4, 1.75, 0.24), root)
+        shape("box", WHITE, (0, 0, 0.4), (3.25, 1.62, 0.22), root, bevel=0.08)
+        shape("box", cover, (0.55, 0, 0.42), (2.2, 1.68, 0.24), root, bevel=0.08)
+        shape("box", WHITE, (-0.5, 0, 0.535), (0.24, 1.68, 0.05), root, bevel=0.02)
+        shape("ball", WHITE, (-1.15, 0, 0.6), (0.38, 0.6, 0.15), root)
+        shape("box", WOOD, (-1.72, 0, 0.7), (0.16, 1.8, 1.2), root, bevel=0.06)
+        shape("box", WOOD, (1.72, 0, 0.4), (0.14, 1.8, 0.6), root, bevel=0.06)
     elif kind == "sofa":
         colour = pick(("#4f9bd9", "#e2725b", "#5fb37c", "#c59ad8"), v)
-        shape("box", colour, (0, 0, 0.32), (2.7, 1.0, 0.44), root, bevel=0.1)
-        shape("box", colour, (0, 0.42, 0.85), (2.7, 0.3, 0.95), root, bevel=0.12)
+        shape("box", colour, (0, 0, 0.26), (2.7, 1.0, 0.32), root, bevel=0.1)   # (its cushions' top half a unit up, as a chair's seat)
+        shape("box", colour, (0, 0.42, 0.8), (2.7, 0.3, 0.95), root, bevel=0.12)
         for dx in (-1.3, 1.3):
-            shape("box", colour, (dx, 0, 0.55), (0.32, 1.05, 0.8), root, bevel=0.12)
+            shape("box", colour, (dx, 0, 0.48), (0.32, 1.05, 0.72), root, bevel=0.12)
         for dx in (-0.6, 0.6):
-            shape("box", WHITE, (dx, -0.02, 0.58), (1.1, 0.78, 0.14), root, bevel=0.06)
-        shape("box", pick(PAINTS, v, 1), (0.85, 0.2, 0.85), (0.5, 0.16, 0.44), root, turn=(DEG(-14), 0, DEG(8)), bevel=0.07)
+            shape("box", WHITE, (dx, -0.02, 0.45), (1.1, 0.78, 0.12), root, bevel=0.05)
+        shape("box", pick(PAINTS, v, 1), (0.85, 0.2, 0.74), (0.5, 0.16, 0.44), root, turn=(DEG(-14), 0, DEG(8)), bevel=0.07)
         for dx in (-1.2, 1.2):
             for dy in (-0.38, 0.38):
                 shape("tube", DARK_WOOD, (dx, dy, 0.05), (0.05, 0.05, 0.05), root, sides=8)
@@ -854,26 +854,10 @@ def character(member: dict) -> None:
             for m in (o.data.materials if o.type == "MESH" else ()):
                 if m and m.use_nodes and re.sub(r"\.\d{3}$", "", m.name) in member["tint"]:
                     m.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = linear(member["colour"])
-    for o in new:
-        if o.type == "MESH" and o.data.shape_keys:   # the face: the clips' own expressions make way for the shot's
-            o.data.shape_keys.animation_data_clear()
-            blocks = o.data.shape_keys.key_blocks
-            for block in blocks[1:]:
-                block.value = 0
-            for frame, name, value in member["feels"]:
-                if name in blocks:
-                    blocks[name].value = value
-                    blocks[name].keyframe_insert("value", frame=frame)
-            straight(o.data.shape_keys)
-    rig = next((o for o in new if o.type == "ARMATURE"), None) or next((o for o in new if o.animation_data), None)
-    if rig and rig.animation_data:
-        ad = rig.animation_data
-        ad.action = None
-        for track in list(ad.nla_tracks):
-            ad.nla_tracks.remove(track)
-        # The clips in turn on two tracks, so that each eases into the next: the pose the one before ended in is
-        # kept for the strip's "ease" frames, and the upper of the two fades (in when it is the new clip, out when
-        # it is the kept pose)
+    def lay_clips(ad) -> None:
+        """The clips in turn on two tracks, so that each eases into the next: the pose the one before ended in is
+        kept for the strip's "ease" frames, and the upper of the two fades (in when it is the new clip, out when
+        it is the kept pose)."""
         tracks, before, k = (ad.nla_tracks.new(), ad.nla_tracks.new()), None, 0
         for s in member["strips"]:
             action = clips.get(s["clip"])
@@ -889,6 +873,35 @@ def character(member: dict) -> None:
                 else:
                     kept.blend_out = ease
             before, k = (action, ends), k + 1
+
+    for o in new:
+        if o.type == "MESH" and o.data.shape_keys:
+            # The face. A clip may move it too (a laugh opens the mouth: TASK-138): the clips' own faces are laid
+            # as the clips are, and the shot's (its feelings, its speech) are added to them, up to a shape's whole
+            key = o.data.shape_keys
+            key.animation_data_clear()
+            blocks = key.key_blocks
+            for block in blocks[1:]:
+                block.value = 0
+            for frame, name, value in member["feels"]:
+                if name in blocks:
+                    blocks[name].value = value
+                    blocks[name].keyframe_insert("value", frame=frame)
+            straight(key)
+            for block in blocks[1:]:
+                block.value = 0
+            # (Blender 4.4 on: a clip is one action whose bones and whose face each have a part of it, a slot)
+            if any(s.target_id_type == "KEY" for a in clips.values() for s in getattr(a, "slots", ())):
+                kd = key.animation_data or key.animation_data_create()
+                kd.action_blend_type = "ADD"
+                lay_clips(kd)
+    rig = next((o for o in new if o.type == "ARMATURE"), None) or next((o for o in new if o.animation_data), None)
+    if rig and rig.animation_data:
+        ad = rig.animation_data
+        ad.action = None
+        for track in list(ad.nla_tracks):
+            ad.nla_tracks.remove(track)
+        lay_clips(ad)
     turned = member.get("bone") or {}
     bone = rig.pose.bones.get(turned.get("name", "")) if rig and rig.type == "ARMATURE" and rig.animation_data else None
     if bone:   # a jaw that opens or a head that nods while it speaks: keyed in an action of its own, over the clips

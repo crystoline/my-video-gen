@@ -342,3 +342,11 @@ def test_instagram_settings_are_validated_saved_and_shown(client):
     env = wu.ENV_PATH.read_text(encoding="utf-8")
     assert "INSTAGRAM_API=facebook" in env and "INSTAGRAM_UPLOAD=link" in env and "INSTAGRAM_ACCESS_TOKEN=\n" in env, \
         "the token itself is never written from the web UI"
+
+
+def test_an_export_wider_than_1920_is_refused_as_a_reel_with_what_to_do(tmp_path):
+    missing = tmp_path / "none.mp4"
+    wide = pl.reel_problems({"seconds": 20, "layout": "16:9", "size": "1440p", "width": 2560, "height": 1440}, missing)
+    assert wide == ["Instagram takes a video up to 1920 pixels wide; this export is 2560×1440. Export the edit at 1080p for a Reel."]
+    assert pl.reel_problems({"seconds": 20, "layout": "16:9", "width": 1920, "height": 1080}, missing) == []
+    assert pl.reel_problems({"seconds": 20, "layout": "9:16"}, missing) == []   # (a record from before sizes: its layout's)

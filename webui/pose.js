@@ -4,7 +4,6 @@
 // in degrees, opacity in percent; times are frames at 30 fps.
 
 export const POSE = { x: 50, y: 50, scale: 100, rot: 0, op: 100 };
-export const CANVASES = { "9:16": [1080, 1920], "16:9": [1920, 1080] };
 export const PRESETS = ["slide_in", "bounce", "fade", "walk"];
 export const CHAR_WIDTH = 0.36;   // a character's width at scale 100, as a share of the canvas width
 export const TITLE_SIZE = 0.065;  // a title's text size at scale 100, as a share of the canvas's smaller side

@@ -600,3 +600,203 @@ def test_a_speaking_rig_shows_the_mouth_the_narration_calls_for(tmp_path):
     pl.save_json(p / "audio" / "n.json", {"characters": list("mmmm"), "start": [0, 0.5, 1.0, 1.5], "end": [0.5, 1.0, 1.5, 2.0]})
     assert key(doc) != before, "new word timings re-render the chunk"
     assert px(frame(p, doc, 45), 960, 712) == (0, 0, 255), "an 'm' closes the mouth"
+
+
+# ---------------------------------------------------------------- an export's size (TASK-140, docs/HIDEF_PLAN.md)
+def test_a_size_level_multiplies_its_layouts_canvas_and_an_upright_export_has_one(monkeypatch):
+    assert pl.export_size("16:9") == (1920, 1080) == pl.export_size("16:9", "1080p")
+    assert pl.export_size("16:9", "1440p") == (2560, 1440)
+    assert pl.export_size("16:9", "2160p") == (3840, 2160) == pl.export_size("16:9", "4K")   # (said either way)
+    assert pl.export_size("9:16") == (1080, 1920) == pl.export_size("9:16", "1080p")
+    with pytest.raises(ValueError, match="A 9:16 export is 1080×1920: 1440p is for the 16:9 layout"):
+        pl.export_size("9:16", "1440p")
+    with pytest.raises(ValueError, match="choose 1080p, 1440p or 4K"):
+        pl.export_size("16:9", "8k")
+    assert pl.export_sizes() == {
+        "9:16": [{"id": "1080p", "label": "1080p", "width": 1080, "height": 1920}],
+        "16:9": [{"id": "1080p", "label": "1080p", "width": 1920, "height": 1080},
+                 {"id": "1440p", "label": "1440p", "width": 2560, "height": 1440},
+                 {"id": "2160p", "label": "4K", "width": 3840, "height": 2160}]}
+    monkeypatch.setattr(pl, "CANVASES", SMALL)   # whatever the canvas: its multiple, each side even
+    assert pl.export_size("16:9", "1440p") == (854, 480) and pl.export_size("16:9", "2160p") == (1280, 720)
+    assert pl.export_size("16:9") == (640, 360)
+
+
+def test_a_picture_enlarged_at_a_larger_size_is_scaled_sharper_and_at_the_editors_own_size_as_before():
+    import numpy as np
+    img = Image.new("RGBA", (20, 20), (0, 0, 0, 255))
+    img.paste((255, 255, 255, 255), (10, 0, 20, 20))   # a hard edge down the middle
+    lay = {"cx": 960.0, "cy": 540.0, "w": 400.0, "h": 400.0, "rot": 0.0, "op": 1.0}
+    region, x0, y0 = pl.warp(img, lay, 1920, 1080)
+    assert (x0, y0) == (760, 340) and region.tobytes() == img.resize((400, 400), Image.BILINEAR).tobytes()
+    big = {k: v * 2 if k in ("cx", "cy", "w", "h") else v for k, v in lay.items()}
+    region2, x2, y2 = pl.warp(img, big, 3840, 2160)   # the same pose on the 4K canvas: where its percentages say
+    assert (x2, y2) == (1520, 680) and region2.tobytes() == img.resize((800, 800), Image.BICUBIC).tobytes()
+
+    # What the sharper filter is for: a picture with a smooth edge (a disc, as a drawing or a photo has them), shown
+    # twice its size as a 1080p picture is at 4K. Sharpness: the mean squared step between neighbours (an edge spread
+    # over more pixels has less of it)
+    from PIL import ImageDraw
+    disc = Image.new("RGBA", (400, 400), (0, 0, 0, 255))
+    ImageDraw.Draw(disc).ellipse((40, 40, 360, 360), fill=(255, 255, 255, 255))
+    disc = disc.reduce(4)
+
+    def sharpness(picture):
+        return float((np.diff(np.asarray(picture.convert("L"), dtype=np.float32), axis=1) ** 2).mean())
+    shown, _, _ = pl.warp(disc, {"cx": 1920.0, "cy": 1080.0, "w": 200.0, "h": 200.0, "rot": 0.0, "op": 1.0}, 3840, 2160)
+    ratio = sharpness(shown) / sharpness(disc.resize((200, 200), Image.BILINEAR))
+    assert ratio > 1.15, f"a sharper edge than the bilinear one ({ratio:.2f} times)"
+    # A picture shown smaller than it is, and anything on the Editor's own canvases, is scaled as it always was
+    assert not pl.enlarging(3840, 2160, 0.5, 0.5) and pl.enlarging(3840, 2160, 1.5, 1.5) and pl.enlarging(2560, 1440, 1.01, 1)
+    assert not pl.enlarging(1920, 1080, 4, 4) and not pl.enlarging(1080, 1920, 4, 4)
+    turned, _, _ = pl.warp(img, dict(big, rot=30.0), 3840, 2160)   # turned: the affine warp takes the same filter
+    assert turned.mode == "RGBA" and turned.getpixel((turned.width // 2 + 60, turned.height // 2))[:3] == (255, 255, 255)
+
+
+def test_a_chunk_is_kept_by_its_size_and_by_the_encoders_settings(tmp_path, monkeypatch):
+    p, doc = project_with(tmp_path, {"red": ((255, 0, 0), (100, 100))})
+    doc["clips"] = [{"id": "c", "track": "char", "asset": "red", "start": 0, "len": 30}]
+    doc = pl.validate_document(doc)
+    key = pl.chunk_key(p, doc, (1920, 1080), 0, 30, False)
+    assert pl.chunk_key(p, doc, (2560, 1440), 0, 30, False) != key   # each size keeps what it made
+    monkeypatch.setattr(pl, "ENCODE", ["18" if v == "20" else v for v in pl.ENCODE])
+    assert "18" in pl.ENCODE and pl.chunk_key(p, doc, (1920, 1080), 0, 30, False) != key   # another quality: made anew
+    monkeypatch.undo()
+    assert pl.chunk_key(p, doc, (1920, 1080), 0, 30, False) == key
+    monkeypatch.setattr(pl, "FPS", 25)
+    assert pl.chunk_key(p, doc, (1920, 1080), 0, 30, False) != key
+
+
+def test_an_exports_time_is_estimated_from_this_computers_own_exports():
+    timed = [{"width": 1920, "height": 1080, "rendered": 100, "render_seconds": 10.0},
+             {"width": 1920, "height": 1080, "rendered": 300, "render_seconds": 20.0}]
+    assert pl.export_rate((1920, 1080), timed) == (pytest.approx(0.075), True)
+    rate, measured = pl.export_rate((3840, 2160), timed)   # no export at this size yet: by its pixels, and said so
+    assert rate == pytest.approx(0.3) and not measured
+    timed.append({"width": 3840, "height": 2160, "rendered": 60, "render_seconds": 30.0})
+    assert pl.export_rate((3840, 2160), timed) == (pytest.approx(0.5), True)
+    rate, measured = pl.export_rate((2560, 1440), [])   # nothing timed here: a guess by the pixels
+    assert rate == pytest.approx(pl.EXPORT_FRAME_SECONDS * 16 / 9) and not measured
+    # An export made before records said their size is its layout's
+    assert pl.export_pixels({"layout": "9:16"}) == (1080, 1920) and pl.export_pixels({"layout": "16:9", "width": 2560, "height": 1440}) == (2560, 1440)
+    assert pl.export_pixels({}) == (0, 0)
+
+
+@needs_ffmpeg
+def test_the_picture_is_made_at_a_size_level_and_each_size_keeps_its_chunks(tmp_path, monkeypatch):
+    monkeypatch.setattr(pl, "CANVASES", SMALL)
+    monkeypatch.setattr(pl, "EDITOR_CHUNK_SECONDS", 1.0)
+    monkeypatch.setattr(pl, "timed_exports", lambda: [])   # (no export timed here yet: the tests share a projects folder)
+    p, doc = project_with(tmp_path, {"blue": ((0, 0, 255), (64, 36)), "red": ((255, 0, 0), (100, 100))})
+    doc["clips"] = [{"id": "bg", "track": "bg", "asset": "blue", "start": 0, "len": 60},                       # frames 0-29: the picture alone (FFmpeg's own path)
+                    {"id": "c", "track": "char", "asset": "red", "start": 30, "len": 30, "x": 25, "y": 75}]   # frames 30-59: composed
+    doc = pl.validate_document(doc)
+    est = pl.export_estimate(p, doc, "16:9", 0, 60, False, "2160p")
+    assert (est["size"], est["label"], est["width"], est["height"], est["fps"]) == ("2160p", "4K", 1280, 720, 30)
+    assert est["frames"] == 60 and est["todo"] == 60 and est["seconds"] > 0 and not est["measured"]
+    made = {}
+    big = pl.render_picture(p, doc, "16:9", 0, 60, False, tmp_path / "big.mp4", size="2160p", report=made)
+    assert made["rendered"] == 60 and made["render_seconds"] > 0
+    assert pl.export_estimate(p, doc, "16:9", 0, 60, False, "2160p")["todo"] == 0   # kept: nothing to make a second time
+    assert pl.export_estimate(p, doc, "16:9", 0, 60, False)["todo"] == 60           # (1080p has its own)
+    f10, f45 = extract(big, 10, tmp_path / "b10.png"), extract(big, 45, tmp_path / "b45.png")
+    assert f10.size == (1280, 720) == f45.size
+    assert near(f10.getpixel((640, 360)), (0, 0, 255), 14)
+    # The character where its percentages say on the larger canvas: 36 % of 1280 wide, centred on (320, 540)
+    assert near(f45.getpixel((320, 540)), (255, 0, 0), 14) and near(f45.getpixel((100, 540)), (255, 0, 0), 14)
+    assert near(f45.getpixel((80, 540)), (0, 0, 255), 14) and near(f45.getpixel((560, 540)), (0, 0, 255), 14)
+    small = pl.render_picture(p, doc, "16:9", 0, 60, False, tmp_path / "small.mp4", report=made)
+    assert made["rendered"] == 60 and extract(small, 45, tmp_path / "s45.png").size == (640, 360)
+    pl.render_picture(p, doc, "16:9", 0, 60, False, tmp_path / "big2.mp4", size="2160p", report=made)
+    assert made["rendered"] == 0, "going back to a size makes nothing again"
+    assert len(list((p / "editor" / "cache" / "chunks").glob("*.mp4"))) == 4
+    with pytest.raises(ValueError, match="is for the 16:9 layout"):
+        pl.render_picture(p, doc, "9:16", 0, 60, False, tmp_path / "tall.mp4", size="1440p")
+
+
+@needs_ffmpeg
+def test_an_exports_thumbnail_is_no_larger_than_youtubes_own(tmp_path):
+    clip = tmp_path / "big.mp4"
+    pl.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=0x2050c0:s=3840x2160:r=30:d=0.2", "-pix_fmt", "yuv420p", clip])
+    thumb = pl.thumbnail_frame(clip, tmp_path / "t.jpg", 0.1, (3840, 2160))
+    with Image.open(thumb) as img:
+        assert img.size == (1280, 720) and near(img.convert("RGB").getpixel((640, 360)), (0x20, 0x50, 0xc0), 14)
+    assert thumb.stat().st_size < 2 * 1024 * 1024   # (YouTube takes a thumbnail of 2 MB at most)
+    with Image.open(pl.thumbnail_frame(clip, tmp_path / "u.jpg", 0.1, (2160, 3840))) as img:   # (said upright: the longer side)
+        assert max(img.size) == 1280
+    with Image.open(pl.thumbnail_frame(clip, tmp_path / "v.jpg", 0.1)) as img:   # (no size said: the frame as it is)
+        assert img.size == (3840, 2160)
+
+
+GB = 2 ** 30
+
+
+def test_an_encoder_of_a_larger_canvas_gets_its_share_of_the_threads_and_fewer_chunks_are_made_at_once_in_a_small_memory(monkeypatch):
+    import videogen.compose as compose
+    monkeypatch.setattr(pl, "RENDER_JOBS", 4)
+    monkeypatch.setattr(compose.os, "cpu_count", lambda: 20)
+    monkeypatch.setattr(compose, "physical_memory", lambda: 1 * GB)
+    # The Editor's own sizes: as always, whatever the memory (their files do not change)
+    for size in ((1920, 1080), (1080, 1920)):
+        assert pl.encoder_threads(size, 4) is None and pl.encoder_threads(size, 1) is None
+        assert pl.export_workers(size, 9) == 4 and pl.export_workers(size, 2) == 2 and pl.export_workers(size, 0) == 1
+    assert pl.encode_args() == list(pl.ENCODE) == pl.encode_args(None)
+    assert pl.encode_args(5) == [*pl.ENCODE, "-threads", "5"]
+    # A larger canvas: an encoder has its share of the processor's threads, two at least
+    assert pl.encoder_threads((3840, 2160), 4) == 5 == pl.encoder_threads((2560, 1440), 4)
+    assert pl.encoder_threads((3840, 2160), 1) == 20 and pl.encoder_threads((3840, 2160), 3) == 6
+    monkeypatch.setattr(compose.os, "cpu_count", lambda: 4)
+    assert pl.encoder_threads((3840, 2160), 4) == 2
+    monkeypatch.setattr(compose.os, "cpu_count", lambda: None)
+    assert pl.encoder_threads((3840, 2160), 1) == 2
+    # and as many chunks at once as the encoders' memory allows: half of the computer's
+    monkeypatch.setattr(compose.os, "cpu_count", lambda: 20)
+    held = pl.encoder_memory((3840, 2160), 5)
+    assert held == pytest.approx(2.16e9, rel=0.01)   # (65 frames of 33 MB)
+    assert pl.encoder_memory((2560, 1440), 5) == pytest.approx(held * 4 / 9)
+    for memory, at_4k, at_1440 in ((32 * GB, 4, 4), (16 * GB, 3, 4), (8 * GB, 1, 4), (4 * GB, 1, 1), (1 * GB, 1, 1), (None, 4, 4)):
+        monkeypatch.setattr(compose, "physical_memory", lambda memory=memory: memory)
+        assert pl.export_workers((3840, 2160), 9) == at_4k, memory
+        assert pl.export_workers((2560, 1440), 9) == at_1440, memory
+        assert pl.export_workers((3840, 2160), 1) == 1
+    monkeypatch.undo()
+    memory = pl.physical_memory()   # (this computer's own: a number where it can be asked)
+    assert memory is None or memory > GB // 4
+
+
+@needs_ffmpeg
+def test_the_encoders_threads_reach_ffmpeg_at_a_larger_size_only_and_do_not_name_a_chunk(tmp_path, monkeypatch):
+    import videogen.compose as compose
+    monkeypatch.setattr(pl, "CANVASES", SMALL)
+    monkeypatch.setattr(pl, "EDITOR_CHUNK_SECONDS", 1.0)
+    monkeypatch.setattr(pl, "RENDER_JOBS", 2)
+    monkeypatch.setattr(compose.os, "cpu_count", lambda: 12)
+    monkeypatch.setattr(compose, "physical_memory", lambda: 8 * GB)
+    seen = []
+    encoder, plain = compose.encoder, compose.render_plain
+
+    def spy_encoder(out, size, threads=None):
+        seen.append(("drawn", tuple(size), threads))
+        return encoder(out, size, threads)
+
+    def spy_plain(project, doc, clip, first, last, size, out, threads=None):
+        seen.append(("plain", tuple(size), threads))
+        return plain(project, doc, clip, first, last, size, out, threads)
+
+    monkeypatch.setattr(compose, "encoder", spy_encoder)
+    monkeypatch.setattr(compose, "render_plain", spy_plain)
+    p, doc = project_with(tmp_path, {"blue": ((0, 0, 255), (64, 36)), "red": ((255, 0, 0), (100, 100))})
+    doc["clips"] = [{"id": "bg", "track": "bg", "asset": "blue", "start": 0, "len": 60},
+                    {"id": "c", "track": "char", "asset": "red", "start": 30, "len": 30, "x": 25, "y": 75}]
+    doc = pl.validate_document(doc)
+    made = {}
+    big = pl.render_picture(p, doc, "16:9", 0, 60, False, tmp_path / "big.mp4", size="2160p", report=made)
+    assert sorted(seen) == [("drawn", (1280, 720), 6), ("plain", (1280, 720), 6)]   # two chunks at once: half of the threads each
+    assert made["rendered"] == 60 and pl.video_frames(big) == 60
+    assert extract(big, 45, tmp_path / "b45.png").size == (1280, 720)
+    seen.clear()
+    monkeypatch.setattr(pl, "RENDER_JOBS", 1)   # another number of workers: the same chunks, nothing made again
+    pl.render_picture(p, doc, "16:9", 0, 60, False, tmp_path / "big2.mp4", size="2160p", report=made)
+    assert made["rendered"] == 0 and seen == []
+    pl.render_picture(p, doc, "16:9", 0, 60, False, tmp_path / "small.mp4", report=made)
+    assert sorted(seen) == [("drawn", (640, 360), None), ("plain", (640, 360), None)]   # the Editor's own size: the encoder's own choice

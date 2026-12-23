@@ -2,7 +2,7 @@
 // the Inspector and the timeline, over the document webui.py keeps per video (GET/PUT /api/projects/<slug>/editor).
 // app.js loads this module when the tab opens and calls mountEditor(root, ctx); the instance's unmount() flushes
 // the last save. The pose maths comes from pose.js, the same functions the export uses.
-import { poseAt, layout, presetKeyframes, rigLayouts, mouthShapeAt, duckEnvelope, facingAt, CHAR_WIDTH, POSE, PART_POSE, REST_POSE, MOUTH_SHAPES, CANVASES, DUCK, EASES } from "./pose.js";
+import { poseAt, layout, presetKeyframes, rigLayouts, mouthShapeAt, duckEnvelope, facingAt, CHAR_WIDTH, POSE, PART_POSE, REST_POSE, MOUTH_SHAPES, DUCK, EASES } from "./pose.js";
 
 const FPS = 30;
 const TRACKS = [
@@ -177,6 +177,8 @@ class Editor {
     this.slug = ctx.slug;
     this.base = `/api/projects/${encodeURIComponent(ctx.slug)}/editor`;
     this.doc = null; this.rev = 0; this.urls = {}; this.payload = null;
+    this.canvases = {}; this.sizes = {};   // the server's table of sizes: each layout's canvas, and the sizes an export of it can be made at
+    this.chosenSize = {};                  // the export size chosen in this visit, by layout
     this.rigUi = {};          // per rig asset: which part and which pose the Inspector is on
     this.sel = null; this.frame = 0; this.playing = false; this.raf = 0;
     this.zoom = 36; this.snap = true; this.binTab = "media"; this.pane = "";
@@ -220,6 +222,7 @@ class Editor {
     this.doc = p.doc;
     this.rev = p.doc ? p.doc.rev : 0;
     this.urls = p.urls || {};
+    this.canvases = p.canvases || this.canvases; this.sizes = p.sizes || this.sizes;
     this.mouths = p.mouths || {};   // a mouth track per narration with word timings
     this.drawn = new Set(p.drawn || []);   // what was drawn in the app: the drawing tool opens it again (TASK-101)
     this.charts = new Set(p.charts || []);   // the charts made for the edit: the chart's dialog opens them again (TASK-109)
@@ -241,7 +244,7 @@ class Editor {
   clip(id) { return this.doc ? this.doc.clips.find(c => c.id === id) : null; }
   asset(c) { return c && c.asset ? this.doc.assets[c.asset] : null; }
   length() { return this.doc.clips.reduce((m, c) => Math.max(m, endOf(c)), 0); }
-  size() { return CANVASES[this.doc.canvas]; }
+  size() { return this.canvases[this.doc.canvas]; }
   ppf() { return this.zoom / FPS; }
 
   // Apply a change to a copy of the document, keep the old one for undo (unless this is a nudge following
@@ -543,9 +546,10 @@ class Editor {
   openExport(last = null) {   // `last`: a finished export to show at once (the bar's Last export)
     if (!last && (!this.doc || !this.doc.clips.length)) { this.ctx.toast("Add something to the timeline first"); return; }
     const sel = this.sel ? this.clip(this.sel) : null;
-    const m = { kind: "export", phase: "form", layout: this.doc.canvas, range: sel ? "clip" : "all", captions: true, pct: 0, job: null, result: null, error: null, exports: null };
+    const m = { kind: "export", phase: "form", layout: this.doc.canvas, size: this.exportSizeFor(this.doc.canvas), range: sel ? "clip" : "all", captions: true, pct: 0, job: null, result: null, error: null, exports: null, est: null, asking: false };
     this.modal = m;
     if (last) { this.openFinishedExport(m, last); return; }
+    this.estimateExport();   // (first: it marks the dialog as asking, so the dialog says so until the answer is here)
     this.update(["modal"]);
     this.ctx.api("GET", `${this.base}/exports`).then(list => {   // the finished ones can be opened again (an animation has no Video tab)
       if (this.modal !== m) return;
@@ -563,12 +567,50 @@ class Editor {
   }
 
   openFinishedExport(m, e) {
-    m.result = e; m.layout = e.layout || m.layout; m.captions = !!e.captions; m.phase = "done"; m.error = null;
+    m.result = e; m.layout = e.layout || m.layout; m.size = e.size || m.size; m.captions = !!e.captions; m.phase = "done"; m.error = null;
     this.update(["modal"]);
   }
 
+  // The sizes an export of a layout can be made at, and the one the dialog opens on: the one chosen last in this
+  // visit, else the one this edit's last export of that layout was made at (the server keeps it), else the first
+  exportSizes(layout) { return this.sizes[layout] || []; }
+  exportSizeFor(layout) {
+    const ids = this.exportSizes(layout).map(s => s.id), kept = this.chosenSize[layout] || ((this.payload && this.payload.export_size) || {})[layout];
+    return ids.includes(kept) ? kept : ids[0] || "1080p";
+  }
+  sizeLabel(layout, id) { return (this.exportSizes(layout).find(s => s.id === id) || {}).label || id; }
+  exportPixels(m) {   // a finished export's own pixels, else those of the layout and size chosen
+    if (m.phase === "done" && m.result && m.result.width) return [m.result.width, m.result.height];
+    const s = this.exportSizes(m.layout).find(s => s.id === m.size);
+    return s ? [s.width, s.height] : this.canvases[m.layout] || [0, 0];
+  }
+  exportAsked(m) {
+    const sel = this.sel ? this.clip(this.sel) : null;
+    return { layout: m.layout, size: m.size, range: m.range === "clip" && sel ? `clip:${sel.id}` : "all", captions: m.captions };
+  }
+  // What the export would take, asked before it starts and again when the form changes (its time is its price)
+  async estimateExport() {
+    const m = this.modal;
+    if (!m || m.kind !== "export" || m.phase !== "form") return;
+    const asked = this.exportAsked(m), key = JSON.stringify(asked);
+    m.est = null; m.asking = key;
+    let est = null;
+    try { est = (await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/estimate`, { action: "editor_export", ...asked })).export || null; }
+    catch (e) { est = null; }   // (the dialog works without it)
+    if (this.modal !== m || m.asking !== key) return;
+    m.est = est; m.asking = false;
+    if (m.phase === "form") this.update(["modal"]);
+  }
+  exportTime(m) {
+    const e = m.est;
+    if (!e) return m.asking ? "Working out how long it takes…" : null;
+    if (!e.todo) return "The picture is kept from an earlier export at this size: only the sound is mixed again.";
+    const kept = e.todo < e.frames ? ` (${timecode(e.frames - e.todo)} of the picture is kept from an earlier export)` : "";
+    return `Takes ${e.time} on this computer${kept}.` + (e.measured ? "" : " A rough guess: no export at this size was timed here yet.");
+  }
+
   exportSummary(m) {
-    const [W, H] = CANVASES[m.layout];
+    const [W, H] = this.exportPixels(m);
     const sel = this.sel ? this.clip(this.sel) : null;
     const frames = m.phase === "done" && m.result && m.result.frames ? m.result.frames : m.range === "clip" && sel ? sel.len : this.length();
     return `${W}×${H} MP4 · ${FPS} fps · ${timecode(frames)} · captions ${m.captions ? "burned in" : "off"}`;
@@ -578,21 +620,31 @@ class Editor {
     const h = this.h, sel = this.sel ? this.clip(this.sel) : null;
     const seg = (key, options) => h("div", { class: "seg" }, options.map(([v, label, disabled]) =>
       h("button", { type: "button", class: m[key] === v ? "active" : "", disabled: !!disabled, "aria-pressed": String(m[key] === v),
-        onclick: () => { m[key] = v; this.update(["modal"]); } }, label)));
+        onclick: () => {
+          if (m[key] === v) return;
+          m[key] = v;
+          if (key === "size") this.chosenSize[m.layout] = v;      // (kept for this visit; an export's record keeps it for later ones)
+          if (key === "layout") m.size = this.exportSizeFor(v);   // (each layout has its own sizes)
+          this.estimateExport(); this.update(["modal"]);          // (asked first: the time of the form before is not shown for this one)
+        } }, label)));
     const heading = m.phase === "done" && m.result ? `${m.result.name} is ready` : "Export";
+    const sizes = this.exportSizes(m.layout), time = m.phase === "form" ? this.exportTime(m) : null;
     let body;
     if (m.phase === "form") {
       body = [
         h("div", {}, h("div", { class: "muted small" }, "Layout"), seg("layout", [["9:16", "9:16 vertical"], ["16:9", "16:9 landscape"]])),
+        sizes.length > 1 ? h("div", { class: "ed-export-size" }, h("div", { class: "muted small" }, "Size"), seg("size", sizes.map(s => [s.id, s.label])),
+          m.size !== sizes[0].id ? h("div", { class: "muted small" }, "Titles and captions are drawn at this size. Pictures, clips, charts and 3D scenes are scaled up from the size they were made at.") : null) : null,
         h("div", {}, h("div", { class: "muted small" }, "Range"), seg("range", [["all", "Whole timeline"], ["clip", "Selected clip range", !sel]])),
-        h("label", { class: "row" }, h("input", { type: "checkbox", checked: m.captions, onchange: e => { m.captions = e.target.checked; this.update(["modal"]); } }), "Burn in captions"),
+        h("label", { class: "row" }, h("input", { type: "checkbox", checked: m.captions, onchange: e => { m.captions = e.target.checked; this.estimateExport(); this.update(["modal"]); } }), "Burn in captions"),
         h("div", { class: "muted" }, this.exportSummary(m)),
+        time ? h("div", { class: "muted small ed-export-time" }, time) : null,
         this.setupNote("export"),
         m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
         h("button", { class: "primary", disabled: this.setupProblems("export").length > 0, onclick: () => this.runExport() }, `Render revision ${this.rev}`),
         m.exports && m.exports.length ? h("div", { class: "ed-exports" }, h("div", { class: "muted small" }, "Finished exports"),
           ...m.exports.map(e => h("div", { class: "row between" },
-            h("span", { class: "small" }, `${e.name} · ${timecode(e.frames || 0)} · ${e.layout}${e.captions ? " · captions" : ""}`),
+            h("span", { class: "small" }, `${e.name} · ${timecode(e.frames || 0)} · ${e.layout}${e.size && e.size !== "1080p" ? ` · ${this.sizeLabel(e.layout, e.size)}` : ""}${e.captions ? " · captions" : ""}`),
             h("button", { class: "small", onclick: () => this.openFinishedExport(m, e) }, "Open")))) : null,
       ];
     } else if (m.phase === "busy") {
@@ -631,14 +683,13 @@ class Editor {
   async runExport() {
     const m = this.modal;
     if (!m || m.kind !== "export") return;
-    const sel = this.sel ? this.clip(this.sel) : null;
     if (this.dirty && !(await this.save("leave"))) { m.error = "The edit could not be saved, so nothing was exported."; this.update(["modal"]); return; }
     m.phase = "busy"; m.pct = 0; m.rev = this.rev; m.error = null;
     this.busy = "Exporting…";
     this.update(["modal", "bar"]);
     try {
       const job = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`,
-        { action: "editor_export", layout: m.layout, range: m.range === "clip" && sel ? `clip:${sel.id}` : "all", captions: m.captions });
+        { action: "editor_export", ...this.exportAsked(m) });
       m.job = job;
       for (;;) {
         await new Promise(r => setTimeout(r, 1000));
@@ -700,7 +751,7 @@ class Editor {
   closePublish() { this.screen = "editor"; this.pub = null; this.render(); }
 
   publishScreen() {
-    const h = this.h, pub = this.pub, e = pub.export, [W, H] = CANVASES[e.layout] || [0, 0];
+    const h = this.h, pub = this.pub, e = pub.export, [W, H] = e.width ? [e.width, e.height] : this.canvases[e.layout] || [0, 0];
     const ig = pub.to === "instagram";
     const format = ig ? (pub.reel ? pub.reel.format : "Reel") : pub.defaults ? pub.defaults.format : e.layout === "9:16" ? "YouTube Short" : "YouTube video";
     const facts = [["Render", `${e.name} · ${W}×${H} MP4`], ["Duration", timecode(e.frames || 0)], ["Captions", e.captions ? "Burned in" : "Off"], ["Format", format]];
@@ -2890,7 +2941,7 @@ class Editor {
     if (this.pathing && this.pathing.id !== this.sel) this.pathing = null;   // another clip chosen: the path being drawn is dropped
     const pc = this.pathClip(), drawing = !!(pc && this.pathing);
     const canvas = h("canvas", { class: "ed-paint", width: W, height: H });
-    const box = h("div", { class: "ed-canvas" + (drawing ? " ed-pathing" : ""), style: `aspect-ratio:${W}/${H}`,
+    const box = h("div", { class: "ed-canvas" + (drawing ? " ed-pathing" : ""), style: `aspect-ratio:${W}/${H};--ar:${(W / H).toFixed(6)}`,   // (--ar: the stylesheet fits the canvas into the stage by it, whatever its size)
       onmousedown: e => {
         if (drawing) { this.pathDrag(e); return; }
         if (e.target === e.currentTarget || e.target === canvas) { this.sel = null; this.update(["inspector", "timeline", "preview"]); } } },

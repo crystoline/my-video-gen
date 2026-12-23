@@ -2161,6 +2161,8 @@ def api_estimate(slug):
         out = dict(estimate_summary(items), spent=spend(pl.load_costs(p))["usd"])
         if action == "editor_scene3d":
             out.update(scene3d_card(p, data))
+        if action == "editor_export":   # (free: its time is its price, and the dialog says it before it starts)
+            out.update(export_card(p, data))
         if speaks:   # the voice it is read in: the narrator's, or the character's (its own, or the one it gets)
             out["voice"] = voice_facts(speaks)
         return jsonify(out)
@@ -2669,6 +2671,10 @@ def editor_payload(slug: str, p: Path, doc: dict | None) -> dict:
             "scenes3d": scenes3d_shown(slug, p, doc),
             "frames": pl.timeline_length(doc) if doc else 0,
             "size": list(pl.canvas_size(doc)) if doc else None, "tracks": pl.TRACKS, "state": pl.editor_state(p),
+            # The one table of sizes (docs/HIDEF_PLAN.md D6): each layout's canvas, the sizes an export of it can
+            # be made at, and the size this edit's last export of each layout was made at (the dialog opens on it)
+            "canvases": {k: list(v) for k, v in pl.CANVASES.items()}, "sizes": pl.export_sizes(),
+            "export_size": pl.last_export_sizes(p),
             "preview": pl.import_preview(p), "styles": pl.style_texts(doc),
             # What each of the editor's jobs still needs set up (the checks made before one is queued)
             "setup": {"export": setup_problems(p, "editor_export"), "generate": setup_problems(p, "editor_generate"),
@@ -3135,15 +3141,37 @@ def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
         return start_editor_scene3d(p, slug, doc, data, retry)
     if action == "editor_model_ai":
         return start_editor_model_ai(p, slug, doc, data, retry)
+    layout, size, first, last, captions = export_request(doc, data)
+    label = f"Export revision {doc['rev']} ({layout}" + ("" if size == pl.EXPORT_SIZE else f", {pl.EXPORT_SIZES[size][0]}") + ")"
+    return enqueue(slug, action, label, job_editor_export, retry=retry,
+                   slug=slug, layout=layout, first=first, last=last, captions=captions, size=size)
+
+
+def export_request(doc: dict, data: dict) -> tuple[str, str, int, int, bool]:
+    """What an export is asked for, checked: its layout, its size level (none: 1080p), its frames and whether
+    captions are burned in."""
     layout = str(data.get("layout") or doc["canvas"])
     if layout not in pl.CANVASES:
         raise ValueError("Choose the 9:16 or the 16:9 layout")
+    size = pl.export_level(layout, data.get("size"))
     first, last = export_range(doc, data)
     if last <= first:
         raise ValueError("There is nothing to export: the timeline is empty")
-    captions = bool(data.get("captions", True))
-    return enqueue(slug, action, f"Export revision {doc['rev']} ({layout})", job_editor_export, retry=retry,
-                   slug=slug, layout=layout, first=first, last=last, captions=captions)
+    return layout, size, first, last, bool(data.get("captions", True))
+
+
+def export_card(p: Path, data: dict) -> dict:
+    """What an export takes, for its dialog (time is its price, docs/HIDEF_PLAN.md D4): compose.export_estimate
+    with the time in words. Nothing when there is nothing to export yet (the job itself says why)."""
+    try:
+        doc = pl.load_document(p)
+        if not doc:
+            return {}
+        layout, size, first, last, captions = export_request(doc, data)
+    except (OSError, ValueError):
+        return {}
+    est = pl.export_estimate(p, doc, layout, first, last, captions, size)
+    return {"export": dict(est, time=pl.minutes_text(est["seconds"]))}
 
 
 def scene3d_card(p: Path, data: dict) -> dict:
@@ -3200,23 +3228,27 @@ def job_editor_scene3d(slug: str, asset: str, quality: str, at: float | None = N
                       source=source)
 
 
-def job_editor_export(slug: str, layout: str, first: int, last: int, captions: bool) -> None:
-    """Render an export of the document as it is now: the picture in chunks, the sound, the captions file and a
-    thumbnail, in its own folder. The document is kept as a revision; the export never changes afterwards."""
+def job_editor_export(slug: str, layout: str, first: int, last: int, captions: bool, size: str | None = None) -> None:
+    """Render an export of the document as it is now, at a size level (none: 1080p): the picture in chunks, the
+    sound, the captions file and a thumbnail, in its own folder. The document is kept as a revision; the export
+    never changes afterwards. Its record keeps how long its picture took, for the next export's estimate."""
     p = pl.PROJECTS_DIR / slug
     doc = pl.load_document(p)
     if not doc:
         raise RuntimeError("This video has no edit yet")
     pl.keep_revision(p, doc, "export")
-    record = pl.new_export(p, doc, layout, first, last, captions)
+    record = pl.new_export(p, doc, layout, first, last, captions, size)
     folder = pl.export_dir(p, record["id"])
-    pl.log(f"Export {record['id']}: frames {first} to {last} at {layout}" + (", captions burned in" if captions else ""))
+    pl.log(f"Export {record['id']}: frames {first} to {last} at {layout}, {record['width']}×{record['height']}"
+           + (", captions burned in" if captions else ""))
+    made = {}
     try:
         video = pl.export_video(p, doc, layout, first, last, captions, folder,
-                                progress=lambda done, total: set_stage("Rendering the picture", done, total))
+                                progress=lambda done, total: set_stage("Rendering the picture", done, total),
+                                size=record["size"], report=made)
         pl.write_export_srt(doc, first, last, folder / "captions.srt")
         record.update(status="done", finished=datetime.now().isoformat(timespec="seconds"),
-                      duration=round(pl.media_duration(video), 2))
+                      duration=round(pl.media_duration(video), 2), **made)
         pl.save_export(p, record)
         pl.log(f"Export ready: {video}")
     except BaseException as e:
@@ -3491,6 +3523,8 @@ def export_payload(slug: str, p: Path, record: dict) -> dict:
     folder = pl.export_dir(p, record["id"])
     out = dict(record, video_url=file_url(slug, folder / "video.mp4"), srt_url=file_url(slug, folder / "captions.srt"),
                thumbnail_url=file_url(slug, folder / "thumbnail.jpg"))
+    out["width"], out["height"] = pl.export_pixels(record)   # (an export made before records said their size: its layout's)
+    out.setdefault("size", pl.EXPORT_SIZE)
     snapshot = folder / "snapshot.json"
     if snapshot.exists() and record.get("status") == "done":
         try:

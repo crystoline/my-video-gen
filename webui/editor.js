@@ -872,10 +872,22 @@ class Editor {
       pub.phase = this.publishPhase(rec);
       if (rec && rec.status === "failed") pub.error = `The last ${to === "instagram" ? "post" : "upload"} failed: ${rec.error || "see the Log tab"}`;
     } catch (err) { pub.phase = "form"; pub.error = err.message; }
-    if (this.pub === pub) this.render();
+    if (this.pub !== pub) return;
+    this.render();
+    if (pub.phase === "busy") this.watchPublish(pub, this.pubRecord(pub).job);   // (its upload is running: follow it)
   }
   pubRecord(pub) { return pub.to === "instagram" ? pub.export.instagram : pub.export.publish; }
-  publishPhase(p) { return !p ? "form" : p.status === "uploaded" || p.status === "posted" ? "done" : ["unknown", "uploading", "processing"].includes(p.status) ? "unknown" : "form"; }
+  // (TASK-144) "job": the export's upload is running, and the screen follows it. "begun": an upload broke off and
+  // can be gone on with. One that can no longer be gone on with is settled against YouTube Studio where its last
+  // piece was on its way, and is a plain failure otherwise
+  publishPhase(p) {
+    if (!p) return "form";
+    if (p.status === "uploaded" || p.status === "posted") return "done";
+    if (p.job) return "busy";
+    if (p.begun) return "interrupted";
+    if (p.status === "interrupted") return p.finishing ? "unknown" : "form";
+    return ["unknown", "uploading", "processing"].includes(p.status) ? "unknown" : "form";
+  }
   closePublish() { this.screen = "editor"; this.pub = null; this.render(); }
 
   publishScreen() {
@@ -956,10 +968,27 @@ class Editor {
   publishForm(pub) {
     const h = this.h, e = pub.export, p = e.publish;
     if (pub.phase === "loading") return [h("p", { class: "muted" }, "Loading…")];
-    if (pub.phase === "busy") return [
-      h("div", { class: "ed-pub-big" }, `Uploading ${e.name.toLowerCase()}`),
-      h("p", { class: "muted" }, "The provider response is recorded so a retry can be reconciled before another post is attempted."),
-      h("p", { class: "muted small" }, "The editor waits while the upload runs; your edit is saved.")];
+    if (pub.phase === "busy") {   // (TASK-144) how far the upload is, as its job says it after every piece
+      const st = pub.stage, pct = st && st.of ? Math.min(100, Math.round(100 * st.step / st.of)) : 0;
+      return [
+        h("div", { class: "ed-pub-big" }, `Uploading ${e.name.toLowerCase()}`),
+        h("p", { class: "muted ed-pub-progress", role: "status" }, st ? `${st.detail || st.name} · ${pct}%` : "Starting…"),
+        st ? h("progress", { class: "ed-pub-bar", max: 100, value: pct, "aria-label": "Upload progress" }) : null,
+        h("p", { class: "muted" }, "The video goes to YouTube in pieces. When the connection breaks, the upload tries again by itself and goes on from where it was."),
+        h("p", { class: "muted small" }, "The editor waits while the upload runs; your edit is saved.")];
+    }
+    if (pub.phase === "interrupted" && p) {   // an upload that broke off: YouTube keeps what it was sent
+      const b = p.begun, how = p.publish_at ? "scheduled" : p.privacy;
+      return [
+        h("div", { class: "ed-pub-big" }, "The upload stopped part-way"),
+        h("p", { class: "muted" }, p.status === "interrupted" && p.error ? p.error : "An upload of this export was begun and did not finish: the app was closed while it ran."),
+        h("p", { class: "ed-pub-begun" }, `YouTube keeps what it was sent: ${b.words}. Going on sends the rest, with the details the upload was begun with (“${p.title}”, ${how}).`),
+        b.restart ? null : h("p", { class: "muted small" }, "Other details can be chosen only after that: the video may have reached YouTube whole, and going on asks YouTube first."),
+        pub.error ? h("p", { class: "ed-state bad" }, pub.error) : null,
+        h("div", { class: "ed-actions-end" },
+          b.restart ? h("button", { onclick: () => { pub.phase = "form"; pub.error = null; this.render(); } }, "Start again with other details") : null,
+          h("button", { class: "primary", onclick: () => this.runPublish(true) }, "Go on with the upload"))];
+    }
     if (pub.phase === "done" && p) return [
       h("div", { class: "ed-pub-big" }, p.publish_at ? "Scheduled" : `Uploaded as ${p.privacy}`),
       h("p", { class: "muted" }, `${e.name} is on ${p.channel || "your channel"}. The editable project stays available for revisions.`),
@@ -1012,22 +1041,27 @@ class Editor {
         h("span", {}, locked ? "Disclose altered or synthetic content. This export uses AI-generated media." : "Disclose altered or synthetic content.")),
       h("label", { class: "row" }, h("input", { type: "checkbox", checked: pub.kids, onchange: ev => { pub.kids = ev.target.checked; } }),
         h("span", {}, "Made for kids. YouTube requires it for a video made for children; it turns off comments and personalised ads on it.")),
+      // (TASK-144) the file's size and about how long its upload takes, from the last upload's own speed
+      e.upload ? h("p", { class: "muted small ed-pub-size" }, e.upload.begun
+        ? `An upload of this file broke off after ${e.upload.begun.words}: with the same details it goes on from there, and with other details the whole file (${e.upload.size}) is sent again.`
+        : `The file is ${e.upload.words}. It goes to YouTube in pieces: its progress is shown, and an upload that breaks off goes on from where it was.`) : null,
       pub.error ? h("p", { class: "ed-state bad" }, pub.error) : null,
       h("button", { class: "primary", disabled, onclick: () => this.runPublish() }, pub.vis === "scheduled" ? "Schedule the upload" : `Upload as ${pub.vis}`),
     ];
   }
 
-  async runPublish() {
-    const pub = this.pub;
-    if (!pub || pub.phase !== "form") return;
+  // `resume` (TASK-144): go on with the upload that broke off, with the details it was begun with
+  async runPublish(resume = false) {
+    const pub = this.pub, was = resume ? "interrupted" : "form";
+    if (!pub || pub.phase !== was) return;
     const ig = pub.to === "instagram";
-    const body = ig
+    const body = resume ? { action: "editor_publish", export: pub.export.id, resume: true } : ig
       ? { action: "editor_instagram", export: pub.export.id, caption: pub.caption, share_to_feed: pub.feed, ai: pub.ai,
         account: pub.account && pub.account.status === "ok" ? pub.account.username : null }
       : { action: "editor_publish", export: pub.export.id, title: pub.title, description: pub.description, tags: tagList(pub.tags),
         privacy: pub.vis === "scheduled" ? "public" : pub.vis, confirm: pub.confirmed, synthetic: pub.synthetic, kids: pub.kids,
         channel: pub.channel && pub.channel.status === "ok" ? pub.channel.title : null };
-    if (!ig && pub.vis === "scheduled") {
+    if (!resume && !ig && pub.vis === "scheduled") {
       const when = pub.when ? new Date(pub.when) : null;
       if (!when || isNaN(when)) { pub.error = "Choose when the video goes public"; this.render(); return; }
       body.publish_at = when.toISOString();
@@ -1037,21 +1071,48 @@ class Editor {
     this.render();
     try {
       const job = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`, body);
-      for (;;) {
-        await new Promise(r => setTimeout(r, 1000));
-        if (this.pub !== pub) break;
-        const j = await this.ctx.api("GET", `/api/jobs/${job.id}?since=0`);
-        if (j.status === "done" || j.status === "failed") {
-          const e = await this.ctx.api("GET", `${this.base}/exports/${encodeURIComponent(pub.export.id)}`);
-          pub.export = e;
-          pub.phase = this.publishPhase(this.pubRecord(pub));
-          if (j.status === "failed" && pub.phase === "form") pub.error = `The ${ig ? "post" : "upload"} failed: ${j.error || "see the Log tab"}`;
-          break;
-        }
-        if (ig && j.stage) { pub.stage = j.stage; this.render(); }   // the upload's progress, then Meta's processing
-      }
-    } catch (err) { pub.phase = "form"; pub.error = err.message; }
+      await this.followPublish(pub, job.id);
+    } catch (err) { pub.phase = was; pub.error = err.message; }
     finally { this.busy = null; if (this.pub === pub) this.render(); else this.update(["bar"]); }
+  }
+
+  // Follow a publish job to its end: how far it is while it runs (an upload's pieces; for Instagram the upload,
+  // then Meta's processing), then the phase the export's record says
+  async followPublish(pub, id) {
+    const ig = pub.to === "instagram";
+    for (;;) {
+      await new Promise(r => setTimeout(r, 1000));
+      if (this.pub !== pub) break;
+      const j = await this.ctx.api("GET", `/api/jobs/${id}?since=0`);
+      if (j.status === "done" || j.status === "failed") {
+        const e = await this.ctx.api("GET", `${this.base}/exports/${encodeURIComponent(pub.export.id)}`);
+        pub.export = e;
+        pub.phase = this.publishPhase(this.pubRecord(pub));
+        if (j.status === "failed" && pub.phase === "form") pub.error = `The ${ig ? "post" : "upload"} failed: ${j.error || "see the Log tab"}`;
+        break;
+      }
+      const was = pub.stage || {};
+      if (j.stage && (ig || j.stage.percent) && (was.name !== j.stage.name || was.step !== j.stage.step || was.detail !== j.stage.detail)) { pub.stage = j.stage; this.render(); }
+    }
+  }
+
+  // (TASK-144) The Publish screen was opened while the export's upload runs (the page was loaded again, say): it
+  // follows the job as the screen that started it does
+  async watchPublish(pub, id) {
+    this.busy = "Publishing…";
+    try { await this.followPublish(pub, id); }
+    catch (err) { pub.phase = "form"; pub.error = err.message; }
+    finally { this.busy = null; if (this.pub === pub) this.render(); else this.update(["bar"]); }
+  }
+
+  // (TASK-144) The export's upload was started outside this screen while it is open (the failure's "Try again"
+  // above it): the screen follows that job, where it would go on offering an upload that is running already
+  publishStarted(job, exportId) {
+    const pub = this.pub;
+    if (!pub || pub.to === "instagram" || !pub.export || pub.export.id !== exportId || !["form", "interrupted", "unknown"].includes(pub.phase)) return;
+    pub.phase = "busy"; pub.error = null; pub.stage = null;
+    this.render();
+    this.watchPublish(pub, job.id);
   }
 
   // Claude writes the export's description as YouTube shows one (TASK-110): the estimate asks first, then the job

@@ -4,12 +4,12 @@ export published to YouTube from the Publish screen, its record settled when the
 picture's background removed by fal.ai's matting model and a picture touched up with the brush (TASK-046)."""
 from __future__ import annotations
 
+import hashlib
 import io
 import subprocess
 from types import SimpleNamespace
 
 import pytest
-from googleapiclient.errors import HttpError
 from PIL import Image
 
 import pipeline as pl
@@ -206,6 +206,29 @@ def youtube(youtube_files, monkeypatch):
     return fake
 
 
+@pytest.fixture()
+def standin(youtube_files, monkeypatch):
+    """A signed-in YouTube that is the stand-in on this computer (tests/youtube_standin.py): the Google library
+    itself sends an export in pieces, to 127.0.0.1 and nowhere else, and the stand-in breaks as a connection does."""
+    from youtube_standin import StandIn
+    pl.YT_CLIENT_SECRETS.write_text("{}", encoding="utf-8")
+    pl.YT_TOKEN.write_text("{}", encoding="utf-8")
+    s = StandIn()
+    monkeypatch.setattr(pl, "get_youtube", lambda interactive: s.youtube())
+    monkeypatch.setattr(pl, "youtube_channel", lambda: dict(CHANNEL))
+    yield s
+    s.close()
+
+
+def in_pieces(monkeypatch, video, pieces: int = 4) -> int:
+    """Make an export's small file go to YouTube in `pieces` pieces and a little more. The size of a piece."""
+    piece = video.stat().st_size // pieces
+    monkeypatch.setattr(pl, "UPLOAD_PIECE", piece)
+    monkeypatch.setattr(pl, "UPLOAD_FIRST_PIECES", 1)
+    monkeypatch.setattr(pl, "UPLOAD_MOST_PIECES", 1)
+    return piece
+
+
 def exported(client, slug: str, layout: str, captions: bool) -> dict:
     """A new export of the whole timeline (found by its id: exports made within one second list in name order)."""
     exports = f"/api/projects/{slug}/editor/exports"
@@ -281,7 +304,7 @@ def test_an_export_is_published_private_by_default_and_its_record_says_where(cli
 
 
 @needs_ffmpeg
-def test_an_upload_whose_answer_never_came_is_settled_before_another_attempt(client, youtube, monkeypatch):
+def test_an_upload_whose_answer_never_came_is_settled_before_another_attempt(client, standin, monkeypatch):
     monkeypatch.setattr(pl, "CANVASES", SMALL)
     monkeypatch.setattr(pl, "EDITOR_CHUNK_SECONDS", 2.0)
     slug, p = animation(client, "Publish unknown")
@@ -290,18 +313,22 @@ def test_an_upload_whose_answer_never_came_is_settled_before_another_attempt(cli
     assert client.put(f"/api/projects/{slug}/editor", json={"rev": doc["rev"], "doc": doc}, headers=H).status_code == 200
     e = exported(client, slug, "9:16", False)
     url, jobs = f"/api/projects/{slug}/editor/exports/{e['id']}", f"/api/projects/{slug}/jobs"
-    # The connection breaks after the request is sent: the result is unknown, and no new attempt starts
-    youtube.fail = ConnectionError("connection reset")
+    # The file's last piece arrives (here its only one), its answer never comes, and YouTube no longer knows the
+    # upload when it is asked (TASK-144: the one case left): the result is unknown, and no new attempt starts
+    standin.plan = ["gone"]
     j = run_job(client, slug, "failed", action="editor_publish", export=e["id"])
     assert "did not come back" in j["error"] and "YouTube Studio" in j["error"]
     pub = pl.load_publish(p, e["id"])
-    assert pub["status"] == "unknown" and "connection reset" in pub["error"] and pub["video_id"] is None and pub["finished"]
+    assert pub["status"] == "unknown" and "no longer takes the upload" in pub["error"] and pub["video_id"] is None and pub["finished"]
+    assert len(standin.videos) == 1 and standin.begun == 1, "the video is there, and the app did not send it again"
     failure = client.get(f"/api/projects/{slug}").get_json()["failure"]
     assert failure["action"] == "editor_publish" and "YouTube Studio" in failure["hint"]
-    youtube.fail = None
     r = client.post(jobs, headers=H, json={"action": "editor_publish", "export": e["id"]})
     assert r.status_code == 409 and "never came" in r.get_json()["error"]
-    assert client.get(f"/api/projects/{slug}/editor/exports").get_json()[0]["publish"]["status"] == "unknown"
+    r = client.post(jobs, headers=H, json={"action": "editor_publish", "export": e["id"], "resume": True})
+    assert r.status_code == 409 and "never came" in r.get_json()["error"], "nothing of it can be gone on with"
+    shown = client.get(f"/api/projects/{slug}/editor/exports").get_json()[0]["publish"]
+    assert shown["status"] == "unknown" and "body" not in shown and "begun" not in shown
     # Settled with the link from YouTube Studio: uploaded, the id taken from the link
     assert client.post(f"{url}/resolve", headers=H, json={"url": "not a link"}).status_code == 400
     r = client.post(f"{url}/resolve", headers=H, json={"url": "https://www.youtube.com/watch?v=abcDEF12345&t=3"})
@@ -315,26 +342,168 @@ def test_an_upload_whose_answer_never_came_is_settled_before_another_attempt(cli
     assert pl.video_id_from("https://example.com") is None and pl.video_id_from("") is None
     # Another export, the answer never comes again, and it is settled as not on YouTube: a new attempt uploads
     e2 = exported(client, slug, "16:9", False)
-    youtube.fail = ConnectionError("connection reset")
+    standin.plan = ["gone"]
     run_job(client, slug, "failed", action="editor_publish", export=e2["id"])
-    youtube.fail = None
     r = client.post(f"/api/projects/{slug}/editor/exports/{e2['id']}/resolve", headers=H, json={"url": " "})
     assert r.get_json()["publish"]["status"] == "failed" and "not on YouTube" in r.get_json()["publish"]["error"]
     run_job(client, slug, action="editor_publish", export=e2["id"])
     pub2 = pl.load_publish(p, e2["id"])
-    assert pub2["status"] == "uploaded" and pub2["url"] == f"https://youtu.be/V{len(youtube.videos_sent)}"
+    assert pub2["status"] == "uploaded" and pub2["url"] == f"https://youtu.be/{standin.videos[-1]['id']}" and len(standin.videos) == 3
     # YouTube refusing the request (a 4xx) is a plain failure: nothing reached it, so trying again is allowed
     doc = client.get(f"/api/projects/{slug}/editor").get_json()["doc"]
     doc["clips"].append({"id": "t2", "track": "title", "text": "Again", "start": 30, "len": 30})
     assert client.put(f"/api/projects/{slug}/editor", json={"rev": doc["rev"], "doc": doc}, headers=H).status_code == 200
     e3 = exported(client, slug, "9:16", False)
-    youtube.fail = HttpError(SimpleNamespace(status=403, reason="Forbidden"), b'{"error": {"message": "quotaExceeded"}}')
+    standin.refuse = (403, "quotaExceeded")
     j = run_job(client, slug, "failed", action="editor_publish", export=e3["id"])
     assert "quotaExceeded" in j["error"] and pl.load_publish(p, e3["id"])["status"] == "failed"
     assert "quota" in client.get(f"/api/projects/{slug}").get_json()["failure"]["hint"].lower()
-    youtube.fail = None
+    standin.refuse = None
     run_job(client, slug, action="editor_publish", export=e3["id"])
     assert pl.load_publish(p, e3["id"])["status"] == "uploaded"
+    # A YouTube that cannot be reached at all is a plain failure too (nothing was sent), said after a few tries
+    e4 = exported(client, slug, "16:9", False)
+    standin.down = 10 ** 6
+    j = run_job(client, slug, "failed", action="editor_publish", export=e4["id"])
+    assert "YouTube could not be reached" in j["error"] and "Nothing was sent" in j["error"]
+    assert pl.load_publish(p, e4["id"])["status"] == "failed" and sum("Trying again" in line for line in j["lines"]) == pl.UPLOAD_FIRST_WAITS
+    standin.down = 0
+    run_job(client, slug, action="editor_publish", export=e4["id"])
+    assert pl.load_publish(p, e4["id"])["status"] == "uploaded" and len(standin.videos) == 5
+
+
+@needs_ffmpeg
+def test_an_export_goes_to_youtube_in_pieces_and_an_upload_that_broke_off_goes_on(client, standin, monkeypatch):
+    """TASK-144: the job says how far the upload is; one that broke off is "interrupted" and is gone on with from
+    where it was, with the details it was begun with, and ends with one video."""
+    monkeypatch.setattr(pl, "CANVASES", SMALL)
+    monkeypatch.setattr(pl, "EDITOR_CHUNK_SECONDS", 2.0)
+    slug, p = animation(client, "Publish pieces")
+    doc = client.get(f"/api/projects/{slug}/editor").get_json()["doc"]
+    doc["clips"] = [{"id": "t1", "track": "title", "text": "Hello", "start": 0, "len": 60}]
+    assert client.put(f"/api/projects/{slug}/editor", json={"rev": doc["rev"], "doc": doc}, headers=H).status_code == 200
+    e = exported(client, slug, "16:9", False)
+    url, jobs = f"/api/projects/{slug}/editor/exports/{e['id']}", f"/api/projects/{slug}/jobs"
+    video = pl.export_dir(p, e["id"]) / "video.mp4"
+    size, piece = video.stat().st_size, in_pieces(monkeypatch, video)
+    sha = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()   # noqa: E731
+    # Before the upload: the file's size (and about how long, once an upload was timed on this computer)
+    assert client.get(url).get_json()["upload"] == {"bytes": size, "size": pl.megabytes(size), "seconds": None, "words": pl.megabytes(size)}
+    # The connection breaks in the third piece and stays broken: the job tried again by itself, then says where
+    # the upload stopped and that it goes on from there
+    standin.plan = [None, None, "down"]
+    j = run_job(client, slug, "failed", action="editor_publish", export=e["id"], title="Mars in pieces")
+    assert "The upload stopped at" in j["error"] and "goes on from there" in j["error"]
+    assert j["stage"]["percent"] and j["stage"]["name"] == "Uploading to YouTube" and 0 < j["stage"]["step"] < 100
+    assert sum("The upload broke off at" in line for line in j["lines"]) == len(pl.UPLOAD_WAITS)
+    assert any("Uploading to YouTube: 0% (" in line for line in j["lines"])
+    pub = pl.load_publish(p, e["id"])
+    assert pub["status"] == "interrupted" and pub["sent"] == 2 * piece and not pub["finishing"] and pub["bytes"] == size
+    assert pub["body"]["snippet"]["title"] == "Mars in pieces" and pub["video_id"] is None and standin.videos == []
+    failure = client.get(f"/api/projects/{slug}").get_json()["failure"]
+    assert failure["action"] == "editor_publish" and "goes on from where it stopped" in failure["hint"]
+    shown = client.get(url).get_json()
+    assert "body" not in shown["publish"], "what YouTube was given stays on this computer"
+    assert shown["publish"]["begun"] == {"sent": 2 * piece, "size": size, "started": shown["publish"]["begun"]["started"], "restart": True,
+                                         "words": f"{pl.megabytes(2 * piece)} of {pl.megabytes(size)}"}
+    assert shown["upload"]["begun"]["sent"] == 2 * piece and "still to send" in shown["upload"]["words"]
+    assert client.get(f"/api/projects/{slug}/editor/exports").get_json()[0]["publish"]["begun"]["restart"] is True
+    # Go on with the upload: YouTube is asked how far it is, the rest is sent, and one video is there
+    standin.down = 0
+    assert client.post(jobs, headers=H, json={"action": "editor_publish", "export": "nope", "resume": True}).status_code == 400
+    j = run_job(client, slug, action="editor_publish", export=e["id"], resume=True)
+    assert j["label"] == f"Go on with the upload of {e['name']} to YouTube" and j["stage"]["step"] == 100
+    assert any("Going on with the upload begun" in line for line in j["lines"]) and any("Uploading to YouTube: 100%" in line for line in j["lines"])
+    assert len(standin.videos) == 1 and standin.begun == 1 and standin.asked == 1
+    made = standin.videos[0]
+    assert made["sha256"] == sha(video) and made["bytes"] == size and made["body"]["snippet"]["title"] == "Mars in pieces"
+    pub = pl.load_publish(p, e["id"])
+    assert pub["status"] == "uploaded" and pub["video_id"] == made["id"] and pub["url"] == f"https://youtu.be/{made['id']}"
+    assert pub["resumed"] and pub["title"] == "Mars in pieces" and not {"body", "sent", "finishing"} & set(pub)
+    assert ("thumbnail", made["id"]) in standin.extras and not pl.session_path(video).exists()
+    shown = client.get(url).get_json()
+    assert "begun" not in shown["publish"] and "at the last upload's speed" in shown["upload"]["words"], "the next estimate has a speed"
+    assert client.post(jobs, headers=H, json={"action": "editor_publish", "export": e["id"], "resume": True}).status_code == 409
+    # Another export breaks off in the middle too. None of it can be a video yet, so other details may be chosen:
+    # the upload starts again with them
+    e2 = exported(client, slug, "9:16", False)
+    video2 = pl.export_dir(p, e2["id"]) / "video.mp4"
+    in_pieces(monkeypatch, video2)
+    standin.plan = [None, None, "down"]
+    run_job(client, slug, "failed", action="editor_publish", export=e2["id"], title="First title")
+    standin.down = 0
+    assert pl.load_publish(p, e2["id"])["status"] == "interrupted"
+    run_job(client, slug, action="editor_publish", export=e2["id"], title="Second title")
+    assert standin.begun == 3 and len(standin.videos) == 2 and standin.videos[1]["body"]["snippet"]["title"] == "Second title"
+    assert standin.videos[1]["sha256"] == sha(video2) and pl.load_publish(p, e2["id"])["title"] == "Second title"
+
+
+@needs_ffmpeg
+def test_an_upload_that_may_be_on_youtube_whole_is_gone_on_with_before_anything_else(client, standin, monkeypatch):
+    """TASK-144: the file's last piece was on its way when the upload broke off, or the app was closed while it
+    ran: the video may be there, so only going on (which asks YouTube) is offered, and no second copy is made."""
+    monkeypatch.setattr(pl, "CANVASES", SMALL)
+    monkeypatch.setattr(pl, "EDITOR_CHUNK_SECONDS", 2.0)
+    slug, p = animation(client, "Publish last piece")
+    doc = client.get(f"/api/projects/{slug}/editor").get_json()["doc"]
+    doc["clips"] = [{"id": "t1", "track": "title", "text": "Hello", "start": 0, "len": 30}]
+    assert client.put(f"/api/projects/{slug}/editor", json={"rev": doc["rev"], "doc": doc}, headers=H).status_code == 200
+    e = exported(client, slug, "16:9", False)
+    url, jobs = f"/api/projects/{slug}/editor/exports/{e['id']}", f"/api/projects/{slug}/jobs"
+    post = lambda **b: client.post(jobs, headers=H, json={"action": "editor_publish", "export": e["id"], **b})   # noqa: E731
+    # The whole file is one piece: it arrives, its answer is lost, and the connection stays broken
+    standin.plan = ["lost", "down"]
+    run_job(client, slug, "failed", action="editor_publish", export=e["id"], title="Whole", tags=["rain", "clouds"], kids=True)
+    standin.down = 0
+    pub = pl.load_publish(p, e["id"])
+    assert pub["status"] == "interrupted" and pub["finishing"] and len(standin.videos) == 1
+    assert client.get(url).get_json()["publish"]["begun"]["restart"] is False
+    r = post(title="Other details")
+    assert r.status_code == 409 and "Go on with the upload first" in r.get_json()["error"]
+    r = client.post(f"{url}/thumbnail", headers=H, json={"text": "NEW WORDS"})
+    assert r.status_code == 409 and "until the upload is gone on with" in r.get_json()["error"]
+    r = post(title="Whole")
+    assert r.status_code == 409 and "Go on with the upload first" in r.get_json()["error"], "without its tags and its tick they are other details"
+    # The same details again go on with it, and the failure's Try again sends them whole (the tags and "made for
+    # kids" too): the answer is the video made
+    retry = client.get(f"/api/projects/{slug}").get_json()["failure"]["retry"]
+    assert retry == {"action": "editor_publish", "export": e["id"], "title": "Whole", "tags": ["rain", "clouds"], "kids": True}
+    j = run_job(client, slug, **retry)
+    pub = pl.load_publish(p, e["id"])
+    assert pub["status"] == "uploaded" and pub["video_id"] == standin.videos[0]["id"] and len(standin.videos) == 1 and standin.begun == 1
+    assert any("Going on with the upload begun" in line for line in j["lines"])
+    assert standin.videos[0]["body"]["snippet"]["tags"] == ["rain", "clouds"] and standin.videos[0]["body"]["status"]["selfDeclaredMadeForKids"] is True
+    # The app was closed while an upload ran: its record still says "uploading". With what YouTube has of it kept
+    # beside the file it is gone on with; other details wait, since nothing says the last piece was not on its way
+    e2 = exported(client, slug, "9:16", False)
+    video2 = pl.export_dir(p, e2["id"]) / "video.mp4"
+    in_pieces(monkeypatch, video2)
+    standin.plan = [None, None, "down"]
+    run_job(client, slug, "failed", action="editor_publish", export=e2["id"], title="Closed in the middle")
+    standin.down = 0
+    pl.save_publish(p, e2["id"], dict(pl.load_publish(p, e2["id"]), status="uploading", finished=None, error=None))
+    url2 = f"/api/projects/{slug}/editor/exports/{e2['id']}"
+    shown = client.get(url2).get_json()["publish"]
+    assert shown["status"] == "uploading" and shown["begun"]["restart"] is False and "job" not in shown
+    r = client.post(jobs, headers=H, json={"action": "editor_publish", "export": e2["id"], "title": "Other details"})
+    assert r.status_code == 409 and "Go on with the upload first" in r.get_json()["error"]
+    # Gone on with while the connection is still broken, the job fails again; its Try again goes on as well
+    standin.down = 10 ** 6
+    run_job(client, slug, "failed", action="editor_publish", export=e2["id"], resume=True)
+    standin.down = 0
+    retry = client.get(f"/api/projects/{slug}").get_json()["failure"]["retry"]
+    assert retry == {"action": "editor_publish", "export": e2["id"], "resume": True}
+    run_job(client, slug, **retry)
+    assert pl.load_publish(p, e2["id"])["status"] == "uploaded" and len(standin.videos) == 2 and standin.begun == 2
+    assert standin.videos[1]["body"]["snippet"]["title"] == "Closed in the middle"
+    # Without that record (the app was closed before the first piece, or an older version ran it), it is settled
+    # against YouTube Studio as before
+    e3 = exported(client, slug, "16:9", True)
+    pl.save_publish(p, e3["id"], {"status": "uploading", "export": e3["id"], "title": "Old", "privacy": "private"})
+    r = client.post(jobs, headers=H, json={"action": "editor_publish", "export": e3["id"]})
+    assert r.status_code == 409 and "still running or was interrupted" in r.get_json()["error"] and "YouTube Studio" in r.get_json()["error"]
+    r = client.post(jobs, headers=H, json={"action": "editor_publish", "export": e3["id"], "resume": True})
+    assert r.status_code == 409 and "YouTube Studio" in r.get_json()["error"]
 
 
 def rgb_png(size=(64, 32)) -> bytes:

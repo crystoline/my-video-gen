@@ -1064,6 +1064,8 @@ async function startJob(action, extra, question) {
     S.project.job = job;
     watchProjectJob(job);
     renderProject();
+    // (TASK-144) an export's upload started here (the failure's "Try again"): its open Publish screen follows it
+    if (action === "editor_publish" && S.editor && S.editor.publishStarted) S.editor.publishStarted(job, body.export);
   } catch (e) { toast(e.message, true); }
 }
 
@@ -1106,7 +1108,12 @@ function watchProjectJob(job) {
 }
 
 // A job's label, with its current step when it has several ("Build the preview · step 2 of 3: Visuals")
-function jobTitle(j) { return j.stage ? `${j.label} · step ${j.stage.step} of ${j.stage.of}: ${j.stage.name}` : j.label; }
+// (a stage with "percent" is one step that says how far it is: an upload's pieces, TASK-144)
+function jobTitle(j) {
+  if (!j.stage) return j.label;
+  if (j.stage.percent) return `${j.label} · ${j.stage.step}%${j.stage.detail ? ` (${j.stage.detail})` : ""}`;
+  return `${j.label} · step ${j.stage.step} of ${j.stage.of}: ${j.stage.name}`;
+}
 
 function updateJobBanner() {
   const el = document.getElementById("jobbanner");
@@ -2973,6 +2980,7 @@ function uploadPanel(p, st, kind) {
   const synthetic = h("input", { type: "checkbox", checked: ai ? true : null, disabled: ai ? true : null });
   const kids = h("input", { type: "checkbox", checked: p.kids_default ? true : null });   // (ticked under 13)
   const warn = setupText(p, "upload") || null;
+  const up = isShort ? p.short.upload : p.upload;   // (TASK-144) the file's size, and about how long its upload takes
   let channel = null;
   const blocked = () => !ready || !!warn || active(p.job) || !channel || ["missing", "signed_out", "expired"].includes(channel.status);
   const submit = h("button", { class: "primary", disabled: true, onclick: () => {
@@ -2986,6 +2994,7 @@ function uploadPanel(p, st, kind) {
       `Privacy: ${visibility}`,
       `AI disclosure: ${synthetic.checked ? "yes, marked as altered or synthetic content" : "no"}`,
       `Made for kids: ${kids.checked ? "yes" : "no"}`,
+      ...(up ? [up.begun ? `Upload: goes on after ${up.begun.words} (with these same details)` : `File: ${up.words}`] : []),
     ].join("\n"));
   } }, ready ? "Upload to YouTube" : isShort ? "Make the Short first" : "Render the video first");
   const who = h("div", { class: "row small" }, h("span", { class: "muted" }, "Checking which YouTube channel you are signed in to…"));
@@ -3014,6 +3023,9 @@ function uploadPanel(p, st, kind) {
         h("span", { class: "muted small" }, p.kids_default ? ` (suggested: this video is for ${ageLabel(p.age)}). ` : ". ",
           "YouTube requires it for a video made for children; it turns off comments and personalised ads on it.")))),
     h("p", { class: "muted small" }, "Scheduled uploads stay private and go public at that time. Watch the result in YouTube Studio before it goes live."),
+    up && ready ? h("p", { class: "muted small upload-size" }, up.begun
+      ? `An upload of this file broke off after ${up.begun.words}. With the same privacy and schedule it goes on from there (${up.words}); with others the whole file is sent again.`
+      : `The file is ${up.words}. It goes to YouTube in pieces: the job shows how far it is, and an upload that breaks off goes on from where it was.`) : null,
     submit);
 }
 

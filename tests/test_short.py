@@ -81,6 +81,8 @@ def test_making_and_uploading_a_short(client, fakes, monkeypatch, tmp_path):
     j = run_job(client, slug, want="failed", action="upload_short", privacy="private")
     assert "Make it first" in j["error"]
     run_job(client, slug, action="short")
+    size = (P / "short" / "short.mp4").stat().st_size   # (TASK-144) the Short's size is said before its upload
+    assert project(client, slug)["short"]["upload"] == {"bytes": size, "size": pl.megabytes(size), "seconds": None, "words": pl.megabytes(size)}
     run_job(client, slug, action="upload_short", privacy="unlisted")
     kind, args = fakes.uploads[-1]
     assert kind == "short" and args.privacy == "unlisted" and args.yes

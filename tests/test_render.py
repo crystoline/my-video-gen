@@ -142,12 +142,21 @@ def test_full_flow_from_voiceover_to_upload(client, fakes, monkeypatch):
     run_job(client, slug, action="thumbnail")
     assert not project(client, slug)["thumbnail_outdated"]
 
+    # Before the upload the Video tab says the file's size (TASK-144; about how long it takes too, once an upload
+    # was timed on this computer), and the job says how far the upload is
+    size = (P / "final.mp4").stat().st_size
+    assert project(client, slug)["upload"] == {"bytes": size, "size": pl.megabytes(size), "seconds": None, "words": pl.megabytes(size)}
+    pl.keep_upload_speed(15_000 * 60, 60)
+    said = project(client, slug)["upload"]
+    assert said["seconds"] == round(size / 15_000) and said["words"].endswith("at the last upload's speed (15 KB a second)")
     # Upload runs non-interactively, converts the schedule to UTC and never uploads twice
-    run_job(client, slug, action="upload", privacy="unlisted", publish_at="2099-01-01T10:00:00+02:00")
+    j = run_job(client, slug, action="upload", privacy="unlisted", publish_at="2099-01-01T10:00:00+02:00")
+    assert j["stage"] == {"name": "Uploading to YouTube", "step": 100, "of": 100, "detail": "1.0 MB of 1.0 MB", "percent": True}
+    assert any(line.endswith("Uploading to YouTube: 100% (1.0 MB of 1.0 MB)") for line in j["lines"])
     args = fakes.uploads[-1]
     assert args.privacy == "unlisted" and args.publish_at == "2099-01-01T08:00:00Z" and args.yes
     p = project(client, slug)
-    assert p["youtube"]["url"] == "https://youtu.be/VID123" and p["step"] == "uploaded"
+    assert p["youtube"]["url"] == "https://youtu.be/VID123" and p["step"] == "uploaded" and p["upload"] is None
     j = run_job(client, slug, want="failed", action="upload")
     assert "Already uploaded" in j["error"]
 

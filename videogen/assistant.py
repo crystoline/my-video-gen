@@ -2258,7 +2258,10 @@ ASSIST_ACTIONS = {
     "translate": ("Translate the captions", "Claude"),
     "dub": ("Make a dubbed version", "Claude; options.language (a code from Settings)"),
     "upload": ("Upload to YouTube", "publishing; options.privacy (private, unlisted or public), options.publish_at "
-               "(ISO time with zone, or omitted), options.synthetic (AI disclosure)"),
+               "(ISO time with zone, or omitted), options.synthetic (AI disclosure). The file goes in pieces and the "
+               "job says how far it is; an upload that broke off (its error says it goes on from there) is gone on "
+               "with from where it stopped when the action is run again with the same options, and nothing is "
+               "sent twice"),
     "upload_short": ("Upload the Short to YouTube", "publishing; options as upload"),
     "editor_export": ("Export the edit", "free, and its time grows with its size; options.layout (9:16 or 16:9), "
                       "options.size for a 16:9 export (1080p, 1440p or 4k; 1080p when the creator names none, 1440p "
@@ -2295,7 +2298,9 @@ ASSIST_ACTIONS = {
                         "description as YouTube shows one, written from what the export says and shows, and kept "
                         "with it for its Publish screen"),
     "editor_publish": ("Publish an export to YouTube", "publishing; options.export (its id), options.privacy, "
-                       "options.publish_at, options.title, options.description, options.synthetic"),
+                       "options.publish_at, options.title, options.description, options.synthetic; or options.export "
+                       "and options.resume (true) alone, to go on with an upload of that export that broke off (its "
+                       "error says it goes on from there), with the details it was begun with"),
     "editor_instagram": ("Post an export to Instagram", "publishing; options.export, options.caption, "
                          "options.share_to_feed, options.ai (the AI label)"),
 }
@@ -2446,6 +2451,10 @@ def publish_facts(action: str, data: dict, state: dict) -> dict:
         return {"service": "Instagram", "what": f"the export {data.get('export') or '?'} as a Reel",
                 "feed": data.get("share_to_feed", True) is not False,
                 "disclosure": bool(data.get("ai")), "note": "The AI label is set anyway when the export uses AI media."}
+    if action == "editor_publish" and data.get("resume"):   # (TASK-144) an upload that broke off: nothing new is chosen
+        return {"service": "YouTube", "what": f"the rest of the export {data.get('export') or '?'}, whose upload broke off",
+                "resume": True, "note": "It goes on from where it stopped, with the title, the privacy and the "
+                                        "disclosure the upload was begun with."}
     uses_ai = bool(state.get("uses_ai")) and action in ("upload", "upload_short")
     if uses_ai:
         data["synthetic"] = True   # (the server sets it too: AI visuals are always disclosed)
@@ -2457,6 +2466,20 @@ def publish_facts(action: str, data: dict, state: dict) -> dict:
             "channel": (state.get("channel") or {}).get("name"), "disclosure": bool(data.get("synthetic")),
             "locked": uses_ai, "note": "The disclosure is set anyway when the export uses AI media."
             if action == "editor_publish" else None}
+
+
+def upload_told(host, name: str, action: str, data: dict, state: dict) -> str | None:
+    """(TASK-144) What a YouTube upload's card says of its file: its size and about how long the upload takes at
+    this computer's last upload speed, or how much is still to send of an upload that broke off. None where the
+    app does not say (the file is not there, or the export is unknown: the job says so itself)."""
+    try:
+        if action == "editor_publish":
+            facts = host.call("GET", f"/api/projects/{name}/editor/exports/{data.get('export') or '-'}").get("upload")
+        else:
+            facts = ((state.get("short") or {}) if action == "upload_short" else state).get("upload")
+    except Exception:
+        return None
+    return (facts or {}).get("words")
 
 
 def assist_wait(host, name: str, job: dict) -> dict:
@@ -2539,6 +2562,8 @@ def tool_run_action(host, slug, project, action, scene=0, options=None):
                 "video": state.get("title")}
         if action in ASSIST_PUBLISH:
             card["publish"] = publish_facts(action, data, state)
+            if action != "editor_instagram" and (file := upload_told(host, name, action, data, state)):
+                card["publish"]["file"] = file
         if place:
             card.update(place=place, then=place_note(action, place, estimate.get("layer")))
         elif placed_note(action, data):

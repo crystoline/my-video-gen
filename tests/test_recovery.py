@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime
 
 import pipeline as pl
 import webui as wu
 from helpers import H, new_project, project, run_job
+from videogen import render
 
 
 def history_entry(job_id, action, status, retry=None, **extra):
@@ -74,9 +76,31 @@ def test_only_a_matching_success_settles_a_failure(client, fakes):
     rendered = history_entry("d5", "render", "done", {"action": "render"})
     assert failure_after(render_failed, rendered) is None, "a render fetches missing visuals too"
 
-    upload = failure_after(history_entry("f6", "upload", "failed", {"action": "upload", "privacy": "private"},
-                                         error="quotaExceeded"))
-    assert "YouTube Studio" in upload["retry_confirm"] and "quota" in upload["hint"]
+    # An upload goes to YouTube in pieces (TASK-144). A request YouTube refused left nothing there, and an upload
+    # that broke off is gone on with (YouTube says how far it is): neither can make a second copy, so neither asks
+    retry = {"action": "upload", "privacy": "private"}
+    upload = failure_after(history_entry("f6", "upload", "failed", retry, error="quotaExceeded"))
+    assert upload["retry_confirm"] is None and "quota" in upload["hint"]
+    stopped = failure_after(history_entry("f6b", "upload", "failed", retry, error=(
+        "The upload stopped at 39% (524 KB of 1.3 MB sent): YouTube could not be reached (ConnectionError). "
+        "Nothing is lost: upload again and it goes on from there.")))
+    assert stopped["retry_confirm"] is None and "goes on from where it stopped" in stopped["hint"]
+    # Only an upload that may be on YouTube whole asks for a look at YouTube Studio before a new try: the answer to
+    # its last piece never came and YouTube no longer knows it...
+    lost = failure_after(history_entry("f6c", "upload", "failed", retry, error=(
+        "YouTube's answer did not come back when the last piece was sent, and it no longer takes the upload (404)")))
+    assert "YouTube Studio" in lost["retry_confirm"] and "YouTube Studio" in lost["hint"]
+    # ...or the web interface stopped while it ran and nothing beside the file says how far it was
+    cut_off = failure_after(history_entry("f6d", "upload", "running", retry))
+    assert cut_off["status"] == "interrupted" and "YouTube Studio" in cut_off["retry_confirm"]
+    final = P / "final.mp4"
+    final.write_bytes(b"not a video")
+    pl.save_json(pl.session_path(final), {"uri": "http://127.0.0.1:9/upload/x", "file": render._file_sig(final), "sent": 0,
+                                          "started": datetime.now().isoformat(timespec="seconds")})
+    assert failure_after(history_entry("f6d", "upload", "running", retry))["retry_confirm"] is None, \
+        "what YouTube has of it is kept beside the file: the new try goes on with it, and asks YouTube"
+    pl.session_path(final).unlink()
+    final.unlink()
     revoice = failure_after(history_entry("f7", "revoice", "failed", {"action": "revoice", "scene": 0},
                                           error="ElevenLabs error 401: invalid api key"))
     assert "ELEVENLABS_API_KEY" in revoice["hint"] and revoice["retry_confirm"] is None, \

@@ -73,6 +73,16 @@ def clean_settings():
     pl.configure()
 
 
+@pytest.fixture(autouse=True)
+def quick_uploads(monkeypatch):
+    """An upload that breaks tries again at once in a test (TASK-144), and no test starts with another's upload
+    speed: the file that keeps it is beside the tests' stand-in sign-in."""
+    monkeypatch.setattr(pl, "UPLOAD_WAITS", (0,) * len(pl.UPLOAD_WAITS))
+    pl.speed_path().unlink(missing_ok=True)
+    yield
+    pl.speed_path().unlink(missing_ok=True)
+
+
 @pytest.fixture()
 def client(tmp_path):
     """Flask test client with the job worker running, and .env / topics.txt pointing at temporary copies."""

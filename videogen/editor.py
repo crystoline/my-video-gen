@@ -2331,14 +2331,20 @@ def add_touchup(project: Path, src: Path, source: str, clip: str | None = None, 
 
 # ----------------------------------------------------------------------------
 # Publishing an export to YouTube (FR-E38): publish.json beside the export goes through "uploading", then
-# "uploaded" or "failed". When the request was sent but YouTube's answer never came it is "unknown", and no new
-# attempt starts until the creator settles it against YouTube Studio (resolve_publish).
+# "uploaded" or "failed". The video goes in pieces (TASK-144): an upload that broke off is "interrupted" and is
+# gone on with from where it was, with the details it was begun with (publish_begun). Only when YouTube no longer
+# knows an upload whose last piece was on its way is it "unknown", and no new attempt starts until the creator
+# settles it against YouTube Studio (resolve_publish).
 # ----------------------------------------------------------------------------
 PUBLISH_FILE = "publish.json"
 PUBLISH_BLOCKED = {"uploading": "An upload of this export is still running or was interrupted",
-                   "unknown": "The last upload's answer never came"}
+                   "unknown": "The last upload's answer never came",
+                   "interrupted": "The last upload broke off while its last piece was on its way, and it can no "
+                                  "longer be gone on with"}
 RECONCILE = ("Check YouTube Studio: if the export is there, enter its link on the Publish screen (Mark as uploaded); "
              "if it is not, choose Not on YouTube and upload again.")
+GO_ON_FIRST = ("An upload of this export broke off and may have reached YouTube whole. Go on with the upload first "
+               "(it asks YouTube how far it is): other details can be chosen only when that is settled.")
 
 
 def publish_path(project: Path, export_id: str) -> Path:
@@ -2355,14 +2361,40 @@ def save_publish(project: Path, export_id: str, record: dict) -> dict:
     return record
 
 
-def publish_blocked(publish: dict | None) -> str | None:
-    """Why no new upload of this export may start: it is on YouTube already, or the last attempt is unsettled."""
+def publish_begun(project: Path, export_id: str, publish: dict | None = None) -> dict | None:
+    """(TASK-144) The upload of this export that broke off and can be gone on with: the attempt is "interrupted",
+    or "uploading" still (the app was closed in the middle; the caller knows whether a job runs it), and the
+    upload's record is beside the file, begun with the details the attempt kept. Answers with the bytes YouTube
+    has (`sent`) of the file's (`size`), when it was begun, and `restart`: whether other details may be chosen
+    instead. They may not when the file's last piece was on its way, or when nothing says it was not: the video
+    may be there whole, and only going on asks YouTube. None where there is no such upload."""
+    from . import youtube
+    publish = load_publish(project, export_id) if publish is None else publish
+    if not publish or publish.get("status") not in ("interrupted", "uploading") or not isinstance(publish.get("body"), dict):
+        return None
+    video = export_dir(project, export_id) / "video.mp4"
+    kept = youtube.upload_begun(video, publish["body"]) if video.is_file() else None
+    if not kept:
+        return None
+    size = video.stat().st_size
+    return {"sent": min(int(kept.get("sent") or 0), size), "size": size, "started": kept.get("started"),
+            "restart": publish["status"] == "interrupted" and not kept.get("finishing")}
+
+
+def publish_blocked(publish: dict | None, begun: dict | None = None) -> str | None:
+    """Why no new upload of this export may start: it is on YouTube already, the last attempt is unsettled, or
+    (`begun`: publish_begun's answer) an upload broke off that has to be gone on with first."""
     if not publish:
         return None
-    if publish.get("status") == "uploaded":
+    status = publish.get("status")
+    if status == "uploaded":
         return f"This export is on YouTube already: {publish.get('url') or publish.get('video_id')}"
-    if publish.get("status") in PUBLISH_BLOCKED:
-        return f"{PUBLISH_BLOCKED[publish['status']]}. {RECONCILE}"
+    if begun:
+        return None if begun["restart"] else GO_ON_FIRST
+    if status == "interrupted" and not publish.get("finishing"):
+        return None   # (it can no longer be gone on with, and none of it can be a video: a new upload may start)
+    if status in PUBLISH_BLOCKED:
+        return f"{PUBLISH_BLOCKED[status]}. {RECONCILE}"
     return None
 
 
@@ -2687,59 +2719,84 @@ def publish_defaults(project: Path, record: dict) -> dict:
             "kids": channels.made_for_kids(project)}   # (YouTube's "made for kids" starts ticked under 13)
 
 
-def publish(project: Path, export_id: str, meta: dict) -> dict:
-    """Upload a finished export to YouTube through the saved sign-in with `meta` (title, description, tags,
-    privacy, publish_at, synthetic, channel), writing publish.json at every step: "uploading", then "uploaded"
-    with the id and URL, "failed", or "unknown" when the answer never came. Then the export's thumbnail frame and
-    captions. Raises when the export is not finished, is on YouTube already or has an unsettled attempt."""
+def publish_body(project: Path, record: dict, meta: dict) -> dict:
+    """What YouTube is given with an export published with `meta`: its snippet and its status."""
     from . import channels, youtube
-    project = Path(project)
-    record = load_export(project, export_id)
-    if not record or record.get("status") != "done":
-        raise ValueError("Only a finished export can be published")
-    blocked = publish_blocked(load_publish(project, export_id))
-    if blocked:
-        raise ValueError(blocked)
-    folder = export_dir(project, export_id)
-    video = folder / "video.mp4"
-    if not video.is_file():
-        raise ValueError("The export's video file is missing")
-    synthetic = bool(meta.get("synthetic")) or bool(record.get("uses_ai"))   # AI media is always disclosed
-    privacy = str(meta.get("privacy") or "private")
-    publish_at = meta.get("publish_at") or None
     language = channels.video_language(project)
     snippet = {"title": youtube.clean_text(str(meta.get("title") or record["name"]))[:100],
                "description": youtube.clean_text(str(meta.get("description") or ""))[:4900],
                "tags": youtube.trim_tags(list(meta.get("tags") or [])),
                "categoryId": str(meta.get("category") or channels.project_channel(project).get("category") or "28"),
                "defaultLanguage": language, "defaultAudioLanguage": language}
-    status = {"privacyStatus": privacy, "selfDeclaredMadeForKids": bool(meta.get("kids")), "containsSyntheticMedia": synthetic}
-    if publish_at:
-        status.update(privacyStatus="private", publishAt=publish_at)   # YouTube schedules only private uploads
+    status = {"privacyStatus": str(meta.get("privacy") or "private"), "selfDeclaredMadeForKids": bool(meta.get("kids")),
+              "containsSyntheticMedia": bool(meta.get("synthetic")) or bool(record.get("uses_ai"))}   # AI media is always disclosed
+    if meta.get("publish_at"):
+        status.update(privacyStatus="private", publishAt=meta["publish_at"])   # YouTube schedules only private uploads
+    return {"snippet": snippet, "status": status}
+
+
+def publish(project: Path, export_id: str, meta: dict | None, progress=None) -> dict:
+    """Upload a finished export to YouTube through the saved sign-in with `meta` (title, description, tags,
+    privacy, publish_at, synthetic, channel), writing publish.json at every step: "uploading", then "uploaded"
+    with the id and URL, "failed", "interrupted" when the upload broke off and can be gone on with (TASK-144), or
+    "unknown" when the answer never came. `meta` None goes on with the upload that broke off, with the details it
+    was begun with, and so do the same details again. `progress` is told how far the upload is (as
+    youtube.upload_file tells it). Then the export's thumbnail frame and captions. Raises when the export is not
+    finished, is on YouTube already or has an unsettled attempt."""
+    from . import channels, youtube
+    project = Path(project)
+    record = load_export(project, export_id)
+    if not record or record.get("status") != "done":
+        raise ValueError("Only a finished export can be published")
+    before = load_publish(project, export_id)
+    begun = publish_begun(project, export_id, before)
+    if meta is None and not begun:
+        raise ValueError("This export has no upload to go on with. Upload it from its Publish screen.")
+    body = before["body"] if meta is None else publish_body(project, record, meta)
+    goes_on = bool(begun) and body == before["body"]
+    blocked = None if goes_on else publish_blocked(before, begun)
+    if blocked:
+        raise ValueError(blocked)
+    folder = export_dir(project, export_id)
+    video = folder / "video.mp4"
+    if not video.is_file():
+        raise ValueError("The export's video file is missing")
     short = record.get("layout") == "9:16"
+    size = video.stat().st_size
     now = lambda: datetime.now().isoformat(timespec="seconds")   # noqa: E731
-    pub = {"status": "uploading", "export": export_id, "rev": record.get("rev"), "title": snippet["title"],
-           "privacy": privacy, "publish_at": publish_at, "synthetic": synthetic,
-           "format": "YouTube Short" if short else "YouTube video", "channel": meta.get("channel") or None,
-           "started": now(), "finished": None, "video_id": None, "url": None, "error": None}
+    if goes_on:
+        pub = dict(before, status="uploading", finished=None, error=None, resumed=now())
+    else:   # ("body": what YouTube is given, kept until the video is there, so an upload that broke off goes on as it began)
+        pub = {"status": "uploading", "export": export_id, "rev": record.get("rev"), "title": body["snippet"]["title"],
+               "privacy": str(meta.get("privacy") or "private"), "publish_at": meta.get("publish_at") or None,
+               "synthetic": body["status"]["containsSyntheticMedia"],
+               "format": "YouTube Short" if short else "YouTube video", "channel": meta.get("channel") or None,
+               "bytes": size, "body": body,
+               "started": now(), "finished": None, "video_id": None, "url": None, "error": None}
     save_publish(project, export_id, pub)
     try:
         yt = youtube.get_youtube(interactive=False)
-        common.log(f"Uploading {record['name']} to YouTube as {privacy}" + (f", public at {publish_at}" if publish_at else ""))
-        video_id = youtube.upload_media(yt, video, snippet, status)
+        common.log(f"Uploading {record['name']} to YouTube as {pub['privacy']}"
+                   + (f", public at {pub['publish_at']}" if pub.get("publish_at") else ""))
+        video_id = youtube.upload_file(yt, video, body, progress)
     except youtube.UploadUncertain as e:
         pub.update(status="unknown", finished=now(), error=str(e)[:300])
         save_publish(project, export_id, pub)
         raise RuntimeError(f"{e}. {RECONCILE}") from e
     except Exception as e:
-        pub.update(status="failed", finished=now(), error=(str(e) or type(e).__name__)[:300])
+        kept = youtube.upload_begun(video, body)   # (what YouTube was sent stays there: the upload can be gone on with)
+        pub.update(status="interrupted" if kept else "failed", finished=now(), error=(str(e) or type(e).__name__)[:300])
+        if kept:
+            pub.update(sent=min(int(kept.get("sent") or 0), size), finishing=bool(kept.get("finishing")))
         save_publish(project, export_id, pub)
         raise
     url = f"https://youtube.com/shorts/{video_id}" if short else f"https://youtu.be/{video_id}"
     pub.update(status="uploaded", finished=now(), uploaded_at=now(), video_id=video_id, url=url)
+    for key in ("body", "sent", "finishing"):
+        pub.pop(key, None)
     save_publish(project, export_id, pub)
     common.log(f"Uploaded: {url}")
-    _publish_extras(yt, video_id, folder, language)
+    _publish_extras(yt, video_id, folder, channels.video_language(project))
     return pub
 
 
@@ -2781,6 +2838,9 @@ def resolve_publish(project: Path, export_id: str, url: str | None) -> dict:
         short = pub.get("format") == "YouTube Short"
         pub.update(status="uploaded", video_id=video_id, finished=now, uploaded_at=now, resolved=True, error=None,
                    url=f"https://youtube.com/shorts/{video_id}" if short else f"https://youtu.be/{video_id}")
+        for key in ("body", "sent", "finishing"):
+            pub.pop(key, None)
+        youtube.forget_upload(export_dir(project, export_id) / "video.mp4")   # (nothing of it is gone on with now)
         common.log(f"Upload of {export_id} marked as on YouTube: {pub['url']}")
     else:
         pub.update(status="failed", finished=now, resolved=True,

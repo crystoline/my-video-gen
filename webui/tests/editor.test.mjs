@@ -256,9 +256,15 @@ const api = async (method, url, body, isForm) => {
     if (body.action === "editor_export" && body.scenes3d) { server.job.stops = true; server.job.stage = { name: "Rendering the 3D scenes", step: 150, of: 600 }; }   // (the 3D scenes first: a render, with its Stop)
     if (server.allJobs) server.allJobs[server.job.id] = server.job;
     if (body.action === "editor_publish") {   // the record beside the export: uploaded, or unknown when the answer never comes
-      const unknown = server.publishOutcome === "unknown";
-      server.job.fail = unknown;
+      const unknown = server.publishOutcome === "unknown", broke = server.publishOutcome === "interrupted";   // (TASK-144) "interrupted": it broke off and can be gone on with
+      server.job.fail = unknown || broke;
+      if (broke || body.resume) server.job.stage = { name: "Uploading to YouTube", step: 39, of: 100, detail: "524 KB of 1.3 MB, about 1 minute left", percent: true };   // an upload says how far it is
+      const was = server.publish || {};
       server.publish = unknown ? { status: "unknown", error: "YouTube's answer did not come back (ConnectionError: reset)", format: "YouTube Short" }
+        : broke ? { status: "interrupted", title: body.title, privacy: body.privacy, publish_at: null, format: "YouTube Short", sent: 524288, finishing: false,
+          error: "The upload stopped at 39% (524 KB of 1.3 MB sent): YouTube could not be reached (ConnectionError). Nothing is lost: upload again and it goes on from there.",
+          begun: { sent: 524288, size: 1311720, started: "2026-12-23T10:00:00", restart: true, words: "524 KB of 1.3 MB" } }
+        : body.resume ? { status: "uploaded", title: was.title, privacy: was.privacy, publish_at: null, video_id: "V2", url: "https://youtube.com/shorts/V2", channel: "Red Planet Shorts", format: "YouTube Short", resumed: "2026-12-23T10:20:00" }
         : { status: "uploaded", privacy: body.privacy, publish_at: body.publish_at || null, video_id: "V1", url: "https://youtube.com/shorts/V1", channel: body.channel, format: "YouTube Short" };
     }
     if (body.action === "editor_instagram") {   // the record beside the export: posted, or unknown when the answer never comes
@@ -1237,6 +1243,103 @@ test("remove background and touch up: the Inspector's buttons, the estimate, the
   assert.equal(ed.modal, null);
   assert.equal(ed.doc.clips.find(c => c.id === "c1").asset, "touch1");
   assert.ok(toasts.at(-1).includes("touched up added"));
+  await ed.unmount();
+});
+
+test("an upload in pieces: the Publish screen says the file's size and how far the upload is, goes on with one that broke off, and follows one that is running (TASK-144)", async () => {
+  server.rev = 0; server.doc = null; server.calls = []; server.publish = null; server.publishOutcome = null; server.job = null;
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  ed.startCanvas = "9:16";
+  await ed.openEditor();
+  ed.openExport();
+  const m = ed.modal;
+  await ed.runExport();
+  // Before the upload: the file's size and about how long it takes, from the last upload's own speed
+  server.exportFacts = { upload: { bytes: 1311720, size: "1.3 MB", seconds: 87, words: "1.3 MB: about 1 minute at the last upload's speed (15 KB a second)" } };
+  await ed.openPublish(m.result);
+  assert.equal(ed.pub.phase, "form");
+  assert.ok(root.querySelector(".ed-pub-size").textContent.startsWith("The file is 1.3 MB: about 1 minute at the last upload's speed (15 KB a second). It goes to YouTube in pieces"));
+  // While it runs the screen says how far it is, as the job says after every piece; then it breaks off
+  const seen = [];
+  server.jobsApi = () => { const j = server.job; seen.push([root.textContent, root.querySelector(".ed-pub-bar")]); j.polls = (j.polls || 0) + 1; if (j.polls >= 3) j.status = j.fail ? "failed" : "done"; return j; };
+  server.publishOutcome = "interrupted";
+  ed.pub.title = "Mars in pieces";
+  await ed.runPublish();
+  assert.ok(seen[0][0].includes("Uploading export r9") && seen[0][0].includes("Starting…") && !seen[0][1], "nothing is said of the progress before the job says it");
+  assert.ok(seen[1][0].includes("524 KB of 1.3 MB, about 1 minute left · 39%"), "how much of how much, about how long is left, and the percent");
+  assert.deepEqual([seen[1][1].attrs.max, seen[1][1].value], ["100", 39], "the bar");
+  assert.ok(seen[1][0].includes("tries again by itself and goes on from where it was"));
+  // It broke off: where it stopped, what YouTube keeps, the details it goes on with, and the two ways on
+  assert.equal(ed.pub.phase, "interrupted");
+  let text = root.textContent;
+  for (const s of ["The upload stopped part-way", "The upload stopped at 39% (524 KB of 1.3 MB sent)", "YouTube keeps what it was sent: 524 KB of 1.3 MB.",
+    "with the details the upload was begun with (“Mars in pieces”, private)", "Go on with the upload", "Start again with other details"]) assert.ok(text.includes(s), `an upload that broke off says ${s}`);
+  assert.ok(!text.includes("Other details can be chosen only after that"));
+  assert.equal(ed.busy, null, "the bar's job label is cleared");
+  // Other details: the form is back, with what was typed
+  root.querySelectorAll("button").find(b => b.textContent === "Start again with other details").click();
+  assert.equal(ed.pub.phase, "form");
+  assert.equal(root.querySelector(".ed-pub-title").value, "Mars in pieces");
+  // The screen opened again finds the upload that broke off; going on asks for nothing but that
+  ed.closePublish();
+  await ed.openPublish(m.result);
+  assert.equal(ed.pub.phase, "interrupted");
+  server.publishOutcome = null;
+  root.querySelectorAll(".primary").find(b => b.textContent === "Go on with the upload").click();
+  for (let i = 0; i < 100 && ed.pub.phase !== "done"; i++) await new Promise(r => setTimeout(r, 100));
+  assert.deepEqual(server.job.request, { action: "editor_publish", export: "r9-9x16-1", resume: true });
+  assert.equal(ed.pub.phase, "done");
+  assert.ok(root.textContent.includes("Uploaded as private") && root.textContent.includes("https://youtube.com/shorts/V2"));
+  // An upload that may have reached YouTube whole (the app was closed while it ran): only going on is offered
+  ed.closePublish();
+  server.publish = { status: "uploading", title: "Mars in pieces", privacy: "private", publish_at: null, begun: { sent: 524288, size: 1311720, restart: false, words: "524 KB of 1.3 MB" } };
+  await ed.openPublish(m.result);
+  assert.equal(ed.pub.phase, "interrupted");
+  text = root.textContent;
+  assert.ok(text.includes("the app was closed while it ran") && text.includes("Other details can be chosen only after that"));
+  assert.ok(!root.querySelectorAll("button").some(b => b.textContent === "Start again with other details"));
+  // The failure's "Try again", above this screen, starts the export's upload: the screen follows that job too
+  server.job = { id: "job-again", action: "editor_publish", status: "running", stage: { name: "Uploading to YouTube", step: 60, of: 100, detail: "787 KB of 1.3 MB, under a minute left", percent: true } };
+  server.jobsApi = () => { const j = server.job; j.polls = (j.polls || 0) + 1;
+    if (j.polls >= 2) { j.status = "done"; server.publish = { status: "uploaded", privacy: "private", video_id: "V4", url: "https://youtube.com/shorts/V4", channel: "Red Planet Shorts" }; }
+    return j; };
+  ed.publishStarted({ id: "job-other" }, "another-export");
+  assert.equal(ed.pub.phase, "interrupted", "another export's upload is not this screen's");
+  ed.publishStarted(server.job, "r9-9x16-1");
+  assert.equal(ed.pub.phase, "busy");
+  assert.ok(root.textContent.includes("Uploading export r9") && !root.textContent.includes("Go on with the upload"));
+  for (let i = 0; i < 100 && ed.pub.phase !== "done"; i++) await new Promise(r => setTimeout(r, 100));
+  assert.equal(ed.pub.phase, "done");
+  assert.ok(root.textContent.includes("https://youtube.com/shorts/V4"));
+  // The screen opened while the export's upload runs (the page was loaded again): it follows that job to its end
+  ed.closePublish();
+  server.job = { id: "job-running", action: "editor_publish", status: "running", stage: { name: "Uploading to YouTube", step: 80, of: 100, detail: "1.0 MB of 1.3 MB, under a minute left", percent: true } };
+  server.publish = { status: "uploading", title: "Mars in pieces", privacy: "private", publish_at: null, job: "job-running" };
+  const asked = [];
+  server.jobsApi = (method, url) => { const j = server.job; asked.push(url); j.polls = (j.polls || 0) + 1;
+    if (j.polls >= 2) { j.status = "done"; server.publish = { status: "uploaded", privacy: "private", video_id: "V3", url: "https://youtube.com/shorts/V3", channel: "Red Planet Shorts" }; }
+    return j; };
+  await ed.openPublish(m.result);
+  assert.equal(ed.pub.phase, "busy");
+  assert.equal(ed.busy, "Publishing…", "the bar says so, as when the upload was started here");
+  for (let i = 0; i < 100 && ed.pub.phase !== "done"; i++) await new Promise(r => setTimeout(r, 100));
+  assert.equal(ed.pub.phase, "done");
+  assert.ok(asked.length >= 2 && asked.every(u => u.startsWith("/api/jobs/job-running")), "the running job was followed, and no new one was started");
+  assert.ok(root.textContent.includes("https://youtube.com/shorts/V3"));
+  assert.equal(ed.busy, null);
+  // An upload that broke off and can no longer be gone on with: settled against YouTube Studio where its last piece
+  // was on its way, a plain failure otherwise
+  assert.equal(ed.publishPhase({ status: "interrupted", finishing: true }), "unknown");
+  assert.equal(ed.publishPhase({ status: "interrupted", finishing: false }), "form");
+  // A file whose upload broke off, on the form (other details were chosen): what the same details and others do
+  server.publish = null;
+  server.exportFacts = { upload: { bytes: 1311720, size: "1.3 MB", seconds: 52, words: "787 KB of 1.3 MB still to send: about 1 minute at the last upload's speed (15 KB a second)", begun: { sent: 524288, started: "2026-12-23T10:00:00", words: "524 KB of 1.3 MB" } } };
+  ed.closePublish();
+  await ed.openPublish(m.result);
+  assert.equal(root.querySelector(".ed-pub-size").textContent, "An upload of this file broke off after 524 KB of 1.3 MB: with the same details it goes on from there, and with other details the whole file (1.3 MB) is sent again.");
+  server.exportFacts = null; server.jobsApi = null; server.job = null; server.publish = null;
   await ed.unmount();
 });
 

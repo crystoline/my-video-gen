@@ -118,6 +118,7 @@ FR-1 through FR-32 describe existing pipeline capabilities.
 ### Publishing and languages
 
 - **FR-23** Upload through the YouTube Data API as private (default), unlisted or public, with an optional schedule, captions, thumbnail, category and language.
+- **FR-23a** Send a video to YouTube in pieces: say the file's size and about how long the upload takes before it starts (from the last upload's own speed), show how far it is while it runs, try again by itself after a break and go on from where it was, and keep an upload that stays broken, so that the next upload of the same file with the same details sends only the rest. Only an upload YouTube no longer knows, whose last piece was on its way, has to be checked in YouTube Studio. (Addition, TASK-144.)
 - **FR-24** Add translated captions, titles and descriptions for each `CAPTION_LANGUAGES` code, at upload or later.
 - **FR-25** Make a dubbed version: translated script for review, its own voiceover and upload, same visuals and music.
 - **FR-26** Upload the Short, linking the full video when it is already uploaded.

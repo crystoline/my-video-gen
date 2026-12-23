@@ -4,8 +4,11 @@ retention and topic ideas from them.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
-from datetime import datetime
+import time
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List
 
@@ -127,33 +130,308 @@ def kids_flag(project: Path, args) -> bool:
     return channels.made_for_kids(project) if kids is None else bool(kids)
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# An upload in pieces (TASK-144, docs/HIDEF_PLAN.md D9). A video goes to YouTube in pieces over one upload that
+# YouTube keeps open for a week. The upload's record is kept beside the file: its address at YouTube, the file and
+# the details it was begun with and how far it is. So a break costs a piece at most: the same job tries again by
+# itself, and a later attempt at the same file with the same details goes on from where it was. Only an upload
+# that YouTube no longer knows, whose last piece was on its way when the answer failed to come, is uncertain as
+# before.
+# ---------------------------------------------------------------------------------------------------------------
+UPLOAD_PIECE = 256 * 1024        # YouTube takes a file in pieces that are multiples of this
+UPLOAD_PIECE_SECONDS = 15        # about how long one piece should take: progress that often, little sent twice
+UPLOAD_FIRST_PIECES = 4          # the first piece where no upload's speed is known here: 1 MB
+UPLOAD_MOST_PIECES = 128         # and the largest piece: 32 MB
+UPLOAD_WAITS = (5, 15, 30, 60, 120, 300)   # seconds waited before each new try after a break (nine minutes in all)
+UPLOAD_FIRST_WAITS = 3           # how many of them before an upload has begun: nothing is lost by saying so sooner
+UPLOAD_KEPT_DAYS = 6             # an upload begun longer ago is not gone on with: YouTube forgets one after a week
+SESSION_FILE = "upload_session.json"   # an upload's record, beside the file it sends
+SPEED_FILE = "youtube_upload.json"     # beside the sign-in: how fast this computer's last upload went
+
+
 class UploadUncertain(RuntimeError):
     """The upload request was sent but YouTube's answer never came back: the video may or may not be there."""
 
 
-def upload_file(youtube, path: Path, body: dict) -> str:
-    from googleapiclient.errors import HttpError
+class UploadInterrupted(RuntimeError):
+    """The upload broke off and can be gone on with: YouTube keeps what it was sent, and the upload's record is
+    beside the file."""
+
+
+def megabytes(n: float) -> str:
+    """A number of bytes as a creator reads it: "640 KB", "12.4 MB", "1.35 GB"."""
+    n = max(float(n or 0), 0)
+    if n < 999_500:
+        return f"{max(round(n / 1000), 1) if n else 0} KB"
+    return f"{n / 1e6:.1f} MB" if n < 999.95e6 else f"{n / 1e9:.2f} GB"
+
+
+def time_words(seconds: float, about: bool = True) -> str:
+    """How long, in words: "under a minute", "about 14 minutes", "about 2 h 05 min" (`about` off: without the
+    word)."""
+    minutes = round(max(float(seconds or 0), 0) / 60)
+    if minutes < 1:
+        return "under a minute"
+    words = f"{minutes} minute{'' if minutes == 1 else 's'}" if minutes < 60 else f"{minutes // 60} h {minutes % 60:02d} min"
+    return f"about {words}" if about else words
+
+
+def piece_size(speed: float | None) -> int:
+    """The size of an upload's next piece for a speed in bytes a second: about UPLOAD_PIECE_SECONDS of it, in
+    whole UPLOAD_PIECEs (one at least, UPLOAD_MOST_PIECES at most); with no speed known, UPLOAD_FIRST_PIECES."""
+    if not speed or speed <= 0:
+        return min(UPLOAD_FIRST_PIECES, UPLOAD_MOST_PIECES) * UPLOAD_PIECE
+    return int(min(max(round(speed * UPLOAD_PIECE_SECONDS / UPLOAD_PIECE), 1), UPLOAD_MOST_PIECES)) * UPLOAD_PIECE
+
+
+def speed_path() -> Path:
+    return config.YT_TOKEN.with_name(SPEED_FILE)
+
+
+def last_upload_speed() -> float | None:
+    """The bytes a second of this computer's last upload to YouTube, or None when none was timed here."""
+    try:
+        speed = float(common.load_json(speed_path()).get("speed") or 0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    return speed if speed > 0 else None
+
+
+def keep_upload_speed(sent: int, seconds: float) -> None:
+    """Keep how fast an upload went (a piece of it at least), for the next one's estimate and its first piece."""
+    if sent < UPLOAD_PIECE or seconds <= 0:
+        return
+    try:
+        common.save_json(speed_path(), {"speed": round(sent / seconds, 1), "bytes": int(sent), "seconds": round(seconds, 1),
+                                        "at": datetime.now().isoformat(timespec="seconds")})
+    except OSError as e:   # (an estimate is not worth an upload)
+        common.log(f"The upload's speed was not kept ({e})")
+
+
+def session_path(path: Path) -> Path:
+    return Path(path).with_name(SESSION_FILE)
+
+
+def _body_sig(body: dict) -> str:
+    return hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:20]
+
+
+def upload_begun(path: Path, body: dict | None = None) -> dict | None:
+    """The upload of this file that was begun and can be gone on with (its record beside the file), or None:
+    there is none, it is of another file (the video was made again since), it was begun too long ago, or, where
+    `body` is given, it was begun with other details than these."""
+    path = Path(path)
+    try:
+        kept = common.load_json(session_path(path))
+        if not (isinstance(kept, dict) and kept.get("uri") and kept.get("file") == render._file_sig(path)):
+            return None
+        if datetime.now() - datetime.fromisoformat(kept["started"]) > timedelta(days=UPLOAD_KEPT_DAYS):
+            return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return None if body is not None and kept.get("body") != _body_sig(body) else kept
+
+
+def forget_upload(path: Path) -> None:
+    session_path(path).unlink(missing_ok=True)
+
+
+def upload_estimate(path: Path) -> dict:
+    """What is said before a file is uploaded: its bytes, this computer's last upload speed in bytes a second and
+    about how many seconds the upload takes at it (both None where no upload was timed here), and under "begun"
+    the bytes YouTube has of an upload of it that can be gone on with (the seconds are then of the rest)."""
+    path = Path(path)
+    size = path.stat().st_size if path.is_file() else 0
+    speed = last_upload_speed()
+    kept = upload_begun(path) if size else None
+    sent = min(int(kept.get("sent") or 0), size) if kept else 0
+    out = {"bytes": size, "speed": speed, "seconds": round((size - sent) / speed) if speed and size else None}
+    if kept:
+        out["begun"] = {"sent": sent, "started": kept.get("started")}
+    return out
+
+
+def upload_words(path: Path) -> str:
+    """The estimate as the log and the browser say it: "12.4 MB: about 14 minutes at the last upload's speed
+    (15 KB a second)", "12.4 MB" where no upload was timed here, and "7.2 MB of 12.4 MB still to send: about 8
+    minutes at …" for a file whose upload broke off and can be gone on with."""
+    est = upload_estimate(path)
+    sent = (est.get("begun") or {}).get("sent") or 0
+    what = megabytes(est["bytes"]) if not sent else f"{megabytes(est['bytes'] - sent)} of {megabytes(est['bytes'])} still to send"
+    if not est["speed"]:
+        return what
+    return f"{what}: {time_words(est['seconds'])} at the last upload's speed ({megabytes(est['speed'])} a second)"
+
+
+def _pieces(path: Path, piece: int, before):
+    """The file as the Google library sends it, in pieces whose size may change from one to the next;
+    `before()` is called before each piece is read (the upload's address is known by then). A piece is read
+    whole into memory: the library sends a request again by itself when a connection had gone stale, and a
+    piece read from the open file would be empty the second time."""
     from googleapiclient.http import MediaFileUpload
-    request = youtube.videos().insert(part="snippet,status", body=body,
-                                      media_body=MediaFileUpload(str(path), chunksize=-1, resumable=True))
-    response = None
-    while response is None:
-        try:
-            progress, response = request.next_chunk()
-        except HttpError as e:
-            if 400 <= int(getattr(getattr(e, "resp", None), "status", 0) or 0) < 500:
-                raise   # the request was refused (quota, sign-in, a bad field): nothing was stored
-            raise UploadUncertain(f"YouTube's answer did not come back ({e})") from e
-        except Exception as e:   # the connection broke while the file was on its way
-            raise UploadUncertain(f"YouTube's answer did not come back ({type(e).__name__}: {e})") from e
+
+    class Pieces(MediaFileUpload):
+        def chunksize(self):
+            return self.piece
+
+        def has_stream(self):
+            return False
+
+        def getbytes(self, begin, length):
+            before()
+            return super().getbytes(begin, length)
+
+    media = Pieces(str(path), chunksize=piece, resumable=True)
+    media.piece = piece
+    return media
+
+
+def upload_file(youtube, path: Path, body: dict, progress=None) -> str:
+    """Send a video file to YouTube with its details and answer with the video's id. The file goes in pieces of
+    about UPLOAD_PIECE_SECONDS each; `progress("Uploading to YouTube", percent, 100, detail)` is told when it
+    begins and after every piece (the detail: "5.2 MB of 12.4 MB, about 8 minutes left"). When the connection
+    breaks, YouTube is asked how far the upload is and it goes on from there, after each of UPLOAD_WAITS; when it
+    stays broken the upload's record stays beside the file and UploadInterrupted is raised: the next call with
+    the same file and details goes on. A request YouTube refuses is raised as it is (nothing was stored).
+    UploadUncertain is raised only when YouTube no longer knows an upload whose last piece was on its way."""
+    from googleapiclient.errors import HttpError
+    path = Path(path)
+    size = path.stat().st_size
+    kept = upload_begun(path, body)
+    began = (kept or {}).get("started") or datetime.now().isoformat(timespec="seconds")
+    # This call's own count: the bytes it sent and the seconds they took (waits and questions left out), the
+    # percent last told, whether the file's last piece was on its way at a break, and the piece being sent
+    run = {"sent": 0, "seconds": 0.0, "pct": None, "finishing": bool((kept or {}).get("finishing")), "request": None, "piece": None}
+    at = lambda: min(int(getattr(run["request"], "resumable_progress", 0) or 0), size)   # noqa: E731
+
+    def speed() -> float | None:
+        return run["sent"] / run["seconds"] if run["sent"] and run["seconds"] > 0 else None
+
+    def keep() -> None:
+        """The upload's record as it is now, written at every break and before each piece is read."""
+        uri = getattr(run["request"], "resumable_uri", None)
+        if uri:
+            common.save_json(session_path(path), {
+                "uri": uri, "file": render._file_sig(path), "body": _body_sig(body), "size": size, "sent": at(),
+                "started": began, "updated": datetime.now().isoformat(timespec="seconds"),
+                "finishing": run["finishing"], "speed": speed() or (kept or {}).get("speed")})
+
+    def reading() -> None:   # (the library is about to read a piece: where it begins, and when)
+        keep()
+        run["piece"] = (at(), time.monotonic())
+
+    def report(sent: int) -> None:
+        pct = min(int(100 * sent / size), 100) if size else 100
+        left = f", {time_words((size - sent) / speed())} left" if speed() and sent < size else ""
+        detail = f"{megabytes(sent)} of {megabytes(size)}{left}"
         if progress:
-            common.log(f"  {int(progress.progress() * 100)}%")
+            progress("Uploading to YouTube", pct, 100, detail)
+        elif pct != run["pct"]:
+            common.log(f"  {pct}% ({detail})")
+        run["pct"] = pct
+
+    media = _pieces(path, piece_size((kept or {}).get("speed") or last_upload_speed()), reading)
+    begin = lambda: youtube.videos().insert(part="snippet,status", body=body, media_body=media)   # noqa: E731
+    try:
+        request = run["request"] = begin()
+        if kept:
+            request.resumable_uri, request.resumable_progress = kept["uri"], min(int(kept.get("sent") or 0), size)
+            request._in_error_state = True   # (the library's own way: it asks YouTube how far the upload is first)
+            common.log(f"Going on with the upload begun {began.replace('T', ' at ')}: "
+                       f"{megabytes(at())} of {megabytes(size)} was sent")
+        else:
+            common.log(f"Sending {upload_words(path)}")
+        report(at())
+        tries, again, refused = 0, False, False
+        while True:
+            run["piece"] = error = response = None
+            try:
+                _status, response = request.next_chunk()
+            except Exception as e:
+                # (judged after the call: the request that begins an upload and its first piece are one call)
+                known = bool(getattr(request, "resumable_uri", None))
+                code = int(getattr(getattr(e, "resp", None), "status", 0) or 0) if isinstance(e, HttpError) else 0
+                uncertain = UploadUncertain("YouTube's answer did not come back when the last piece was sent, and "
+                                            f"it no longer takes the upload ({e})")
+                if known and code in (404, 410):   # YouTube no longer knows this upload
+                    forget_upload(path)
+                    # (the library sends a piece once more by itself when no answer came to it: a "not found"
+                    # for the file's last piece may be the answer to that second sending, after the first arrived)
+                    last = run["piece"] is not None and run["piece"][0] + media.piece >= size
+                    if run["finishing"] or last:
+                        raise uncertain from e
+                    if again:
+                        raise
+                    common.log("YouTube no longer knows the upload that was begun: starting again")
+                    request, again = begin(), True
+                    run.update(request=request)
+                    continue
+                if 400 <= code < 500 and code not in (408, 429):   # refused
+                    # The request that begins an upload, a sign-in or a quota: a new try would be refused again
+                    # (after a sign-in or a new day the upload may go on, so its record stays). A piece YouTube
+                    # would not take as it was sent (one the library sent twice, say) is asked about once: the
+                    # upload goes on from where YouTube says it is, and a second refusal ends it
+                    if not known or code in (401, 403) or refused:
+                        if known and code not in (401, 403):
+                            forget_upload(path)
+                            if run["finishing"]:
+                                raise uncertain from e
+                        raise
+                    refused = True
+                error = e
+            done = response is not None
+            if run["piece"] and not error:   # a piece was read in this call and YouTube answered: count it
+                first, when = run["piece"]
+                moved = max((size if done else at()) - first, 0)
+                if moved:
+                    run["sent"] += moved
+                    run["seconds"] += time.monotonic() - when
+            if done:
+                break
+            if not error and run["piece"] and at() > run["piece"][0]:   # further: the next piece, sized by the speed so far
+                tries, refused, run["finishing"] = 0, False, False
+                media.piece = piece_size(speed()) if speed() else media.piece
+                report(at())
+                continue
+            # A break (nothing came back), or an answer that took the upload no further. The file's last piece may
+            # have arrived whole, so that it was on its way is remembered with the upload
+            known = bool(getattr(request, "resumable_uri", None))
+            run["finishing"] = run["finishing"] or bool(error and known and run["piece"] and at() + media.piece >= size)
+            keep()
+            answer = int(getattr(getattr(error, "resp", None), "status", 0) or 0) if isinstance(error, HttpError) else 0
+            what = ("YouTube took none of the piece" if not error
+                    else f"YouTube answered {answer}: {getattr(error, 'reason', None) or error}"[:200] if answer
+                    else f"{type(error).__name__}: {error}"[:200])
+            pct = int(100 * at() / size) if size else 0
+            waits = UPLOAD_WAITS if known else UPLOAD_WAITS[:UPLOAD_FIRST_WAITS]
+            if tries >= len(waits):
+                keep_upload_speed(run["sent"], run["seconds"])
+                if not known:
+                    raise RuntimeError(f"YouTube could not be reached ({what}). Nothing was sent: try again.") from error
+                raise UploadInterrupted(f"The upload stopped at {pct}% ({megabytes(at())} of {megabytes(size)} sent): "
+                                        f"YouTube could not be reached ({what}). Nothing is lost: upload again and it "
+                                        "goes on from there.") from error
+            wait = waits[tries]
+            tries += 1
+            common.log(f"The upload broke off at {pct}% ({what}). Asking YouTube how far it is in {wait} s "
+                       f"(try {tries} of {len(waits)})" if known else
+                       f"YouTube could not be reached ({what}). Trying again in {wait} s (try {tries} of {len(waits)})")
+            time.sleep(wait)
+    finally:
+        fd = getattr(media, "_fd", None)   # (the library keeps the file open)
+        if fd is not None:
+            fd.close()
+    forget_upload(path)
+    keep_upload_speed(run["sent"], run["seconds"])
+    report(size)
+    if run["sent"] and run["seconds"] >= 1:
+        common.log(f"Sent {megabytes(run['sent'])} in {time_words(run['seconds'], about=False)} ({megabytes(speed())} a second)")
     return response["id"]
 
 
-def upload_media(youtube, path: Path, snippet: dict, status: dict) -> str:
+def upload_media(youtube, path: Path, snippet: dict, status: dict, progress=None) -> str:
     """Upload a video file with its snippet and status; shared by the video, the Short and the Editor's exports."""
-    return upload_file(youtube, path, {"snippet": snippet, "status": status})
+    return upload_file(youtube, path, {"snippet": snippet, "status": status}, progress)
 
 
 _VIDEO_ID = r"([A-Za-z0-9_-]{11})"
@@ -168,7 +446,7 @@ def video_id_from(text: str) -> str | None:
     return text if re.fullmatch(_VIDEO_ID, text) else None
 
 
-def upload(project: Path, script: dict, assets: list[dict], args) -> str:
+def upload(project: Path, script: dict, assets: list[dict], args, progress=None) -> str:
     from googleapiclient.http import MediaFileUpload
     youtube = get_youtube(interactive=not args.yes)
     language = channels.video_language(project)
@@ -185,7 +463,7 @@ def upload(project: Path, script: dict, assets: list[dict], args) -> str:
         "status": upload_status(args, assets, kids_flag(project, args)),
     }
     common.log("Uploading to YouTube...")
-    video_id = upload_media(youtube, project / "final.mp4", body["snippet"], body["status"])
+    video_id = upload_media(youtube, project / "final.mp4", body["snippet"], body["status"], progress)
     common.log(f"Uploaded: https://youtu.be/{video_id}")
 
     try:
@@ -208,7 +486,7 @@ def upload(project: Path, script: dict, assets: list[dict], args) -> str:
     return video_id
 
 
-def upload_short(project: Path, script: dict, assets: list[dict], args) -> str:
+def upload_short(project: Path, script: dict, assets: list[dict], args, progress=None) -> str:
     """Upload short/short.mp4. Its description links to the full video when that is uploaded already."""
     s = render.short_settings(project, script, common.load_json(project / "timeline.json"))
     youtube = get_youtube(interactive=not args.yes)
@@ -229,7 +507,7 @@ def upload_short(project: Path, script: dict, assets: list[dict], args) -> str:
                         "defaultLanguage": language, "defaultAudioLanguage": language},
             "status": upload_status(args, assets[s["first"]:s["last"] + 1], kids_flag(project, args))}
     common.log("Uploading the Short to YouTube...")
-    video_id = upload_media(youtube, project / "short" / "short.mp4", body["snippet"], body["status"])
+    video_id = upload_media(youtube, project / "short" / "short.mp4", body["snippet"], body["status"], progress)
     common.log(f"Uploaded: https://youtube.com/shorts/{video_id}")
     return video_id
 

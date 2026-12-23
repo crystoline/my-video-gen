@@ -2,6 +2,7 @@
 .env
 client_secret.json
 youtube_token.json
+youtube_upload.json
 
 # Generated videos, audio, downloaded assets and queue state
 projects/

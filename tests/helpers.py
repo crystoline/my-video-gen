@@ -130,11 +130,13 @@ class Fakes:
         pl.save_json(align_path, {"characters": list(text), "start": [i * step for i in range(len(text))],
                                   "end": [(i + 1) * step for i in range(len(text))]})
 
-    def upload(self, project, script, assets, args):
+    def upload(self, project, script, assets, args, progress=None):
         self.uploads.append(args)
+        if progress:   # (as the real upload tells it: TASK-144)
+            progress("Uploading to YouTube", 100, 100, "1.0 MB of 1.0 MB")
         return "VID123"
 
-    def upload_short(self, project, script, assets, args):
+    def upload_short(self, project, script, assets, args, progress=None):
         self.uploads.append(("short", args))
         return "SHORT1"
 

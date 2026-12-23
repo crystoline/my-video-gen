@@ -1,6 +1,6 @@
 # Hi-def implementation plan
 
-Last updated: 2026-12-23 · Status: approved by the creator on 2026-12-23, every question as assumed; TASK-140 to TASK-143 are DONE (the creator has yet to choose the soft look's finish) · Tasks TASK-140 to TASK-146 for [BACKLOG.md](BACKLOG.md)
+Last updated: 2026-12-23 · Status: approved by the creator on 2026-12-23, every question as assumed; TASK-140 to TASK-144 are DONE (the creator has yet to choose the soft look's finish) · Tasks TASK-140 to TASK-146 for [BACKLOG.md](BACKLOG.md)
 
 Asked for by the creator on 2026-12-22, after their first 3D video: "I interest in more high quality, hi-def animation/output". Today every video is 1920×1080 at 30 frames a second, whatever it is made of. This plan lets a video be made at 2560×1440 or 3840×2160, makes what the app draws itself sharp at that size, says what will not be sharp before the wait, and gives the 3D picture itself a pass, because more pixels alone do not make a plain picture rich. It works as the Editor's and the 3D scenes' plans did: one task, one commit on `improvements`, the full suite passing first, the task's section written into BACKLOG.md when it is done. Points are the backlog's.
 
@@ -124,6 +124,8 @@ DONE on 2026-12-23: what was measured, built and left is in [BACKLOG.md](BACKLOG
 - Verification: files read back with `ffprobe`; an export made before is not made again by this task alone except where its settings changed, and then the reason is said.
 
 ### TASK-144: An upload that shows its progress and goes on (3 points)
+
+DONE on 2026-12-23: what was built, verified and left is in [BACKLOG.md](BACKLOG.md), TASK-144. A video, a Short or an export goes in pieces of about 15 seconds each, the job says how far it is, a break is tried again by the job itself, and an upload that stays broken is kept and gone on with by the next upload of the same file with the same details. Only an upload YouTube no longer knows, whose last piece was on its way, is uncertain. Verified against a stand-in for YouTube on this computer, with the break after the second piece that this plan asks for; nothing was uploaded.
 
 - A video goes to YouTube in pieces; the job shows how far it is; after a break it goes on from where it was, and only an upload that cannot be gone on with is "uncertain" as today.
 - Before a large upload, about how long it will take, from the last upload's own speed.

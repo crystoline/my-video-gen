@@ -875,9 +875,12 @@ export function mountAssistant(ctx) {
       facts.push(h("div", {}, `${pub.service}: ${pub.what}`));
       if (pub.service === "YouTube") {
         if (c.waiting) facts.push(channelLine());
-        facts.push(h("div", {}, `Privacy: ${pub.publish_at ? `private, then public on ${new Date(pub.publish_at).toLocaleString()}` : pub.privacy}`));
-        facts.push(h("div", {}, `AI disclosure: ${pub.disclosure ? "yes, marked as altered or synthetic content" : "no"}`
-          + (pub.locked ? " (this video uses AI-generated visuals)" : "")));
+        if (!pub.resume) {   // (an upload that broke off goes on with the details it was begun with: TASK-144)
+          facts.push(h("div", {}, `Privacy: ${pub.publish_at ? `private, then public on ${new Date(pub.publish_at).toLocaleString()}` : pub.privacy}`));
+          facts.push(h("div", {}, `AI disclosure: ${pub.disclosure ? "yes, marked as altered or synthetic content" : "no"}`
+            + (pub.locked ? " (this video uses AI-generated visuals)" : "")));
+        }
+        if (pub.file) facts.push(h("div", { class: "as-card-file" }, `File: ${pub.file}`));   // its size, and about how long its upload takes
       } else {
         facts.push(h("div", {}, `Also in the Feed: ${pub.feed ? "yes" : "no"}`));
         facts.push(h("div", {}, `AI label: ${pub.disclosure ? "yes" : "no"}`));

@@ -404,14 +404,16 @@ test("a publishing card names the channel, privacy and disclosure, and Not now d
   const tid = s.pending.tid;
   const card = { id: "k000000002", project: "why", action: "upload", title: "Upload to YouTube", video: "Why?",
     estimate: { items: [], usd: 0, elevenlabs_chars: 0 }, spent: 1.2, status: "waiting", waiting: true,
-    publish: { service: "YouTube", what: "the video", privacy: "unlisted", publish_at: null, disclosure: true, locked: true, channel: "Science", note: null } };
+    publish: { service: "YouTube", what: "the video", privacy: "unlisted", publish_at: null, disclosure: true, locked: true, channel: "Science", note: null,
+      file: "12.4 MB: about 14 minutes at the last upload's speed (15 KB a second)" } };   // (TASK-144) its size, and about how long its upload takes
   s.views[tid].waiting = card.id;
   s.finish([{ type: "tool", name: "run_action", says: "Upload to YouTube", done: false, error: null, card },
     { type: "turn", status: "waiting", usd: 0.01, priced: true }]);
   await tick(30);
   const el = t.dock.querySelector(".as-card");
   for (const line of ["Nothing is paid for.", "YouTube: the video", "YouTube channel: Stars Channel", "Privacy: unlisted",
-    "AI disclosure: yes, marked as altered or synthetic content (this video uses AI-generated visuals)"]) {
+    "AI disclosure: yes, marked as altered or synthetic content (this video uses AI-generated visuals)",
+    "File: 12.4 MB: about 14 minutes at the last upload's speed (15 KB a second)"]) {
     assert.ok(el.textContent.includes(line), line);
   }
   const [confirm, notNow] = el.querySelectorAll("button");

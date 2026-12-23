@@ -167,7 +167,11 @@ def test_made_for_kids_starts_ticked_under_13_and_the_upload_sends_what_was_chos
     sent = []
     monkeypatch.setattr(wu, "job_upload", lambda **kw: sent.append(kw))
     monkeypatch.setattr(wu, "job_upload_short", lambda **kw: sent.append(kw))
-    run_job(client, slug, action="upload", privacy="private", kids=False)
+    first = run_job(client, slug, action="upload", privacy="private", kids=False)
     run_job(client, slug, action="upload_short", privacy="unlisted", kids=True)
-    run_job(client, slug, action="upload", privacy="private")
+    last = run_job(client, slug, action="upload", privacy="private")
     assert [k["kids"] for k in sent] == [False, True, None]
+    # (TASK-144) and an upload that failed is tried again with the box as it was, not as the age range has it
+    history = {j["id"]: j for j in wu.job_history(slug)}
+    assert history[first["id"]]["retry"] == {"action": "upload", "privacy": "private", "kids": False}
+    assert history[last["id"]]["retry"] == {"action": "upload", "privacy": "private"}

@@ -293,6 +293,12 @@ def failure_hint(action: str, error: str, status: str) -> str:
         return "The web interface stopped while this job was running. Finished work was kept; try again to continue."
     if action == "editor_publish" and ("did not come back" in e or "never came" in e):   # before the network hint
         return "YouTube's answer never came, so the export may or may not be there. " + pl.RECONCILE
+    if action in ("upload", "upload_short", "editor_publish") and "goes on from there" in e:   # (TASK-144)
+        return ("The upload broke off, and YouTube keeps what it was sent. Check your internet connection, then try "
+                "again: it goes on from where it stopped.")
+    if action in ("upload", "upload_short") and "did not come back" in e:
+        return ("YouTube's answer never came when the last piece was sent, and it no longer knows the upload, so the "
+                "video may or may not be there. Check YouTube Studio before you upload again.")
     if action == "editor_instagram":
         if "did not come back" in e or "never came" in e:
             return "Instagram's answer never came, so the Reel may or may not be posted. " + pl.IG_RECONCILE
@@ -351,16 +357,32 @@ def open_failure(slug: str, script: dict | None) -> dict | None:
             continue
         if any(_settles(d, e) for d in later_done) or (e["action"] == "create" and script):
             continue
-        return describe_failure(e, status)
+        return describe_failure(e, status, slug)
     return None
 
 
-def describe_failure(e: dict, status: str) -> dict:
+def upload_may_be_there(slug: str | None, e: dict, status: str) -> bool:
+    """Whether a new try of this failed upload could make a second copy on YouTube. An upload goes in pieces
+    (TASK-144): one that broke off is gone on with, and YouTube says how far it is, and a request it refused left
+    nothing there. So only two cases are left: the answer to the last piece never came and YouTube no longer knows
+    the upload, or the web interface stopped and no record of an upload to go on with is beside the file."""
+    if e["action"] not in ("upload", "upload_short"):
+        return False
+    if "did not come back" in (e.get("error") or ""):
+        return True
+    if status != "interrupted" or not slug:
+        return False
+    video = pl.PROJECTS_DIR / slug / ("short/short.mp4" if e["action"] == "upload_short" else "final.mp4")
+    return not pl.upload_begun(video)
+
+
+def describe_failure(e: dict, status: str, slug: str | None = None) -> dict:
     stage, tab = STAGES.get(e["action"], ("Job", "log"))
     retry = e.get("retry")
-    # Paid work is confirmed with an estimate when the job starts; an upload also needs a look at YouTube first
+    # Paid work is confirmed with an estimate when the job starts; an upload that may have reached YouTube also
+    # needs a look there first
     confirm = ("Check YouTube Studio first: if the earlier upload reached YouTube, uploading again makes a second "
-               "copy. Upload again?") if e["action"] in ("upload", "upload_short") else None
+               "copy. Upload again?") if upload_may_be_there(slug, e, status) else None
     label = e.get("label") or e["action"]
     step = e.get("stage") or {}
     if step.get("name") in BUILD_STEPS:   # a build stopped part-way: point at the step that failed
@@ -579,6 +601,7 @@ def project_state(slug: str, detail: bool = False) -> dict:
         "factcheck_notes": notes_path.read_text(encoding="utf-8") if notes_path.exists() else "",
         "scene_info": scene_info,
         "final_url": file_url(slug, final),
+        "upload": None if youtube else upload_facts(final),   # (TASK-144) its size, and about how long its upload takes
         "captions_url": file_url(slug, p / "captions.srt"),
         "preview_url": file_url(slug, preview),
         "uses_ai": pl.uses_ai(manifest[:n]),   # then YouTube's synthetic-content disclosure is always set
@@ -595,6 +618,19 @@ def project_state(slug: str, detail: bool = False) -> dict:
         "activity": (p / "activity.log").read_text(encoding="utf-8")[-20000:] if (p / "activity.log").exists() else "",
     })
     return state
+
+
+def upload_facts(path: Path) -> dict | None:
+    """What the browser says before a file is uploaded to YouTube (TASK-144): its size ("12.4 MB") and, at this
+    computer's last upload speed, about how long the upload takes, in words; and under "begun" the upload of it
+    that broke off and can be gone on with. None where the file is not there."""
+    if not path.is_file():
+        return None
+    est = pl.upload_estimate(path)
+    out = {"bytes": est["bytes"], "size": pl.megabytes(est["bytes"]), "seconds": est["seconds"], "words": pl.upload_words(path)}
+    if est.get("begun"):
+        out["begun"] = dict(est["begun"], words=f"{pl.megabytes(est['begun']['sent'])} of {pl.megabytes(est['bytes'])}")
+    return out
 
 
 def clip_info(visual: dict) -> dict:
@@ -623,7 +659,8 @@ def short_state(slug: str, p: Path, script: dict | None, timeline: list[dict], m
     yt = p / "short" / "youtube.json"
     return dict(s, url=file_url(slug, video), scene_seconds=[t["duration"] for t in timeline],
                 state="missing" if not video.exists() else "outdated" if mtime(video) < changed else "ready",
-                youtube=pl.load_json(yt) if yt.exists() else None, max_seconds=pl.SHORT_MAX_SECONDS,
+                youtube=pl.load_json(yt) if yt.exists() else None, upload=None if yt.exists() else upload_facts(video),
+                max_seconds=pl.SHORT_MAX_SECONDS,
                 target_seconds=pl.SHORT_TARGET_SECONDS)
 
 
@@ -1068,6 +1105,19 @@ def set_stage(name: str, step: int, of: int) -> None:
     pl.log(f"Step {step} of {of}: {name}")
 
 
+def upload_progress(name: str, percent: int, of: int = 100, detail: str = "") -> None:
+    """How far an upload is (TASK-144): the job's stage at every piece, for the browser ("percent": the step is
+    one, no step of a list), and a line in its log and in jobs.json at each new percent only."""
+    job = getattr(_current, "job", None)
+    before = (job.stage or {}) if job is not None else {}
+    if job is not None:
+        job.stage = {"name": name, "step": percent, "of": of, "detail": detail, "percent": True}
+    if job is None or (before.get("name"), before.get("step")) != (name, percent):
+        if job is not None:
+            record_job(job)
+        pl.log(f"{name}: {percent}%" + (f" ({detail})" if detail else ""))
+
+
 def job_build(slug: str) -> None:
     """The preview in one go: voiceover, missing visuals, render. Each step skips work that is already done,
     so a build that failed part-way continues from the step that failed."""
@@ -1292,7 +1342,7 @@ def job_upload_short(slug: str, privacy: str, publish_at: str | None, synthetic:
     if (project_state(slug, detail=True)["short"] or {}).get("state") != "ready":
         raise RuntimeError("The Short is missing or out of date. Make it first.")
     args = SimpleNamespace(yes=True, privacy=privacy, publish_at=publish_at, synthetic=synthetic, kids=kids)
-    video_id = pl.upload_short(p, script, pl.load_manifest(p)[:len(script["scenes"])], args)
+    video_id = pl.upload_short(p, script, pl.load_manifest(p)[:len(script["scenes"])], args, progress=upload_progress)
     pl.save_json(done, {"video_id": video_id, "url": f"https://youtube.com/shorts/{video_id}",
                         "uploaded_at": datetime.now().isoformat()})
 
@@ -1324,7 +1374,7 @@ def job_upload(slug: str, privacy: str, publish_at: str | None, synthetic: bool,
         raise RuntimeError("The video is missing or outdated. Render it first.")
     args = SimpleNamespace(yes=True, privacy=privacy, publish_at=publish_at, synthetic=synthetic, kids=kids)
     assets = pl.load_manifest(p)[:len(script["scenes"])]
-    video_id = pl.upload(p, script, assets, args)
+    video_id = pl.upload(p, script, assets, args, progress=upload_progress)
     pl.save_json(p / "youtube.json", {"video_id": video_id, "url": f"https://youtu.be/{video_id}",
                                       "uploaded_at": datetime.now().isoformat(),
                                       # (as upload_status sets it: AI visuals are always disclosed)
@@ -1970,11 +2020,12 @@ def estimate_summary(items: list[dict]) -> dict:
     return {"items": items, "usd": usd, "elevenlabs_chars": chars, "text": "\n".join(lines)}
 
 
-# Request fields kept with a job, so "Try again" can repeat the request exactly
+# Request fields kept with a job, so "Try again" can repeat the request exactly (an upload's "kids", "tags" and
+# "resume" too: tried again, an upload that broke off goes on only with the details it was begun with, TASK-144)
 RETRY_FIELDS = ("action", "scene", "minutes", "language", "kind", "prompt", "count", "candidate", "query", "shot",
                 "seconds", "privacy", "publish_at", "synthetic", "source", "layout", "range", "captions", "style", "takes",
                 "export", "title", "description", "confirm", "channel", "clip", "boxes", "text", "name", "speaker",
-                "voice", "library", "asset", "quality", "at", "size", "scenes3d", "codec")
+                "voice", "library", "asset", "quality", "at", "size", "scenes3d", "codec", "kids", "tags", "resume")
 
 
 def publish_time(value) -> str | None:
@@ -3632,15 +3683,22 @@ def start_editor_publish(p: Path, slug: str, data: dict, retry: dict) -> Job:
     """Queue the upload of a finished export to YouTube: the title and description as edited (the defaults
     otherwise), visibility (private unless the confirmation for Public or Scheduled is ticked), the disclosure
     (locked on when the export uses AI media). Refused while the export is on YouTube already or its last
-    attempt is unsettled."""
+    attempt is unsettled. "resume" goes on with the upload that broke off (TASK-144), with the details it was
+    begun with; the same details sent again go on with it too."""
     export_id = str(data.get("export") or "")
     record = pl.load_export(p, export_id) if export_id else None
     if not record:
         raise ValueError("Unknown export")
     if record.get("status") != "done":
         raise ValueError("Only a finished export can be published")
-    blocked = pl.publish_blocked(pl.load_publish(p, export_id))
-    if blocked:
+    before = pl.load_publish(p, export_id)
+    begun = pl.publish_begun(p, export_id, before)
+    if data.get("resume"):
+        if not begun:
+            abort(409, pl.publish_blocked(before) or "This export has no upload to go on with. Upload it from its Publish screen.")
+        return enqueue(slug, "editor_publish", f"Go on with the upload of {record['name']} to YouTube", job_editor_publish,
+                       retry=retry, slug=slug, export=export_id, meta=None)
+    if not begun and (blocked := pl.publish_blocked(before)):
         abort(409, blocked)
     privacy = str(data.get("privacy") or "private")
     if privacy not in ("private", "unlisted", "public"):
@@ -3658,12 +3716,16 @@ def start_editor_publish(p: Path, slug: str, data: dict, retry: dict) -> Job:
             "publish_at": publish_at, "synthetic": bool(data.get("synthetic")) or defaults["synthetic_locked"],
             "kids": defaults["kids"] if data.get("kids") is None else bool(data["kids"]),
             "channel": " ".join(str(data.get("channel") or "").split())[:100] or None}
+    # An upload that broke off: these details are the ones it was begun with (it goes on), or others, which may
+    # be chosen only where none of it can be a video on YouTube yet
+    if begun and pl.publish_body(p, record, meta) != before["body"] and (blocked := pl.publish_blocked(before, begun)):
+        abort(409, blocked)
     return enqueue(slug, "editor_publish", f"Publish {record['name']} to YouTube", job_editor_publish, retry=retry,
                    slug=slug, export=export_id, meta=meta)
 
 
-def job_editor_publish(slug: str, export: str, meta: dict) -> None:
-    pub = pl.publish(pl.PROJECTS_DIR / slug, export, meta)
+def job_editor_publish(slug: str, export: str, meta: dict | None) -> None:
+    pub = pl.publish(pl.PROJECTS_DIR / slug, export, meta, progress=upload_progress)
     how = "private until the scheduled time" if pub.get("publish_at") else pub["privacy"]
     pl.log(f"{pub.get('format') or 'Video'} on YouTube ({how}): {pub['url']}")
 
@@ -3740,6 +3802,17 @@ def export_payload(slug: str, p: Path, record: dict) -> dict:
     if "publish" not in out:
         publish = folder / "publish.json"
         out["publish"] = pl.load_json(publish) if publish.exists() else None
+    if record.get("status") == "done":   # (TASK-144) its file's size, and about how long its upload takes
+        out["upload"] = upload_facts(folder / "video.mp4")
+    if out["publish"]:
+        # What YouTube was given stays on this computer; the browser gets the upload that is running (the Publish
+        # screen follows its job), or the one that broke off and can be gone on with
+        kept, out["publish"] = out["publish"], {k: v for k, v in out["publish"].items() if k != "body"}
+        job = busy(slug)
+        if job and job.action == "editor_publish" and job.params.get("export") == record["id"]:
+            out["publish"]["job"] = job.id
+        elif begun := pl.publish_begun(p, record["id"], kept):
+            out["publish"]["begun"] = dict(begun, words=f"{pl.megabytes(begun['sent'])} of {pl.megabytes(begun['size'])}")
     reel = folder / pl.REEL_FILE   # the Instagram post, when one was tried
     out["instagram"] = pl.load_json(reel) if reel.exists() else None
     try:   # saved to the library (and still there): the dialog reads Saved to library, the Video tab shows a chip
@@ -3811,7 +3884,11 @@ def api_editor_thumbnail(slug, export_id):
     if publish.get("status") == "uploaded":   # (made again here, it would no longer be the picture YouTube shows)
         abort(409, "This export is on YouTube with the thumbnail it was uploaded with. Change that one in YouTube Studio, "
                    "or export the edit again for a new thumbnail.")
-    if publish.get("status") in pl.PUBLISH_BLOCKED:
+    begun = pl.publish_begun(p, export_id, publish)   # (TASK-144: an upload that broke off sends the thumbnail when it ends)
+    if begun and not begun["restart"]:
+        abort(409, "An upload of this export broke off and may have reached YouTube whole: its thumbnail stays as it "
+                   "is until the upload is gone on with (Publish).")
+    if not begun and pl.publish_blocked(publish):
         abort(409, f"{pl.PUBLISH_BLOCKED[publish['status']]}: its thumbnail stays as it is until that is settled. {pl.RECONCILE}")
     data = body()
     changes = {key: data[given] for key, given in (("thumbnail_text", "text"), ("thumbnail_at", "at")) if given in data}

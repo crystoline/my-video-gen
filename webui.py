@@ -499,6 +499,7 @@ def project_state(slug: str, detail: bool = False) -> dict:
         "age": age, "kids_default": age in pl.KID_AGES,
         "source": meta.get("source", "claude"),
         "kind": kind, "editor": editor,
+        "series": pl.episode_facts(slug),   # (TASK-148) its series and its episode number there; None: in none
         "channel": {k: channel[k] for k in ("id", "name")},
         "language": meta.get("language") or channel.get("language") or "en",
         "step": step, "scenes": n, "words": words, "chars": chars,
@@ -560,6 +561,8 @@ def project_state(slug: str, detail: bool = False) -> dict:
                          "uploaded": (youtube or {}).get("translations") or {}},
         "translation_of": meta.get("translation_of"),
         "dubs": dubs_of(slug),
+        # The series the video's page offers (a limited one that has all its episodes takes no more)
+        "series_list": [{"id": s["id"], "name": s["name"], "full": pl.series_full(s)} for s in pl.load_series()],
         "retention": pl.scene_retention(scene_tl, ((state["stats"] or {}).get("video") or {}).get("retention"))
         if state.get("stats") and script else [],
         "music": {"choice": meta.get("music"), "auto": bool(meta.get("music_auto")),
@@ -1448,9 +1451,12 @@ def api_create_project():
     channel = channel_id(data)
     brief = clean_brief(data.get("brief"))
     age = clean_age(data.get("age"), channel)
+    series = wanted_series(data)
     p.mkdir(parents=True, exist_ok=True)
     pl.save_json(p / "project.json", {"topic": topic, "minutes": minutes, "channel": channel, "age": age,
                                       "created": datetime.now().isoformat(), **({"brief": brief} if brief else {})})
+    if series:
+        pl.set_series(slug, series)
     if data.get("auto"):   # the whole preparation, up to the review
         job = enqueue(slug, "create", "Prepare the whole video", job_prepare, slug=slug, topic=topic, minutes=minutes)
     else:
@@ -1499,6 +1505,20 @@ def channel_id(data: dict) -> str:
     return wanted
 
 
+def wanted_series(data: dict) -> str | None:
+    """The series a new video is to join as its next episode (None: none), checked before the video is made."""
+    sid = str(data.get("series") or "")
+    if not sid:
+        return None
+    s = pl.find_series(sid)
+    if not s:
+        raise ValueError("That series no longer exists")
+    if pl.series_full(s):
+        raise ValueError(f"“{s['name']}” already has all {s['planned']} of its episodes. Plan more episodes for it, "
+                         "or start this video outside the series.")
+    return sid
+
+
 def create_animation_project(data: dict):
     """A project that is only an edit (the Editor's blank canvas): no topic, script or narration."""
     title = " ".join(str(data.get("title") or "").split())
@@ -1519,8 +1539,11 @@ def create_animation_project(data: dict):
         raise ValueError("That template no longer exists")
     brief = clean_brief(data.get("brief"))
     age = clean_age(data.get("age"), channel)
+    series = wanted_series(data)
     doc = pl.new_animation(p, title, canvas, channel)
     pl.save_meta(p, dict(pl.load_meta(p), age=age, **({"brief": brief} if brief else {})))
+    if series:
+        pl.set_series(slug, series)
     if template:   # the Videos page's "Template": the edit starts as the template's, on the template's canvas
         doc = pl.apply_template(p, template)
     return jsonify({"slug": slug, "job": None, "editor": editor_payload(slug, p, doc)})
@@ -1551,7 +1574,10 @@ def create_manual_project(data: dict):
     suggest, factcheck = bool(data.get("suggest", True)), bool(data.get("factcheck", True))
     if (suggest or factcheck) and (problems := setup_problems(p, "create")):
         abort(409, " ".join(problems) + " Or turn off both Claude options to create the project without it.")
+    series = wanted_series(data)
     p.mkdir(parents=True, exist_ok=True)
+    if series:
+        pl.set_series(slug, series)
     (p / MANUAL_TEXT).write_text(text, encoding="utf-8")   # kept, so nothing is lost if preparing it fails
     words = len(" ".join(pl.without_pauses(s["narration"]) for s in scenes).split())
     pl.save_meta(p, {"topic": title, "minutes": round(words / pl.WORDS_PER_MINUTE, 1), "source": "manual",
@@ -2243,6 +2269,86 @@ def api_project_channel(slug):
     meta = pl.load_meta(p)
     meta["channel"] = channel_id(body())
     pl.save_meta(p, meta)
+    return jsonify(project_state(slug, detail=True))
+
+
+# ----------------------------------------------------------------------------
+# Routes: series (TASK-148). A series is a named group of videos in an order; a video is an episode of one series
+# at a time. Nothing here changes a video's own files: a series is kept beside them (videogen/series.py).
+# ----------------------------------------------------------------------------
+def series_payload(**more) -> dict:
+    return dict({"series": [dict(s, kind_label=pl.SERIES_KINDS[s["kind"]], full=pl.series_full(s)) for s in pl.load_series()],
+                 "kinds": [[k, label] for k, label in pl.SERIES_KINDS.items()], "max_episodes": pl.SERIES_MAX_EPISODES},
+                **more)
+
+
+def need_series(series_id: str) -> dict:
+    s = pl.find_series(series_id)
+    if not s:
+        abort(404, "That series no longer exists")
+    return s
+
+
+@app.get("/api/series")
+def api_series():
+    return jsonify(series_payload())
+
+
+@app.post("/api/series")
+def api_create_series():
+    return jsonify(series_payload(id=pl.create_series(body())["id"]))
+
+
+@app.put("/api/series/<series_id>")
+def api_update_series(series_id):
+    """Rename a series, change its kind, its planned number or the line about it, or (with "episodes") put its
+    episodes in another order."""
+    need_series(series_id)
+    pl.update_series(series_id, body())
+    return jsonify(series_payload())
+
+
+@app.delete("/api/series/<series_id>")
+def api_delete_series(series_id):
+    """Delete a series. Its videos are kept: they are only no longer its episodes."""
+    need_series(series_id)
+    pl.delete_series(series_id)
+    return jsonify(series_payload())
+
+
+def episode_position(data: dict) -> int | None:
+    position = data.get("position")
+    if position is not None and (isinstance(position, bool) or not isinstance(position, int) or position < 1):
+        raise ValueError("An episode's number is 1 or more")
+    return position
+
+
+@app.post("/api/series/<series_id>/episodes")
+def api_add_episode(series_id):
+    """A video joins the series as its last episode (or as number "position"); it leaves the series it was in."""
+    need_series(series_id)
+    data = body()
+    slug = str(data.get("slug") or "")
+    project_dir(slug)
+    pl.set_series(slug, series_id, episode_position(data))
+    return jsonify(series_payload())
+
+
+@app.delete("/api/series/<series_id>/episodes/<slug>")
+def api_remove_episode(series_id, slug):
+    """Take a video out of the series (the video is kept). Works for an episode whose folder is gone, too."""
+    if slug not in need_series(series_id)["episodes"]:
+        abort(404, "That video is not an episode of this series")
+    pl.set_series(slug, None)
+    return jsonify(series_payload())
+
+
+@app.put("/api/projects/<slug>/series")
+def api_project_series(slug):
+    """The video's series, set from its own page: {"series": id} joins it as the next episode, null leaves."""
+    project_dir(slug)
+    data = body()
+    pl.set_series(slug, str(data.get("series") or "") or None, episode_position(data))
     return jsonify(project_state(slug, detail=True))
 
 

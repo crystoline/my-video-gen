@@ -387,6 +387,31 @@ table.kv td:first-child { color: var(--muted); width: 40%; }
 .video-filters .lib-bar { margin-bottom: .5rem; }
 .video-lists { margin-bottom: .5rem; gap: .5rem; }
 .video-lists select { background: var(--panel); max-width: 100%; }
+/* Series (TASK-148): a series' episodes as a numbered list, and the series a video names on its card and its page */
+.series-episodes { list-style: none; margin: .6rem 0 0; padding: 0; }
+.series-episode .series-n { flex: 0 0 1.6rem; text-align: right; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--muted); }
+.series-thumb { flex: 0 0 4.5rem; width: 4.5rem; aspect-ratio: 16 / 9; border-radius: 6px; background: var(--chip); object-fit: cover; }
+.series-episode .t { min-width: 0; overflow-wrap: anywhere; }
+.series-episode button { flex: none; white-space: nowrap; }
+.series-heading { margin-bottom: 1rem; }
+.series-kind { align-items: flex-end; }
+.series-planned { margin: 0; }
+.series-field select { width: auto; min-width: 12rem; max-width: 100%; min-height: 2.6rem; background: var(--panel); }
+.project-series { gap: .5rem; margin-top: .3rem; }
+.project-series label { gap: .35rem; margin: 0; }
+.project-series label span { margin: 0; }
+.project-series select { padding: .1rem .3rem; font-size: inherit; max-width: 16rem; }
+.card-series { color: var(--accent); }
+.series-offer { align-items: center; }
+@media (max-width: 560px) {   /* a narrow window: an episode's buttons go under its title */
+  .series-thumb { display: none; }
+  .series-episode { flex-wrap: wrap; }
+  .series-episode .t { flex: 1 1 calc(100% - 2.6rem); }
+  .series-episode [data-move$=":up"] { margin-left: auto; }
+}
+/* (with Series there are five pages: on a phone their names stay whole) */
+@media (max-width: 640px) { .topbar nav { flex-wrap: wrap; } .topbar nav a { white-space: nowrap; } }
+@media (max-width: 420px) { .topbar nav { gap: 0; } .topbar nav a { padding: .3rem .45rem; } }
 
 /* ---------- The Library page (TASK-133): the shared library outside of an editor ---------- */
 .lib-page { border-radius: var(--radius); }

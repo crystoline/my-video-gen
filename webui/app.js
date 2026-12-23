@@ -189,7 +189,7 @@ async function route() {
   if (leavingProject) { S.dirty = false; hideSaveBar(); }
   if (leavingSettings) S.settingsPage = null;
   if (!(parts[0] === "p" && parts[1])) unmountEditor();
-  const page = ["queue", "settings", "library"].includes(parts[0]) ? parts[0] : "projects";
+  const page = ["queue", "settings", "library", "series"].includes(parts[0]) ? parts[0] : "projects";
   document.querySelectorAll("[data-nav]").forEach(a => {
     const selected = a.dataset.nav === page;
     a.classList.toggle("active", selected);
@@ -198,8 +198,10 @@ async function route() {
   });
   try {
     if (!S.status && page !== "settings") S.status = await api("GET", "/api/status");
+    if (page !== "settings") await seriesLogic();   // (what the pages say of a video's series: webui/series.js)
     if (parts[0] === "p" && parts[1]) await showProject(parts[1], parts[2] || "script");
     else if (parts[0] === "queue") { stopFollowers(); S.view = "queue"; await showQueue(); }
+    else if (parts[0] === "series") { stopFollowers(); S.view = "series"; await showSeries(parts[1]); }
     else if (parts[0] === "library") { stopFollowers(); S.view = "library"; await showLibrary(); }
     else if (parts[0] === "settings") {
       if (S.view !== "settings") stopFollowers();
@@ -236,8 +238,9 @@ function assistantWhere() {
     }
     return w;
   }
-  const page = ["queue", "settings", "library"].includes(S.view) ? S.view : "videos";
-  const where = { queue: "the topic queue", settings: "the Settings page", library: "the Library page", videos: "the Videos page" }[page];
+  const page = ["queue", "settings", "library", "series"].includes(S.view) ? S.view : "videos";
+  const where = { queue: "the topic queue", settings: "the Settings page", library: "the Library page", series: "the Series page",
+    videos: "the Videos page" }[page];
   return { slug: null, route: location.hash || "#/", page, where };
 }
 // A change the Assistant made (or undid): the page showing that video takes the saved copy. The Script tab keeps
@@ -274,6 +277,11 @@ async function syncAssistant() {
 // ---------------------------------------------------------------- videos list
 async function showProjects() {
   S.slug = null; S.project = null; S.draft = null;
+  // (TASK-148) The series a new video can join. "New episode" on a series' page comes here with its series chosen.
+  let seriesList = [];
+  try { seriesList = (await api("GET", "/api/series")).series; } catch (e) { /* the forms then offer no series */ }
+  const joining = seriesList.some(x => x.id === S.newSeries && !x.full) ? S.newSeries : "";
+  S.newSeries = null;
   const box = h("section", { class: "panel stack create-panel", "aria-labelledby": "create-heading" });
   const forms = {};
   const draw = () => {
@@ -289,7 +297,7 @@ async function showProjects() {
     box.replaceChildren(
       h("div", { class: "row between" }, h("h2", { id: "create-heading" }, "New video"),
         h("div", { class: "seg" }, seg("claude", "Start with a topic"), seg("manual", "Paste a script"), seg("animation", "New animation"))),
-      forms[mode] ||= mode === "manual" ? manualForm() : mode === "animation" ? animationForm() : claudeForm());
+      forms[mode] ||= (mode === "manual" ? manualForm : mode === "animation" ? animationForm : claudeForm)(seriesList, joining));
   };
   draw();
   $app.replaceChildren(h("h1", { class: "workspace-heading" }, "Videos"), box,
@@ -312,6 +320,7 @@ function storedVideoFilters() { try { return JSON.parse(localStorage.getItem(VID
 function keepVideoFilters(f) { try { localStorage.setItem(VIDEO_FILTERS_KEY, JSON.stringify(f)); } catch (e) { /* private mode */ } }
 const VIDEO_FILTERS = [   // [key, what "no choice" reads, the label of a value]
   ["channel", "Any channel", (v, projects) => ((projects.find(p => p.channel && p.channel.id === v) || {}).channel || {}).name || v],
+  ["series", "Any series", (v, projects) => v === "-" ? "Not in a series" : ((projects.find(p => p.series && p.series.id === v) || {}).series || {}).name || v],
   ["stage", "Any stage", v => ({ working: "Working now", failed: "Failed or interrupted" })[v] || STEP_LABELS[v] || v],
   ["age", "Any audience", v => ageLabel(v)],
   ["language", "Any language", v => ((S.status && S.status.languages) || {})[v] || v],
@@ -342,7 +351,9 @@ function drawVideoFilters(bar, projects, f, V) {
     class: f.kind === k.value ? "active" : "", "aria-pressed": String(f.kind === k.value), onclick: () => set("kind", k.value) },
     k.value ? (V.KINDS.find(x => x[0] === k.value) || [0, k.value])[1] : "All", h("span", { class: "lib-n" }, k.count))));
   const lists = VIDEO_FILTERS.map(([key, any, label]) => {
-    const rows = V.choices(projects, f, key, key === "stage" ? V.STAGES : key === "age" ? (S.status.ages || []).map(a => a[0]) : null);
+    const rows = V.choices(projects, f, key, key === "stage" ? V.STAGES : key === "age" ? (S.status.ages || []).map(a => a[0])
+      : key === "series" ? [...projects.filter(p => p.series).sort((a, b) => a.series.name.localeCompare(b.series.name)).map(p => p.series.id), "-"]
+        : null);   // (the series by name, then "Not in a series")
     if (rows.length < 2 && !f[key]) return null;   // (nothing to choose between)
     return h("select", { "data-filter": key, "aria-label": any.replace("Any ", "Filter by "), title: any.replace("Any ", "Filter by "),
       onchange: e => { ui.used = key; set(key, e.target.value); } },
@@ -427,8 +438,9 @@ async function createProject(data, submit) {
   }
 }
 
-function claudeForm() {
-  let channel = S.status.channels.default;
+function claudeForm(seriesList, joining) {
+  let channel = S.status.channels.default, series = joining || "";
+  const pickSeries = seriesSelect(seriesList, series, v => { series = v; });
   const topic = h("input", { placeholder: "Why do stars twinkle?", required: true, maxlength: 200 });
   const minutes = h("input", { type: "number", min: 1, max: 30, step: 0.5, value: (defaultChannel() || {}).minutes || 6, style: "width:5.5rem" });
   let age = channelAge(channel);
@@ -444,13 +456,14 @@ function claudeForm() {
   const submit = h("button", { class: "primary", type: "submit", disabled: needsKey }, "Prepare the whole video");
   return h("form", { class: "stack", onsubmit: e => {
     e.preventDefault();
-    createProject({ topic: topic.value, minutes: Number(minutes.value), channel, age, auto: auto.checked }, submit);
+    createProject({ topic: topic.value, minutes: Number(minutes.value), channel, age, auto: auto.checked, series: series || undefined }, submit);
   } },
     h("div", { class: "create-fields" + (pickChannel ? " with-channel" : "") },
       h("label", {}, h("span", {}, "Video topic"), topic),
       h("label", {}, h("span", {}, "Length (minutes)"), minutes),
       h("label", {}, h("span", {}, "Audience"), pickAge),
       pickChannel ? h("label", {}, h("span", {}, "Channel"), pickChannel) : null),
+    seriesField(pickSeries),
     autoOption(auto),
     h("div", { class: "row create-action" },
       submit, h("p", { class: "muted small" }, "Script generation and fact-checking use Claude API credits.")),
@@ -486,7 +499,7 @@ function manualStats(text) {
   return `${w} words · ${body.trim().length} characters · ~${(w / WPM).toFixed(1)} min · ${scenes}`;
 }
 
-function manualForm() {
+function manualForm(seriesList, joining) {
   const title = h("input", { placeholder: "Title, e.g. The day the Moon saved Earth", required: true, maxlength: 100, style: "width:100%" });
   const stats = h("div", { class: "muted small" }, manualStats(""));
   const text = h("textarea", { rows: 12, required: true, placeholder:
@@ -508,18 +521,20 @@ function manualForm() {
     suggest.disabled = check.disabled = auto.checked; if (auto.checked) suggest.checked = check.checked = true; updateSetup();
   } });
   updateSetup();
-  let channel = S.status.channels.default, age = channelAge(channel);
+  let channel = S.status.channels.default, age = channelAge(channel), series = joining || "";
   const pickAge = ageSelect(age, v => { age = v; });
   const pickChannel = channelSelect(channel, id => { channel = id; age = pickAge.value = channelAge(id); });
+  const pickSeries = seriesSelect(seriesList, series, v => { series = v; });
   return h("form", { class: "stack", onsubmit: async e => {
     e.preventDefault();
     await createProject({ mode: "manual", title: title.value, script: text.value,
-      suggest: suggest.checked, factcheck: check.checked, channel, age, auto: auto.checked }, submit);
+      suggest: suggest.checked, factcheck: check.checked, channel, age, auto: auto.checked, series: series || undefined }, submit);
     updateSetup();
   } },
     pickChannel ? h("label", {}, h("span", {}, "Channel"), pickChannel) : null,
     h("label", {}, h("span", {}, "Title"), title),
     h("label", { class: "age-field" }, h("span", {}, "Audience"), pickAge),
+    seriesField(pickSeries),
     h("label", {}, h("span", {}, "Narration, exactly as it should be spoken"), text),
     stats,
     h("p", { class: "muted small" }, "Optional: under a scene, add a line “Visual: ocean waves” to choose its visual search ",
@@ -533,9 +548,10 @@ function manualForm() {
 }
 
 // "New animation": a project that is only an edit (the Editor's blank canvas), with no script or narration
-function animationForm() {
+function animationForm(seriesList, joining) {
   const title = h("input", { placeholder: "Title, e.g. Rover on Mars", required: true, maxlength: 100, style: "width:100%" });
-  let canvas = "9:16", channel = S.status.channels.default, template = "", age = channelAge(channel);
+  let canvas = "9:16", channel = S.status.channels.default, template = "", age = channelAge(channel), series = joining || "";
+  const pickSeries = seriesSelect(seriesList, series, v => { series = v; });
   const pick = h("div", { class: "seg" });
   const canvasRow = h("div", {}, h("div", { class: "muted small" }, "Canvas"), pick);
   const draw = () => {
@@ -560,7 +576,8 @@ function animationForm() {
     if (submit.disabled) return;
     submit.disabled = true;
     try {
-      const r = await api("POST", "/api/projects", { kind: "animation", title: title.value, canvas, channel, age, template: template || undefined });
+      const r = await api("POST", "/api/projects", { kind: "animation", title: title.value, canvas, channel, age, template: template || undefined,
+        series: series || undefined });
       location.hash = `#/p/${r.slug}/editor`;
     } catch (err) { toast(err.message, true); } finally { submit.disabled = false; }
   } },
@@ -569,6 +586,7 @@ function animationForm() {
     canvasRow,
     pickChannel ? h("label", {}, h("span", {}, "Channel"), pickChannel) : null,
     h("label", { class: "age-field" }, h("span", {}, "Audience"), pickAge),
+    seriesField(pickSeries),
     h("p", { class: "muted small" }, "An animation made in the editor from your drawings, footage and sound, with no script, narration or fact-check. Nothing is spent unless you generate with AI."),
     h("div", { class: "row create-action" }, submit));
 }
@@ -667,12 +685,262 @@ function videoCard(p) {
         h("h3", { class: "title" }, p.title),
         p.channel ? h("div", { class: "muted small" }, p.channel.name,
           p.age && p.age !== "18+" ? ` · ${ageLabel(p.age)}` : "", p.kind === "animation" ? " · Animation" : "") : null,
+        p.series ? h("div", { class: "muted small card-series" }, `${p.series.name} · ${p.series.label}`) : null,
         p.scenes ? h("div", { class: "muted small" }, `${p.scenes} scenes · ~${p.minutes} min`) : null,
         p.costs && p.costs.calls ? h("div", { class: "muted small" }, `Spent ${spendShort(p.costs)}`) : null),
       p.thumbnail_url ? h("div", { class: "thumb" }, h("img", { src: p.thumbnail_url, alt: "", loading: "lazy" })) : null),
     h("div", { class: "card-footer" },
       h("span", { class: "card-action" }, p.job ? "View progress" : label, h("span", { "aria-hidden": "true" }, " →")),
       h("span", { class: "muted small" }, ago(p.updated))));
+}
+
+// ---------------------------------------------------------------- series (TASK-148)
+// A series is a named group of videos in an order, each an episode with its number (videogen/series.py). What its
+// pages say and work out is in webui/series.js; this draws them. #/series lists the series and makes one;
+// #/series/<id> is one series with its episodes. Nothing here changes a video: a series is kept beside the videos.
+let seriesModule = null;
+async function seriesLogic() {
+  if (!S.seriesLogic) {
+    try { S.seriesLogic = await (seriesModule ||= import("/static/series.js")); } catch (e) { seriesModule = null; }
+  }
+  return S.seriesLogic || null;
+}
+
+// A "Series" list for a video (a new one's form, or its own page): none, then each series; null when there is no
+// series to choose. A limited series that has all its episodes is offered only to a video that is already in it.
+function seriesSelect(list, value, onPick) {
+  const E = S.seriesLogic;
+  if (!E || !(list || []).length) return null;
+  return h("select", { title: "The series this video is an episode of", onchange: e => onPick(e.target.value) },
+    E.seriesChoices(list, value || "").map(c => h("option", { value: c.value, disabled: c.disabled, selected: c.value === (value || "") ? true : null }, c.label)));
+}
+
+async function showSeries(id) {
+  S.slug = null; S.project = null; S.draft = null;
+  const requested = location.hash;
+  const E = await seriesLogic();
+  if (!E) throw new Error("The Series page could not load. Load the page again.");
+  const [data, projects] = await Promise.all([api("GET", "/api/series"), api("GET", "/api/projects")]);
+  if (S.view !== "series" || location.hash !== requested) return;   // (the creator went elsewhere meanwhile)
+  S.seriesPage = { E, data, projects, id: id || null, editing: false, focus: null };
+  drawSeries();
+}
+
+// A change made on the Series page: the page then takes the saved series and the videos as they are now
+async function seriesChange(change, done) {
+  const st = S.seriesPage;
+  try {
+    const data = await change();
+    const projects = await api("GET", "/api/projects");
+    if (S.view !== "series" || S.seriesPage !== st) return;
+    st.data = data; st.projects = projects;
+    if (done) done();
+    drawSeries();
+  } catch (e) { toast(e.message, true); }
+}
+
+// The fields of a series, for a new one or one being changed: its name, its kind, how many episodes a limited one
+// plans, and a line about it
+function seriesForm(s, label, onSubmit, onCancel) {
+  const st = S.seriesPage;
+  const v = { name: s ? s.name : "", kind: s ? s.kind : "ongoing", planned: s && s.planned ? s.planned : "", about: s ? s.about : "" };
+  const name = h("input", { value: v.name, maxlength: 80, required: true, placeholder: "Name, e.g. Leo and the Moon", style: "width:100%",
+    oninput: e => { v.name = e.target.value; } });
+  const planned = h("input", { type: "number", min: Math.max(1, s ? s.episodes.length : 1), max: st.data.max_episodes, step: 1, value: v.planned,
+    placeholder: "e.g. 8", style: "width:6rem", oninput: e => { v.planned = e.target.value; } });
+  const plannedField = h("label", { class: "series-planned" }, h("span", {}, "Number of episodes"), planned);
+  const hint = h("p", { class: "muted small", style: "margin:0" });
+  const kinds = h("div", { class: "seg", role: "group", "aria-label": "Kind of series" });
+  const drawKind = () => {
+    kinds.replaceChildren(...st.data.kinds.map(([k, text]) => h("button", { type: "button", class: v.kind === k ? "active" : "",
+      "aria-pressed": String(v.kind === k), "data-kind": k,
+      onclick: () => { if (v.kind === k) return; v.kind = k; drawKind(); kinds.querySelector('[aria-pressed="true"]').focus(); } }, text)));
+    plannedField.hidden = v.kind !== "limited";
+    hint.textContent = v.kind === "limited"
+      ? "A set number of episodes: each video is “Episode 3 of 8”, and the series is complete when all are there."
+      : "Goes on with no set end: each video is “Episode 3”.";
+  };
+  drawKind();
+  const about = h("input", { value: v.about, maxlength: 300, style: "width:100%", placeholder: "Optional: a line about the series",
+    oninput: e => { v.about = e.target.value; } });
+  const submit = h("button", { class: "primary", type: "submit" }, label);
+  return h("form", { class: "stack series-form", onsubmit: async e => {
+    e.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    try { await onSubmit({ name: v.name, kind: v.kind, planned: v.kind === "limited" ? Number(v.planned) : null, about: v.about }); }
+    catch (err) { toast(err.message, true); }
+    finally { submit.disabled = false; }
+  } },
+    h("label", {}, h("span", {}, "Name"), name),
+    h("div", { class: "row series-kind" }, h("div", {}, h("div", { class: "muted small" }, "Kind"), kinds), plannedField),
+    hint,
+    h("label", {}, h("span", {}, "About"), about),
+    h("div", { class: "row" }, submit, onCancel ? h("button", { type: "button", onclick: onCancel }, "Cancel") : null));
+}
+
+function seriesCard(s) {
+  const { E, projects } = S.seriesPage;
+  const shown = E.seriesRows(s, projects).find(r => r.video && r.video.thumbnail_url);
+  return h("a", { class: "card", href: `#/series/${encodeURIComponent(s.id)}` },
+    h("div", { class: "row card-status" }, chip(s.kind_label, "accent"), E.seriesComplete(s) ? chip("Complete", "ok") : null),
+    h("div", { class: "card-summary" },
+      h("div", {}, h("h3", { class: "title" }, s.name),
+        h("div", { class: "muted small" }, E.episodeCount(s)),
+        s.about ? h("div", { class: "muted small lib-note" }, s.about) : null),
+      shown ? h("div", { class: "thumb" }, h("img", { src: shown.video.thumbnail_url, alt: "", loading: "lazy" })) : null),
+    h("div", { class: "card-footer" }, h("span", { class: "card-action" }, "Open series", h("span", { "aria-hidden": "true" }, " →"))));
+}
+
+function drawSeries() {
+  const st = S.seriesPage, all = st.data.series;
+  const s = st.id ? all.find(x => x.id === st.id) : null;
+  if (st.id && !s) {
+    $app.replaceChildren(h("a", { class: "back-link", href: "#/series" }, "← All series"),
+      h("div", { class: "panel callout bad" }, h("h2", {}, "That series no longer exists"),
+        h("p", {}, "It may have been deleted. Its videos are still on the Videos page.")));
+    return;
+  }
+  if (s) { drawOneSeries(s); return; }
+  const form = seriesForm(null, "Create series", async fields => {
+    const r = await api("POST", "/api/series", fields);
+    toast(`Series “${(r.series.find(x => x.id === r.id) || fields).name}” created. Add its videos below.`);
+    location.hash = `#/series/${encodeURIComponent(r.id)}`;
+  });
+  $app.replaceChildren(h("h1", { class: "workspace-heading" }, "Series"),
+    h("section", { class: "panel stack create-panel", "aria-labelledby": "series-new-heading" },
+      h("h2", { id: "series-new-heading" }, "New series"),
+      h("p", { class: "muted small" }, "A series is a group of your videos in an order: each one is an episode with its number. ",
+        "A video made from a script and an animation can both be episodes, and a video is in one series at a time."),
+      form),
+    h("section", { class: "library", "aria-labelledby": "series-list-heading" },
+      h("div", { class: "row between" }, h("h2", { id: "series-list-heading" }, "Your series"),
+        all.length ? h("span", { class: "muted small", id: "series-count" }, `${all.length} series`) : null),
+      h("div", { class: "cards", id: "series-cards" }, all.length ? all.map(seriesCard)
+        : h("p", { class: "library-empty muted" }, "No series yet. Make one above, then add your videos to it."))));
+}
+
+// One series: what it is, its episodes in order (move one up or down, take one out), and the videos that can join
+function drawOneSeries(s) {
+  const st = S.seriesPage, E = st.E;
+  const url = `/api/series/${encodeURIComponent(s.id)}`;
+  const rows = E.seriesRows(s, st.projects);
+  const count = rows.length;
+  const move = (i, to, dir) => seriesChange(() => api("PUT", url, { episodes: E.moved(s.episodes, i, to) }),
+    () => { st.focus = `${s.episodes[i]}:${dir}`; });
+  const row = (r, i) => {
+    const p = r.video, name = p ? p.title : r.slug;
+    return h("li", { class: "queue-item series-episode", "data-episode": r.slug },
+      h("span", { class: "series-n", "aria-hidden": "true" }, String(r.number)),
+      p && p.thumbnail_url ? h("img", { class: "series-thumb", src: p.thumbnail_url, alt: "", loading: "lazy" }) : h("span", { class: "series-thumb", "aria-hidden": "true" }),
+      h("div", { class: "t" },
+        h("div", {}, p ? h("a", { href: `#/p/${p.slug}/${(RESUME[p.step] || ["script"])[0]}` }, p.title) : h("span", {}, r.slug)),
+        h("div", { class: "muted small" }, p ? [r.label, p.kind === "animation" ? "Animation" : "From a script",
+          p.job ? "Working now" : STEP_LABELS[p.step] || p.step, p.channel ? p.channel.name : ""].filter(Boolean).join(" · ")
+          : `${r.label} · This video's folder is no longer there.`)),
+      h("button", { type: "button", class: "small", "data-move": `${r.slug}:up`, disabled: i === 0, title: "Earlier in the series",
+        "aria-label": `Move “${name}” up`, onclick: () => move(i, i - 1, "up") }, "↑"),
+      h("button", { type: "button", class: "small", "data-move": `${r.slug}:down`, disabled: i === count - 1, title: "Later in the series",
+        "aria-label": `Move “${name}” down`, onclick: () => move(i, i + 1, "down") }, "↓"),
+      h("button", { type: "button", class: "small", "data-out": r.slug, title: "Take this video out of the series. The video is kept.",
+        onclick: () => seriesChange(() => api("DELETE", `${url}/episodes/${encodeURIComponent(r.slug)}`),
+          () => toast(`“${name}” is no longer in this series. The video is kept.`)) }, "Take out"));
+  };
+  const outside = E.outsideSeries(st.projects), full = E.seriesComplete(s);
+  const pick = h("select", { id: "series-add", "aria-label": "A video to add to this series" },
+    outside.map(p => h("option", { value: p.slug }, `${p.title}${p.kind === "animation" ? " (animation)" : ""}`)));
+  const add = h("button", { type: "button", id: "series-add-button", onclick: () => {
+    const p = outside.find(x => x.slug === pick.value);
+    if (p) seriesChange(() => api("POST", `${url}/episodes`, { slug: p.slug }), () => toast(`“${p.title}” is ${E.episodeLabel(count + 1, s)}.`));
+  } }, "Add as the next episode");
+  const adding = full ? h("p", { class: "muted small" }, `This series has all ${s.planned} of its episodes. To add another video, plan more episodes (Edit) or take one out.`)
+    : outside.length ? h("div", { class: "row" }, pick, add)
+      : h("p", { class: "muted small" }, st.projects.length ? "Every video is already in a series." : "There are no videos yet.");
+  const lacks = E.seriesLacks(s);
+  const edit = st.editing ? h("section", { class: "panel stack", "aria-label": "Change this series" },
+    seriesForm(s, "Save", fields => seriesChange(() => api("PUT", url, fields), () => { st.editing = false; toast("Series saved"); }),
+      () => { st.editing = false; drawSeries(); })) : null;
+  $app.replaceChildren(...[
+    h("a", { class: "back-link", href: "#/series" }, "← All series"),
+    h("div", { class: "row between project-heading series-heading" },
+      h("div", {}, h("h1", {}, s.name),
+        h("div", { class: "muted small row" }, h("span", { id: "series-facts" }, E.seriesFacts(s)), full ? chip("Complete", "ok") : null),
+        s.about ? h("p", { class: "muted", style: "margin:.4rem 0 0" }, s.about) : null),
+      h("div", { class: "row" },
+        h("button", { type: "button", class: "primary", id: "series-new-episode", disabled: full,
+          title: full ? "This series has all its episodes" : "Start a new video as this series' next episode",
+          onclick: () => { S.newSeries = s.id; location.hash = "#/"; } }, "New episode"),
+        h("button", { type: "button", id: "series-edit", onclick: () => { st.editing = !st.editing; drawSeries(); } }, st.editing ? "Close" : "Edit"),
+        h("button", { type: "button", class: "danger", id: "series-delete", onclick: async () => {
+          const kept = count ? ` Its ${count === 1 ? "video is" : `${count} videos are`} kept: ${count === 1 ? "it is" : "they are"} only no longer ${count === 1 ? "an episode" : "episodes"}.` : "";
+          if (!confirm(`Delete the series “${s.name}”?${kept}`)) return;
+          try { await api("DELETE", url); toast(`Series “${s.name}” deleted${count ? ". Its videos are kept." : ""}`); location.hash = "#/series"; }
+          catch (e) { toast(e.message, true); }
+        } }, "Delete series"))),
+    edit,
+    h("section", { class: "panel", "aria-labelledby": "series-episodes-heading" },
+      h("div", { class: "row between" }, h("h2", { id: "series-episodes-heading", style: "margin:0" }, "Episodes"),
+        count ? h("a", { href: "#/", id: "series-on-videos", onclick: () => showSeriesOnVideos(s.id) }, "Show these on the Videos page") : null),
+      count ? h("ol", { class: "series-episodes", role: "list" }, rows.map(row))
+        : h("p", { class: "muted" }, "No episodes yet. Add a video below, or start a new one with New episode."),
+      lacks ? h("p", { class: "muted small", id: "series-lacks" }, lacks) : null),
+    h("section", { class: "panel stack", "aria-labelledby": "series-add-heading" },
+      h("h2", { id: "series-add-heading" }, "Add a video"),
+      adding,
+      h("p", { class: "muted small" }, "A video is an episode of one series at a time. One that is in another series is moved from its own page (Series, under its title).")),
+  ].filter(Boolean));
+  if (st.focus) {   // the episode just moved keeps the focus (on its other arrow when it reached an end)
+    const [slug, dir] = [st.focus.slice(0, st.focus.lastIndexOf(":")), st.focus.slice(st.focus.lastIndexOf(":") + 1)];
+    const find = d => [...$app.querySelectorAll("[data-move]")].find(x => x.dataset.move === `${slug}:${d}`);
+    const el = [find(dir), find(dir === "up" ? "down" : "up")].find(x => x && !x.disabled);
+    if (el) el.focus();
+    st.focus = null;
+  }
+}
+
+// The Videos page with only this series' videos: its filter is set as if it had been chosen there
+function showSeriesOnVideos(id) {
+  const V = S.videos && S.videos.V;
+  const f = Object.assign({}, V ? V.NO_FILTERS : { q: "", kind: "", channel: "", stage: "", age: "", language: "" }, { series: id });
+  keepVideoFilters(f);
+  if (S.videos) S.videos.f = null;   // (read again from what is kept, when the page opens)
+}
+
+// The "Series" field of a new video's form (nothing when there is no series yet)
+function seriesField(pick) {
+  return pick ? h("label", { class: "series-field" }, h("span", {}, "Series (optional: the video becomes its next episode)"), pick) : null;
+}
+
+// A video's series, under its title: chosen from a list ("None": in no series), with a link to the series.
+// Choosing another moves the video there as its next episode: it is an episode of one series at a time.
+function projectSeries(p) {
+  const pick = seriesSelect(p.series_list, p.series ? p.series.id : "", async v => {
+    try {
+      S.project = await api("PUT", `/api/projects/${encodeURIComponent(p.slug)}/series`, { series: v || null });
+      renderProject();
+      toast(S.project.series ? `${S.project.series.label} of “${S.project.series.name}”` : "No longer in a series");
+    } catch (e) { toast(e.message, true); renderProject(); }
+  });
+  if (!pick) return null;
+  return h("div", { class: "muted small row project-series" }, h("label", { class: "row" }, h("span", {}, "Series"), pick),
+    p.series ? h("a", { href: `#/series/${encodeURIComponent(p.series.id)}` }, p.series.label) : null);
+}
+
+// The video's place in its series, offered for its title and its description (Script tab, Video details). Nothing
+// is added unless asked, and what is added is the creator's own text from then on.
+function seriesOffer(d) {
+  const E = S.seriesLogic, s = S.project && S.project.series;
+  if (!E || !s) return null;
+  const title = E.episodeTitle(d.title, s), description = E.withEpisodeLine(d.description, s);
+  const titled = E.namesEpisode(d.title, s);
+  const note = titled && description == null ? " Its title and its description say so."
+    : !title && !titled ? " With it the title would be longer than 100 characters." : "";
+  return h("div", { class: "full-field row series-offer" },
+    h("span", { class: "muted small" }, "This video is ", h("a", { href: `#/series/${encodeURIComponent(s.id)}` }, `${s.label} of “${s.name}”`), ".", note),
+    title ? h("button", { type: "button", class: "small", id: "series-title", title: `The title becomes: ${title}`,
+      onclick: () => { d.title = title; markDirty(); renderProject(); } }, "Add to the title") : null,
+    description != null ? h("button", { type: "button", class: "small", id: "series-description", title: `Adds the line: ${E.episodeLine(s)}`,
+      onclick: () => { d.description = description; markDirty(); renderProject(); } }, "Add to the description") : null);
 }
 
 // ---------------------------------------------------------------- project view
@@ -878,6 +1146,7 @@ function renderProject() {
           })),
           p.scenes ? h("span", {}, `${p.scenes} scenes · ${p.words} words · ~${p.minutes} min`) : null,
           p.language && p.language !== "en" ? chip((S.status.languages || {})[p.language] || p.language) : null),
+        projectSeries(p),
         spendPanel(p)),
       p.youtube ? h("a", { class: "btn", href: p.youtube.url, target: "_blank", rel: "noopener" }, "Open on YouTube") : null);
   const editing = S.tab === "editor";
@@ -1197,7 +1466,8 @@ function metaPanel(d) {
         has ? "Write again with Claude" : "Write with Claude"),
       h("span", { class: "muted small", style: "flex:1;min-width:0" },
         "As YouTube shows one: a first line that says what the video is about, what it covers, its points, your closing line and hashtags (Settings → Description). ",
-        "Chapters, credits and the AI note are added when the video is uploaded."))));
+        "Chapters, credits and the AI note are added when the video is uploaded.")),
+    seriesOffer(d)));
 }
 
 // A silent scene has no narration, only its length: a pause over its visual and the music

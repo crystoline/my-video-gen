@@ -6,8 +6,11 @@ export const KINDS = [["video", "From a script"], ["animation", "Animations"]];
 // Where a video stands, in the order the filter lists it: a running job and an open failure come before its step
 export const STAGES = ["working", "failed", "empty", "writing", "review", "voiceover", "visuals", "render", "upload",
   "uploaded", "edit", "exported", "published"];
-export const NO_FILTERS = { q: "", kind: "", channel: "", stage: "", age: "", language: "" };
-export const FACETS = ["kind", "channel", "stage", "age", "language"];
+export const NO_FILTERS = { q: "", kind: "", channel: "", series: "", stage: "", age: "", language: "" };
+export const FACETS = ["kind", "channel", "series", "stage", "age", "language"];
+// The series filter's value for a video that is in no series (TASK-148). It is never a series' id: an id starts
+// with a letter or a digit.
+export const NO_SERIES = "-";
 
 export function stageOf(p) { return p.job ? "working" : p.failure ? "failed" : p.step || ""; }
 
@@ -15,17 +18,18 @@ export function stageOf(p) { return p.job ? "working" : p.failure ? "failed" : p
 export function valueOf(p, key) {
   if (key === "kind") return p.kind === "animation" ? "animation" : "video";
   if (key === "channel") return (p.channel && p.channel.id) || "";
+  if (key === "series") return (p.series && p.series.id) || NO_SERIES;
   if (key === "stage") return stageOf(p);
   if (key === "age") return p.age || "";
   if (key === "language") return p.language || "";
   return "";
 }
 
-// Every word of the search is somewhere in the video's title, topic or folder name
+// Every word of the search is somewhere in the video's title, topic or folder name, or in its series' name
 export function found(p, q) {
   const words = String(q || "").toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return true;
-  const text = `${p.title || ""} ${p.topic || ""} ${p.slug || ""}`.toLowerCase();
+  const text = `${p.title || ""} ${p.topic || ""} ${p.slug || ""} ${(p.series && p.series.name) || ""}`.toLowerCase();
   return words.every(w => text.includes(w));
 }
 

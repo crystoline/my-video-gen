@@ -2,7 +2,7 @@
 // and what is kept of a choice between visits. Run with: node --test webui/tests/videos.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
-import { KINDS, STAGES, NO_FILTERS, stageOf, valueOf, found, matches, filterVideos, filtering, choices, cleanFilters, countText } from "../videos.js";
+import { KINDS, STAGES, NO_FILTERS, NO_SERIES, FACETS, stageOf, valueOf, found, matches, filterVideos, filtering, choices, cleanFilters, countText } from "../videos.js";
 
 const video = (slug, more = {}) => ({ slug, title: slug, topic: "", kind: "video", channel: { id: "science", name: "Science & space" },
   step: "review", age: "18+", language: "en", job: null, failure: null, ...more });
@@ -85,11 +85,27 @@ test("what is kept between visits is made safe for the videos there are now", ()
   assert.deepEqual(cleanFilters(null, VIDEOS), NO_FILTERS);
   assert.deepEqual(cleanFilters("kids", VIDEOS), NO_FILTERS);
   assert.deepEqual(cleanFilters({ q: "mars", kind: "animation", channel: "kids", stage: "edit", age: "4-7", language: "en" }, VIDEOS),
-    { q: "mars", kind: "animation", channel: "kids", stage: "edit", age: "4-7", language: "en" });
+    { q: "mars", kind: "animation", channel: "kids", series: "", stage: "edit", age: "4-7", language: "en" });
   assert.deepEqual(cleanFilters({ channel: "gone", kind: 3, stage: ["edit"], extra: "x", q: 7 }, VIDEOS), NO_FILTERS,
     "a channel that was removed, a value that is not text and a key nobody knows are dropped");
   assert.equal(cleanFilters({ q: "x".repeat(500) }, VIDEOS).q.length, 200);
   assert.notEqual(cleanFilters(null, VIDEOS), NO_FILTERS, "a copy: changing it never changes the defaults");
+});
+
+test("the videos are filtered by their series, and those in none have a choice of their own", () => {
+  const leo = n => ({ id: "leo", name: "Leo and the Moon", kind: "limited", episode: n, planned: 3, count: 2, label: `Episode ${n} of 3` });
+  const some = [{ ...VIDEOS[2], series: leo(1) }, { ...VIDEOS[3], series: leo(2) }, VIDEOS[0], { ...VIDEOS[1], series: null }];
+  assert.equal(valueOf(some[0], "series"), "leo");
+  assert.equal(valueOf(some[2], "series"), NO_SERIES);
+  assert.equal(valueOf(some[3], "series"), NO_SERIES);
+  assert.deepEqual(slugs(filterVideos(some, { ...NO_FILTERS, series: "leo" })), ["rover-on-mars", "why-do-stars-twinkle"]);
+  assert.deepEqual(slugs(filterVideos(some, { ...NO_FILTERS, series: NO_SERIES })), ["why-is-mars-red", "how-do-auroras-form"]);
+  assert.deepEqual(choices(some, NO_FILTERS, "series"), [{ value: NO_SERIES, count: 2 }, { value: "leo", count: 2 }]);
+  assert.deepEqual(choices(VIDEOS, NO_FILTERS, "series"), [{ value: NO_SERIES, count: 6 }], "with no series there is one value: nothing to choose");
+  assert.equal(cleanFilters({ series: "leo" }, some).series, "leo");
+  assert.equal(cleanFilters({ series: "leo" }, VIDEOS).series, "", "a series that was deleted is dropped");
+  assert.deepEqual(slugs(filterVideos(some, { ...NO_FILTERS, q: "leo moon" })), ["rover-on-mars", "why-do-stars-twinkle"], "the search finds a series' name");
+  assert.ok(FACETS.includes("series") && NO_FILTERS.series === "");
 });
 
 test("the count names how many of the videos are shown", () => {

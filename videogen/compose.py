@@ -1201,17 +1201,35 @@ def chunk_plan(project: Path, doc: dict, size: tuple[int, int], first: int, last
 
 
 def export_estimate(project: Path, doc: dict, layout_name: str, first: int, last: int, captions: bool,
-                    size: str | None = None) -> dict:
+                    size: str | None = None, scenes3d: bool = False) -> dict:
     """What an export would take, said before it starts (its time is its price, docs/HIDEF_PLAN.md D4): its size
     level and pixels, its frames, how many of them are still to be made ("todo": the rest are kept from an
     earlier export at this size), about how many seconds that takes here, and whether that was measured at this
-    size on this computer ("measured") or worked out from another size or guessed."""
+    size on this computer ("measured") or worked out from another size or guessed.
+
+    And what it is made of (TASK-141, videogen/sized.py): "drawn", the charts, drawings and drawn characters drawn
+    at a larger size (their frames count as still to be made until they are, and "draw_seconds" of the time is
+    theirs); "scenes3d", the 3D scenes it shows and which of them are rendered at that size (None at 1080p); and
+    "scaled", each picture and clip shown larger than it is. With `scenes3d`, the estimate is of the export that
+    follows once the scenes are rendered at the size."""
+    from . import sized
     level = editor.export_level(layout_name, size)
     pixels = editor.export_size(layout_name, level)
-    todo = sum(b - a for (a, b), path in chunk_plan(project, doc, pixels, first, last, captions) if not path.exists())
+    parts = sized.export_parts(project, doc, layout_name, level, first, last, scenes3d)
+    shown, pending = parts["document"], parts["pending"]
+
+    def waits(a: int, b: int) -> bool:   # a chunk that shows something whose larger file is still to be made
+        ids = chunk_clip_ids(shown, a, b, captions)
+        return any(c.get("asset") in pending for c in shown["clips"] if c["id"] in ids)
+
+    todo = sum(b - a for (a, b), path in chunk_plan(project, shown, pixels, first, last, captions)
+               if not path.exists() or (pending and waits(a, b)))
     rate, measured = editor.export_rate(pixels)
     return {"size": level, "label": editor.EXPORT_SIZES[level][0], "width": pixels[0], "height": pixels[1],
-            "fps": config.FPS, "frames": last - first, "todo": todo, "seconds": round(todo * rate, 1), "measured": measured}
+            "fps": config.FPS, "frames": last - first, "todo": todo,
+            "seconds": round(todo * rate + parts["draw_seconds"], 1), "measured": measured,
+            "drawn": parts["drawn"], "draw_seconds": parts["draw_seconds"], "scenes3d": parts["scenes3d"],
+            "scaled": parts["scaled"]}
 
 
 def render_picture(project: Path, doc: dict, layout_name: str, first: int, last: int, captions: bool, out: Path,
@@ -1219,10 +1237,25 @@ def render_picture(project: Path, doc: dict, layout_name: str, first: int, last:
     """The picture of frames first..last-1 at a layout ("9:16" or "16:9") and a size level (editor.EXPORT_SIZES;
     none: 1080p) as one video-only MP4: chunks rendered where missing from the cache (several at a time), then
     joined without re-encoding. `progress` (done, total) is called as chunks finish. `report`, when given, is
-    told what was made: {"rendered": frames made now, "render_seconds": the time they took}."""
+    told what was made: {"rendered": frames made now, "render_seconds": the time they took}.
+
+    At a size larger than the Editor's own, what the app makes from data is made at that size first (charts,
+    drawings and drawn characters drawn again, a 3D scene's clip the one rendered at the size when there is one:
+    videogen/sized.py), and the picture is drawn from those; `report` is told how many ("drawn", "scenes3d")."""
     if last <= first:
         raise ValueError("There is nothing to export: the timeline is empty")
-    size = editor.export_size(layout_name, size)
+    level = editor.export_level(layout_name, size)
+    size = editor.export_size(layout_name, level)
+    if larger_canvas(*size):
+        from . import sized
+        doc, parts = sized.sized_document(project, doc, layout_name, level, first, last)
+        drawn, scenes = sum(parts["drawn"].values()), sum(s["state"] == "rendered" for s in parts["scenes"])
+        if drawn or parts["scenes"]:
+            common.log(f"At {size[0]}x{size[1]}: {drawn} chart(s), drawing(s) and drawn character(s) are drawn at this "
+                       f"size ({parts['made']} file(s) made now); {scenes} of {len(parts['scenes'])} 3D scene(s) "
+                       "are rendered at it, the others are scaled up")
+        if report is not None:
+            report.update(drawn=drawn, scenes3d=scenes)
     cache = chunk_cache(project)
     cache.mkdir(parents=True, exist_ok=True)
     plan = chunk_plan(project, doc, size, first, last, captions)

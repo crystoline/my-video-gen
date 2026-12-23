@@ -1529,13 +1529,18 @@ def shot_key(plan: dict, quality: dict) -> str:
 
 def frame_seconds(size: tuple[int, int] | list, samples: int, entries: list[dict] | None = None) -> float:
     """About how long one frame takes to render here: the average of this computer's latest recorded renders at
-    that size and number of passes, else a guess (a second for 1920x1080 at 16 passes, by pixels and passes)."""
+    that size and number of passes; else of its latest at that number of passes at any other size, by their
+    pixels (a frame's time follows its pixels closely: 1.7, 3.2 and 7.3 s at 1080p, 1440p and 4K, measured for
+    docs/HIDEF_PLAN.md); else a guess (a second for 1920x1080 at 16 passes, by pixels and passes)."""
     w, h = size
-    found = [e for e in (costs.all_costs() if entries is None else entries)
-             if e.get("task") == COST_TASK and e.get("frames") and e.get("seconds")
-             and e.get("size") == [w, h] and e.get("samples") == samples][-10:]
+    timed = [e for e in (costs.all_costs() if entries is None else entries)
+             if e.get("task") == COST_TASK and e.get("frames") and e.get("seconds") and e.get("samples") == samples]
+    found = [e for e in timed if e.get("size") == [w, h]][-10:]
     if found:
         return sum(e["seconds"] for e in found) / sum(e["frames"] for e in found)
+    other = [e for e in timed if isinstance(e.get("size"), list) and len(e["size"]) == 2 and e["size"][0] * e["size"][1] > 0][-10:]
+    if other:
+        return max(0.05, sum(e["seconds"] for e in other) / sum(e["frames"] * e["size"][0] * e["size"][1] for e in other) * w * h)
     return max(0.05, (w * h) / (1920 * 1080) * samples / 16)
 
 
@@ -2316,10 +2321,11 @@ def scene_lines(project: Path, doc: dict, aid: str, shot: dict, at: float | None
 
 
 def _scene3d_plan(project: Path, doc: dict | None, aid: str, kind: str, at: float | None = None,
-                  source: str = "") -> tuple[dict, dict, dict, dict]:
+                  source: str = "", size: tuple[int, int] | list | None = None) -> tuple[dict, dict, dict, dict]:
     """A kept scene ready to render: what is kept, its shot, its plan in the edit's size (with the lines its cast
     says now, which may make it longer than the shot asks), and the quality. With the source "blend" the frames
-    come from the scene's own Blender file, as the creator left it (the plan says which: `blend`)."""
+    come from the scene's own Blender file, as the creator left it (the plan says which: `blend`). `size`: another
+    size than the edit's own, for an export at 1440p or 4K (render_sized)."""
     if source not in ("", "blend"):
         raise ValueError("A 3D scene is rendered from its data, or from its Blender file (source: blend)")
     if doc is None:
@@ -2334,7 +2340,7 @@ def _scene3d_plan(project: Path, doc: dict | None, aid: str, kind: str, at: floa
         shot = clean_shot(kept["shot"], models, pictures)
     except ValueError as e:   # (a character or a backdrop picture taken out of the edit since the shot was written)
         raise ValueError(str(e).replace("The 3D shot was not saved", "This 3D scene cannot be rendered")) from None
-    size = editor.canvas_size(doc)
+    size = (int(size[0]), int(size[1])) if size else editor.canvas_size(doc)
     if at is not None and (isinstance(at, bool) or not isinstance(at, (int, float)) or at < 0):
         raise ValueError("at is the time in seconds where the scene's clip will go on the timeline")
     said = scene_lines(project, doc, aid, shot, at)
@@ -2522,6 +2528,81 @@ def render_scene3d(project: Path, aid: str, kind: str = "final", on_progress=Non
                f"{quality['size'][0]}×{quality['size'][1]}"
                + (", kept from an earlier render" if made["cached"] else f", {took:.0f} s on this computer"))
     return asset, doc
+
+
+# ----------------------------------------------------------------------------
+# A 3D scene at an export's size (docs/HIDEF_PLAN.md, TASK-141). An export at 1440p or 4K can show a scene rendered
+# at that size instead of the edit's clip scaled up. Such a render is a final of the scene as the edit shows it, kept
+# by its key beside the scene's other renders; the edit, its clip and its preview do not change. It is made when the
+# creator asks for it in the Export dialog (its time is said first), and found again by its key: a scene changed
+# since has another key, so an old render is never shown for it.
+# ----------------------------------------------------------------------------
+def _sized_plan(project: Path, doc: dict | None, aid: str, size) -> tuple[dict, dict, dict, dict]:
+    """A scene ready to render as a final at `size`, from what its clip in the edit was rendered from (its data,
+    or its own Blender file)."""
+    done = (read_scene3d(project, aid) or {}).get("render") or {}
+    return _scene3d_plan(project, doc, aid, "final", source="blend" if done.get("blend") else "", size=size)
+
+
+def sized_scene(project: Path, doc: dict | None, aid: str, size) -> dict | None:
+    """What an export at `size` can show of the 3D scene `aid`, or None when `aid` is no 3D scene with a clip in
+    the edit: {"name", "size", "state", "frames", "of", "seconds", "why"}. The state is "rendered" (with "file":
+    its clip at that size), "todo" (the frames still to render of all, and about the seconds they take; the frames
+    of a stopped render count as done), or "stale" with why: the edit's clip is out of date or was rendered for
+    another layout, so a render at this size would not show what the edit shows. Its clip is then scaled up."""
+    state = scene3d_state(project, doc, aid)
+    if not state or state["state"] == "data":
+        return None
+    size = [int(size[0]), int(size[1])]
+    out = {"name": state["name"] or "3D scene", "size": size, "frames": 0, "of": 0, "seconds": 0, "why": ""}
+    if state["state"] == "stale":
+        return dict(out, state="stale", why=state["why"])
+    own = state["size"]
+    if abs(own[0] * size[1] - own[1] * size[0]) > 0.02 * own[0] * size[1]:
+        return dict(out, state="stale", why="its clip was rendered for another layout")
+    try:
+        _kept, _shot, plan, quality = _sized_plan(project, doc, aid, size)
+    except ValueError as e:
+        return dict(out, state="stale", why=str(e))
+    work = scene3d_work(project)
+    clip = work / shot_key(plan, quality) / clip_name(plan)
+    est = shot_estimate(plan, quality, work, out["name"])
+    if clip.is_file():
+        return dict(out, state="rendered", file=clip, of=est["of"])
+    return dict(out, state="todo", frames=est["frames"], of=est["of"], seconds=est["seconds"])
+
+
+def render_sized(project: Path, aid: str, size, on_progress=None, stop: threading.Event | None = None) -> dict:
+    """Render the 3D scene `aid` as a final at `size`, for an export larger than the edit (sized_scene then finds
+    its clip). The edit does not change. A render that was stopped or failed goes on from its frames. What is kept
+    of the scene says which render each size has ("sized": its key, the seconds it took, when), so the frames of an
+    earlier, other render at that size are removed. Returns render_shot's answer."""
+    project = Path(project)
+    doc = editor.load_document(project)
+    found = sized_scene(project, doc, aid, size)
+    if not found:
+        raise ValueError("That is not a 3D scene with a clip in this edit")
+    if found["state"] == "stale":
+        raise ValueError(f"The 3D scene “{found['name']}” is not rendered at another size: {found['why']}. "
+                         "Render it in the Editor first.")
+    kept, _shot, plan, quality = _sized_plan(project, doc, aid, size)
+    work, key, name = scene3d_work(project), shot_key(plan, quality), found["name"]
+    label = f"{quality['size'][0]}x{quality['size'][1]}"
+    earlier = (kept.get("sized") or {}).get(label) or {}
+    if earlier.get("key") and earlier["key"] != key:
+        shutil.rmtree(work / earlier["key"] / "frames", ignore_errors=True)
+    began = time.monotonic()
+    try:
+        made = render_shot(dict(plan, name=name), work, quality, on_progress, stop)
+    finally:   # (stopped or failed too: the time this render has taken so far)
+        took = round((earlier.get("seconds") or 0 if earlier.get("key") == key else 0) + time.monotonic() - began, 1)
+        with editor.editor_lock(project):
+            now = read_scene3d(project, aid) or kept
+            sized = dict(now.get("sized") or {}, **{label: {"key": key, "seconds": took, "at": editor.now_stamp()}})
+            common.save_json(scene3d_path(project, aid), dict(now, sized=sized))
+    common.log(f"Rendered the 3D scene “{name}” at {quality['size'][0]}×{quality['size'][1]} for a larger export: "
+               f"{plan['frames']} frames" + (", kept from an earlier render" if made["cached"] else f", {took:.0f} s on this computer"))
+    return made
 
 
 # ----------------------------------------------------------------------------

@@ -552,7 +552,8 @@ class Editor {
   openExport(last = null) {   // `last`: a finished export to show at once (the bar's Last export)
     if (!last && (!this.doc || !this.doc.clips.length)) { this.ctx.toast("Add something to the timeline first"); return; }
     const sel = this.sel ? this.clip(this.sel) : null;
-    const m = { kind: "export", phase: "form", layout: this.doc.canvas, size: this.exportSizeFor(this.doc.canvas), range: sel ? "clip" : "all", captions: true, pct: 0, job: null, result: null, error: null, exports: null, est: null, asking: false };
+    const m = { kind: "export", phase: "form", layout: this.doc.canvas, size: this.exportSizeFor(this.doc.canvas), range: sel ? "clip" : "all", captions: true, pct: 0, job: null, result: null, error: null, exports: null, est: null, asking: false,
+      scenes3d: false, stops: false, frames: null };   // (scenes3d: the 3D scenes are rendered at the export's size first; stops: that render is what runs now)
     this.modal = m;
     if (last) { this.openFinishedExport(m, last); return; }
     this.estimateExport();   // (first: it marks the dialog as asking, so the dialog says so until the answer is here)
@@ -592,7 +593,8 @@ class Editor {
   }
   exportAsked(m) {
     const sel = this.sel ? this.clip(this.sel) : null;
-    return { layout: m.layout, size: m.size, range: m.range === "clip" && sel ? `clip:${sel.id}` : "all", captions: m.captions };
+    return { layout: m.layout, size: m.size, range: m.range === "clip" && sel ? `clip:${sel.id}` : "all", captions: m.captions,
+      ...(m.scenes3d ? { scenes3d: true } : {}) };
   }
   // What the export would take, asked before it starts and again when the form changes (its time is its price)
   async estimateExport() {
@@ -605,14 +607,62 @@ class Editor {
     catch (e) { est = null; }   // (the dialog works without it)
     if (this.modal !== m || m.asking !== key) return;
     m.est = est; m.asking = false;
+    // (Blender is not set up: the choice to render the 3D scenes first is off, and the estimate is of the export alone)
+    if (m.scenes3d && est && est.scenes3d && (est.scenes3d.problems || []).length) { m.scenes3d = false; this.estimateExport(); return; }
+    // (this video's 3D scenes are being rendered for an export already: the dialog goes on with that job, and its Stop)
+    if (est && est.rendering && m.phase === "form") { m.scenes3d = true; this.followExport(m, { id: est.rendering, stops: true }); return; }
     if (m.phase === "form") this.update(["modal"]);
   }
   exportTime(m) {
     const e = m.est;
     if (!e) return m.asking ? "Working out how long it takes…" : null;
-    if (!e.todo) return "The picture is kept from an earlier export at this size: only the sound is mixed again.";
+    const s = e.scenes3d, first = m.scenes3d && s && s.todo.length ? `Rendering the 3D scenes takes ${s.time} on this computer. Then the export: ` : "";
+    if (!e.todo) return `${first}${first ? "its" : "The"} picture is kept from an earlier export at this size: only the sound is mixed again.`;
     const kept = e.todo < e.frames ? ` (${timecode(e.frames - e.todo)} of the picture is kept from an earlier export)` : "";
-    return `Takes ${e.time} on this computer${kept}.` + (e.measured ? "" : " A rough guess: no export at this size was timed here yet.");
+    return `${first}${first ? "it takes" : "Takes"} ${e.time}${first ? "" : " on this computer"}${kept}.` + (e.measured ? "" : " A rough guess: no export at this size was timed here yet.");
+  }
+
+  // What an export at a larger size is made of (TASK-141): what the app draws again at that size, and its 3D scenes,
+  // which are rendered at it when the creator asks (their time is said first) and scaled up otherwise
+  exportMadeOf(m) {
+    const h = this.h, e = m.est;
+    if (!e || !e.scenes3d) return [];   // (1080p, or the answer is not here yet)
+    const many = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+    const d = e.drawn || {}, drawn = [["chart", d.chart], ["drawing", d.drawing], ["drawn character", d.character]].filter(([, n]) => n).map(([word, n]) => many(n, word));
+    const out = [h("div", { class: "muted small" }, `Drawn at this size: titles and captions${drawn.length ? `, ${drawn.join(", ")}` : ""}.`)];
+    const s = e.scenes3d, todo = s.todo.length;
+    if (!s.shown) return out;
+    const lines = [];
+    if (todo) {
+      const off = (s.problems || []).length > 0;
+      lines.push(h("label", { class: "row" },
+        h("input", { type: "checkbox", checked: m.scenes3d && !off, disabled: off, onchange: ev => { m.scenes3d = ev.target.checked; this.estimateExport(); this.update(["modal"]); } }),
+        `Render the ${todo === s.shown ? "" : "other "}${many(todo, "3D scene")} at this size first (${s.time})`));
+      if (off) lines.push(h("div", { class: "muted small" }, s.problems.join(" ")));
+      else lines.push(h("div", { class: "muted small" }, m.scenes3d
+        ? "They are kept, so a later export at this size renders nothing again. The export follows by itself."
+        : `Without it, ${todo === 1 ? "that scene is" : "those scenes are"} scaled up from the size ${todo === 1 ? "it was" : "they were"} rendered at.`));
+    }
+    if (s.rendered) lines.push(h("div", { class: "muted small" }, `${s.rendered === s.shown ? (s.shown === 1 ? "The 3D scene is" : `The ${s.shown} 3D scenes are`) : `${many(s.rendered, "3D scene")} ${s.rendered === 1 ? "is" : "are"}`} rendered at this size${todo ? " already" : ""}.`));
+    if (s.stale.length) lines.push(h("div", { class: "muted small" },
+      `${many(s.stale.length, "3D scene")} ${s.stale.length === 1 ? "is" : "are"} out of date in the edit and scaled up (${s.stale.map(x => `${x.name}: ${x.why}`).join("; ")}). Render ${s.stale.length === 1 ? "it" : "them"} in the Editor first.`));
+    out.push(h("div", { class: "ed-export-3d" }, lines));
+    return out;
+  }
+
+  // What will be scaled up (docs/HIDEF_PLAN.md D4): each picture and clip that is smaller than this export needs
+  exportScaled(m) {
+    const h = this.h, list = (m.est && m.est.scaled) || [];
+    if (!list.length) return null;
+    const words = { picture: "picture", clip: "clip", "3D scene": "3D scene", character: "character", chart: "chart", drawing: "drawing" }, counts = {};
+    for (const e of list) counts[e.kind] = (counts[e.kind] || 0) + 1;
+    const parts = Object.keys(words).filter(k => counts[k]).map(k => `${counts[k]} ${words[k]}${counts[k] === 1 ? "" : "s"}`);
+    const said = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0];
+    return h("details", { class: "ed-export-scaled muted small" },
+      h("summary", {}, `${said} ${list.length === 1 ? "is" : "are"} smaller than this size needs and will be scaled up.`),
+      h("ul", {}, list.map(e => h("li", {}, e.kind === "character"
+        ? `${e.name || "A character"} · its parts are shown at up to ${e.by}× their size`
+        : `${e.name || `A ${e.kind}`} · ${e.kind} · ${e.width}×${e.height} · shown at ${e.by}× its size`))));
   }
 
   exportSummary(m) {
@@ -640,11 +690,12 @@ class Editor {
       body = [
         h("div", {}, h("div", { class: "muted small" }, "Layout"), seg("layout", [["9:16", "9:16 vertical"], ["16:9", "16:9 landscape"]])),
         sizes.length > 1 ? h("div", { class: "ed-export-size" }, h("div", { class: "muted small" }, "Size"), seg("size", sizes.map(s => [s.id, s.label])),
-          m.size !== sizes[0].id ? h("div", { class: "muted small" }, "Titles and captions are drawn at this size. Pictures, clips, charts and 3D scenes are scaled up from the size they were made at.") : null) : null,
+          m.size !== sizes[0].id ? this.exportMadeOf(m) : null) : null,
         h("div", {}, h("div", { class: "muted small" }, "Range"), seg("range", [["all", "Whole timeline"], ["clip", "Selected clip range", !sel]])),
         h("label", { class: "row" }, h("input", { type: "checkbox", checked: m.captions, onchange: e => { m.captions = e.target.checked; this.estimateExport(); this.update(["modal"]); } }), "Burn in captions"),
         h("div", { class: "muted" }, this.exportSummary(m)),
         time ? h("div", { class: "muted small ed-export-time" }, time) : null,
+        this.exportScaled(m),
         this.setupNote("export"),
         m.error ? h("p", { class: "ed-state bad" }, m.error) : null,
         h("button", { class: "primary", disabled: this.setupProblems("export").length > 0, onclick: () => this.runExport() }, `Render revision ${this.rev}`),
@@ -654,7 +705,12 @@ class Editor {
             h("button", { class: "small", onclick: () => this.openFinishedExport(m, e) }, "Open")))) : null,
       ];
     } else if (m.phase === "busy") {
-      body = [
+      body = m.stops ? [   // the 3D scenes at the export's size, on the renders' own queue: the editor stays free, and it can be stopped
+        h("div", { class: "ed-bar-track" }, h("div", { class: "ed-bar-fill", style: `width:${m.pct}%` })),
+        h("div", { class: "muted ed-mono" }, `Rendering the 3D scenes for the export · ${m.frames ? `frame ${m.frames[0]} of ${m.frames[1]}` : "starting"}`),
+        h("p", { class: "muted small" }, "The export follows by itself when they are rendered. You can close this and go on editing; a 3D scene changed meanwhile is scaled up in this export. Export opens this again."),
+        h("div", { class: "row" }, h("button", { onclick: () => this.stopExportRender(m) }, "Stop")),
+      ] : [
         h("div", { class: "ed-bar-track" }, h("div", { class: "ed-bar-fill", style: `width:${m.pct}%` })),
         h("div", { class: "muted ed-mono" }, `Rendering a snapshot of revision ${m.rev} · ${m.pct}%`),
         h("p", { class: "muted small" }, "The editor waits while the export runs; your edit is saved."),
@@ -690,18 +746,44 @@ class Editor {
     const m = this.modal;
     if (!m || m.kind !== "export") return;
     if (this.dirty && !(await this.save("leave"))) { m.error = "The edit could not be saved, so nothing was exported."; this.update(["modal"]); return; }
-    m.phase = "busy"; m.pct = 0; m.rev = this.rev; m.error = null;
+    m.phase = "busy"; m.pct = 0; m.rev = this.rev; m.error = null; m.stops = false; m.frames = null;
     this.busy = "Exporting…";
     this.update(["modal", "bar"]);
+    let job;
     try {
-      const job = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`,
+      job = await this.ctx.api("POST", `/api/projects/${encodeURIComponent(this.slug)}/jobs`,
         { action: "editor_export", ...this.exportAsked(m) });
-      m.job = job;
-      for (;;) {
+    } catch (e) {
+      m.phase = "form"; m.error = e.message; this.busy = null;
+      this.update(["modal", "bar"]);
+      return;
+    }
+    await this.followExport(m, job);
+  }
+
+  // An export's job followed to its end. Asked with its 3D scenes rendered at its size first, it is two jobs: the
+  // render (on the renders' queue: the editor stays free meanwhile, and it has a Stop), which names the export it
+  // queued when it is done (`then`); and the export itself, as always.
+  async followExport(m, job) {
+    m.phase = "busy"; m.job = job; m.error = null;
+    if (m.rev == null) m.rev = this.rev;
+    try {
+      for (let first = true; ; first = false) {
+        const scenes = !!m.job.stops;
+        if (first || m.stops !== scenes) {
+          m.stops = scenes; m.pct = 0; m.frames = null;
+          this.busy = scenes ? null : "Exporting…";
+          this.update(["modal", "bar"]);
+        }
         await new Promise(r => setTimeout(r, 1000));
         if (this.modal !== m) break;   // closed meanwhile: the job goes on; the Video tab lists it
-        const j = await this.ctx.api("GET", `/api/jobs/${job.id}?since=0`);
-        if (j.stage && j.stage.of) m.pct = Math.min(99, Math.round(100 * j.stage.step / j.stage.of));
+        const j = await this.ctx.api("GET", `/api/jobs/${m.job.id}?since=0`);
+        if (j.stage && j.stage.of) { m.pct = Math.min(99, Math.round(100 * j.stage.step / j.stage.of)); m.frames = [j.stage.step, j.stage.of]; }
+        if (j.status === "done" && j.then) { m.job = { id: j.then }; m.rev = this.rev; continue; }   // the 3D scenes are rendered: the export follows, of the edit as it is now
+        if (j.status === "stopped") {
+          m.phase = "form"; m.error = "Stopped. The frames rendered so far are kept, and rendering goes on from them the next time.";
+          break;
+        }
         if (j.status === "done") {
           const list = await this.ctx.api("GET", `/api/projects/${encodeURIComponent(this.slug)}/editor/exports`);
           m.result = list.find(e => e.status === "done") || null;
@@ -710,15 +792,21 @@ class Editor {
           if (!m.result) m.error = "The export finished but its record was not found.";
           break;
         }
-        if (j.status === "failed") { m.phase = "form"; m.error = `The export failed: ${j.error || "see the Log tab"}`; break; }
+        if (j.status === "failed") { m.phase = "form"; m.error = `${m.stops ? "Rendering the 3D scenes" : "The export"} failed: ${j.error || "see the Log tab"}`; break; }
         this.update(["modal"]);
       }
     } catch (e) {
       m.phase = "form"; m.error = e.message;
     } finally {
       this.busy = null;
+      if (this.modal === m && m.phase === "form") this.estimateExport();   // (what is left to render, now)
       this.update(["modal", "bar"]);
     }
+  }
+
+  async stopExportRender(m) {
+    if (!m.job) return;
+    try { await this.ctx.api("POST", `/api/jobs/${m.job.id}/stop`); } catch (e) { this.ctx.toast(e.message, true); }
   }
 
   // ---------------------------------------------------------------- the Publish screen (the design's third screen):

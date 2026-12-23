@@ -2259,7 +2259,10 @@ ASSIST_ACTIONS = {
     "editor_export": ("Export the edit", "free, and its time grows with its size; options.layout (9:16 or 16:9), "
                       "options.size for a 16:9 export (1080p, 1440p or 4k; 1080p when the creator names none, 1440p "
                       "when they ask for hi-def without naming a size; an upright export is always 1080×1920), "
-                      "options.captions"),
+                      "options.captions. At a larger size the app draws titles, captions, charts, drawings and "
+                      "drawn characters at that size, and the result names what was scaled up instead (scaled_up, "
+                      "scenes3d): tell the creator. A 3D scene is rendered at a larger size only when the creator "
+                      "asks in the Editor's Export dialog; you cannot ask for that"),
     "editor_generate": ("Generate in the Editor", "fal.ai; options.kind (still, clip, animate, or character: one "
                         "character from its description, drawn alone and cut out of its background), options.style, "
                         "options.prompt, options.takes (1 to 3; a character's default is 1), options.source (the "
@@ -2532,6 +2535,40 @@ def tool_run_action(host, slug, project, action, scene=0, options=None):
     out = job_outcome(host, name, action, job, place)
     if estimate.get("time") and estimate.get("frames"):
         out["estimated"] = estimate["time"]
+    if action == "editor_export":
+        out.update(export_told(estimate.get("export") or {}))
+    return out
+
+
+ASSIST_SCALED = 12   # how many scaled-up pictures and clips an export's result names
+
+
+def export_told(est: dict) -> dict:
+    """What an export is made of, from its estimate, for Claude to tell the creator (TASK-141): each picture and
+    clip that is smaller than the export needs and was scaled up, and the 3D scenes that are not rendered at its
+    size (rendering them at it is the creator's choice, in the Export dialog: its time is its price)."""
+    out, scaled, scenes = {}, est.get("scaled") or [], est.get("scenes3d") or {}
+    if scaled:
+        out["scaled_up"] = [f"{e.get('name') or 'a ' + e['kind']} ({e['kind']}, {e['width']}×{e['height']}, shown at "
+                            f"{e['by']} times its size)" for e in scaled[:ASSIST_SCALED]]
+        if len(scaled) > ASSIST_SCALED:
+            out["scaled_up"].append(f"and {len(scaled) - ASSIST_SCALED} more")
+    if scenes.get("todo") or scenes.get("stale"):
+        w, h = scenes["size"]
+        said = []
+        if scenes.get("todo"):
+            one = len(scenes["todo"]) == 1
+            said.append(f"{len(scenes['todo'])} of this export's 3D scenes {'is' if one else 'are'} not rendered at "
+                        f"{w}×{h}, so {'its clip was' if one else 'their clips were'} scaled up. The creator can have "
+                        f"{'it' if one else 'them'} rendered at that size first: the Editor's Export dialog offers it "
+                        f"({scenes.get('time') or 'its time is said there'} on this computer)")
+        if scenes.get("stale"):
+            one = len(scenes["stale"]) == 1
+            said.append(f"{len(scenes['stale'])} 3D scene{' is' if one else 's are'} out of date in the edit and "
+                        f"{'was' if one else 'were'} scaled up ("
+                        + "; ".join(f"{s['name']}: {s['why']}" for s in scenes["stale"][:ASSIST_SCALED])
+                        + f"): {'it is' if one else 'they are'} rendered in the Editor first")
+        out["scenes3d"] = ". ".join(said) + "."
     return out
 
 

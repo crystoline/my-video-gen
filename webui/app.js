@@ -158,7 +158,7 @@ async function pollActivity() {
       const mine = jobs.find(x => x.project === S.slug && !x.stops);   // (a 3D render leaves its video free: the Editor follows it)
       if (mine && !followers.has(mine.id)) watchProjectJob(mine);
       for (const j of jobs)   // a 3D render the Editor did not start itself (the Assistant's): it takes its clip when it ends
-        if (j.stops && j.project === S.slug && S.editor && S.editor.renders && !S.editor.renders[j.asset]) S.editor.followRender(j.asset, j);
+        if (j.stops && j.asset && j.project === S.slug && S.editor && S.editor.renders && !S.editor.renders[j.asset]) S.editor.followRender(j.asset, j);   // (no asset: an export's 3D scenes, which the Export dialog follows)
     }
     const sig = jobs.map(x => x.id + x.status).join(",");
     if (S.view === "projects" && sig !== S.activitySig) refreshProjectCards();

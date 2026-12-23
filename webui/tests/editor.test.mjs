@@ -233,7 +233,10 @@ const api = async (method, url, body, isForm) => {
     (server.exportAsks ||= []).push(body);
     const s = SIZES[body.layout].find(s => s.id === body.size);
     return { items: [], usd: 0, spent: 0.42, export: { size: s.id, label: s.label, width: s.width, height: s.height, fps: 30, frames: 600, todo: 600, seconds: 100,
-      time: "about 2 minutes", measured: s.id === "1080p", ...(server.exportEstimate || {}) } };
+      time: "about 2 minutes", measured: s.id === "1080p", drawn: { chart: 0, drawing: 0, character: 0 }, draw_seconds: 0, scaled: [],
+      // (a larger size says its 3D scenes: none here, unless a test gives some)
+      scenes3d: s.id === "1080p" ? null : { size: [s.width, s.height], shown: 0, rendered: 0, todo: [], frames: 0, seconds: 0, stale: [], time: "under a minute", problems: [] },
+      ...(typeof server.exportEstimate === "function" ? server.exportEstimate(body, s) : server.exportEstimate || {}) } };
   }
   if (method === "POST" && url === "/api/projects/x/estimate") {
     (server.estimates ||= []).push(body);
@@ -247,6 +250,8 @@ const api = async (method, url, body, isForm) => {
   if (method === "POST" && url === "/api/projects/x/jobs") {
     server.jobN = (server.jobN || 0) + 1;
     server.job = { id: `job${server.jobN}`, action: body.action, status: "running", stage: { name: "Rendering the picture", step: 1, of: 2 }, request: body };
+    if (body.action === "editor_export" && body.scenes3d) { server.job.stops = true; server.job.stage = { name: "Rendering the 3D scenes", step: 150, of: 600 }; }   // (the 3D scenes first: a render, with its Stop)
+    if (server.allJobs) server.allJobs[server.job.id] = server.job;
     if (body.action === "editor_publish") {   // the record beside the export: uploaded, or unknown when the answer never comes
       const unknown = server.publishOutcome === "unknown";
       server.job.fail = unknown;
@@ -309,6 +314,7 @@ const api = async (method, url, body, isForm) => {
     }
     return server.job;
   }
+  if (server.jobsApi && url.startsWith("/api/jobs/")) return server.jobsApi(method, url);   // (a test that follows several jobs answers for them itself)
   if (method === "GET" && url.startsWith("/api/jobs/")) { server.job.polls = (server.job.polls || 0) + 1; if (server.job.polls >= 2) server.job.status = server.job.fail ? "failed" : "done"; return server.job; }
   if (method === "GET" && path === "/exports") return [{ id: "r9-9x16-1", name: "Export r9", status: "done", layout: server.job.request.layout, size: server.job.request.size,
     ...(s => ({ width: s.width, height: s.height }))((SIZES[server.job.request.layout] || []).find(s => s.id === server.job.request.size) || {}), frames: 600, seconds: 20, captions: server.job.request.captions, video_url: "/files/x/editor/exports/r9/video.mp4", srt_url: "/files/x/editor/exports/r9/captions.srt", post_text: "Why is Mars red?\n\n#mars" }];
@@ -760,7 +766,8 @@ test("the Export dialog offers a 16:9 edit its sizes, says what the chosen one t
   await settle();
   assert.equal(m.size, "1440p");
   assert.equal(ed.exportSummary(m).split(" · ")[0], "2560×1440 MP4");
-  assert.ok(modal().textContent.includes("scaled up from the size they were made at"), "a larger size says what is drawn at it and what is scaled up");
+  assert.ok(modal().textContent.includes("Drawn at this size: titles and captions."), "a larger size says what is drawn at it");
+  assert.ok(!modal().querySelector(".ed-export-3d") && !modal().querySelector(".ed-export-scaled"), "an edit without 3D scenes is offered no render, and nothing of it is scaled up");
   assert.ok(modal().textContent.includes("A rough guess: no export at this size was timed here yet."));
   assert.deepEqual(server.exportAsks.at(-1), { action: "editor_export", layout: "16:9", size: "1440p", range: "all", captions: true });
   // The upright layout has one size: no choice is shown; back on 16:9 the size chosen there is still chosen
@@ -808,6 +815,112 @@ test("the Export dialog offers a 16:9 edit its sizes, says what the chosen one t
   assert.equal(ed2.exportSizeFor("16:9"), "1080p");
   server.exportSize = null; server.job = null;
   await ed2.unmount();
+});
+
+test("a larger export says what is drawn at its size and what is scaled up, and renders its 3D scenes at it first when asked, with a Stop", async () => {
+  server.rev = 0; server.doc = null; server.calls = []; server.job = null; server.exportAsks = []; server.exportSize = null; server.exportFacts = null;
+  const root = new El("div");
+  const ed = mountEditor(root, ctx);
+  await settle();
+  ed.startCanvas = "16:9";
+  await ed.openEditor();
+  const modal = () => root.querySelector("#ed-modal"), text = () => modal().textContent;
+  const press = label => modal().querySelectorAll("button").find(b => b.textContent === label).click();
+  const second = () => new Promise(r => setTimeout(r, 1100));   // (the dialog asks after a job once a second)
+  const scenes = { size: [2560, 1440], shown: 4, rendered: 1, frames: 600, seconds: 6300, time: "about 1 h 45 min", problems: [],
+    todo: [{ id: "s1", name: "The park", frames: 300, of: 300, seconds: 3150 }, { id: "s2", name: "The street", frames: 300, of: 300, seconds: 3150 }],
+    stale: [{ name: "The moon", why: "its camera was changed after it was rendered" }] };
+  const photo = { id: "rover", name: "Rover drawing.png", kind: "picture", width: 800, height: 600, by: 3.2 }, dot = { id: "dot", name: "Dot", kind: "character", width: 400, height: 400, by: 2.3 };
+  const flat = ["s1", "s2"].map((id, n) => ({ id, name: scenes.todo[n].name, kind: "3D scene", width: 1920, height: 1080, by: 1.33 }));
+  const made = (asked, s) => s.id === "1080p" ? { scaled: [photo] }
+    : { drawn: { chart: 2, drawing: 0, character: 1 }, scenes3d: scenes, scaled: asked.scenes3d ? [photo, dot] : [photo, dot, ...flat] };
+  server.exportEstimate = made;
+  ed.openExport();
+  await settle();
+  const m = ed.modal;
+  assert.ok(text().includes("1 picture is smaller than this size needs and will be scaled up."), "what is scaled up is said at 1080p too");
+  assert.ok(!text().includes("Drawn at this size") && !modal().querySelector(".ed-export-3d"));
+  press("1440p");
+  await settle();
+  assert.ok(text().includes("Drawn at this size: titles and captions, 2 charts, 1 drawn character."));
+  assert.ok(text().includes("Render the other 2 3D scenes at this size first (about 1 h 45 min)"), "the scenes not rendered at this size, and their time");
+  assert.ok(text().includes("Without it, those scenes are scaled up from the size they were rendered at."));
+  assert.ok(text().includes("1 3D scene is rendered at this size already."));
+  assert.ok(text().includes("1 3D scene is out of date in the edit and scaled up (The moon: its camera was changed after it was rendered). Render it in the Editor first."));
+  assert.ok(text().includes("1 picture, 2 3D scenes and 1 character are smaller than this size needs and will be scaled up."));
+  assert.deepEqual(modal().querySelector(".ed-export-scaled").querySelectorAll("li").map(li => li.textContent), ["Rover drawing.png · picture · 800×600 · shown at 3.2× its size",
+    "Dot · its parts are shown at up to 2.3× their size", "The park · 3D scene · 1920×1080 · shown at 1.33× its size", "The street · 3D scene · 1920×1080 · shown at 1.33× its size"]);
+  assert.ok(text().includes("Takes about 2 minutes on this computer."));
+  // The choice: the estimate is asked again with it, and the time of the scenes is said before the export's
+  const box = () => modal().querySelector(".ed-export-3d").querySelector("input");
+  assert.equal(box().checked, false, "it is the creator's choice: nothing is rendered unasked");
+  box().checked = true; box().fire("change");
+  await settle();
+  assert.equal(m.scenes3d, true);
+  assert.deepEqual(server.exportAsks.at(-1), { action: "editor_export", layout: "16:9", size: "1440p", range: "all", captions: true, scenes3d: true });
+  assert.ok(text().includes("Rendering the 3D scenes takes about 1 h 45 min on this computer. Then the export: it takes about 2 minutes. A rough guess: no export at this size was timed here yet."));
+  assert.ok(text().includes("They are kept, so a later export at this size renders nothing again. The export follows by itself."));
+  assert.ok(text().includes("1 picture and 1 character are smaller than this size needs and will be scaled up."), "the scenes are no longer among what is scaled up");
+  // Rendered at this size first: a job on the renders' queue. The editor stays free, the frames are counted, and it can be stopped
+  server.allJobs = {};
+  server.jobsApi = (method, url) => {
+    const j = server.allJobs[url.split("/")[3].split("?")[0]];
+    if (method === "POST") { j.status = "stopped"; j.error = "Stopped: Blender was ended, and what it had finished is kept"; }
+    return j;
+  };
+  const stopped = ed.runExport();
+  await second();
+  assert.deepEqual(server.job.request, { action: "editor_export", layout: "16:9", size: "1440p", range: "all", captions: true, scenes3d: true });
+  assert.equal(m.phase, "busy"); assert.equal(m.stops, true);
+  assert.equal(ed.busy, null, "the editor is not held while the 3D scenes render");
+  assert.ok(text().includes("Rendering the 3D scenes for the export · frame 150 of 600") && text().includes("The export follows by itself when they are rendered."));
+  press("Stop");
+  await stopped;
+  assert.deepEqual(server.calls.filter(c => c[1].endsWith("/stop")).map(c => `${c[0]} ${c[1]}`), [`POST /api/jobs/${server.job.id}/stop`]);
+  assert.equal(m.phase, "form");
+  assert.ok(text().includes("Stopped. The frames rendered so far are kept, and rendering goes on from them the next time."));
+  await settle();
+  assert.ok(box().checked && text().includes("Render the other 2 3D scenes"), "back on the form, with what is left to render asked again");
+  // Asked again, the render finishes and names the export it queued: the dialog follows that one to its end
+  const finished = ed.runExport();
+  await settle();
+  const render = server.job;
+  assert.equal(render.stops, true);
+  server.allJobs.exp1 = { id: "exp1", action: "editor_export", status: "running", stage: { name: "Rendering the picture", step: 1, of: 4 } };
+  render.status = "done"; render.then = "exp1";
+  await second();
+  assert.equal(m.job.id, "exp1"); assert.equal(m.stops, false);
+  assert.equal(ed.busy, "Exporting…", "the export itself holds the editor, as always");
+  assert.ok(text().includes("Rendering a snapshot of revision") && !modal().querySelectorAll("button").some(b => b.textContent === "Stop"));
+  server.allJobs.exp1.status = "done";
+  await finished;
+  assert.equal(m.phase, "done"); assert.equal(ed.busy, null);
+  assert.ok(ed.exportSummary(m).startsWith("2560×1440 MP4"));
+  // Coming back while the scenes of another export render: the estimate names the render, and the dialog goes on with it
+  ed.modal = null; ed.update(["modal"]);
+  server.allJobs.r9 = { id: "r9", action: "editor_export", status: "running", stops: true, stage: { name: "Rendering the 3D scenes", step: 40, of: 600 } };
+  server.exportEstimate = (asked, s) => ({ ...made(asked, s), rendering: "r9" });
+  ed.openExport();
+  await settle();
+  assert.equal(ed.modal.phase, "busy"); assert.equal(ed.modal.stops, true); assert.equal(ed.modal.job.id, "r9");
+  await second();
+  assert.ok(text().includes("Rendering the 3D scenes for the export · frame 40 of 600"));
+  server.exportEstimate = made;
+  press("Stop");
+  await second();
+  assert.equal(ed.modal.phase, "form"); assert.equal(server.allJobs.r9.status, "stopped");
+  // Blender is not set up: the choice is shown with why, and cannot be made
+  await settle();
+  ed.modal.scenes3d = true;
+  scenes.problems = ["BLENDER_PATH points to nothing: correct it in Settings."];
+  await ed.estimateExport();
+  await settle();
+  assert.equal(ed.modal.scenes3d, false);
+  assert.ok(box().hasAttribute("disabled") && !box().checked && text().includes("BLENDER_PATH points to nothing"));
+  assert.ok(!("scenes3d" in server.exportAsks.at(-1)), "the estimate is of the export alone");
+  ed.modal = null; ed.update(["modal"]);
+  server.exportEstimate = null; server.jobsApi = null; server.allJobs = null; server.job = null;
+  await ed.unmount();
 });
 
 test("a character assembled from pictures: parts, a parent, poses set along the clip, and the paint", async () => {

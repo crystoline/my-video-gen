@@ -67,6 +67,7 @@ class Job:
         self.error: str | None = None
         self.created, self.started, self.finished = time.time(), None, None
         self.stop = threading.Event()   # set by Stop: a render ends Blender and keeps what is finished
+        self.then: str | None = None   # the job it queued when it finished (an export's 3D scenes, then the export)
 
     def to_dict(self, since: int | None = None) -> dict:
         d = {"id": self.id, "project": self.project, "action": self.action, "label": self.label,
@@ -79,6 +80,8 @@ class Job:
             d["live"] = self.live
         if self.aside:   # (a 3D render: it can be stopped, and the Editor follows it by its scene)
             d.update(stops=True, asset=self.params.get("asset"))
+        if self.then:
+            d["then"] = self.then
         if since is not None:
             d["lines"] = self.lines[since:]
         return d
@@ -1972,7 +1975,7 @@ def estimate_summary(items: list[dict]) -> dict:
 RETRY_FIELDS = ("action", "scene", "minutes", "language", "kind", "prompt", "count", "candidate", "query", "shot",
                 "seconds", "privacy", "publish_at", "synthetic", "source", "layout", "range", "captions", "style", "takes",
                 "export", "title", "description", "confirm", "channel", "clip", "boxes", "text", "name", "speaker",
-                "voice", "library", "asset", "quality", "at")
+                "voice", "library", "asset", "quality", "at", "size", "scenes3d")
 
 
 def publish_time(value) -> str | None:
@@ -3249,9 +3252,38 @@ def start_editor_job(p: Path, slug: str, action: str, data: dict) -> Job:
     if action == "editor_model_ai":
         return start_editor_model_ai(p, slug, doc, data, retry)
     layout, size, first, last, captions = export_request(doc, data)
-    label = f"Export revision {doc['rev']} ({layout}" + ("" if size == pl.EXPORT_SIZE else f", {pl.EXPORT_SIZES[size][0]}") + ")"
-    return enqueue(slug, action, label, job_editor_export, retry=retry,
-                   slug=slug, layout=layout, first=first, last=last, captions=captions, size=size)
+    asked = dict(slug=slug, layout=layout, first=first, last=last, captions=captions, size=size)
+    if data.get("scenes3d"):   # (TASK-141) the 3D scenes at the export's size first, on the renders' queue; the export follows
+        scenes = pl.export_parts(p, doc, layout, size, first, last)["scenes3d"] or {}
+        if scenes.get("todo"):
+            problems = setup_problems(p, "editor_scene3d")
+            if problems:
+                abort(409, " ".join(problems))
+            if export_rendering(slug):
+                abort(409, "This video's 3D scenes are being rendered for an export already. Stop that render first, or wait for it.")
+            n, (w, h) = len(scenes["todo"]), scenes["size"]
+            return enqueue_render(slug, action, f"Render {_count(n, '3D scene')} at {w}×{h}, then export revision {doc['rev']}",
+                                  job_editor_export_scenes, retry=retry, asked_range=str(data.get("range") or "all"), **asked)
+    return enqueue(slug, action, export_label(doc, layout, size), job_editor_export, retry=retry, **asked)
+
+
+def export_label(doc: dict, layout: str, size: str) -> str:
+    return f"Export revision {doc['rev']} ({layout}" + ("" if size == pl.EXPORT_SIZE else f", {pl.EXPORT_SIZES[size][0]}") + ")"
+
+
+def export_rendering(slug: str) -> Job | None:
+    """The job that renders this video's 3D scenes for an export, while it waits or runs."""
+    return next((j for j in all_jobs() if j.aside and j.project == slug and j.action == "editor_export"
+                 and j.status in ("queued", "running")), None)
+
+
+def long_time(seconds: float) -> str:
+    """A wait in words: minutes as a card says them, and from an hour and a half on "about 1 h 45 min" (to five
+    minutes)."""
+    if seconds < 90 * 60:
+        return pl.minutes_text(seconds)
+    minutes = round(seconds / 300) * 5
+    return f"about {minutes // 60} h" + (f" {minutes % 60} min" if minutes % 60 else "")
 
 
 def export_request(doc: dict, data: dict) -> tuple[str, str, int, int, bool]:
@@ -3277,8 +3309,15 @@ def export_card(p: Path, data: dict) -> dict:
         layout, size, first, last, captions = export_request(doc, data)
     except (OSError, ValueError):
         return {}
-    est = pl.export_estimate(p, doc, layout, first, last, captions, size)
-    return {"export": dict(est, time=pl.minutes_text(est["seconds"]))}
+    est = pl.export_estimate(p, doc, layout, first, last, captions, size, scenes3d=bool(data.get("scenes3d")))
+    out = dict(est, time=pl.minutes_text(est["seconds"]))
+    if est["scenes3d"]:   # (a larger size: the 3D scenes it shows, the time of those not rendered at it, and whether Blender is ready)
+        out["scenes3d"] = dict(est["scenes3d"], time=long_time(est["scenes3d"]["seconds"]),
+                               problems=setup_problems(p, "editor_scene3d") if est["scenes3d"]["todo"] else [])
+    running = export_rendering(p.name)
+    if running:
+        out["rendering"] = running.id
+    return {"export": out}
 
 
 def scene3d_card(p: Path, data: dict) -> dict:
@@ -3333,6 +3372,41 @@ def job_editor_scene3d(slug: str, asset: str, quality: str, at: float | None = N
 
     pl.render_scene3d(pl.PROJECTS_DIR / slug, asset, quality, on_progress=progress, stop=job.stop if job else None, at=at,
                       source=source)
+
+
+def job_editor_export_scenes(slug: str, layout: str, first: int, last: int, captions: bool, size: str | None = None,
+                             asked_range: str | None = None) -> None:
+    """Render at an export's size the 3D scenes it shows (TASK-141, docs/HIDEF_PLAN.md D4), on the renders' queue
+    with its Stop; then queue the export itself, which takes its turn among the video's other jobs. A stopped
+    render keeps its frames, and the same request goes on from them. The video is free while its scenes render, so
+    the export that follows is of the edit as it is then: its range (`asked_range`: all, or a clip's) is read again."""
+    job = getattr(_current, "job", None)
+    p = pl.PROJECTS_DIR / slug
+
+    def progress(done: int, of: int) -> None:
+        if job is not None:   # (every frame: kept in memory only, jobs.json is not rewritten for each)
+            job.stage = {"name": "Rendering the 3D scenes", "step": done, "of": of}
+
+    made = pl.render_scenes3d(p, layout, size, first, last, on_progress=progress, stop=job.stop if job else None)
+    doc = pl.load_document(p)
+    if not doc:
+        raise RuntimeError("This video has no edit any more")
+    if asked_range:
+        try:
+            first, last = export_range(doc, {"range": asked_range})
+        except ValueError:   # (its clip was taken off the timeline meanwhile: the frames that were asked for)
+            pass
+    if last <= first:
+        raise RuntimeError("The 3D scenes are rendered, but there is nothing to export: the timeline is empty")
+    retry = {k: v for k, v in ((job.retry if job else None) or {}).items() if k != "scenes3d"}
+    then = Job(slug, "editor_export", export_label(doc, layout, size), job_editor_export,
+               dict(slug=slug, layout=layout, first=first, last=last, captions=captions, size=size), retry or None)
+    remember_job(then)   # (not through enqueue: the export waits its turn behind whatever this video is doing now)
+    record_job(then)
+    JOB_QUEUE.put(then)
+    if job is not None:
+        job.then = then.id
+    pl.log(f"Rendered {_count(len(made), '3D scene')} at the export's size; queued: {then.label}")
 
 
 def job_editor_export(slug: str, layout: str, first: int, last: int, captions: bool, size: str | None = None) -> None:

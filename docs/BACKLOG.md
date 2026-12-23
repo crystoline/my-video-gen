@@ -2440,11 +2440,12 @@ Verification (2026-12-23, on the creator's Windows computer, the app in WSL, Win
   - sitting back onto a chair, a sofa, a bed and a bench, and getting up; kneeling, lying down and getting up from each; arms crossed, thinking; pointing, a shrug, "ta-da", hands on hips, a crouch;
   - six feelings, close: excited, scared, a wink, a pout, crying, proud;
   - skipping to a mark on a farm in a far frame as the camera flies in, to another who waves, then a giggle.
+- The ten characters as built for good later that night (`kids-characters\glb`, four animals and six children), each read by the app: all ten the same 56 clips, 22 expressions, nine postures (seven with a clip that gets up, counting the sit clip's), a pace for the five clips that go somewhere, a mouth that opens and a talk clip. Looked at as frames with the seven that had not been seen: another child's laugh after a happy face, two children sat on a sofa and a bench beside an animal sat on the floor, six of them in a park each with a gesture and then another, three going to marks in a far frame (skipping, sneaking, running).
 - The whole suite: 669 passed in the whole run (2026-12-23, 14 minutes, on a copy of this task's code).
 - Known and left.
   - Nobody watched a clip play: frames of it were looked at.
   - The real Claude has not been asked for a 3D cartoon since: whether it uses postures and gestures as told is seen only when one is asked for.
-  - The creator's library holds the kids as they were until the reworked files are put in (**Replace file** on the Library page reads them again). The frames above are of trial builds.
+  - The creator's library holds the kids as they were until the reworked files are put in (**Replace file** on the Library page reads them again). A video that added one keeps the copy it has.
   - A closed eyelid of the reworked kids is a large skin-coloured bulge in a close frame. That is the generator's, not the app's.
   - Before Blender 4.4 a clip's face is its own action, apart from its bones': there a clip's own face is neither read nor played, and the face is the shot's feelings alone, as before this task. The Mac's Blender is 4.5; this task was not run there.
   - A character sits back by its clip alone. The kids' chair-sitting clip was made for a seat half a unit up; another model's may not meet the seat.
